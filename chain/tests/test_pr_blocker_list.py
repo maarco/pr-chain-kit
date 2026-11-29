@@ -8,9 +8,9 @@ loader = importlib.machinery.SourceFileLoader("blocker_board", str(root / "bin/p
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(board)
 
-row = dict(number=1385, title="Example", author={}, headRefName="example", headRefOid="new-head",
-           isDraft=True, state="OPEN", updatedAt="2026-01-01T00:00:00Z", additions=1,
-           deletions=0, changedFiles=1, statusCheckRollup=[])
+row = {"number": 1385, "title": "Example", "author": {}, "headRefName": "example", "headRefOid": "new-head",
+       "isDraft": True, "state": "OPEN", "updatedAt": "2026-01-01T00:00:00Z", "additions": 1,
+       "deletions": 0, "changedFiles": 1, "statusCheckRollup": []}
 board.gh_json = lambda *args: [row]
 board.gh_cache["list:open"] = (0, [])
 board.tok_maps = lambda: ({},)
