@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 
@@ -26,6 +27,11 @@ def down(*a, **k):
     raise RuntimeError("gh failed")
 bd.gh_json = down
 assert bd.repo_view() == {"repo": bd.CONF.slug, "issues": None, "prs": None}, "gh down: the name still shows"
+
+def timeout(*a, **k):
+    raise subprocess.TimeoutExpired("gh", 60)
+bd.gh_json = timeout
+assert bd.repo_view() == {"repo": bd.CONF.slug, "issues": None, "prs": None}, "gh timeout: the name still shows"
 
 tag = '<script src="/repo.js" defer></script>'
 assert bd.PAGE.count(tag) == 1, "board page"
