@@ -150,7 +150,7 @@ changed = run("git", "diff", "--name-only", f"{main}...HEAD").stdout.split()
 pys = [f for f in changed if f.endswith(".py") and (WT / f).exists()]
 tests = [f for f in pys if pathlib.Path(f).name.startswith("test_") and "/tmux/" not in f]
 src = [str(p) for g in CFG.src_globs for p in sorted(WT.glob(g))]
-env = dict(os.environ, PYTHONPATH=os.pathsep.join(src + [str(WT)]), **CFG.agent_env)
+env = dict(config.child_env(), PYTHONPATH=os.pathsep.join(src + [str(WT)]), **CFG.agent_env)
 if CFG.import_guard:
     where = dev_run("python", "-c", "import " + CFG.import_guard + "; print(" + CFG.import_guard + ".__file__)", env=env).stdout.strip()
     if not where.startswith(str(WT)):

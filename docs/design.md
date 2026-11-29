@@ -71,7 +71,7 @@ costs 10-20 minutes, an addendum 3.
 | STOP file checked between stages | `pr-chain stop` |
 | settings-file tripwire after every agent (digests, never values; stops only on damage) | `cfg_snapshot`/`cfg_damage` |
 | wall-clock timeout per agent (`agent_timeout_minutes`), call budgets in the brief | `run_agent`, `CAPS` |
-| agents get no GitHub credentials (empty `GH_CONFIG_DIR`, tokens stripped) and a scratch HOME | `run_agent` |
+| agents and repository checks do not inherit GH_/GITHUB_ settings; agents also get an empty `GH_CONFIG_DIR` and scratch HOME | `run_agent`, `fold.py` |
 | no force push, no rebase, no admin merge, never `gpt-6-astra` | script + `land_pr.py` |
 | verdict comments scrubbed of local paths | `scrub()` |
 | outside contributors' PRs never touched | `[accounts] authors` |
