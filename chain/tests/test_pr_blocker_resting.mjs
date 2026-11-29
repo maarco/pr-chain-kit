@@ -8,11 +8,15 @@ const attention = new Function(`return ${matcher[1]}`)();
 const elements = {q: {value: ''}, tools: {}, list: {}};
 const listHtml = new Function('P', 'prs', '$', 'document', 'esc', 'ago', 'ck', 'vcls', 'low', 'tk', 'us', 'which', 'sel', 'seen', 'attention', 'blockerLabel',
   `${source}; return listHtml;`)({flt: {human: true}, sort: 'updated'}, [
-  {n: 15, title: 'Resting pull request', branch: 'topic', author: 'author', chain: 'RESTING', chain_why: 'round cap', state: 'OPEN', add: 1, rem: 0, at: 'now'}
+  {n: 15, title: 'Resting pull request', branch: 'topic', author: 'author', chain: 'RESTING', chain_why: 'round cap', state: 'OPEN', add: 1, rem: 0, at: 'now'},
+  {n: 16, title: 'Closed policy hold', branch: 'old-topic', author: 'author', chain: 'POLICY-HOLD', chain_why: 'already closed', state: 'CLOSED', add: 1, rem: 0, at: 'now'}
 ], id => elements[id], {querySelectorAll: () => []}, s => String(s), () => 'now', () => 'no checks', () => 'dim', s => s, () => '', () => '', 'open', null, {},
   attention, s => s);
 listHtml();
 if (!elements.list.innerHTML.includes('Resting pull request') || !elements.list.innerHTML.includes('round cap')) {
   throw new Error('Needs Human hides a RESTING pull request or its recorded reason');
+}
+if (elements.list.innerHTML.includes('Closed policy hold')) {
+  throw new Error('Needs Human includes a closed policy hold without an actionable blocker');
 }
 console.log('PASS: Needs Human shows RESTING pull requests');
