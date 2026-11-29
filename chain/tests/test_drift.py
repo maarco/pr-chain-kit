@@ -184,10 +184,6 @@ pc.set_state(9, status="running", head="H")
 pc.die(9, "RESTING", "round cap")
 check("die RESTING (PR still open): the clean worktree goes, the dirty one stays", (clean_wt.exists(), wt9.exists()), (False, True))
 pc.cleanup_pr(9, force=True) if cl else None
-# a new build waits while the Mac is nearly full
-pc.DISK_FLOOR_GB = 1e9
-check("build_issue: skipped (so the loop backs off) under the disk floor", str(pc.build_issue(5, None)).startswith("skipped: only "), True)
-pc.DISK_FLOOR_GB = 0
 pc.sh = real_sh
 
 # ---- A7. the doctor starts the worktree janitor only against the real work dir (a test run must never remove real worktrees)

@@ -15,9 +15,11 @@ from __future__ import annotations
 import os
 import json
 import logging
+import math
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
@@ -61,6 +63,17 @@ def _p(v: str, near: Path, fallback: Path) -> Path:
     return near / p if (near / p).exists() else fallback / p
 
 
+def _parse_checks(raw: str) -> tuple[str, ...]:
+    if raw.startswith("json:"):
+        try:
+            parsed = json.loads(raw[5:])
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
+            return tuple(parsed)
+    return tuple(check.strip() for check in raw.split(",") if check.strip())
+
+
 class Cfg:
     """Flat view over the settings. Every attribute is resolved (paths absolute, env applied). load() fills this same
     object in place, so a module that did `from config import CFG` holds the configured one after configure()."""
@@ -83,6 +96,7 @@ class Cfg:
         proj = data.get("project", {})
         notify = data.get("notify", {})
         tools = data.get("tools", {})
+        land = data.get("land", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
 
         self.slug = env.get("KIT_REPO") or repo.get("slug") or ""
@@ -101,7 +115,11 @@ class Cfg:
         self.trusted = tuple(acc.get("trusted", []))
         self.merger = env.get("KIT_MERGER") or acc.get("merger", "")
         self.approver_of = dict(acc.get("approver_of", {}))
-        self.checks = tuple(c.strip() for c in (env.get("KIT_CHECKS") or ",".join(acc.get("checks", []))).split(",") if c.strip())
+        raw_checks = env.get("KIT_CHECKS")
+        if raw_checks:
+            self.checks = _parse_checks(raw_checks)
+        else:
+            self.checks = tuple(acc.get("checks", []))
 
         if standalone:
             self.work_configured = _p(paths.get("work") or str(state_home() / "work"), near, fallback)  # what the file says, before any KIT_WORK override
@@ -133,6 +151,21 @@ class Cfg:
         self.ui_shoot_script = _p(ui["shoot_script"], near, fallback) if ui.get("shoot_script") else CHAIN_DIR / "ui_shoot.py"
         self.term_shots_script = _p(ui["term_shots_script"], near, fallback) if ui.get("term_shots_script") else None
         self.playwright_browsers = _p(ui["playwright_browsers_path"], near, fallback) if ui.get("playwright_browsers_path") else None
+
+        # [land]: "pr" lands each approved PR on its own; "batch" lands approved PRs together through one batch PR
+        self.land_mode = land.get("mode", "pr")
+        if self.land_mode not in ("pr", "batch"):
+            logging.getLogger(__name__).warning('pr-chain.toml [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
+            self.land_mode = "pr"
+        age = land.get("max_base_age_hours", 48)
+        if type(age) not in (int, float) or not (math.isfinite(age) and age >= 0):
+            raise SystemExit(f"pr-chain.toml [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
+        self.max_base_age_hours = float(age)
+        self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
+        # only a value from the file is checked: loading the defaults needs no git
+        if land.get("batch_branch_prefix") and subprocess.run(
+                ["git", "check-ref-format", "--branch", f"{self.batch_branch_prefix}-x"], capture_output=True).returncode:
+            raise SystemExit(f"pr-chain.toml [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
 
         self.gh = str(tools.get("gh") or "")  # [tools] gh: the gh binary; empty = the first gh on PATH
         self.agent_env = dict(agent.get("env", {}))
@@ -244,7 +277,7 @@ def kit_env_defaults():
         return
     for k, v in (("KIT_REPO", CFG.slug), ("KIT_CHECKOUT", str(CFG.checkout)),
                  ("KIT_PYTHON", str(CFG.python)), ("KIT_MERGER", CFG.merger),
-                 ("KIT_CHECKS", ",".join(CFG.checks)),
+                 ("KIT_CHECKS", "json:" + json.dumps(CFG.checks)),
                  # the fold worktree sits beside the stage worktrees, inside the same root (not agent-kit's ~/wt default)
                  ("KIT_TRAIN", str(CFG.train))):
         if v:

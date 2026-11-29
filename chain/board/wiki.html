@@ -73,7 +73,7 @@ tr.hit td{background:var(--raise)}
 
 <h2>Loop Setup <span>saved to board-config.json and the NO-BUILD file; the loop reads them every lap</span></h2>
 <div class="card"><div class="setup">
- <label>Threads (1-4)<input type="number" id="threads" min="1" max="4"></label>
+ <label>Threads (1-8)<input type="number" id="threads" min="1" max="8"></label>
  <label>Build issues when no PR is free<select id="build"><option value="1">On</option><option value="0">Off</option></select></label>
  <div class="act"><a class="go" id="savesetup">Save</a><span class="msg" id="setupmsg"></span></div>
 </div></div>
@@ -87,7 +87,10 @@ const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"]/g,c
 const STEPS={
  resume:{t:'Resume',lane:'loop',sub:'every 3 min',role:null,prompts:[],
   d:'Lands PRs a person approved, PRs that were waiting on CI, and merges that were refused once the PR changed. Runs beside the chains under its own lock.',
-  r:['A human-approved label added after the gate comment is an approval; a later comment counts as a change request unless its first line says approved, LGTM or looks good.','A comment on an AWAIT-HUMAN PR starts a whole fixer chain inside resume.','Log: logs/resume.log']},
+  r:['A human-approved label added after the gate comment is an approval; a later comment counts as a change request unless its first line says approved, LGTM or looks good.','A comment on an AWAIT-HUMAN PR starts a whole fixer chain inside resume.','Log: logs/resume.log','Batch mode: each lap ends with Batch Land.']},
+ batch:{t:'Batch Land',lane:'loop',sub:'end of every resume',role:null,prompts:[],
+  d:'With [land] mode = "batch": plans the BATCH-READY PRs on current main with merge-flow (git merge-tree only), opens one batch PR, waits for its required checks once, checks that the batch commit is exactly the approved heads on main, and lands it. GitHub marks a PR merged when its current head reaches main.',
+  r:['A PR that clashes with main, or whose base is older than max_base_age_hours, goes back through its chain to take main first.','A red batch splits in halves until one PR is left; that PR gets a fixer, and a second red at the same head rests it.','Main moved, a member pushed, was withdrawn (draft, changes requested, approval dismissed, a hold or block label) or excluded before the batch lands: the batch PR closes and a new batch is planned in the same lap (a batch PR someone else closed waits one lap). A member pushed while the batch lands stays BATCH-READY for the next batch.','A member whose own required check is not green blocks the land. Two closes at one head for a reason that would repeat (checks did not finish, land tries used up, verify problems, closed by someone else) rest that PR.','State: work/batch.json; ledger rows batch-plan, batch-open, batch-land, batch-close, batch-split; the Merge-Flow Batch panel on the Board page.']},
  pick:{t:'Pick',lane:'loop',sub:'pr-chain pick',role:null,prompts:[],
   d:'Lists open PRs and marks which are FREE. Order: priority label (or the best label of the issues it fixes), then clean before conflicted, then smallest.',
   r:['A PR that ended at its current head (RESTING, STUCK, POLICY-HOLD, AWAIT-HUMAN, merged) is not free until a push or a person changes it.','Machinery failures (NO-VERDICT, ERROR, CI-TIMEOUT, BUILD-FAILED) are handed out again, 3 runs per head.']},
@@ -104,7 +107,7 @@ const STEPS={
   r:['The addendum agent gets no field guide.','An addendum that does not pass sends the PR to a full audit.']},
  fold:{t:'Update Branch',lane:'chain',sub:'fold main, read CI',role:null,prompts:[],
   d:'Merges main into the branch when it is behind (plain merge, no model). Then reads CI: a red required check sends its failing lines straight to the fixer, and no reviewer runs on that head.',
-  r:['A failure main also had in its last 6 runs is rerun once instead of fixed.','A CodeQL false positive rests the PR until an owner dismisses the alert.','Still behind after 3 folds: MAIN-MOVING.']},
+  r:['A failure main also had in its last 6 runs is rerun once instead of fixed.','A CodeQL false positive rests the PR until an owner dismisses the alert.','Still behind after 3 folds: MAIN-MOVING.','Batch mode: main is merged in only for a conflict or a base older than max_base_age_hours, never just because the PR is behind.']},
  review:{t:'Review',lane:'chain',sub:'read-only',role:'review',prompts:['review.md','review-fix.md'],
   d:'A fresh agent reads a clean copy at the exact head, builds the acceptance list from the issue, runs probes, and writes verdict.md with PASS or FAIL on line 1.',
   r:['Nothing reviews its own work: every stage is a new agent.','Agents have no GitHub access; the script posts their files.','Follow-up bullets become ranked issues, at most 3 per verdict.']},
@@ -124,18 +127,18 @@ const STEPS={
   r:['Red: CI-RED, the next run sends the failing lines to a fixer first.','Main moved while waiting: fold, merge-only addendum, and the UI verdict carries when no web UI file changed.']},
  merge:{t:'Merge',lane:'chain',sub:'merge commit',role:null,prompts:[],
   d:'Approves as the non-author account and merges with a merge commit. A refusal ends LAND-STOPPED with the reason; Resume tries again once the PR changes, 3 times per head.',
-  r:['The PR body needs an explicit Closes/Fixes/Refs #N line for the definition-of-done check.']},
+  r:['The PR body needs an explicit Closes/Fixes/Refs #N line for the definition-of-done check.','Batch mode: the chain ends BATCH-READY instead: the PR is approved at its audited head and marked ready, not merged; Batch Land lands it.']},
  guide:{t:'Every Agent',lane:'rules',sub:'field-guide.md',role:null,prompts:['field-guide.md'],
   d:'Inlined into every review, audit, fix, build, UI review and redesign brief: what each answer costs, which file replaces each GitHub action, safety rules, reading limits, the repo map and the CI checks with their local commands.',r:[]}
 };
-const LANES=[['loop','Loop Lap',['resume','pick','run','auto','nap']],['chain','Each Chain',['carry','fold','review','fix','audit','ui','gate','ci','merge']],['rules','Rules',['guide']]];
+const LANES=[['loop','Loop Lap',['resume','batch','pick','run','auto','nap']],['chain','Each Chain',['carry','fold','review','fix','audit','ui','gate','ci','merge']],['rules','Rules',['guide']]];
 const BACK={fix:'↺ Review'};
 let F=null,D=null,S=null,cur='review',tab=0;const draft={};
 async function load(){try{D=await(await fetch('/api/config')).json()}catch(e){$('flow').textContent='Board server not answering';return}
  try{S=await(await fetch('/api/state')).json()}catch(e){S=null}
  try{F=await(await fetch('/api/flow')).json()}catch(e){F=null}
  meta();flow();detail();prog();lims();ends();setup()}
-function meta(){$('meta').innerHTML=S?`<span>Loop <b class="${S.loop_on?'ok':'bad'}">${S.loop_on?'running':'not running'}</b></span><span>Threads <b>${D.threads}</b></span><span>Building <b>${D.build_issues?'on':'off'}</b></span>`:''}
+function meta(){$('meta').innerHTML=S?`<span>Loop <b class="${S.loop_on?'ok':'bad'}">${S.loop_on?'running':'not running'}</b></span><span>Threads <b>${D.threads}</b></span><span>Building <b>${D.build_issues?'on':'off'}</b></span><span>Landing <b>${D.land_mode==='batch'?'batch':'one PR at a time'}</b></span>`:''}
 function label(role){return role?(D.labels[role]||D.models[role][0]):'no model'}
 function flow(){$('flow').innerHTML=LANES.map(([k,name,ids])=>`<div class="lane"><span class="lname">${name}</span>${ids.map((id,i)=>{const s=STEPS[id];
  return `${i?'<span class="arr">→</span>':''}<button class="node${id===cur?' on':''}${s.role?'':' nomodel'}" data-s="${id}"><b>${s.t}</b><i>${s.role?esc(label(s.role)):esc(s.sub)}</i></button>${BACK[id]?`<span class="back">${BACK[id]}</span>`:''}`}).join('')}${k==='loop'?'<span class="back">↺ next lap</span>':''}</div>`).join('')+
@@ -170,7 +173,7 @@ function lims(){if(!F)return;const r=Object.entries(F.limits).map(([k,v])=>[k,v.
 function ends(){if(!F){$('ends').innerHTML='<tr><td class="n">flow.json is not readable</td></tr>';return}
  $('ends').innerHTML=Object.entries(F.end_states).filter(([k,v])=>!v.unused).map(([k,v])=>`<tr id="e-${esc(k)}" data-row="${esc(k)}"><td class="k">${esc(k)}</td><td class="w">${esc(v.means)}${v.label?` <span class="f">label ${esc(v.label)}</span>`:''}</td><td class="n">${esc(v.then)}</td></tr>`).join('')}
 function setup(){$('threads').value=D.threads;$('build').value=D.build_issues?'1':'0'}
-$('savesetup').onclick=()=>{const t=+$('threads').value;if(!(t>=1&&t<=4)){$('setupmsg').className='msg bad';$('setupmsg').textContent='threads must be 1-4';return}
+$('savesetup').onclick=()=>{const t=+$('threads').value;if(!(t>=1&&t<=8)){$('setupmsg').className='msg bad';$('setupmsg').textContent='threads must be 1-8';return}
  post({threads:t,build_issues:$('build').value==='1'},$('setupmsg'))};
 $('flow').onclick=e=>{const n=e.target.closest('[data-s]');if(n){cur=n.dataset.s;tab=0;flow();detail();return}
  const a=e.target.closest('[data-e]');if(a){const r=document.querySelector(`tr[data-row="${CSS.escape(a.dataset.e)}"]`);document.querySelectorAll('tr.hit').forEach(x=>x.classList.remove('hit'));r.classList.add('hit');r.scrollIntoView({block:'center',behavior:'smooth'})}};
