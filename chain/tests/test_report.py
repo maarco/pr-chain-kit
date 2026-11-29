@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """pr-chain report (chain/report.py): end states, rounds, minutes, rests, reverts and follow-ups from fixture rows.
 One test builds a real git repo to check the git reader. No agents, no gh."""
-import json, pathlib, shutil, subprocess, sys, tempfile, time
+import io, json, pathlib, shutil, subprocess, sys, tempfile, time
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -127,7 +128,6 @@ check("no git: followups None", empty["followups"], None)
 w = pathlib.Path(tempfile.mkdtemp(prefix="reportwork--prc"))
 try:
     (w / "ledger.jsonl").write_text("\n".join(json.dumps(r) for r in ROWS) + "\nnot json\n")
-    import io
     buf = io.StringIO()
     rc = report.run(w, use_git=False, out=buf)
     check("run: exit 0", rc, 0)
@@ -142,6 +142,37 @@ try:
     check("run: json includes merge rate", json.loads(buf.getvalue()).get("merge_rate"), 0.5)
 finally:
     shutil.rmtree(w, ignore_errors=True)
+
+# A fixed clock tests the --since cutoff without depending on the current date.
+with tempfile.TemporaryDirectory(prefix="report-since--prc") as tmp:
+    work = pathlib.Path(tmp)
+    valid = [
+        {"pr": 1, "stage": "end", "status": "MERGED", "ts": "2026-11-10T00:00:00"},
+        {"pr": 2, "stage": "end", "status": "RESTING", "ts": "2026-11-09T23:59:59"},
+        {"pr": 3, "stage": "end", "status": "RESTING"},
+        {"pr": 4, "stage": "end", "status": "RESTING", "ts": "bad timestamp"},
+        {"pr": 5, "stage": "push", "ts": "2026-11-11T00:00:00"},
+    ]
+    ledger = work / "ledger.jsonl"
+    ledger.write_text("\n".join(json.dumps(r) for r in [*valid, [], 3, "x"]) + "\n", encoding="utf-8")
+    rows, bad_lines = report.load_ledger(ledger)
+    check("valid non-object JSON lines are counted as bad", bad_lines, 3)
+    check("only object rows reach the report", rows, valid)
+    if rows != valid:
+        sys.exit(1)
+
+    with patch.object(report.time, "time", return_value=report._epoch("2026-11-11T00:00:00")):
+        buf = io.StringIO()
+        rc = report.run(work, as_json=True, since_days=1, use_git=False, out=buf)
+        window = json.loads(buf.getvalue())
+        check("since: exit 0", rc, 0)
+        check("since: boundary included and older or invalid dates excluded", window["prs_seen"], 2)
+        check("since: boundary merge is the only final outcome", window["end_mix"], {"MERGED": 1})
+        check("since: skipped ledger lines are reported", window["bad_ledger_lines"], 3)
+
+        buf = io.StringIO()
+        report.run(work, since_days=0, use_git=False, out=buf)
+        check("since: only in-progress rows render merge rate n/a", "Merge rate: n/a" in buf.getvalue(), True)
 
 # Hand-edited JSON can be structurally valid while carrying a bad duration.
 try:
