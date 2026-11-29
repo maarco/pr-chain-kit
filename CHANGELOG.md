@@ -10,7 +10,6 @@ change to `pr-chain.toml`, the `pr-chain` command or the work-folder layout bump
 - `[land] mode = "batch"`: approved PRs end `BATCH-READY` with their branch left alone, and `resume` lands them together through one batch PR built on current main (#26).
 - A human approval stands across a push that changes no UI file: after the rerun passes review, audit and UI review,
   the gate moves to the new head, keeps the label and posts a note naming both heads, instead of asking again.
-- Every board page shows a title with the repo it works on and its open issue and pull request counts (#20).
 - `[tools] gh` names the gh binary; unset, the first gh on PATH is used, then the old fixed paths. One resolver
   (`config.gh_bin()`) serves the board, `pr-chain`, the agent-kit and the janitor.
 - `[agent] env_allowlist` (opt-in) limits a stage agent's environment to the listed names plus `[agent] env`, and drops any
