@@ -29,6 +29,7 @@ change to `pr-chain.toml`, the `pr-chain` command or the work-folder layout bump
 - The PR picker parks a PR stacked on a branch other than the default branch instead of picking it every lap.
 
 ### Fixed
+- The Pull Requests page shows a PR's recorded chain blocker in the list and above its details (#15).
 - `pr-chain-loop` with no repo set (or only the template `owner/name`) exits 0 with a message naming the repo setting; it used
   to treat the template as a real repo and keep calling `gh`.
 - `[ui] enabled = false` turns UI review off; it was read and then ignored, so every .tsx change still went to UI review.
