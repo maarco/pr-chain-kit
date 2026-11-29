@@ -138,7 +138,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.s
  const n=d.n,why=String(ch.why||''),c=d.checks,h8=String(ch.head||'').slice(0,8),cp=x=>`<code>${esc(x)}</code> <a data-copy="${esc(x)}">Copy</a>`,gh=(t,u)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
  const again=`Run the chain again: ${cp('pr-chain run '+n+' --land')}`,land=`Land it: ${cp('pr-chain land '+n+' --land')}`,verdict='<a data-attn="v">Open The Latest Verdict</a>';
  const when=`stopped ${since(ch.updated)} at ${h8}, round ${ch.round??0}`;
- if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON')return`<div class="at"><div class="ah"><span class="warn">${esc(blockerLabel(ch.status))} · Earlier Head</span><span class="f">${when}</span></div><div>The current head is ${esc(d.head.slice(0,8))}; this stop belongs to an earlier head.</div>${why?`<div class="why">${esc(why.trim())}</div>`:''}</div>`;
+ if(ch.head&&ch.head!==d.head)return`<div class="at"><div class="ah"><span class="warn">${esc(blockerLabel(ch.status))} · Earlier Head</span><span class="f">${when}</span></div><div>The current head is ${esc(d.head.slice(0,8))}; this stop belongs to an earlier head.</div>${why?`<div class="why">${esc(why.trim())}</div>`:''}</div>`;
  let what='',steps=[];
  if(ch.status==='POLICY-HOLD'){what='The chain stopped on a recorded policy hold.';steps=['Review the recorded reason and the latest verdict before deciding how to proceed.']}
  else if(ch.status==='AWAIT-HUMAN'){what='The UI review passed. The chain posted screenshots of the changed screens and waits for your look before it merges.';
