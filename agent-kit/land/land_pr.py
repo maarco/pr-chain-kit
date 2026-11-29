@@ -6,8 +6,8 @@ Usage: land_pr.py <number> <full head sha> <approver account> <reviewed sha> <re
 the exact head (STOP "head moved" when it moved meanwhile); marks a draft ready, then exits 0; never merges.
 --batch (the batch PR itself): a required check that ended SKIPPED or NEUTRAL passes.
 In every mode there is no second approval when the approver already approved this head.
-WRITES to GitHub: a review/independent commit status, an approval (as the approver), ready-for-review and the merge
-(as KIT_MERGER); appends to $KIT_WORK/landings.jsonl.
+WRITES to GitHub: a review/independent commit status (as the approver, or as KIT_MERGER when the approver cannot write
+statuses), an approval (as the approver), ready-for-review and the merge (as KIT_MERGER); appends to $KIT_WORK/landings.jsonl.
 Refuses unless the reviewed sha IS the head. Appends PR, head, base, reviewer, the CI run links of the required
 checks on that exact head, and the merge commit to landings.jsonl (private audit evidence).
 Reads: KIT_REPO, KIT_MERGER, KIT_CHECKS, KIT_WORK; env LAND_PAUSE (seconds to pause after ready, default 0).
@@ -35,11 +35,11 @@ if reviewed != head:
     sys.exit(f"STOP: reviewed {reviewed[:8]} is not the head {head[:8]}; the review must pin the exact head")
 
 
-def gh(user, *args):
-    proc = subprocess.run([kit.gh_bin(), *args], capture_output=True, text=True, env=kit.gh_env(user))
-    if proc.returncode:
+def gh(user, *args, check=True):
+    proc = subprocess.run([kit.gh_bin(), *args], check=False, capture_output=True, text=True, env=kit.gh_env(user))
+    if proc.returncode and check:
         sys.exit(f"STOP: gh {' '.join(args[:2])} failed: {proc.stderr[:300]}")
-    return proc.stdout
+    return proc.stdout if check else proc
 
 
 def state():
@@ -77,8 +77,17 @@ print(f"#{number} required checks green on {head[:8]}:", "; ".join(f"{k} {v}" fo
 if s["mergeStateStatus"] in ("BEHIND", "DIRTY") and not APPROVE_ONLY:
     sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
 
-gh(approver, "api", "-X", "POST", f"repos/{REPO}/statuses/{head}", "-f", "state=success",
-   "-f", "context=review/independent", "-f", "description=Independent review passed at this head")
+status_args = ("api", "-X", "POST", f"repos/{REPO}/statuses/{head}", "-f", "state=success",
+               "-f", "context=review/independent", "-f", "description=Independent review passed at this head")
+status_poster = approver
+status = gh(approver, *status_args, check=False)
+if status.returncode:
+    if ("HTTP 404" in status.stderr or "HTTP 403" in status.stderr) and kit.MERGER and kit.MERGER != approver:
+        gh(kit.MERGER, *status_args)
+        status_poster = kit.MERGER
+    else:
+        sys.exit(f"STOP: gh api -X failed: {status.stderr[:300]}")
+print(f"review/independent posted as {status_poster}")
 approved = f"{approver} {head}" in gh(  # one approval per account and commit, however often a land is retried
     approver, "api", "--paginate", f"repos/{REPO}/pulls/{number}/reviews",
     "--jq", '.[] | select(.state == "APPROVED") | "\\(.user.login) \\(.commit_id)"').splitlines()
