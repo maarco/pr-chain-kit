@@ -1309,7 +1309,7 @@ def repo_view():
         got = gh_json("repocounts", 60, ["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"])
         repo = got["data"]["repository"]
         return {"repo": CONF.slug, "issues": repo["issues"]["totalCount"], "prs": repo["pullRequests"]["totalCount"]}
-    except (RuntimeError, ValueError, KeyError, TypeError):
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         return {"repo": CONF.slug, "issues": None, "prs": None}
 
 
