@@ -45,7 +45,7 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
    and confirm `git -C {{WT}} status --short` is clean. Skip this for docs, CI or tooling PRs and say so.
    Read each new test once as a skeptic: does it assert what the user sees, or only that some function was called? A test that
    would still pass with the fix removed is a P2.
-7. Check the repo rules in the field guide (changes/ fragment, no CHANGELOG edit, no AI attribution, docs for a user-visible
+7. Check the repo rules in the field guide (changes/ fragment, no CHANGELOG edit in the PR's net change `git diff base...head` (an edit a later commit in the branch undoes is not a finding), no AI attribution in any commit, docs for a user-visible
    change, the PR body's `Fixes #N` and `## Fix brief`). A PR text that is wrong about what the PR contains is a P2.
 
 ## Deciding (each rule was added after a wrong verdict; follow them exactly)
