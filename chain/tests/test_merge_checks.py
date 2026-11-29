@@ -30,6 +30,7 @@ subprocess.run(["git", "clone", "-q", str(up), str(train)], check=True, capture_
 gh = tmp / "bin" / "gh"
 gh.write_text("#!/bin/sh\ncat \"$GH_STUB\"\n"); gh.chmod(0o755)
 log = tmp / "ran.txt"
+token_env = tmp / "token-env.txt"
 (tmp / "pr-chain.toml").write_text(f"""
 [repo]
 slug = "o/r"
@@ -42,7 +43,7 @@ fragment_dir = ""
 [[merge_checks]]
 name = "rs-lint"
 match = ["*.rs"]
-cmd = ["sh", "-c", "echo \\"$@\\" >> {log}; ! grep -l BAD \\"$@\\"", "x", "{{files}}"]
+cmd = ["sh", "-c", "printenv GH_TOKEN > {token_env} || echo unset > {token_env}; echo \\"$@\\" >> {log}; ! grep -l BAD \\"$@\\"", "x", "{{files}}"]
 [[merge_checks]]
 name = "md-never"
 match = ["docs/*.md"]
@@ -54,13 +55,14 @@ def fold(name):
     stub.write_text(json.dumps(dict(headRefName=name, headRefOid=heads[name], state="OPEN", baseRefName="main", closingIssuesReferences=[])))
     subprocess.run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=train, env=env, capture_output=True)
     e = {**env, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "GH_STUB": str(stub), "PR_CHAIN_CONFIG": str(tmp / "pr-chain.toml"),
-         "KIT_TRAIN": str(train), "KIT_REPO": "o/r", "KIT_PYTHON": sys.executable}
+         "KIT_TRAIN": str(train), "KIT_REPO": "o/r", "KIT_PYTHON": sys.executable, "GH_TOKEN": "fold-test-token"}
     return subprocess.run([sys.executable, "-B", str(kit / "agent-kit/land/fold.py"), "1"], env=e, capture_output=True, text=True)
 
 r = fold("good")
 check("a passing configured check: fold exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
 check("the summary names the configured checks", "checks rs-lint, md-never" in r.stdout, r.stdout[-300:])
 check("the check got only the matching changed file", log.exists() and log.read_text().split() == ["src/lib.rs"], log.read_text() if log.exists() else "not run")
+check("configured checks do not inherit GH_TOKEN", token_env.exists() and token_env.read_text().strip() == "unset", token_env.read_text() if token_env.exists() else "not run")
 check("a check with no matching file does not run", "md-never:" not in r.stdout, r.stdout[-300:])
 check("no Python default when checks are configured", "ruff" not in r.stdout and "pytest" not in r.stdout, r.stdout[-300:])
 r = fold("bad")
