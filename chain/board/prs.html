@@ -131,8 +131,8 @@ function blocks(s){const out=[];let para=[],list=null;
   para.push(l)});fp();fl();return out.join('')}
 const vcls=v=>/PASS|APPROVED|^READY|BATCH-READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 function ck(p){return p.fail?`<span class="bad">${p.fail} failing</span>`:p.wait?`<span class="warn">${p.wait} running</span>`:p.ok?`<span class="ok">checks pass</span>`:'no checks'}
-const attention=/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|POLICY-HOLD|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/;
-const blockerLabel=s=>({'AWAIT-HUMAN':'Human Review','NEEDS-PERSON':'Needs Person','STUCK':'Stuck','POLICY-HOLD':'Policy Hold','HOLD-UI':'UI Review','LAND-STOPPED':'Merge Stopped','CI-TIMEOUT':'CI Timeout','ERROR':'Chain Error','MAIN-MOVING':'Main Moving','UI-FAILED':'UI Review Failed'}[s]||s);
+const attention=/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|RESTING|POLICY-HOLD|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/;
+const blockerLabel=s=>({'AWAIT-HUMAN':'Human Review','NEEDS-PERSON':'Needs Person','STUCK':'Stuck','RESTING':'Resting','POLICY-HOLD':'Policy Hold','HOLD-UI':'UI Review','LAND-STOPPED':'Merge Stopped','CI-TIMEOUT':'CI Timeout','ERROR':'Chain Error','MAIN-MOVING':'Main Moving','UI-FAILED':'UI Review Failed'}[s]||s);
 function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=>(!q||('#'+p.n+' '+p.title+' '+p.branch+' '+p.author+' '+p.chain+' '+p.chain_why).toLowerCase().includes(q))&&(!P.flt.human||attention.test(p.chain||''))&&(!P.flt.fail||p.fail)&&(!P.flt.ui||p.ui));
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='size')rows.sort((a,b)=>b.add+b.rem-a.add-a.rem);
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${{updated:'Updated',number:'Number',size:'Size'}[P.sort]}</a>${[['human','Needs Human'],['fail','Failing'],['ui','UI']].map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===prs.length?'':rows.length+' of '+prs.length}</span>`;
