@@ -1308,9 +1308,9 @@ def repo_view():
     try:
         got = gh_json("repocounts", 60, ["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"])
         repo = got["data"]["repository"]
-        return dict(repo=CONF.slug, issues=repo["issues"]["totalCount"], prs=repo["pullRequests"]["totalCount"])
-    except Exception:
-        return dict(repo=CONF.slug, issues=None, prs=None)
+        return {"repo": CONF.slug, "issues": repo["issues"]["totalCount"], "prs": repo["pullRequests"]["totalCount"]}
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        return {"repo": CONF.slug, "issues": None, "prs": None}
 
 
 def gh_refresh(key, args):
