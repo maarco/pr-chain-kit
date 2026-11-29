@@ -18,13 +18,14 @@ Variables (shell tools read the same names through kit.sh):
     KIT_TRAIN        worktree used to merge main into PR branches           default: ~/dev/repo-wt/<KIT_AGENT>-train
     KIT_PYTHON       python that has the repo's dev dependencies            default: <KIT_CHECKOUT>/.venv/bin/python
     KIT_MERGER       GitHub account that merges                             default: merger-account
-    KIT_CHECKS       required checks, comma separated                       default: ci/tests,ci/standards-check,ci/security-scan
+    KIT_CHECKS       required checks, JSON array from pr-chain; legacy comma-separated values are accepted
     KIT_HUB_ME       hub names that count as this agent, comma separated   default: <KIT_AGENT>
     KIT_COORDINATOR  the hub's coordinator agent                            default: koordinator
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -40,6 +41,17 @@ def _path(name: str, default: str | Path) -> Path:
     return Path(_env(name, str(default))).expanduser()
 
 
+def _parse_checks(raw: str) -> tuple[str, ...]:
+    if raw.startswith("json:"):
+        try:
+            parsed = json.loads(raw[5:])
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
+            return tuple(parsed)
+    return tuple(check.strip() for check in raw.split(",") if check.strip())
+
+
 AGENT = _env("KIT_AGENT", "agent")
 REPO = _env("KIT_REPO", "owner/name")
 OWNER, NAME = REPO.split("/", 1)
@@ -48,7 +60,8 @@ WORK = _path("KIT_WORK", f"~/backups/{AGENT}-work")
 TRAIN = _path("KIT_TRAIN", f"~/wt/{AGENT}-train")
 PYTHON = _path("KIT_PYTHON", CHECKOUT / ".venv/bin/python")
 MERGER = _env("KIT_MERGER", "merger-account")
-CHECKS = tuple(c.strip() for c in _env("KIT_CHECKS", "ci/tests,ci/standards-check,ci/security-scan").split(",") if c.strip())
+_checks = _env("KIT_CHECKS", "ci/tests,ci/standards-check,ci/security-scan")
+CHECKS = _parse_checks(_checks)
 HUB_ME = tuple(n.strip() for n in _env("KIT_HUB_ME", AGENT).split(",") if n.strip())
 COORDINATOR = _env("KIT_COORDINATOR", "koordinator")
 

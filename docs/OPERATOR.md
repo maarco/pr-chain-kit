@@ -25,6 +25,9 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
 | Design history and known weak spots | `docs/design.md` |
 
+`[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
+agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
+
 ## Stage order
 
 0. Carry before review. A new run first looks for an earlier audit or addendum PASS of this PR with no
@@ -43,7 +46,9 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`).
 6. Required CI, then merge (approve as the non-author account from `[accounts] approver_of`, merge
    commit). A person's approval (the `[labels] human_approved` label after the gate comment) stands for
-   the gate head and any base-only move of it on every later run. Checks still running: the PR ends
+   the gate head and any base-only move of it on every later run. A push that changes no UI file (`[ui]
+   paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
+   to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
 
 ## What each agent is told
@@ -75,6 +80,7 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
 | `STUCK` | rested several times with new findings in the same area; the chain filed a design issue and stopped | read `why` and the filed issue |
 | `NEEDS-PERSON` | a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh counters |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry |
+| `BATCH-READY` | `[land] mode = "batch"`: approved at the audited head | nothing: `resume` lands it in a batch PR |
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
 | `CI-TIMEOUT` / `CI-RED` | required checks did not go green (a base flake was already rerun once) | nothing: the loop runs it again (3 per head); red required checks go to the fixer before any review |
 | `BUILD-FAILED` | the scratch UI stack did not build, or the UI reviewer answered `STACK-BROKEN` | the loop retries (3 per head); the fault is in the stack script or the app, not the PR |
@@ -121,7 +127,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
 - Each loop lap: `resume`, `pick`, `run <first FREE PR> --land`; no free PR → `auto` if a slot is free,
   else look again in 10 minutes. A PR is tried at most twice per 6 hours.
-- Threads: `<work>/board-config.json` `{"threads": 1..4}`, editable on the board. `pick` marks only
+- Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);

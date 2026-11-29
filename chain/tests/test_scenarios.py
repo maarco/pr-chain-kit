@@ -2,7 +2,7 @@
 The end states are read out of the script itself: a new die() status with no row in POLICY fails this test.
 Replays from the real ledger (2026-11-09 to 11-13): DoD gate refusing the merge, stale worktree ERROR, reviewer
 with no verdict, CI timeout, fixer blocked, same findings twice, outside-contributor PR parked at the human gate."""
-import atexit, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, time, types
+import atexit, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, types
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="scen--prc"))
 atexit.register(shutil.rmtree, tmp, True)
@@ -32,7 +32,8 @@ POLICY = {
     "free":   ["CLAIMED", "STOPPED"],                                   # always free again
     "rest":   ["RESTING"],                                              # models could not finish it: back after a timed rest
     "parked": ["POLICY-HOLD", "STUCK", "NEEDS-PERSON", "READY", "MERGED", "CLOSED", "NOT-OURS",  # a person or a new head
-               "CI-HEAD-MOVED", "AWAIT-HUMAN", "LAND-STOPPED", "WAITING-CI"],                   # the last two are `resume`'s job
+               "CI-HEAD-MOVED", "AWAIT-HUMAN", "LAND-STOPPED", "WAITING-CI",                    # the last two are `resume`'s job
+               "BATCH-READY"],                                                                  # `resume`'s batch step owns it
 }
 known = {s for v in POLICY.values() for s in v}
 text = src.read_text()
@@ -69,7 +70,7 @@ pc.set_state(N, head="h1"); pc.die(N, "RESTING", "x")
 check("die: rests start over at a new head", round((json.loads(pc.state_path(N).read_text()).get("rest_until", 0) - time.time()) / 3600), 1)
 for s in POLICY["parked"]:
     state(status=s, head="h0"); check(f"pick: {s} stays parked at the same head", free(), False)
-    if s not in ("AWAIT-HUMAN", "WAITING-CI"):  # `resume` owns both at any head
+    if s not in ("AWAIT-HUMAN", "WAITING-CI", "BATCH-READY"):  # `resume` owns these at any head
         check(f"pick: {s} is free at a new head", free(dict(P, headRefOid="h1")), True)
 state(status="ERROR", head="h0"); check("pick: an outside contributor PR is never free", free(dict(P, author={"login": "stranger"})), False)
 state(status="running", head="h0")
@@ -525,6 +526,116 @@ for st in ("MERGED", "CLOSED"):
 lab.clear(); real.die(9, "AWAIT-HUMAN", "x")
 check("die AWAIT-HUMAN: the label is left alone", [c for c in lab if "--remove-label" in c], [])
 
+# a new human gate drops an older approval label (replay #1184, 11-26: label from 11-16 stayed on the PR, the gate
+# comment of 11-25 only counts a label added after it, so the PR sat in AWAIT-HUMAN looking approved)
+gate_dir = tmp / "gate9" / "r1-ui"; (gate_dir / "shots").mkdir(parents=True); (gate_dir / "shots" / "a.png").write_bytes(b"png")
+(gate_dir / "ui-verdict.md").write_text("PASS\nSummary: fine")
+real.push_shots = lambda pr, head, shots: ("c0", "shots/9")
+gate_diff = (0, "")  # (returncode, stdout) of `git diff --name-only` between the approved head and this one
+def gate_sh(*c, **k):
+    lab.append(c)
+    if "diff" in c and c[0] == "git":
+        return types.SimpleNamespace(returncode=gate_diff[0], stdout=gate_diff[1], stderr="")
+    out = "https://github.com/o/r/pull/9#issuecomment-123" if c[:3] == ("gh", "pr", "comment") else \
+          "2026-11-26T00:00:00Z" if c[:2] == ("gh", "api") else real.HUMAN_LABEL if c[:3] == ("gh", "label", "list") else ""
+    return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+real.sh = gate_sh
+for had in (True, False):
+    lab.clear()
+    real.gh_json = lambda *a, **k: {"labels": [{"name": real.HUMAN_LABEL}] if had else []}
+    real.human_gate(9, "h" * 40, gate_dir / "ui-verdict.md", None)
+    order = [("remove" if "--remove-label" in c else "comment") for c in lab if "--remove-label" in c or c[:3] == ("gh", "pr", "comment")]
+    body = next((c[c.index("--body") + 1] for c in lab if c[:3] == ("gh", "pr", "comment")), "")
+    if had:
+        check("gate: an older human-approved label is removed before the gate comment", order, ["remove", "comment"])
+        check("gate: the comment says the old label was removed", "was removed" in body, True)
+    else:
+        check("gate: no label, nothing removed", order, ["comment"])
+        check("gate: no label, no removal note", "was removed" in body, False)
+# review of kit #22: a label that still approves this head (same head, or moved only by merging main) is a live approval:
+# no new gate comment (it would reset gate_at and the label would stop counting), no removal, gate_at untouched, so
+# resume lands it. One that approved a head with real changes since is dropped; a removal that fails posts nothing
+real.gh_json = lambda *a, **k: {"labels": [{"name": real.HUMAN_LABEL}]}
+real.state_path(9).parent.mkdir(parents=True, exist_ok=True)
+saved = (real.main_only_move, real.fetch, real.human_signal, real.carried_pass)
+real.carried_pass = lambda pr, cur, review=False: None if cur.startswith("u") else "o" * 40 if cur.startswith("w") else cur  # "u...": never audited; "w...": only an older head was
+# Marco 11-26: the approval is of the screens, so a push that changes no UI file (UI_RE) keeps it: the gate points at the
+# new head (gate_at kept, so the label still counts), says so on the PR, and resume lands it. A UI file changed, or a diff
+# git cannot compute: the label is dropped and the new screens are posted.
+ui_file = "packages/kollabor-webui/frontend/src/App.tsx"
+for name, gh, move, signal, want, diff in (
+        ("same head, approved after the last gate: no new gate, label kept", "h" * 40, None, "approved", [], (0, "")),
+        ("main-only move, approved: no new gate, label kept", "m" * 40, True, "approved", [], (0, "")),
+        ("real changes to a UI file since the approved head: label removed", "n" * 40, False, "approved", ["remove", "comment"], (0, f"x.py\0{ui_file}\0")),
+        ("real changes, diff unreadable: label removed", "n" * 40, False, "approved", ["remove", "comment"], (128, "")),
+        ("real changes, no UI file: approval stands, note posted", "n" * 40, False, "approved", ["comment"], (0, "bin/x.py\0tests/t.py\0")),
+        # review of kit #23: a --no-gate run reaches the gate with no audit of the new head: nothing may carry the approval to it
+        ("real changes, no UI file, no audit PASS at the new head: label removed", "u" * 40, False, "approved", ["remove", "comment"], (0, "bin/x.py\0")),
+        # round 2: an audit of an OLDER head (main merged since, no addendum) does not cover this one
+        ("real changes, no UI file, audit PASS only of an older head: label removed", "w" * 40, False, "approved", ["remove", "comment"], (0, "bin/x.py\0")),
+        ("same head, label from before the last gate: label removed", "h" * 40, None, None, ["remove", "comment"], (0, ""))):
+    lab.clear(); gate_diff = diff
+    real.state_path(9).write_text(json.dumps(dict(gate_head="h" * 40, gate_at="2026-11-25T00:00:00Z")))
+    real.main_only_move = lambda old, new, m=move: bool(m)
+    real.fetch = lambda info: None
+    real.human_signal = lambda pr, st, s=signal: (s, "t") if s else (None, None)
+    states = []
+    real.set_state = lambda pr, **k: states.append(k)
+    got = real.human_gate(9, gh, gate_dir / "ui-verdict.md", None)
+    check("gate: " + name, [("remove" if "--remove-label" in c else "comment") for c in lab
+                            if "--remove-label" in c or c[:3] == ("gh", "pr", "comment")], want)
+    if want in ([], ["comment"]) and signal:
+        check("gate: " + name + ": gate_at is not replaced and it waits for resume",
+              (got, [k for k in states if "gate_at" in k]), ("AWAIT-HUMAN", []))
+    if want == ["comment"]:
+        body = next(c[c.index("--body") + 1] for c in lab if c[:3] == ("gh", "pr", "comment"))
+        check("gate: " + name + ": the gate moves to the new head", [k["gate_head"] for k in states if "gate_head" in k], [gh])
+        check("gate: " + name + ": the note is the chain's own (never read as feedback) and names both heads",
+              (body.startswith(real.MARK), "h" * 8 in body, gh[:8] in body), (True, True, True))
+    real.set_state = lambda pr, **k: None
+real.state_path(9).unlink()
+real.main_only_move, real.fetch, real.human_signal, real.carried_pass = saved
+gate_diff = (0, "")
+# review of kit #23: ui_unchanged() on real git output. A rename out of a UI path lists only the new path under plain
+# --name-only, and a non-ASCII path comes back quoted; both must still count as a UI change.
+_ck, _ure, _rsh = real.CHECKOUT, real.UI_RE, real.sh
+g = tmp / "uirepo"; g.mkdir()
+def git(*c):
+    return subprocess.run(["git", "-C", str(g), "-c", "user.name=t", "-c", "user.email=t@t", *c], check=True, capture_output=True, text=True).stdout.strip()
+git("init", "-q"); (g / "ui").mkdir(); (g / "ui" / "old.tsx").write_text("x\n" * 20); (g / "ui" / "\u00e9.tsx").write_text("a\n")
+(g / "b.py").write_text("1\n"); git("add", "-A"); git("commit", "-qm", "0"); c0 = git("rev-parse", "HEAD")
+(g / "b.py").write_text("2\n"); git("commit", "-qam", "1"); c1 = git("rev-parse", "HEAD")
+(g / "backend").mkdir(); git("mv", "ui/old.tsx", "backend/old.txt"); git("commit", "-qm", "2"); c2 = git("rev-parse", "HEAD")
+(g / "ui" / "\u00e9.tsx").write_text("b\n"); git("commit", "-qam", "3"); c3 = git("rev-parse", "HEAD")
+real.CHECKOUT, real.UI_RE, real.sh = g, re.compile(r"^ui/"), _real_sh0
+check("ui_unchanged: a non-UI change keeps the screens", real.ui_unchanged(c0, c1), True)
+check("ui_unchanged: a rename out of a UI path is a UI change", real.ui_unchanged(c1, c2), False)
+check("ui_unchanged: a non-ASCII UI path is a UI change", real.ui_unchanged(c2, c3), False)
+check("ui_unchanged: an unknown commit counts as changed", real.ui_unchanged(c0, "f" * 40), False)
+def _hang(*c, **k):
+    raise RuntimeError("git diff: timed out after 300 s")
+real.sh = _hang
+try:
+    check("ui_unchanged: a git diff that times out counts as changed", real.ui_unchanged(c0, c1), False)
+except RuntimeError:
+    check("ui_unchanged: a git diff that times out counts as changed", "raised", False)
+real.CHECKOUT, real.UI_RE, real.sh = _ck, _ure, _rsh
+def fail_remove(*c, **k):
+    lab.append(c)
+    if "--remove-label" in c:  # like sh(): a failed command raises only under check=True
+        if k.get("check"):
+            raise RuntimeError("gh pr edit failed")
+        return types.SimpleNamespace(returncode=1, stdout="", stderr="failed")
+    return gate_sh(*c, **k)
+real.sh = fail_remove
+lab.clear()
+try:
+    real.human_gate(9, "h" * 40, gate_dir / "ui-verdict.md", None); raised = False
+except RuntimeError:
+    raised = True
+check("gate: a failed label removal posts no gate comment", (raised, [c for c in lab if c[:3] == ("gh", "pr", "comment")]), (True, []))
+real.sh = lambda *c, **k: (lab.append(c), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+
 def put(pr, **kw):
     sp = pc.state_path(pr); sp.parent.mkdir(parents=True, exist_ok=True); sp.write_text(json.dumps(kw)); return sp
 infos = {}
@@ -544,7 +655,7 @@ check("resume: the landing retry skips review and uses the stopped head", calls,
 calls.clear(); put(970, status="LAND-STOPPED", head="h0", why=DOD, land_tries={"h0": pc.LAND_TRIES})
 check(f"resume: LAND-STOPPED is left alone after {pc.LAND_TRIES} refused merges", (pc.resume_all(a), calls), ([], []))
 put(970, status="LAND-STOPPED", head="h0", why=DOD); infos[970] = mk(st="MERGED")
-check("resume: LAND-STOPPED on a PR merged elsewhere becomes CLOSED", pc.resume_all(a), [(970, "CLOSED")])
+check("resume: LAND-STOPPED on a PR merged elsewhere becomes MERGED", pc.resume_all(a), [(970, "MERGED")])
 put(1015, status="AWAIT-HUMAN", head="h0", gate_head="h0", gate_at="t"); infos[1015] = mk(author="stranger")
 check("resume: an outside PR waiting at the human gate becomes NOT-OURS (replay #1015)", pc.resume_all(a), [(1015, "NOT-OURS")])
 check("resume: the outside PR is not polled again", (pc.resume_all(a), calls), ([], []))
