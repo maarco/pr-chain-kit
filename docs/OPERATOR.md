@@ -46,8 +46,10 @@ agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separ
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`).
 6. Required CI, then merge (approve as the non-author account from `[accounts] approver_of`, merge
    commit). A person's approval (the `[labels] human_approved` label after the gate comment) stands for
-   the gate head and any base-only move of it on every later run. A push that changes no UI file (`[ui]
-   paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
+   the gate head and any base-only move of it on every later run. If that approver cannot write commit
+   statuses, `land` posts `review/independent` as the merger account instead. The approver still approves
+   the PR, and the merger account must have write access.
+   A push that changes no UI file (`[ui] paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
 
@@ -75,7 +77,7 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
-| `AWAIT-HUMAN` | UI screenshots are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer |
+| `AWAIT-HUMAN` | UI screenshots are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens opens the screenshots and Approve Screens adds the label for the screenshotted head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. Retried after 1, 2, 4, then 8 hours; a new head frees it at once |
 | `STUCK` | rested several times with new findings in the same area; the chain filed a design issue and stopped | read `why` and the filed issue |
 | `NEEDS-PERSON` | a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh counters |

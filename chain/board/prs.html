@@ -67,6 +67,16 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 #cq{background:var(--card);border:0;border-radius:5px;color:var(--fg);font:11px var(--sans);padding:1px 7px;outline:none;width:130px}#cq::placeholder{color:var(--faint)}
 #files.wrap .dl>div{min-width:0}#files.wrap .dl b{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}.row .a.new{color:var(--hi)}.df .rz.y{height:9px}.df .rz.y::after{top:4px;left:40%;right:40%;height:2px}
 #back{display:none}
+#gallery{position:fixed;inset:0;z-index:1000;background:var(--bg);display:flex;flex-direction:column;padding:12px 18px}
+#gallery .gh{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;color:var(--mid);font:11px var(--mono);padding-bottom:10px}
+#gallery .ga{display:flex;gap:16px;font:11px var(--sans)}#gallery a{color:var(--muted);cursor:pointer}#gallery a:hover{color:var(--fg)}
+.act a.ok,#gallery a.ok{color:var(--hi)}
+#gallery .gb{overflow:auto;flex:1;min-height:0}#gallery .gg{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+#gallery .gi{min-width:0;cursor:pointer}#gallery img{display:block;width:100%;background:var(--card);border-radius:6px;object-fit:contain}
+#gallery .gg img{aspect-ratio:4/3}#gallery .gn{font:11px var(--mono);color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+#gallery .gs{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center}
+#gallery .gs img{flex:1 1 auto;min-height:0;width:100%;object-fit:contain;cursor:pointer}
+@media(max-width:520px){#gallery{padding:10px 12px}#gallery .gg{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
 @media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}#vsplit,#dh+.rz{display:none}#dh{max-height:40vh}body.d #listcol{display:none}body:not(.d) #detcol{display:none}#back{display:inline}
  main{padding:10px 14px 0}dl{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.c{grid-template-columns:34px 30px minmax(0,1fr)}.c .w,.c .g .dim{display:none}.c .b{grid-column:1/4}td{overflow-wrap:anywhere;padding-right:8px}table.led{table-layout:fixed}table.led td.k{white-space:normal}table.led td:nth-child(1){width:84px;white-space:nowrap}table.led td:nth-child(2){width:72px}table.led td:nth-child(3){display:none}}.runs{font-size:11px}.run{display:grid;grid-template-columns:84px minmax(0,1fr);column-gap:14px;padding:2px 0;align-items:baseline}.run .st{min-width:0;line-height:1.55}.run .sp:not(:last-child){white-space:nowrap}
@@ -90,7 +100,7 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const P=Object.assign({which:'open',q:'',sort:'updated',flt:{},wrap:false,chg:false,shut:{}},JSON.parse(localStorage.getItem('prs.prefs')||'{}')),seen=JSON.parse(localStorage.getItem('prs.seen')||'{}');
 const save=()=>{localStorage.setItem('prs.prefs',JSON.stringify(P));localStorage.setItem('prs.seen',JSON.stringify(seen))};let cq='';
-let which=P.which,prs=[],sel=null,det=null,openC=new Set(),only=false,bodyOpen=false,openF=new Set(),diff=null,diffErr='';
+let which=P.which,prs=[],sel=null,det=null,openC=new Set(),only=false,bodyOpen=false,openF=new Set(),diff=null,diffErr='',gallery=null,galleryScroll=0,galleryOverflow='',approvalMsg=null;
 function ago(t){if(!t)return'';const s=(Date.now()-new Date(t))/1e3;if(s<90)return'now';if(s<5400)return Math.round(s/60)+'m';if(s<129600)return Math.round(s/3600)+'h';return Math.round(s/86400)+'d'}
 const since=t=>{const a=ago(t);return !a?'':a==='now'?'just now':a+' ago'};
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
@@ -142,8 +152,9 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.s
  let what='',steps=[];
  if(ch.status==='POLICY-HOLD'){what='The chain stopped on a recorded policy hold.';steps=['Review the recorded reason and the latest verdict before deciding how to proceed.']}
  else if(ch.status==='AWAIT-HUMAN'){what='The UI review passed. The chain posted screenshots of the changed screens and waits for your look before it merges.';
-  steps=[`Look at the screenshots: <a data-attn="g">Show Them Here</a> or ${gh('Open Them On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
-   `They look right: ${gh('on GitHub',d.url)}, add the label ${cp('human-approved')}. The loop then waits for CI and merges on its next lap.`,
+  const shots=d.screens?.files?.length;
+  steps=[`Look at the screenshots: ${shots?`<a data-attn="s">View Screens (${shots})</a>`:'<a data-attn="g">Show Them Here</a>'} or ${gh('Open Them On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
+   `They look right: ${shots?'<a data-attn="a">Approve Screens</a> adds the label '+cp(d.human_label||'human-approved')+', or add it '+gh('on GitHub',d.url):`${gh('on GitHub',d.url)}, add the label ${cp('human-approved')}`}. The loop then waits for CI and merges on its next lap.`,
    `They look wrong: leave a comment on the pull request saying what to change. The fixer takes the comment on the next lap and the reviews start over.`]}
  else if(ch.status==='STUCK'){what='The chain stopped: this pull request came back 6 times with new findings in the same area and the redesign agent could not close it. It carries the chain/stuck label and a comment saying why.';
   steps=['Read the design issue the chain filed and decide the approach.',`Push a change that is more than a merge of main: the next lap starts the chain again. After 2 such restarts it waits for you as NEEDS-PERSON.`]}
@@ -174,7 +185,7 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  const c=d.checks,ch=d.chain,st=d.merged?'MERGED':d.state==='CLOSED'?'CLOSED':d.draft?'DRAFT':'OPEN',th=only?d.thread.filter(x=>x.verdict):d.thread;
  keepDl();$('dh').innerHTML=`<h1><span class="num">#${d.n}</span>${esc(d.title)}</h1>
  <div class="facts">${esc(d.author)} · <span class="mono">${esc(d.branch)}</span> into <span class="mono">${esc(d.base)}</span> · head <span class="mono">${d.head.slice(0,8)}</span> · opened ${since(d.created)} · updated ${since(d.updated)}</div>${attn(d)}
- <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a href="${esc(d.url)}/files" target="_blank" rel="noopener">Open Diff</a><a data-copy="${esc(d.branch)}">Copy Branch</a><a data-copy="${d.head}">Copy Head SHA</a><a data-copy="pr-chain run ${d.n} --land">Copy Chain Command</a><a id="fresh">Refresh</a></div>
+ <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a href="${esc(d.url)}/files" target="_blank" rel="noopener">Open Diff</a><a data-copy="${esc(d.branch)}">Copy Branch</a><a data-copy="${d.head}">Copy Head SHA</a><a data-copy="pr-chain run ${d.n} --land">Copy Chain Command</a>${d.screens?.files?.length?`<a id="screens">View Screens (${d.screens.files.length})</a>`:''}${ch?.status==='AWAIT-HUMAN'&&d.screens?.files?.length?'<a id="approve" class="ok">Approve Screens</a>':''}<a id="fresh">Refresh</a>${approvalMsg?`<span class="${approvalMsg.ok?'ok':'bad'}">${esc(approvalMsg.text)}</span>`:''}</div>
  <dl>${kv('State',`<span class="${vcls(st)}">${low(st)}</span>${d.merged?' '+ago(d.merged)+' ago':''}`)}
  ${kv('Review',d.review?`<span class="${vcls(d.review)}">${low(d.review)}</span>`:'none yet')}
  ${kv('Merge State',d.merge?`<span class="${vcls(d.merge)}">${low(d.merge)}</span>${d.mergeable==='CONFLICTING'?' <span class="bad">conflicts</span>':''}`:'')}
@@ -208,6 +219,19 @@ function ledHtml(L){if(!L.length)return '';const runs=[];let cur=[];L.forEach(r=
 function secs(){let shut=false;[...$('det').children].forEach(el=>{if(el.tagName==='H2'){const k=el.firstChild.textContent.trim();shut=!!P.shut[k];el.dataset.sec=k;el.classList.toggle('shut',shut);el.title='Click To Hide Or Show This Section'}else el.hidden=shut})}
 function cqApply(){const q=cq.trim().toLowerCase();document.querySelectorAll('#det .c').forEach(el=>{const x=det.thread[+el.dataset.c];el.style.display=!q||(x.who+' '+x.first+' '+x.body+' '+(x.verdict||'')+' '+(x.tag||'')).toLowerCase().includes(q)?'':'none'})}
 function markSeen(){const p=prs.find(p=>p.n===sel);if(p&&seen[p.n]!==p.at){seen[p.n]=p.at;save()}}
+function galleryOpen(){if(!det?.screens?.files?.length)return;gallery={n:det.n,head:det.screens.head||'',round:det.screens.round,files:det.screens.files,index:-1};galleryScroll=window.scrollY;galleryOverflow=document.body.style.overflow;document.body.style.overflow='hidden';galleryDraw()}
+function galleryClose(){document.getElementById('gallery')?.remove();gallery=null;document.body.style.overflow=galleryOverflow;window.scrollTo(0,galleryScroll)}
+function galleryDraw(){if(!gallery)return;document.getElementById('gallery')?.remove();const g=document.createElement('div');g.id='gallery';const approve=det?.chain?.status==='AWAIT-HUMAN'&&det?.screens?.files?.length;
+ const title=`#${gallery.n} Screens · ${gallery.head.slice(0,8)} · ${gallery.round}`;
+ let content;if(gallery.index<0)content=`<div class="gg">${gallery.files.map((f,i)=>`<div class="gi" data-image="${i}"><img loading="lazy" src="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" alt="${esc(f)}"><div class="gn">${esc(f.replace(/\.png$/,''))}</div></div>`).join('')}</div>`;
+ else{const f=gallery.files[gallery.index];content=`<div class="gs"><img data-image-close src="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" alt="${esc(f)}"><div class="gn">${esc(f.replace(/\.png$/,''))} · ${gallery.index+1} of ${gallery.files.length} · <a href="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" target="_blank" rel="noopener">Open Full Size</a></div></div>`}
+ g.innerHTML=`<div class="gh"><span>${esc(title)}</span><span class="ga">${approve?'<a id="gapprove" class="ok">Approve Screens</a>':''}<a id="gclose">Close</a></span></div><div class="gb">${content}</div>`;
+ g.onclick=e=>{if(e.target.id==='gclose'){galleryClose();return}if(e.target.id==='gapprove'){approveScreens();return}const item=e.target.closest('[data-image]');if(item){gallery.index=+item.dataset.image;galleryDraw();return}if(e.target.hasAttribute('data-image-close')){gallery.index=-1;galleryDraw()}};document.body.append(g)}
+function galleryStep(delta){if(!gallery||gallery.index<0)return;gallery.index=(gallery.index+delta+gallery.files.length)%gallery.files.length;galleryDraw()}
+async function approveScreens(){if(!det?.screens?.files?.length)return;const d=det,label=d.human_label||'human-approved',count=d.screens.files.length,head=d.screens.head||'';
+ if(!confirm(`Approve the ${count} screens of #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`))return;
+ try{const r=await fetch(`/api/pr/${d.n}/approve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({head})}),data=await r.json();approvalMsg={ok:r.ok&&!!data.saved,text:data.saved||data.error||'approval failed'}}catch(e){approvalMsg={ok:false,text:'approval request failed'}}
+ await loadDet(true)}
 function allFiles(){if(openF.size)openF.clear();else{det.files.forEach(f=>openF.add(f.path));if(!diff||diffErr){diffErr='';loadDiff()}}redraw()}
 function lastVerdict(){let i=-1;det.thread.forEach((x,j)=>{if(x.verdict)i=j});if(i<0)return;only=false;cq='';delete P.shut.Conversation;openC.add(i);detHtml();document.querySelector('#det .c[data-c="'+i+'"]')?.scrollIntoView({block:'start'})}
 function redraw(){const y=$('det').scrollTop;detHtml();$('det').scrollTop=y}
@@ -220,7 +244,7 @@ function diffHtml(path){if(diffErr)return`<div class="df dim">Could not read the
  return`<div class="df"><div class="dl" data-p="${esc(path)}"${dlH[path]?` style="max-height:${dlH[path]}px"`:''}>${rows}</div><div class="rz y" data-rz="dl" title="Drag To Resize, Double-Click To Reset"></div>${f.cut?`<div class="dim">${f.cut} more lines not shown. Use Open Diff for the rest.</div>`:''}</div>`}
 async function loadDiff(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+'/diff'+(fresh?'?fresh=1':''))).json();if(n!==sel)return;if(r.error){diffErr=r.error}else{diff=r;diffErr=''}}catch(e){diffErr='request failed'}if(n===sel&&openF.size)detHtml()}
 async function loadDet(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+(fresh?'?fresh=1':''))).json();if(n!==sel)return;det=r;detHtml();if(!r.error)Runs.load('pr',n,redraw)}catch(e){}}
-function pick(n,push){if(n===sel&&det)return;sel=n;det=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
+function pick(n,push){if(n===sel&&det)return;sel=n;det=null;approvalMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
 $('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();prs=[];listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
@@ -228,9 +252,13 @@ $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});
 $('detcol').onclick=e=>{const t=e.target;if(t.closest('a[href]'))return;
  if(Runs.click(t,redraw))return;
+ if(t.id==='screens'){galleryOpen();return}
+ if(t.id==='approve'){approveScreens();return}
  if(t.id==='back'){pick(null,true);return}
  if(t.id==='fresh'){t.textContent='Reading GitHub…';loadDet(true);loadList(true);if(openF.size)loadDiff(true);return}
  if(t.dataset.attn==='v'){lastVerdict();return}
+ if(t.dataset.attn==='s'){galleryOpen();return}
+ if(t.dataset.attn==='a'){approveScreens();return}
  if(t.dataset.attn==='g'){let i=-1;det.thread.forEach((x,j)=>{if(x.tag==='Human Gate')i=j});if(i<0)return;only=false;cq='';delete P.shut.Conversation;openC.add(i);detHtml();const el=document.querySelector('#det .c[data-c="'+i+'"]');if(el)el.scrollIntoView({block:'start'});return}
  if(t.dataset.copy){navigator.clipboard.writeText(t.dataset.copy);const o=t.textContent;t.textContent='Copied';setTimeout(()=>t.textContent=o,900);return}
  const fr=t.closest('.fr');if(fr){if(String(getSelection()))return;const p=det.files[+fr.dataset.f].path;if(openF.has(p))openF.delete(p);else{openF.add(p);if(!diff||diffErr){diffErr='';loadDiff()}}const y=$('det').scrollTop;detHtml();$('det').scrollTop=y;return}
@@ -244,7 +272,7 @@ $('detcol').onclick=e=>{const t=e.target;if(t.closest('a[href]'))return;
  if(t.id==='all'){if(openC.size)openC.clear();else det.thread.forEach((x,i)=>openC.add(i));detHtml();return}
  if(t.closest('#body')){if(!bodyOpen){bodyOpen=true;detHtml()}return}
  const c=t.closest('.c');if(c&&!(t.closest('.b')&&String(getSelection()))){const i=+c.dataset.c;if(t.closest('.b'))return;openC.has(i)?openC.delete(i):openC.add(i);const y=$('det').scrollTop;detHtml();$('det').scrollTop=y}};
-addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'){if(e.key==='Escape')e.target.blur();return}if(e.metaKey||e.ctrlKey||e.altKey)return;
+addEventListener('keydown',e=>{if(gallery){if(e.key==='Escape'){e.preventDefault();if(gallery.index>=0){gallery.index=-1;galleryDraw()}else galleryClose()}else if(e.key==='ArrowLeft')galleryStep(-1);else if(e.key==='ArrowRight')galleryStep(1);return}if(e.target.tagName==='INPUT'){if(e.key==='Escape')e.target.blur();return}if(e.metaKey||e.ctrlKey||e.altKey)return;
  if(det&&!det.error&&'orev'.includes(e.key)){if(e.key==='o')window.open(det.url,'_blank','noopener');else if(e.key==='r'){loadDet(true);loadList(true);if(openF.size)loadDiff(true)}else if(e.key==='e')allFiles();else lastVerdict();return}
  if(e.key==='/'){e.preventDefault();$('q').focus()}else if(e.key==='Escape')pick(null,true);
  else if(e.key==='j'||e.key==='k'){const rows=[...document.querySelectorAll('.row')].map(r=>+r.dataset.n);if(!rows.length)return;let i=rows.indexOf(sel);i=i<0?0:Math.max(0,Math.min(rows.length-1,i+(e.key==='j'?1:-1)));pick(rows[i],true);document.querySelector('.row.sel')?.scrollIntoView({block:'nearest'})}});

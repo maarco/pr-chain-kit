@@ -7,7 +7,7 @@ results. Reads only: the work folder (claims, prs/<n>/STATE.json, stage folders,
 chain/models.json (backup beside it), the loop thread count (board-config.json) and the
 NO-BUILD issue-building block, and saves/applies named model profiles (profiles.json); every other route is read-only.
 The /config model rows render the real per-stage command through agent_cmd() loaded from the pr-chain script itself.
-/prs is the pull request browser (board/prs.html): list, properties and condensed conversation, read from gh (read-only calls).
+/prs is the pull request browser (board/prs.html): list, properties and condensed conversation, read from gh. GET /shots/<n>/<round>/<file> reads PNGs from prs/<n>/<round>/shots/ inside the work folder. POST /api/pr/<n>/approve adds the configured human label and appends a ledger row.
 Run: pr-chain-board [port]
 """
 import hashlib
@@ -21,6 +21,7 @@ import sys
 import shutil
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1503,9 +1504,92 @@ def pr_detail(n, fresh=False):
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
                 chain=chain_state(n), ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
+                screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
                 age=int(time.time() - gh_cache[f"pr:{n}"][0]))
+
+
+def screens_of(n):
+    """Return the in-work-folder PNGs beside a PR's recorded ui_verdict, or None."""
+    pr_root = (WORK / "prs").resolve() / str(n)  # resolve the parent only: a symlinked PR folder must not move the boundary
+    try:
+        state = json.loads((WORK / "prs" / str(n) / "STATE.json").read_text())
+        ui_vp = state.get("ui_vp")
+        if not ui_vp:
+            return None
+        ui_path = Path(ui_vp)
+        if not ui_path.is_absolute():
+            ui_path = WORK / ui_path
+        shots = (ui_path.parent / "shots").resolve()
+        shots.relative_to(pr_root)
+        files = sorted(p.name for p in shots.glob("*.png") if p.is_file() and p.resolve().parent == shots)
+        if not files:
+            return None
+        return {"round": shots.parent.name, "head": str(state.get("gate_head") or ""), "files": files}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def shot_file(n, round_name, file_name):
+    """Resolve a screenshot only when its regular file stays inside this PR folder."""
+    pr_root = (WORK / "prs").resolve() / str(n)  # resolve the parent only: a symlinked PR folder must not move the boundary
+    try:
+        path = (WORK / "prs" / str(n) / round_name / "shots" / file_name).resolve()
+        path.relative_to(pr_root)
+        return path if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def gh_write(args):
+    """Run a board-owned GitHub write, raising with the command's failure reason."""
+    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
+    if p.returncode:
+        raise RuntimeError((p.stderr or "gh failed").strip()[:300])
+    return p.stdout
+
+
+def approve(n, body, origin=None, host=None):
+    """Approve the current gate screens if the PR head still matches the exact gate head."""
+    if origin and origin.split("://", 1)[-1] != (host or ""):
+        return 403, {"error": "same-origin JSON only"}
+    try:
+        state = json.loads((WORK / "prs" / str(n) / "STATE.json").read_text())
+    except (OSError, ValueError):
+        return 400, {"error": "the chain has no readable STATE.json for this PR"}
+    screens = screens_of(n)
+    if state.get("status") != "AWAIT-HUMAN" or screens is None:
+        return 409, {"error": "the chain is not waiting for human approval with screenshots"}
+    gate_head = str(state.get("gate_head") or "")
+    if not isinstance(body, dict) or body.get("head") != gate_head:
+        return 409, {"error": "the requested head does not match the gate screenshots"}
+    try:
+        # gh_fetch, not gh_json: gh_json serves the last cached copy when GitHub fails, and a cached head may be stale
+        current = gh_fetch(f"pr:{n}", ["pr", "view", str(n), "--json", VIEW_FIELDS])
+    except Exception as e:
+        return 409, {"error": f"could not verify the current PR head: {str(e)[:200]}"}
+    current_head = str(current.get("headRefOid") or "")
+    if current_head != gate_head:
+        return 409, {"error": f"the PR moved to {current_head[:8]} after these screens; the chain shoots it again"}
+    labels = [x.get("name") if isinstance(x, dict) else x for x in current.get("labels") or []]
+    if CONF.human_label in labels:
+        return 200, {"saved": "already approved"}
+    try:
+        gh_write(["pr", "edit", str(n), "--add-label", CONF.human_label])
+    except Exception as e:
+        return 400, {"error": f"could not add the {CONF.human_label} label: {str(e)[:200]}"}
+    gh_cache.pop(f"pr:{n}", None)
+    gh_save()  # drop the pre-label copy from the saved cache too, so a board restart cannot show it
+    row = {"pr": n, "stage": "board-approve", "head": gate_head,
+           "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    saved = f"approved: {CONF.human_label} added at {gate_head[:8]}; the chain lands it on its next resume"
+    try:
+        with (WORK / "ledger.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError as e:  # the label is already on the PR, so the approval stands; only the audit row is missing
+        return 200, {"saved": f"{saved} (ledger row not written: {type(e).__name__})"}
+    return 200, {"saved": saved}
 
 
 def issue_chain(n):
@@ -1779,7 +1863,23 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if (rm := re.fullmatch(r"/api/(pr|issue)/(\d+)/runs", path)):
+        if (sm := re.fullmatch(r"/shots/(\d+)/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+\.png)", path)):
+            shot = shot_file(int(sm.group(1)), sm.group(2), sm.group(3))
+            if shot is None:
+                self.send_error(404)
+                return
+            body = shot.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=300")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path.startswith("/shots/"):
+            self.send_error(404)
+            return
+        elif (rm := re.fullmatch(r"/api/(pr|issue)/(\d+)/runs", path)):
             try:
                 data = runs_view(rm.group(1), int(rm.group(2)))
             except Exception as e:
@@ -1881,7 +1981,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.split("?")[0].rstrip("/")
-        if route not in ("/api/config", "/api/loop"):
+        approve_match = re.fullmatch(r"/api/pr/(\d+)/approve", route)
+        if route not in ("/api/config", "/api/loop") and not approve_match:
             self.send_error(404)
             return
         origin = self.headers.get("Origin")
@@ -1894,17 +1995,21 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n).decode() or "{}")
             if not isinstance(body, dict):
                 raise ValueError("body must be a JSON object")
-            if route == "/api/loop":
+            if approve_match:
+                status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
+            elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            data["saved"] = msg
+            if not approve_match:
+                data["saved"] = msg
+                status = 200 if ok else 400
         except Exception as e:
-            ok, data = False, {"error": f"bad request: {e}"[:300]}
+            status, data = 400, {"error": f"bad request: {e}"[:300]}
         payload = json.dumps(data).encode()
-        self.send_response(200 if ok else 400)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")

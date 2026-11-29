@@ -47,6 +47,13 @@ def dev_run(*cmd, check=True, **kw):
     return run(str(PY) if cmd[0] == "python" else cmd[0], *cmd[1:], check=check, **kw)
 
 
+def check_env():
+    env = config.child_env()
+    src = [str(p) for g in CFG.src_globs for p in sorted(WT.glob(g))]
+    env["PYTHONPATH"] = os.pathsep.join(src + [str(WT)])
+    return env
+
+
 COPIES = CFG.changelog_forbidden or ("CHANGELOG.md",)
 BASE = CFG.branch
 SECTIONS = ("added", "changed", "deprecated", "removed", "fixed", "security")
@@ -99,7 +106,8 @@ def move_changelog_entries(issue):
     run("git", "add", "--", "changes", *COPIES)
     run("git", "commit", "-q", "-m", f"docs(changelog): move this PR's entry to changes/ (#{issue})")
     # The check compares commits (base..HEAD), so it runs after the commit. A failure stops before any push.
-    chk = run(str(PY), "scripts/changelog.py", "check", "--diff-base", main, "--branch", branch, check=False)
+    chk = run(str(PY), "scripts/changelog.py", "check", "--diff-base", main, "--branch", branch,
+              check=False, env=check_env())
     if chk.returncode:
         sys.exit(f"STOP: changelog check after the move (local commit only, nothing pushed): "
                  f"{(chk.stderr or chk.stdout)[-400:]}")
@@ -177,7 +185,8 @@ if CFG.merge_checks:
     pys, tests = [], []  # the configured checks replace the Python default
 if pys:
     # Same rule set as CI's standards-check (ci.yml): main itself carries style warnings, so a full ruff run stops on noise.
-    lint = dev_run("python", "-m", "ruff", "check", "--select", "E9,F63,F7,F82", *pys, check=False)
+    lint = dev_run("python", "-m", "ruff", "check", "--select", "E9,F63,F7,F82", *pys,
+                   check=False, env=check_env())
     if lint.returncode:
         bad.append("ruff: " + lint.stdout[-400:])
 # One pytest call per import root: two test folders can both be packages whose top name is `tests`,
