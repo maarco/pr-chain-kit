@@ -122,6 +122,10 @@ def validate_provider(provider):
         return "provider command must be a cmd:<name> reference"
     fallbacks = provider.get("fallbacks", [])
     providers = read_providers()
+    duplicate = next((other for other, saved in providers.items()
+                      if other != name and isinstance(saved, dict) and saved.get("command") == command), None)
+    if duplicate:
+        return f"provider command is already used by {duplicate}"
     if not isinstance(fallbacks, list) or any(not isinstance(item, str) or item == name for item in fallbacks):
         return "fallbacks must be a list of other provider names"
     if any(item not in providers and item != name for item in fallbacks):
