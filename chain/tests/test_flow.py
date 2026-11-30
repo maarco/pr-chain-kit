@@ -104,7 +104,7 @@ check("agent_calls covers every stage the code budgets", sorted(flow.get("agent_
       ["addendum", "build", "fix", "gate", "redesign", "review", "scout", "ui"])
 check("a -1 call budget is no limit", all(pc.CAPS[k] == math.inf for k, v in flow.get("agent_calls", {}).items() if v < 0), True)
 check("limits: -1 reads as no limit", [k for k, v in limits.items() if v["value"] < 0 and pc.LIM[k] != math.inf], [])
-check("agent timeout -1 means no timeout", (limits.get("agent_timeout_minutes", {}).get("value"), getattr(pc, "AGENT_TIMEOUT", "missing")), (-1, None))
+check("agent timeout defaults to 60 minutes", (limits.get("agent_timeout_minutes", {}).get("value"), getattr(pc, "AGENT_TIMEOUT", "missing")), (60, 3600))
 check("engine: --max-rounds -1 is no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-1), pc=pc), "max_rounds"), math.inf)
 (tmp / "p").mkdir(); (tmp / "p" / "t.md").write_text("{{CALLS_RULE}}")
 pc.config.PROMPTS_BASE = pc.config.PROMPTS_USER = tmp / "p"
