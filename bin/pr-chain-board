@@ -1424,7 +1424,13 @@ def _pid_alive(value):
 
 
 def _kill_process_group(pgid):
-    os.killpg(int(pgid), signal.SIGTERM)
+    pgid = int(pgid)
+    os.killpg(pgid, signal.SIGTERM)
+    time.sleep(.2)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def _kill_pid(pid):
