@@ -60,8 +60,9 @@ def acknowledge():
     while time.monotonic() < deadline:
         try:
             request = json.loads((lock / "request.json").read_text())
-            (lock / "ack.json").write_text(json.dumps({"id": request["id"]}))
-            return
+            if request.get("action") == "save":
+                (lock / "ack.json").write_text(json.dumps({"id": request["id"]}))
+                return
         except (OSError, ValueError):
             time.sleep(.01)
 threading.Thread(target=acknowledge, daemon=True).start()
