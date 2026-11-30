@@ -19,7 +19,7 @@ The board Config page shows provider billing mode, price entries, fallback order
 ## Scenarios
 - If a provider has subscription billing and current prices, the board shows the mode and table date.
 - If a provider has per-token billing, the board labels it per-token and lets the operator edit prices.
-- If a selected provider's command executable is present, the stage value is saved after the check.
+- If a selected provider's executable is present and its supported CLI version probe succeeds, the stage value is saved after the check.
 - If the executable is missing or the version probe fails, the stage value remains unchanged and the board reports the failure.
 - If a run reports a quota error, the next unvisited configured fallback is attempted and recorded.
 - If a run fails for a non-quota reason, no fallback is attempted.
@@ -39,7 +39,7 @@ The board Config page shows provider billing mode, price entries, fallback order
 - Existing profiles and stage values remain valid; a provider selection stores its command reference in the existing models file.
 
 ## Test plan
-`chain/tests/test_issue_77_providers.py` covers validation, local executable checking, provider save, stage selection, and price warnings with a fake executable.
+`chain/tests/test_issue_77_provider_settings.py`, `chain/tests/test_issue_77_command_probe.py`, `chain/tests/test_issue_77_quota_fallback.py`, and `chain/tests/test_issue_77_spend.py` cover provider validation and saving, no-prompt command checks, quota-only fallback, and unknown spend.
 
 ## Docs and changelog fragment
 `docs/OPERATOR.md`; `changes/77.added.md`.
