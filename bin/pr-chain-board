@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import shutil
+import signal
 import threading
 import time
 from datetime import datetime, timezone
@@ -1412,6 +1413,109 @@ def chain_state(n):
         return None
 
 
+def _pid_alive(value):
+    try:
+        os.kill(int(value), 0)
+        return True
+    except PermissionError:
+        return True
+    except (ValueError, TypeError, ProcessLookupError):
+        return False
+
+
+def _kill_process_group(pgid):
+    os.killpg(int(pgid), signal.SIGTERM)
+
+
+def _kill_pid(pid):
+    os.kill(int(pid), signal.SIGTERM)
+
+
+def _stop_locked_run(n, path, info, actor, stage):
+    agent = (path / "agent-pgid").read_text().strip() if (path / "agent-pgid").exists() else ""
+    if agent and _pid_alive(agent):
+        try:
+            _kill_process_group(agent)
+        except (ValueError, ProcessLookupError, PermissionError):
+            pass
+    try:
+        _kill_pid(info["pid"])
+    except (ValueError, ProcessLookupError, PermissionError):
+        pass
+    shutil.rmtree(WORK / "claims" / str(n), ignore_errors=True)
+    shutil.rmtree(path, ignore_errors=True)
+    sp = WORK / "prs" / str(n) / "STATE.json"
+    if sp.exists():
+        try:
+            state = json.loads(sp.read_text())
+            state.update(status="STOPPED", why=f"stopped from board by {str(actor)[:100]}", updated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
+            sp.write_text(json.dumps(state, indent=2) + "\n")
+        except (OSError, ValueError):
+            pass
+    with (WORK / "ledger.jsonl").open("a") as fh:
+        fh.write(json.dumps({"pr": n, "stage": stage, "actor": str(actor)[:100], "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+
+
+def lock_info(n):
+    """Return an active per-PR lock and agent status; discard dead owners safely."""
+    path = WORK / "locks" / str(n)
+    try:
+        pid = (path / "pid").read_text().strip()
+    except OSError:
+        return {"locked": False, "agent_running": False}
+    if not _pid_alive(pid):
+        shutil.rmtree(path, ignore_errors=True)
+        return {"locked": False, "agent_running": False}
+    try:
+        agent = (path / "agent-pid").read_text().strip()
+    except OSError:
+        agent = ""
+    return {"locked": True, "agent_running": _pid_alive(agent), "pid": pid}
+
+
+def lock_action(n, body, actor="board"):
+    """Stop the current run or atomically queue an agent request."""
+    action = body.get("action") if isinstance(body, dict) else None
+    info = lock_info(n)
+    if not info["locked"]:
+        return 409, {"error": "no active lock for this pull request"}
+    path = WORK / "locks" / str(n)
+    if action in ("message", "save"):
+        message = body.get("message", "")
+        if action == "save":
+            message = "Save or commit your current work, write a short handoff note, then stop."
+        if not isinstance(message, str) or not message.strip() or len(message) > 4000:
+            return 400, {"error": "message must contain 1 to 4000 characters"}
+        if not info["agent_running"]:
+            return 409, {"error": "agent has already exited; request timed out"}
+        request = {"id": f"{time.time_ns()}", "action": action, "message": message,
+                   "actor": str(actor)[:100], "created": datetime.now(timezone.utc).isoformat()}
+        tmp = path / "request.json.tmp"
+        tmp.write_text(json.dumps(request, ensure_ascii=False))
+        os.replace(tmp, path / "request.json")
+        if action == "save":
+            deadline = time.monotonic() + float(os.environ.get("PR_CHAIN_REQUEST_TIMEOUT", "8"))
+            while time.monotonic() < deadline:
+                try:
+                    ack = json.loads((path / "ack.json").read_text())
+                    if ack.get("id") == request["id"]:
+                        _stop_locked_run(n, path, info, actor, "board-save-stop")
+                        return 200, {"saved": "delivered", "request_id": request["id"]}
+                except (OSError, ValueError):
+                    pass
+                if not _pid_alive((path / "agent-pid").read_text().strip()):
+                    break
+                time.sleep(.1)
+            return 504, {"error": "timed out waiting for the agent to acknowledge the save request"}
+        return 200, {"saved": "delivered", "request_id": request["id"]}
+    if action == "stop":
+        if body.get("confirmed") is not True:
+            return 400, {"error": "confirmation required"}
+        _stop_locked_run(n, path, info, actor, "board-stop")
+        return 200, {"saved": "stopped"}
+    return 400, {"error": "action must be stop, save, or message"}
+
+
 def pr_list(which, fresh=False):
     which = which if which in ("open", "merged", "closed") else "open"
     rows = gh_json("list:" + which, 60, ["pr", "list", "--state", which, "--limit", "40", "--json", LIST_FIELDS], fresh)
@@ -1427,7 +1531,7 @@ def pr_list(which, fresh=False):
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
                         chain=st.get("status", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
-                        usd=usd_maps()[0].get(n, 0)))
+                        usd=usd_maps()[0].get(n, 0), lock=lock_info(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
 
@@ -1530,6 +1634,7 @@ def pr_detail(n, fresh=False):
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
                 chain=chain_state(n), ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
+                lock=lock_info(n),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -2013,7 +2118,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         route = self.path.split("?")[0].rstrip("/")
         approve_match = re.fullmatch(r"/api/pr/(\d+)/approve", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match:
+        lock_match = re.fullmatch(r"/api/pr/(\d+)/lock", route)
+        if route not in ("/api/config", "/api/loop") and not approve_match and not lock_match:
             self.send_error(404)
             return
         origin = self.headers.get("Origin")
@@ -2028,13 +2134,16 @@ class H(BaseHTTPRequestHandler):
                 raise ValueError("body must be a JSON object")
             if approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
+            elif lock_match:
+                status, data = lock_action(int(lock_match.group(1)), body, "board user")
+                ok, msg = status < 400, data.get("saved", data.get("error", ""))
             elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match:
+            if not approve_match and not lock_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:

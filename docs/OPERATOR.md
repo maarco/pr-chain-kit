@@ -138,6 +138,11 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+- On `/prs`, a locked pull request has an Actions button. Stop now confirms before ending the run;
+  Save work and stop waits for the agent's request acknowledgement before stopping; Custom message queues
+  text for the running agent. The result appears beside the actions, and stop actions are recorded in `ledger.jsonl`.
+
+![Pull Requests board with the actions for a locked pull request](images/pr-lock-actions.png)
 
 ## Stable release updates
 

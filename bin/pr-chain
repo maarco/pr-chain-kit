@@ -762,7 +762,13 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
     # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
     env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home),
                         fresh=True)
+    lock_dir = LOCKS / str(pr) if str(pr).isdigit() else None
+    request_path = lock_dir / "request.json" if lock_dir else None
+    ack_path = lock_dir / "ack.json" if lock_dir else None
     prompt = f"Read {brief} and follow it exactly."
+    if request_path:
+        prompt += (f" While working, check {request_path} for maintainer requests. For each new request, follow its message, "
+                   f"then write its id as JSON {{\"id\": \"...\"}} to {ack_path} after you have handled it.")
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
@@ -780,10 +786,23 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
     with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
+        proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                start_new_session=True)
+        if lock_dir and lock_dir.is_dir():
+            (lock_dir / "agent-pid").write_text(str(proc.pid))
+            (lock_dir / "agent-pgid").write_text(str(proc.pid))
         try:
-            rc = subprocess.run(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                timeout=AGENT_TIMEOUT).returncode
+            rc = proc.wait(timeout=AGENT_TIMEOUT)
         except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=5)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
             rc = 124
     turns = cost = None
     try:
