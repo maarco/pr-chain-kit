@@ -49,6 +49,7 @@ ok, message = bd.apply_config({"save_provider": provider})
 assert ok, message
 saved = json.loads(bd.PROVIDERS_FILE.read_text())
 assert saved["local-fake"]["billing"] == "subscription"
+assert bd.validate_provider({**provider, "name": "duplicate"}) == "provider command is already used by local-fake"
 # Stage selection checks the provider command before changing models.json.
 bd.COMMANDS_FILE.write_text(json.dumps({"local": "fake-agent <brief.md>"}))
 ok, message = bd.apply_config({"set_stage_provider": {"role": "review", "provider": "local-fake"}})
