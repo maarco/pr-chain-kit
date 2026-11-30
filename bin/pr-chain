@@ -720,10 +720,45 @@ def _tracked_symlink_targets(repo):
     return targets
 
 
-def readonly_agent_command(role, cmd, outdir):
+def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
-    if role not in READ_ONLY_AGENT_ROLES:
+    if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
+    if profile is not None:
+        backend = shutil.which("bwrap") if profile.get("backend") in (None, "auto", "bwrap") else None
+        if not backend:
+            raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: bubblewrap is unavailable or unsupported")
+        if role in READ_ONLY_AGENT_ROLES:
+            stage_wt = wt_for(outdir)
+            roots = {Path(CHECKOUT).resolve(), Path(WT_ROOT).resolve(), stage_wt.resolve()}
+            for repo in (Path(CHECKOUT).resolve(), stage_wt.resolve()):
+                roots.update(_tracked_symlink_targets(repo))
+            protected = []
+            for root in sorted(roots, key=lambda p: (len(p.parts), str(p))):
+                if not any(root == parent or parent in root.parents for parent in protected):
+                    protected.append(root)
+        else:
+            protected = []
+        writable = [Path(path).expanduser().resolve() for path in profile.get("writable", ())]
+        writable.extend(Path(path).resolve() for path in (outdir, home) if path is not None)
+        for path in writable:
+            if not path.exists() or not path.is_dir():
+                raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: writable directory {path} is missing")
+            if any(path == root or path in root.parents or root in path.parents for root in protected):
+                raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: writable directory overlaps read-only source {path}")
+        if profile.get("permission_mode", "read-only") == "read-write" and role not in READ_ONLY_AGENT_ROLES:
+            args = [backend, "--dev-bind", "/", "/"]
+        else:
+            args = [backend, "--ro-bind", "/", "/"]
+        args += ["--dev-bind", "/dev", "/dev", "--proc", "/proc"]
+        for root in protected:
+            if root.exists():
+                args += ["--ro-bind", str(root), str(root)]
+        for path in dict.fromkeys(writable):
+            args += ["--bind", str(path), str(path)]
+        if not profile.get("network", True):
+            args.append("--unshare-net")
+        return [*args, "--", *cmd]
     sandbox = shutil.which("sandbox-exec")
     bwrap = None if sandbox else shutil.which("bwrap")
     if not sandbox and not bwrap:
@@ -759,9 +794,10 @@ def readonly_agent_command(role, cmd, outdir):
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     def invoke():
-        home = config.make_stage_home()  # [agent] home = "per-stage": a fresh HOME, removed when the agent is done
+        profile = config.profile_for_stage(role)
+        home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
         try:
-            return _run_agent(role, model, brief, cwd, outdir, pr, home)
+            return _run_agent(role, model, brief, cwd, outdir, pr, home, profile)
         finally:
             config.remove_stage_home(home)
     if LIM["daily_token_cap"] == math.inf:
@@ -774,25 +810,30 @@ def run_agent(role, model, brief, cwd, outdir, pr):
         return invoke()
 
 
-def _run_agent(role, model, brief, cwd, outdir, pr, home):
+def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     kind, name = runner(model)
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
     nogh.mkdir(exist_ok=True)
     # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
-    env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home),
+    env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home,
+                                                  profile=profile),
                         fresh=True)
     prompt = f"Read {brief} and follow it exactly."
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
-    if read_only:
+    if read_only or profile is not None:
         try:
-            cmd = readonly_agent_command(role, cmd, outdir)
+            cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home)
         except Exception as e:
-            log(f"#{pr} {role} reviewer not started: {e}")
-            return dict(rc=125, secs=0, turns=None, cost=None, sandbox_error=str(e))
-        env["GIT_OPTIONAL_LOCKS"] = "0"
+            log(f"#{pr} {role} agent not started: {e}")
+            result = dict(rc=125, secs=0, turns=None, cost=None, sandbox_error=str(e))
+            ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
+                   sandbox_profile=profile["name"] if profile else None, **result)
+            return result
+        if read_only:
+            env["GIT_OPTIONAL_LOCKS"] = "0"
     t0 = time.time()
     via = f" via command {model.name}" if getattr(model, "name", None) else ""
     log(f"#{pr} {role} agent start: {kind}:{name}{via} cwd={cwd}" + (" sandbox=read-only" if read_only else ""))
@@ -832,7 +873,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
         except (OSError, ValueError, TypeError):
             pass
         res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
-        ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir), **res)
+        ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
+               sandbox_profile=profile["name"] if profile else None, **res)
         return res
     finally:
         damage, changed = cfg_damage(before, cfg_snapshot())
