@@ -85,6 +85,17 @@ env = {}
 require_sandbox = true
 # Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
 # recover_runs = true
+# Optional named profiles; selected stage profiles require Linux bubblewrap. Unselected stages keep legacy behavior.
+# [agent.sandbox_profiles.restricted]
+# writable = ["/tmp/pr-chain-output"]
+# network = false
+# env_allowlist = ["PATH", "LANG", "TERM"]
+# home = "per-stage" # or "inherit"
+# permission_mode = "read-only" # or "read-write"
+# backend = "auto" # bubblewrap only; unsupported backends stop the stage before launch
+# [agent.stage_profiles]
+# review = "restricted"
+# fix = "restricted"
 
 [tripwire]
 # Settings file watched for damage while an agent runs: gone/unreadable, a setting removed, or a

@@ -74,6 +74,44 @@ def _parse_checks(raw: str) -> tuple[str, ...]:
     return tuple(check.strip() for check in raw.split(",") if check.strip())
 
 
+def _sandbox_profiles(raw):
+    """Validate the deliberately small, fail-closed profile format."""
+    if not isinstance(raw, dict):
+        raise SystemExit("pr-chain.toml [agent].sandbox_profiles must be a table")
+    profiles = {}
+    fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend"}
+    for name, values in raw.items():
+        if not isinstance(name, str) or not name or not isinstance(values, dict):
+            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} must be a named table")
+        unknown = set(values) - fields
+        if unknown:
+            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
+        writable = values.get("writable", [])
+        allowlist = values.get("env_allowlist")
+        if not isinstance(writable, list) or not all(isinstance(path, str) and path for path in writable):
+            raise SystemExit(f"sandbox profile {name!r} writable must be a list of paths")
+        if any(not Path(path).expanduser().is_absolute() for path in writable):
+            raise SystemExit(f"sandbox profile {name!r} writable paths must be absolute")
+        if allowlist is not None and (not isinstance(allowlist, list) or not all(isinstance(key, str) for key in allowlist)):
+            raise SystemExit(f"sandbox profile {name!r} env_allowlist must be a list of names")
+        network = values.get("network", True)
+        home = values.get("home", "inherit")
+        permission = values.get("permission_mode", "read-only")
+        backend = values.get("backend", "auto")
+        if type(network) is not bool:
+            raise SystemExit(f"sandbox profile {name!r} network must be true or false")
+        if home not in ("inherit", "per-stage"):
+            raise SystemExit(f"sandbox profile {name!r} home must be inherit or per-stage")
+        if permission not in ("read-only", "read-write"):
+            raise SystemExit(f"sandbox profile {name!r} permission_mode must be read-only or read-write")
+        if backend not in ("auto", "bwrap"):
+            raise SystemExit(f"sandbox profile {name!r} backend {backend!r} cannot be applied")
+        profiles[name] = {"writable": tuple(str(Path(path).expanduser()) for path in writable),
+                          "network": network, "env_allowlist": tuple(allowlist) if allowlist is not None else None,
+                          "home": home, "permission_mode": permission, "backend": backend}
+    return profiles
+
+
 class Cfg:
     """Flat view over the settings. Every attribute is resolved (paths absolute, env applied). load() fills this same
     object in place, so a module that did `from config import CFG` holds the configured one after configure()."""
@@ -175,6 +213,11 @@ class Cfg:
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
+        self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))
+        self.stage_profiles = dict(agent.get("stage_profiles", {}))
+        for role, name in self.stage_profiles.items():
+            if not isinstance(role, str) or not isinstance(name, str) or name not in self.sandbox_profiles:
+                raise SystemExit(f"pr-chain.toml [agent].stage_profiles.{role}: unknown sandbox profile {name!r}")
 
         self.tripwire_file = _p(trip["settings_file"], near, fallback) if trip.get("settings_file") else None
 
@@ -317,27 +360,36 @@ def child_env(environ=None) -> dict:
 TOKEN_PREFIXES = ("ghp_", "github_pat_", "gho_", "ghs_", "ghu_")  # GitHub token formats: a value like this is never passed on
 
 
-def stage_env(extra=None, home=None, environ=None) -> dict:
+def stage_env(extra=None, home=None, environ=None, profile=None) -> dict:
     """The environment for one stage agent. Default: child_env() plus extra plus [agent] env. With [agent] env_allowlist
     set: only the listed names from the parent (still without KIT_/PR_CHAIN_/KOLLAB_/GH_/GITHUB_), then extra and
     [agent] env, and every value that starts like a GitHub token is dropped whatever its name. home replaces HOME."""
     src = os.environ if environ is None else environ
-    if CFG.env_allowlist is None:
+    allowlist = profile["env_allowlist"] if profile else CFG.env_allowlist
+    if allowlist is None:
         env = child_env(src)
     else:
-        env = child_env({k: v for k, v in src.items() if k in CFG.env_allowlist})
+        env = child_env({k: v for k, v in src.items() if k in allowlist})
     env.update(extra or {})
     env.update(CFG.agent_env)
-    if CFG.env_allowlist is not None:
+    if allowlist is not None:
         env = {k: v for k, v in env.items() if not str(v).startswith(TOKEN_PREFIXES)}
     if home is not None:
         env["HOME"] = str(home)
     return env
 
 
-def make_stage_home():
+def profile_for_stage(role: str):
+    """Return the validated named profile selected for a stage, or None for legacy behavior."""
+    name = CFG.stage_profiles.get(role)
+    if name is None:
+        return None
+    return {"name": name, **CFG.sandbox_profiles[name]}
+
+
+def make_stage_home(profile=None):
     """A fresh empty HOME under the work folder when [agent] home = "per-stage", else None. Pair with remove_stage_home."""
-    if CFG.agent_home != "per-stage":
+    if (profile["home"] if profile else CFG.agent_home) != "per-stage":
         return None
     base = Path(CFG.work) / "stage-home"
     base.mkdir(parents=True, exist_ok=True)
