@@ -30,3 +30,15 @@ def test_over_budget_stops_with_spend_budget_and_remaining_work():
 def test_unknown_actual_cost_stays_unknown():
     assert budgets.actual_cost([3.0, None]) is None
     assert budgets.actual_cost([3.0, 2.0]) == 5.0
+
+
+def test_empty_issue_body_has_a_small_estimate_without_invented_basis():
+    estimate = budgets.estimate("")
+    assert estimate["size"] == "small"
+    assert estimate["basis"] == {"acceptance_items": 0, "files": 0, "tags": []}
+
+
+def test_unicode_acceptance_and_bare_named_file_are_counted():
+    estimate = budgets.estimate("## Acceptance criteria\n- Café text stays intact\nSee README.md")
+    assert estimate["basis"]["acceptance_items"] == 1
+    assert estimate["basis"]["files"] == 1
