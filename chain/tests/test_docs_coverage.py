@@ -5,7 +5,11 @@
 2. A change that adds a feature (a changes/<issue>.added.md fragment) also changes a doc: README.md, docs/ or the board
    wiki. The diff is taken against the PR's base (GITHUB_BASE_REF in CI, else origin/main); with no base it is skipped.
 """
-import os, pathlib, re, subprocess, sys
+import os
+import pathlib
+import re
+import subprocess
+import sys
 
 root = pathlib.Path(__file__).resolve().parents[2]
 docs = (root / "README.md").read_text() + (root / "docs/OPERATOR.md").read_text()
@@ -38,9 +42,9 @@ def changed_files():
     base = os.environ.get("GITHUB_BASE_REF") or "main"
     for ref in (f"origin/{base}", base):
         if subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", ref + "^{commit}"],
-                          capture_output=True).returncode == 0:
+                          check=False, capture_output=True).returncode == 0:
             out = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--diff-filter=AM", f"{ref}...HEAD"],
-                                 capture_output=True, text=True)
+                                 check=False, capture_output=True, text=True)
             return out.stdout.split() if out.returncode == 0 else None
     return None
 
