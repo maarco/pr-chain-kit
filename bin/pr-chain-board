@@ -153,7 +153,7 @@ def validate_provider(provider):
 
 
 def command_available(command):
-    """Check the local executable; known provider CLIs get only their non-network --version probe."""
+    """Return whether the command's executable passes a local, non-network version probe."""
     try:
         words = shlex.split(command.replace("<brief.md>", "brief.md"))
     except (TypeError, ValueError):
@@ -161,21 +161,34 @@ def command_available(command):
     if not words:
         return False
     names = {"claude", "codex"}
-    tool = Path(words[0]).name
-    if tool in {"sh", "bash", "zsh", "fish"}:
+    shells = {"sh", "bash", "zsh", "fish"}
+    tool = words[0]
+    if Path(tool).name in shells:
+        nested_words = []
         for word in words[1:]:
             try:
                 nested = shlex.split(word)
             except ValueError:
                 continue
-            tool = next((Path(value).name for value in nested if Path(value).name in names), "")
-            if tool:
+            nested_words.extend(nested)
+        tool = next((value for value in nested_words if Path(value).name in names), "")
+        if not tool:
+            shell_builtins = {
+                ".", "[", ":", "alias", "break", "builtin", "cd", "command", "continue",
+                "echo", "eval", "exec", "exit", "export", "false", "read", "return", "set",
+                "shift", "source", "test", "true", "type", "umask", "unalias", "unset", "wait",
+            }
+            operators = {"&&", "||", ";", "|", "&"}
+            for value in nested_words:
+                if value in operators or value in shell_builtins or value.startswith("-"):
+                    continue
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", value):
+                    continue
+                tool = value
                 break
-    executable = shutil.which(tool if tool in names else words[0])
+    executable = shutil.which(tool)
     if not executable:
         return False
-    if tool not in names:
-        return True
     try:
         probe = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=8)
@@ -444,9 +457,9 @@ def apply_config(body):
         command_ref = provider.get("command")
         command = read_commands().get(command_ref[4:]) if isinstance(command_ref, str) and command_ref.startswith("cmd:") else None
         if not isinstance(command, str) or not command_available(command):
-            return False, "provider command executable is unavailable; stage was not changed"
+            return False, "provider command failed its local version check; stage was not changed"
         write_models({role: provider["command"]})
-        return True, f"checked local command and saved {role} -> {name}"
+        return True, f"local command version check passed and saved {role} -> {name}"
     if "save_prompt" in body:  # a stage brief; the old text is kept in prompts/.history, and no {{SLOT}} may disappear
         c = body["save_prompt"] if isinstance(body["save_prompt"], dict) else {}
         name, text = c.get("name"), c.get("text")
