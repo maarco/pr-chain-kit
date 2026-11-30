@@ -13,7 +13,7 @@ When enabled, record each agent stage's configured instance type, elapsed second
 This slice does not add budget enforcement, simulation integration, network pricing, idle instance detection or leftover instance alerts.
 
 ## What people see
-The Spend page labels model cost and compute cost separately per PR and in the totals. With compute enabled, an issue's budget estimate also shows model cost, compute cost and the combined estimate to date. Unknown inputs keep their component and combined estimate unknown.
+The Spend page labels model cost and compute cost separately per PR and in the totals. A stage whose machine, storage or price is unknown displays “unknown”. With compute enabled, an issue's budget estimate also shows model cost, compute cost and the combined estimate to date; unknown inputs keep their component and combined estimate unknown.
 
 ## Contract
 - `[compute] enabled` defaults to `false`.
