@@ -49,6 +49,28 @@ assert not lock.exists() and not (WORK / "claims/1580").exists()
 row = json.loads((WORK / "ledger.jsonl").read_text().splitlines()[-1])
 assert row["stage"] == "board-stop" and row["actor"] == "maintainer"
 
+# Acknowledged save requests stop the run after the handoff is written.
+lock.mkdir(parents=True)
+(lock / "pid").write_text(str(os.getpid()))
+(lock / "agent-pid").write_text(str(os.getpid()))
+(lock / "agent-pgid").write_text(str(os.getpid()))
+(WORK / "claims/1580").mkdir(parents=True)
+def acknowledge():
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        try:
+            request = json.loads((lock / "request.json").read_text())
+            (lock / "ack.json").write_text(json.dumps({"id": request["id"]}))
+            return
+        except (OSError, ValueError):
+            time.sleep(.01)
+threading.Thread(target=acknowledge, daemon=True).start()
+status, out = bd.lock_action(1580, {"action": "save"}, "maintainer")
+assert status == 200 and out["saved"] == "delivered"
+assert not lock.exists() and not (WORK / "claims/1580").exists()
+row = json.loads((WORK / "ledger.jsonl").read_text().splitlines()[-1])
+assert row["stage"] == "board-save-stop"
+
 # Missing and stale locks fail cleanly, and a save request can time out without claiming delivery.
 status, out = bd.lock_action(1580, {"action": "message", "message": "hello"}, "maintainer")
 assert status == 409 and "lock" in out["error"].lower()
