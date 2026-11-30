@@ -55,6 +55,7 @@ lock.mkdir(parents=True)
 (lock / "agent-pid").write_text(str(os.getpid()))
 (lock / "agent-pgid").write_text(str(os.getpid()))
 (WORK / "claims/1580").mkdir(parents=True)
+os.environ["PR_CHAIN_REQUEST_TIMEOUT"] = "2"
 def acknowledge():
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
