@@ -1647,6 +1647,9 @@ def issue_list(which, fresh=False):
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
     out = [dict(issue_row(r), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
+    if CONF.compute_enabled:
+        for row in out:
+            row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]))
 
@@ -1656,6 +1659,8 @@ def issue_detail(n, fresh=False):
     out = issue_row(d)
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
+    if (estimate := budget_estimate(n)) is not None:
+        out["budget_estimate"] = estimate
     out["chain"] = issue_chain(n)
     out.update(url=d["url"], milestone=(d.get("milestone") or {}).get("title", ""), body=HTMLC.sub("", d.get("body") or "").strip()[:14000],
                thread=[note((c.get("author") or {}).get("login", ""), c["createdAt"], "comment", c.get("body"), c.get("url", "")) for c in d.get("comments") or []],
@@ -1868,13 +1873,16 @@ def spend_table():
         del d["compute_sum_today"]
         if isinstance(n, str):
             if n[:1] == "i" and n[1:].isdigit():
-                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
+                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0,
+                                                    compute_sum=0.0,
                                                     compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
                                                     compute_unknown=0, compute_runs=0, prs=[], build=0))
                 e["tok"] += d["tok"]
                 e["today"] += d["today"]
                 e["usd"] += d["usd"]
                 e["usd_today"] += d["usd_today"]
+                e["unpriced"] += d["unpriced"]
+                e["runs"] += d["runs"]
                 e["compute_sum"] += d["compute_usd"] or 0.0
                 e["compute_unknown"] += d["compute_unknown"]
                 e["compute_runs"] += d["compute_runs"]
@@ -1891,13 +1899,15 @@ def spend_table():
         prs.append(dict(n=n, title=q.get("title", ""), state=q.get("state", ""), chain=(chain_state(n) or {}).get("status", ""),
                         issues=sorted(links), **d))
         for i in links:
-            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
+            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, compute_sum=0.0,
                                        compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
                                        compute_unknown=0, compute_runs=0, prs=[], build=0))
             e["tok"] += d["tok"]
             e["today"] += d["today"]
             e["usd"] += d["usd"]
             e["usd_today"] += d["usd_today"]
+            e["unpriced"] += d["unpriced"]
+            e["runs"] += d["runs"]
             e["compute_sum"] += d["compute_usd"] or 0.0
             e["compute_unknown"] += d["compute_unknown"]
             e["compute_runs"] += d["compute_runs"]
@@ -1932,6 +1942,22 @@ def spend_table():
                 unlinked=sum(1 for q in prs if not q["issues"]))
     table_cache.update(at=time.time(), data=data)
     return data
+
+
+def budget_estimate(n):
+    """Return the known issue run-cost estimate split by model and compute, or None when unavailable."""
+    if not CONF.compute_enabled:
+        return None
+    issue = next((row for row in spend_table()["issues"] if row["n"] == n), None)
+    if issue is None:
+        return None
+    model_unknown = bool(issue["unpriced"])
+    compute_unknown = issue["compute_unknown"] + int(not issue["compute_runs"])
+    model_usd = None if model_unknown else round(issue["usd"], 4)
+    compute_usd = None if compute_unknown else issue["compute_usd"]
+    total_usd = None if model_unknown or compute_unknown else round(model_usd + compute_usd, 4)
+    return dict(model_usd=model_usd, compute_usd=compute_usd, total_usd=total_usd,
+                model_unknown=model_unknown, compute_unknown=compute_unknown)
 
 
 def tok_maps():
