@@ -57,6 +57,13 @@ def check_unicode_acceptance_and_bare_named_file_are_counted():
     assert estimate["basis"]["files"] == 1
 
 
+def check_organization_effort_tags_are_configurable():
+    settings = {"tags": {"docs": {"steps": 2}}}
+    estimate = budgets.estimate("## Acceptance criteria\n- One\n- Two\n- Three\nEffort: docs", settings)
+    assert estimate["basis"]["tags"] == ["docs"]
+    assert estimate["size"] == "large"
+
+
 def check_chain_stops_at_next_agent_boundary_after_issue_overrun():
     work = SCRATCH / "budget-work"
     issue_dir = work / "issues" / "73"
@@ -84,5 +91,6 @@ check_over_budget_stops_with_spend_budget_and_remaining_work()
 check_unknown_actual_cost_stays_unknown()
 check_empty_issue_body_has_a_small_estimate_without_invented_basis()
 check_unicode_acceptance_and_bare_named_file_are_counted()
+check_organization_effort_tags_are_configurable()
 check_chain_stops_at_next_agent_boundary_after_issue_overrun()
 print("issue budget tests: PASS")
