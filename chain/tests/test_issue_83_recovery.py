@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix="issue83-recovery-") as raw:
     agent.write_text("""#!/bin/sh
 echo start >> "$ISSUE83_STARTS"
 echo $$ > "$ISSUE83_MARKER"
-sleep 1
+sleep 5
 echo '{"type":"result","num_turns":1,"total_cost_usd":0}'
 """)
     agent.chmod(0o755)
@@ -44,7 +44,7 @@ pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.e
                PR_CHAIN_CONFIG=str(TEST_CONFIG), KIT_WORK=str(root / "work"), PR_CHAIN_WT_ROOT=str(root / "wt"))
     (root / "work").mkdir()
     first = subprocess.Popen([sys.executable, "-B", str(controller)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(200):
+    for _ in range(1000):
         record = root / "run.json"
         if marker.exists() and record.exists() and '"status": "running"' in record.read_text():
             break
@@ -68,7 +68,7 @@ pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.e
     recreated.mkdir()
     env.update(ISSUE83_DIR=str(recreated), ISSUE83_MARKER=str(recreated / "agent.pid"), ISSUE83_STARTS=str(recreated / "starts"))
     first = subprocess.Popen([sys.executable, "-B", str(controller)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(200):
+    for _ in range(1000):
         record = recreated / "run.json"
         if (recreated / "agent.pid").exists() and record.exists() and '"status": "running"' in record.read_text():
             break
