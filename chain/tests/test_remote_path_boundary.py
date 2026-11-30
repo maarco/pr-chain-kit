@@ -15,6 +15,8 @@ def test_ssh_restores_results_and_drops_controller_temp_paths(monkeypatch, tmp_p
     worktree.mkdir()
     target = worktree / "edited.txt"
     target.write_text("before")
+    deleted = worktree / "deleted.txt"
+    deleted.write_text("before")
     remote_files = {"edited.txt": b"after"}
     commands = []
 
@@ -38,6 +40,7 @@ def test_ssh_restores_results_and_drops_controller_temp_paths(monkeypatch, tmp_p
     )
 
     assert target.read_text() == "after"
+    assert not deleted.exists()
     stage_command = next(command for command in commands if "cd " in command)
     assert all(key not in stage_command for key in ("TMPDIR=", "TMP=", "TEMP="))
 
