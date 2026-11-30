@@ -69,10 +69,11 @@ calls.clear()
 
 
 def http_429(role, model, brief, cwd, outdir, pr, _home):
-    calls.append(getattr(model, "name", ""))
+    selected = getattr(model, "name", "")
+    calls.append(selected)
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "err.txt").write_text("HTTP 429 Too Many Requests")
-    return {"rc": 1, "provider": "primary"}
+    return {"rc": 0 if selected == "backup" else 1, "provider": selected}
 
 
 pc._run_agent = http_429
