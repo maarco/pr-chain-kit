@@ -17,7 +17,6 @@ DEFAULTS = {
 SIZE_ORDER = ("small", "medium", "large", "extra_large")
 ACCEPTANCE = re.compile(r"^\s*[-*+]\s+\S", re.M)
 FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9_-]+(?=$|[\s,;:`])", re.M)
-TAG = re.compile(r"\b(?:ui|tests:(?:shallow|normal|deep|extra_deep|extra_extra_large))\b")
 TAG_LINE = re.compile(r"(?im)^\s*(?:effort|tags?)\s*:\s*([^\n]+)")
 
 
@@ -37,13 +36,19 @@ def acceptance_count(body):
     return len(ACCEPTANCE.findall(body or ""))
 
 
+def effort_tags(body, settings):
+    known = set(DEFAULTS["tags"]) | set(settings.get("tags", {}))
+    return sorted({tag for line in TAG_LINE.findall(body or "") for tag in known
+                   if re.search(rf"(?<![\w:-]){re.escape(tag)}(?![\w:-])", line)})
+
+
 def estimate(body, settings=None):
     settings = settings or DEFAULTS
     tags_setting = {**DEFAULTS["tags"], **settings.get("tags", {})}
     sizes_setting = {**DEFAULTS["sizes"], **settings.get("sizes", {})}
     bullets = acceptance_count(body)
     files = sorted(set(FILE.findall(body or "")))
-    tags = sorted({tag for line in TAG_LINE.findall(body or "") for tag in TAG.findall(line)})
+    tags = effort_tags(body, settings)
     score = bullets + len(files) + sum(tags_setting.get(tag, {}).get("steps", 0) for tag in tags)
     index = min(len(SIZE_ORDER) - 1, max(0, (score - 1) // 2))
     size = SIZE_ORDER[index]
