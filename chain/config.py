@@ -174,6 +174,7 @@ class Cfg:
         self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
+        self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
 
         self.tripwire_file = _p(trip["settings_file"], near, fallback) if trip.get("settings_file") else None
 

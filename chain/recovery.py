@@ -1,0 +1,111 @@
+"""Persist the identity of an agent process so an opted-in restart can reattach to its stage."""
+from __future__ import annotations
+
+import hashlib
+import json
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+from atomic import write_json_atomic
+
+
+def instance_id() -> str:
+    """Identify the local host/container without recording credentials or environment values."""
+    container = ""
+    try:
+        container = Path("/proc/self/cgroup").read_text()[-500:]
+    except OSError:
+        pass
+    return f"{socket.gethostname()}:{hashlib.sha256(container.encode()).hexdigest()[:16]}"
+
+
+def process_start(pid: int) -> str | None:
+    """Read a stable process start marker on Linux and macOS to detect pid reuse."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[19]
+    except (OSError, IndexError):
+        try:
+            result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=True)
+            return result.stdout.strip() or None
+        except (OSError, subprocess.CalledProcessError):
+            return None
+
+
+def process_alive(record: dict) -> bool:
+    session = record.get("agent_session") or {}
+    pid = session.get("pid")
+    if not isinstance(pid, int) or pid <= 1 or record.get("instance_id") != instance_id():
+        return False
+    start = process_start(pid)
+    return start is not None and start == session.get("start")
+
+
+def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path) -> tuple[str, dict]:
+    """Return attach for a live stage, else record a fresh launch or a recreation."""
+    path = outdir / "run.json"
+    prior = {}
+    if path.exists():
+        try:
+            prior = json.loads(path.read_text())
+        except (OSError, ValueError):
+            prior = {}
+    version = hashlib.sha256("\0".join(command).encode()).hexdigest()
+    if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
+        return "attach", prior
+    if prior.get("status") == "complete" and prior.get("template_version") == version:
+        return "complete", prior
+    recreated = prior.get("status") == "running"
+    if recreated and prior.get("template_version") != version:
+        raise RuntimeError("cannot recover stage: configured runner template changed since it started")
+    worktree = cwd
+    try:
+        head = subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        worktree = Path(subprocess.run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+                                       capture_output=True, text=True, check=True).stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        try:
+            head = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True,
+                                 text=True, check=True).stdout.strip()
+            worktree = checkout
+        except (OSError, subprocess.CalledProcessError):
+            head = ""
+    record = {
+        "status": "starting",
+        "instance_id": instance_id(),
+        "template_version": version,
+        "checkout": {"path": str(worktree.resolve()), "head": head},
+        "cwd": str(cwd.resolve()),
+        "recreated": recreated,
+        "updated": time.time(),
+    }
+    write_json_atomic(path, record, indent=1)
+    return "launch", record
+
+
+def started(outdir: Path, record: dict, pid: int) -> None:
+    record.update(status="running", agent_session={"pid": pid, "start": process_start(pid)}, updated=time.time())
+    write_json_atomic(outdir / "run.json", record, indent=1)
+
+
+def wait_for_agent(record: dict) -> None:
+    while process_alive(record):
+        time.sleep(0.1)
+
+
+def finished(outdir: Path, record: dict, rc: int) -> None:
+    record.update(status="complete", rc=rc, updated=time.time())
+    write_json_atomic(outdir / "run.json", record, indent=1)
+
+
+def result_rc(outdir: Path) -> int:
+    """Recover the successful exit signal emitted by supported agent CLIs after a controller crash."""
+    try:
+        for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
+            if '"type":"result"' in line.replace(" ", ""):
+                return 0
+    except OSError:
+        pass
+    return 1
