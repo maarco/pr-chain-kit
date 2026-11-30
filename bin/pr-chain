@@ -631,7 +631,7 @@ def provider_for_model(model):
     return None, None
 
 
-QUOTA_ERROR = re.compile(r"quota|rate.?limit|insufficient[_ ]quota|usage limit|billing limit|out of credits", re.I)
+QUOTA_ERROR = re.compile(r"\b429\b|too many requests|quota|rate.?limit|insufficient[_ ]quota|usage limit|billing limit|out of credits", re.I)
 
 
 class Cmd(str):
