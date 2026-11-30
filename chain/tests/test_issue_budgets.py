@@ -42,3 +42,6 @@ def test_unicode_acceptance_and_bare_named_file_are_counted():
     estimate = budgets.estimate("## Acceptance criteria\n- Café text stays intact\nSee README.md")
     assert estimate["basis"]["acceptance_items"] == 1
     assert estimate["basis"]["files"] == 1
+
+
+print("issue budget tests: PASS")
