@@ -96,6 +96,15 @@ cloud.cleanup_leftovers()
 check("orphan deleted", provider.deleted[-1], "orphan")
 check("no stop API", hasattr(provider, "stop"), False)
 
+# Idle teardown is scheduled without requiring a later stage or controller restart.
+provider3 = FakeProvider()
+cloud3 = runners.ManagedCloudRunner(provider3, template, max_instances=1, max_lifetime=60,
+                                     max_spend=1, hourly_rate=1, idle_timeout=0.01,
+                                     tags={"project": "pr-chain"})
+cloud3.run(["agent"], pathlib.Path("."), {}, 5)
+time.sleep(0.05)
+check("idle timer deletes instance", provider3.deleted, ["vm-1"])
+
 # A lifetime/spend cap prevents creating another VM after the configured budget is exhausted.
 provider2 = FakeProvider()
 cloud2 = runners.ManagedCloudRunner(provider2, template, max_instances=1, max_lifetime=10,
