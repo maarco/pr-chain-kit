@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import shutil
+import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -14,9 +15,7 @@ atexit.register(shutil.rmtree, TMP, True)
 os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
 os.environ["PR_CHAIN_MODELS_FILE"] = str(TMP / "models.json")
 os.environ["KIT_WORK"] = str(TMP / "work")
-sys_path = str(ROOT / "chain")
-import sys
-sys.path.insert(0, sys_path)
+sys.path.insert(0, str(ROOT / "chain"))
 loader = importlib.machinery.SourceFileLoader("board77", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board77", loader))
 loader.exec_module(bd)
@@ -51,7 +50,7 @@ assert ok, message
 saved = json.loads(bd.PROVIDERS_FILE.read_text())
 assert saved["local-fake"]["billing"] == "subscription"
 # Stage selection checks the provider command before changing models.json.
-(bd.COMMANDS_FILE).write_text(json.dumps({"local": "fake-agent <brief.md>"}))
+bd.COMMANDS_FILE.write_text(json.dumps({"local": "fake-agent <brief.md>"}))
 ok, message = bd.apply_config({"set_stage_provider": {"role": "review", "provider": "local-fake"}})
 assert ok, message
 assert json.loads(bd.MODELS_FILE.read_text())["review"] == "cmd:local"
@@ -59,7 +58,7 @@ assert json.loads(bd.MODELS_FILE.read_text())["review"] == "cmd:local"
 state = bd.provider_state(today="2026-11-30")
 assert state["providers"]["local-fake"]["price_warning"] is None
 assert state["unknown_cost"] is None
-(bd.RATES_FILE).write_text(json.dumps({"_looked_up": "2025-01-01"}))
+bd.RATES_FILE.write_text(json.dumps({"_looked_up": "2025-01-01"}))
 state = bd.provider_state(today="2026-11-30")
 assert state["providers"]["local-fake"]["price_warning"]
 print("PASS")

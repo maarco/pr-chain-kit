@@ -9,7 +9,6 @@ import pathlib
 import shutil
 import sys
 import tempfile
-import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="fallback--prc"))
@@ -36,6 +35,7 @@ pc.config.remove_stage_home = lambda _path: None
 pc.LIM["daily_token_cap"] = math.inf
 calls = []
 
+
 def fake_attempt(role, model, brief, cwd, outdir, pr, _home):
     calls.append(getattr(model, "name", ""))
     outdir.mkdir(parents=True, exist_ok=True)
@@ -44,17 +44,22 @@ def fake_attempt(role, model, brief, cwd, outdir, pr, _home):
         return {"rc": 1, "provider": "primary"}
     return {"rc": 0, "provider": "backup"}
 
+
 pc._run_agent = fake_attempt
 result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "run", 17)
 assert calls == ["primary", "backup"], calls
 assert result["rc"] == 0 and result["provider"] == "backup", result
 
 calls.clear()
+
+
 def ordinary_failure(role, model, brief, cwd, outdir, pr, _home):
     calls.append(getattr(model, "name", ""))
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "err.txt").write_text("invalid configuration")
     return {"rc": 1, "provider": "primary"}
+
+
 pc._run_agent = ordinary_failure
 result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "other-run", 18)
 assert calls == ["primary"], calls
