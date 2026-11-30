@@ -805,7 +805,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
         record = None
         action = "launch"
         if CFG.recover_runs:
-            recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir)
+            recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
             action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
             if action == "complete":
                 log(f"#{pr} {role} reused the completed agent result from the recovered stage")
