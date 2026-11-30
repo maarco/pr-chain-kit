@@ -16,6 +16,7 @@ assert bd.lock_info(1580)["locked"] is False
 
 # Active lock info exposes a safe status; actions are request files with no shell execution.
 lock = WORK / "locks/1580"
+lock.mkdir(parents=True, exist_ok=True)
 (lock / "pid").write_text(str(os.getpid()))
 (lock / "agent-pid").write_text(str(os.getpid()))
 info = bd.lock_info(1580)
@@ -24,10 +25,15 @@ status, out = bd.lock_action(1580, {"action": "message", "message": "Please save
 assert status == 200 and out["saved"] == "delivered"
 request = json.loads((lock / "request.json").read_text())
 assert request["action"] == "message" and request["message"] == "Please save Ω changes"
+os.environ["PR_CHAIN_REQUEST_TIMEOUT"] = "0.1"
+status, out = bd.lock_action(1580, {"action": "save"}, "maintainer")
+assert status == 504 and "timed out" in out["error"]
 
 # Stop confirms at the browser and records who acted before releasing both lock and claim.
 (WORK / "claims/1580").mkdir(parents=True)
 (WORK / "claims/1580/pid").write_text(str(os.getpid()))
+bd._kill_process_group = lambda pgid: None
+bd._kill_pid = lambda pid: None
 status, out = bd.lock_action(1580, {"action": "stop", "confirmed": True}, "maintainer")
 assert status == 200 and out["saved"] == "stopped"
 assert not lock.exists() and not (WORK / "claims/1580").exists()
