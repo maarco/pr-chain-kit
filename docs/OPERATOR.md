@@ -227,7 +227,7 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
 
 Recovery is off by default. Set `[agent] recover_runs = true` to save a `run.json` beside each stage's output. It records
 the host/container identity, runner-template digest, checkout and agent process session. When the controller restarts on
-the same environment, it waits for that agent to finish instead of launching the stage again. If the old process is gone,
+the same environment, it waits for the agent's inherited stage lock and reuses its result instead of launching the stage again. If the old process is gone,
 it starts a replacement using the same configured runner template and logs that recreation. Stage work remains in the
 stage worktree under the configured worktree root, outside the agent process. The current runner executes on the local
 host; remote container lifecycle management requires a runner that exposes those operations.

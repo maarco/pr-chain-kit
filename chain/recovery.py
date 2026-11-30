@@ -1,6 +1,7 @@
 """Persist the identity of an agent process so an opted-in restart can reattach to its stage."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import socket
@@ -43,7 +44,18 @@ def process_alive(record: dict) -> bool:
     return start is not None and start == session.get("start")
 
 
-def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path) -> tuple[str, dict]:
+def acquire_stage_lock(outdir: Path):
+    """Lock a stage across controller restarts; the spawned agent inherits this descriptor."""
+    lock = open(outdir / "run.lock", "a")  # noqa: SIM115 - the caller passes this descriptor to the agent process
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock, False
+    except BlockingIOError:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        return lock, True
+
+
+def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_waited: bool = False) -> tuple[str, dict]:
     """Return attach for a live stage, else record a fresh launch or a recreation."""
     path = outdir / "run.json"
     prior = {}
@@ -55,13 +67,14 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path) -> tupl
     version = hashlib.sha256("\0".join(command).encode()).hexdigest()
     if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
         return "attach", prior
-    if prior.get("status") == "running" and prior.get("template_version") == version and result_rc(outdir) == 0:
+    if (prior.get("status") in ("starting", "running") and owner_waited
+            and prior.get("template_version") == version and result_rc(outdir) == 0):
         prior.update(status="complete", rc=0, updated=time.time())
         write_json_atomic(path, prior, indent=1)
         return "complete", prior
     if prior.get("status") == "complete" and prior.get("rc") == 0 and prior.get("template_version") == version:
         return "complete", prior
-    recreated = prior.get("status") == "running"
+    recreated = prior.get("status") in ("starting", "running")
     if recreated and prior.get("template_version") != version:
         raise RuntimeError("cannot recover stage: configured runner template changed since it started")
     worktree = cwd

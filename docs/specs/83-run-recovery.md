@@ -16,13 +16,13 @@ This implementation covers the local subprocess runner. It does not add cloud/co
 
 ## What people see
 
-Set `[agent] recover_runs = true` in `pr-chain.toml`. A restart logs that it reattached to the recorded agent session. If the old process is unavailable, it logs that the stage environment was recreated from the recorded runner template. A `run.json` file beside stage output records the environment and session.
+Set `[agent] recover_runs = true` in `pr-chain.toml`. After a surviving agent releases its inherited stage lock, the restart logs that it reused the completed result. If the old process is unavailable, it logs that the stage environment was recreated from the recorded runner template. A `run.json` file beside stage output records the environment and session.
 
 ## Contract
 
 - `[agent] recover_runs` is a boolean and defaults to `false`.
 - `run.json` stores an environment identity, a digest of the runner command, checkout path and head, stage cwd, agent pid and process start marker, status, and update time. It does not store the command or environment values.
-- A running record with a matching template and a live process in the same environment is reattached to by waiting for that process; no second process is started.
+- A controller restart waits for the spawned agent's inherited stage lock before reading the recovery record. If the agent finishes successfully, its result is reused; no second process is started.
 - An unavailable process is launched using the current command only when its digest matches the recorded template. The record marks that recreation.
 - Stage worktrees and stage output stay below the configured persistent work and worktree locations.
 

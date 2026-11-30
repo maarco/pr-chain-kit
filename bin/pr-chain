@@ -800,11 +800,13 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
+    recovery_lock = None
     try:
         record = None
         action = "launch"
         if CFG.recover_runs:
-            action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT)
+            recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir)
+            action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
             if action == "complete":
                 log(f"#{pr} {role} reused the completed agent result from the recovered stage")
                 rc = record.get("rc", 1)
@@ -817,7 +819,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
                     log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
                 with open(outdir / "out.jsonl", "a" if record["recreated"] else "w") as out, open(outdir / "err.txt", "a" if record["recreated"] else "w") as err:
                     proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                            start_new_session=True)
+                                            start_new_session=True, pass_fds=(recovery_lock.fileno(),))
                     recovery.started(outdir, record, proc.pid)
                     try:
                         proc.wait(timeout=AGENT_TIMEOUT)
@@ -875,6 +877,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir), **res)
         return res
     finally:
+        if recovery_lock is not None:
+            recovery_lock.close()
         damage, changed = cfg_damage(before, cfg_snapshot())
         if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
             ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
