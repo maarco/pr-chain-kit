@@ -25,6 +25,12 @@ status, out = bd.lock_action(1580, {"action": "message", "message": "Please save
 assert status == 200 and out["saved"] == "delivered"
 request = json.loads((lock / "request.json").read_text())
 assert request["action"] == "message" and request["message"] == "Please save Ω changes"
+(lock / "agent-pid").write_text("999999999")
+status, out = bd.lock_action(1580, {"action": "message", "message": "too late"}, "maintainer")
+assert status == 409 and "already exited" in out["error"]
+(lock / "agent-pid").write_text(str(os.getpid()))
+status, out = bd.lock_action(1580, {"action": "stop"}, "maintainer")
+assert status == 400 and "confirmation" in out["error"]
 os.environ["PR_CHAIN_REQUEST_TIMEOUT"] = "0.1"
 status, out = bd.lock_action(1580, {"action": "save"}, "maintainer")
 assert status == 504 and "timed out" in out["error"]
