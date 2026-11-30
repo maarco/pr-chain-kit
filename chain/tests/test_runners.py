@@ -10,6 +10,7 @@ from unittest import mock
 root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "chain"))
 import runners  # noqa: E402
+import config  # noqa: E402
 
 
 class FakeProvider:
@@ -30,7 +31,7 @@ class FakeProvider:
     def healthy(self, instance):
         return instance["healthy"]
 
-    def run_stage(self, instance, command, workspace, env, timeout):
+    def run_stage(self, instance, command, workspace, env, timeout, **kwargs):
         self.seen_env = dict(env)
         return 7
 
@@ -55,11 +56,19 @@ except RuntimeError:
 else:
     raise AssertionError("transport failure must propagate")
 check("SSH slot released", ssh.active_by_host, {"host-a": 0})
+check("default runner remains local", config.CFG.runner.get("type", "local"), "local")
 
 # Container and cloud runners consume the same template contract.
-template = runners.RunnerTemplate(image="python:3.13", size="large", tools=("git", "pytest"), network="isolated")
+template = runners.RunnerTemplate(image="python:3.13", size="2", tools=("git", "pytest"), network="isolated")
 check("template shape", (template.image, template.size, template.tools, template.network),
-      ("python:3.13", "large", ("git", "pytest"), "isolated"))
+      ("python:3.13", "2", ("git", "pytest"), "isolated"))
+with mock.patch.object(runners.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+    container = runners.ContainerRunner(template)
+    container.run(["pytest", "-q"], pathlib.Path("."), {"PATH": "/bin", "AZURE_CLIENT_SECRET": "secret"}, 10)
+    args = run.call_args.args[0]
+    check("container uses template image", args[args.index("python:3.13")], "python:3.13")
+    check("container applies template network", args[args.index("--network") + 1], "isolated")
+    check("container strips cloud credentials", "AZURE_CLIENT_SECRET=secret" in args, False)
 
 # Cloud credentials stay with the controller; instances receive only explicitly safe stage environment.
 provider = FakeProvider()
@@ -68,7 +77,16 @@ cloud = runners.ManagedCloudRunner(provider, template, max_instances=1, max_life
 rc = cloud.run(["agent"], pathlib.Path("."), {"PATH": "/bin", "AWS_SECRET_ACCESS_KEY": "secret"}, 5)
 check("stage rc", rc, 7)
 check("provider secret excluded", "AWS_SECRET_ACCESS_KEY" in provider.seen_env, False)
+cloud.run(["agent"], pathlib.Path("."), {"PATH": "/bin"}, 5)
 check("reuses live instance", len(provider.created), 1)
+cloud._instances["vm-1"]["busy"] = True
+try:
+    cloud.run(["agent"], pathlib.Path("."), {}, 5)
+except runners.RunnerLimitError:
+    pass
+else:
+    raise AssertionError("instance cap must refuse a second concurrent VM")
+cloud._instances["vm-1"]["busy"] = False
 cloud.cleanup_idle(now=time.monotonic() + 31)
 check("idle instance deleted", provider.deleted, ["vm-1"])
 
