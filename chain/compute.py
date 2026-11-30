@@ -23,5 +23,10 @@ def estimate(instance_type, seconds, storage_gb, rates):
         return {"instance_usd": None, "storage_usd": None, "compute_usd": None}
     instance_cost = hourly * duration / 3600
     storage_cost = storage_rate * storage * duration / 3600
+    if not math.isfinite(instance_cost) or not math.isfinite(storage_cost):
+        return {"instance_usd": None, "storage_usd": None, "compute_usd": None}
+    total = instance_cost + storage_cost
+    if not math.isfinite(total):
+        return {"instance_usd": None, "storage_usd": None, "compute_usd": None}
     return {"instance_usd": round(instance_cost, 6), "storage_usd": round(storage_cost, 6),
-            "compute_usd": round(instance_cost + storage_cost, 6)}
+            "compute_usd": round(total, 6)}
