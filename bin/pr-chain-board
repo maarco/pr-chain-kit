@@ -132,8 +132,10 @@ def validate_provider(provider):
     for model, price in prices.items():
         if not isinstance(model, str) or not model or not isinstance(price, dict):
             return "each price needs a model name and price object"
-        for key in ("input", "output"):
+        for key in ("input", "output", "cached_input", "cache_write"):
             value = price.get(key)
+            if value is None and key in ("cached_input", "cache_write"):
+                continue
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 return f"{model}: {key} price must be a non-negative number"
     updated = provider.get("price_updated", "")
@@ -206,6 +208,34 @@ def provider_state(today=None):
                 warning = "price date missing or invalid"
         out[name] = {**provider, "price_warning": warning}
     return {"providers": out, "unknown_cost": None, "rates_date": rates_date}
+
+
+def provider_rate(provider_name, model):
+    """Return (rate, configured); a configured provider with no current matching rate is unknown, never zero."""
+    if not provider_name:
+        return None, False
+    provider = read_providers().get(provider_name)
+    if not isinstance(provider, dict):
+        return None, True
+    if provider_state()["providers"].get(provider_name, {}).get("price_warning"):
+        return None, True
+    prices = provider.get("prices")
+    if not isinstance(prices, dict):
+        return None, True
+    target = re.sub(r"\[.*?\]$", "", str(model).strip().lower())
+    target = target.removeprefix("codex:")
+    candidates = {target, target.removeprefix("claude-")}
+    matches = [key for key in prices if isinstance(key, str) and
+               any(value == key.lower() or value.startswith(key.lower()) for value in candidates)]
+    if not matches:
+        return None, True
+    entry = prices[max(matches, key=len)]
+    if not isinstance(entry, dict) or not isinstance(entry.get("input"), (int, float)) or not isinstance(entry.get("output"), (int, float)):
+        return None, True
+    rate = {"input": entry["input"], "cached_input": entry.get("cached_input", entry["input"]),
+            "cache_write": entry.get("cache_write", entry["input"]), "output": entry["output"]}
+    rate_used[str(model)] = dict(rate, src=f"provider:{provider_name}")
+    return rate, True
 
 
 def command_uses(name):
@@ -883,7 +913,11 @@ def run_usage(row):
     f = min(near, key=lambda x: x[0])[1]
     st = f.stat()
     rates()
-    key = (str(f), st.st_mtime_ns, st.st_size)
+    try:
+        provider_stat = (PROVIDERS_FILE.stat().st_mtime_ns, PROVIDERS_FILE.stat().st_size)
+    except OSError:
+        provider_stat = None
+    key = (str(f), st.st_mtime_ns, st.st_size, provider_stat, str(row.get("model", "")), row.get("provider"))
     if key not in tok_cache:
         val = usd = None
         real = ""
@@ -891,11 +925,17 @@ def run_usage(row):
         if codex:
             m = TOK_CODEX.findall(text)
             val = int(m[-1].replace(",", "")) if m else None
-            u, rate = codex_usage(text), rate_for(str(row.get("model", "")).replace("codex:", ""))
+            model = str(row.get("model", "")).replace("codex:", "")
+            u = codex_usage(text)
+            rate, has_provider = provider_rate(row.get("provider"), model)
+            if not has_provider:
+                rate = rate_for(model)
             if u and rate:
                 cached = int(u.get("cached_input_tokens") or 0)
                 usd = priced(rate, max(int(u.get("input_tokens") or 0) - cached, 0), cached,
                              int(u.get("cache_write_input_tokens") or 0), int(u.get("output_tokens") or 0))
+            elif has_provider:
+                usd = None
         else:
             for ln in reversed(text.splitlines()):
                 if '"type":"result"' in ln.replace(" ", ""):
@@ -909,10 +949,17 @@ def run_usage(row):
                             top = max(mu, key=lambda k: int(mu[k].get("outputTokens") or 0))
                             real = re.sub(r"\[.*?\]$", "", top).replace("claude-", "")
                             for mname, x in mu.items():
-                                rate = override_for(mname) or (None if x.get("costUSD") is not None else table_for(mname))
-                                usd += priced(rate, int(x.get("inputTokens") or 0), int(x.get("cacheReadInputTokens") or 0),
-                                              int(x.get("cacheCreationInputTokens") or 0), int(x.get("outputTokens") or 0)) \
-                                    if rate else float(x.get("costUSD") or 0)
+                                rate, has_provider = provider_rate(row.get("provider"), mname)
+                                if not has_provider:
+                                    rate = override_for(mname) or (None if x.get("costUSD") is not None else table_for(mname))
+                                if rate:
+                                    usd += priced(rate, int(x.get("inputTokens") or 0), int(x.get("cacheReadInputTokens") or 0),
+                                                  int(x.get("cacheCreationInputTokens") or 0), int(x.get("outputTokens") or 0))
+                                elif x.get("costUSD") is not None and not has_provider:
+                                    usd += float(x["costUSD"])
+                                else:
+                                    usd = None
+                                    break
                         elif j.get("total_cost_usd") is not None:
                             usd = float(j["total_cost_usd"])
                     except (ValueError, TypeError, AttributeError):
@@ -950,27 +997,41 @@ def spend_runs():
 def spend(cur=None, started=""):
     """Token totals: today, per PR (all time), per finished chain run (keyed pr + end time), and the PR in flight."""
     today = time.strftime("%Y-%m-%d")
-    out = dict(today=0, today_usd=0.0, today_runs=0, today_missing=0, by_pr={}, by_end={}, by_end_usd={}, cur=0, cur_usd=0.0, cur_runs=[])
-    open_run, open_usd = {}, {}
+    out = dict(today=0, today_usd=0.0, today_unpriced=0, today_runs=0, today_missing=0, by_pr={}, by_end={},
+               by_end_usd={}, by_end_unpriced={}, cur=0, cur_usd=0.0, cur_unpriced=0, cur_runs=[])
+    open_run, open_usd, open_unpriced = {}, {}, {}
     for r in spend_runs():
         pr = r["pr"]
         if r["end"]:
             out["by_end"][f"{pr}@{r['ts']}"] = open_run.pop(pr, 0)
-            out["by_end_usd"][f"{pr}@{r['ts']}"] = round(open_usd.pop(pr, 0.0), 4)
+            key = f"{pr}@{r['ts']}"
+            unknown = open_unpriced.pop(pr, 0)
+            out["by_end_unpriced"][key] = unknown
+            out["by_end_usd"][key] = None if unknown else round(open_usd.pop(pr, 0.0), 4)
+            if unknown:
+                open_usd.pop(pr, None)
             continue
-        tok, usd = r["tok"], r["usd"] or 0.0
+        tok, raw_usd = r["tok"], r["usd"]
+        usd = raw_usd or 0.0
         if r["ts"].startswith(today):
             out["today_runs"] += 1
             out["today_missing"] += tok is None
             out["today"] += tok or 0
             out["today_usd"] += usd
+            out["today_unpriced"] += raw_usd is None
         out["by_pr"][pr] = out["by_pr"].get(pr, 0) + (tok or 0)
         open_run[pr] = open_run.get(pr, 0) + (tok or 0)
         open_usd[pr] = open_usd.get(pr, 0.0) + usd
+        open_unpriced[pr] = open_unpriced.get(pr, 0) + (raw_usd is None)
         if cur is not None and pr == cur and r["ts"] >= started:
             out["cur"] += tok or 0
             out["cur_usd"] += usd
+            out["cur_unpriced"] += raw_usd is None
             out["cur_runs"].append(dict(role=r["role"], model=r["model"], tok=tok, usd=r["usd"], ts=r["ts"][11:16]))
+    if out["today_unpriced"]:
+        out["today_usd"] = None
+    if out["cur_unpriced"]:
+        out["cur_usd"] = None
     return out
 
 
@@ -1019,7 +1080,8 @@ def state(pick_pr=None):
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
     sp = spend()
-    out["tok"] = dict(today=sp["today"], usd=round(sp["today_usd"], 2), runs=sp["today_runs"], missing=sp["today_missing"])
+    out["tok"] = dict(today=sp["today"], usd=None if sp["today_usd"] is None else round(sp["today_usd"], 2),
+                       runs=sp["today_runs"], missing=sp["today_missing"])
     try:  # pr-chain doctor's last findings (it runs every loop lap)
         out["problems"] = json.loads((WORK / "doctor.json").read_text()).get("rows", [])
     except (OSError, ValueError):
@@ -1093,7 +1155,7 @@ def state(pick_pr=None):
     out["current"] = dict(pr=cur, title=title, step=step, round=st.get("round"), head=(st.get("head") or "")[:8], started=started[11:16],
                           ui=row.get("ui", False), agent=agent, done=done)
     sp = spend(cur, started)
-    out["current"].update(tok=sp["cur"], usd=round(sp["cur_usd"], 2), tok_runs=sp["cur_runs"])
+    out["current"].update(tok=sp["cur"], usd=None if sp["cur_usd"] is None else round(sp["cur_usd"], 2), tok_runs=sp["cur_runs"])
     return out
 
 
@@ -1220,7 +1282,7 @@ const low=s=>String(s||'').toLowerCase().replace(/_/g,' ');
 const ago=t=>{const s=(Date.now()-new Date(t))/1e3;return s<3600?Math.max(1,Math.round(s/60))+'m':s<86400?Math.round(s/3600)+'h':Math.round(s/86400)+'d'};
 const vcls=v=>/PASS|APPROVED|^READY|BATCH-READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|POLICY|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
-const us=n=>n?' · ~$'+(n>=100?Math.round(n):n>=0.01?n.toFixed(2):'0.01'):'';
+const us=n=>n==null?' · cost unknown':' · ~$'+(n>=100?Math.round(n):n>=0.01?n.toFixed(2):n>0?'0.01':'0.00');
 const w=(t,c)=>`<span class="${c||''}">${esc(t)}</span>`;
 function prBits(p){const b=[];
  if(p.n===curPr||p.chain==='running')b.push(w('in the chain now','ok'));else if(p.batch)b.push(w('in batch #'+p.batch,'ok'));else if(p.chain)b.push(w(low(p.chain),vcls(String(p.chain).toUpperCase())));

@@ -14,7 +14,7 @@ Keep the existing stage command configuration working. Add an opt-in provider ca
 The board Config page shows provider billing mode, price entries, fallback order, and price freshness. A stage can be assigned to a provider; the board probes the local version of a supported provider CLI before saving. Chain History names the provider used after a run. Spend remains an estimate, and unknown values are not treated as free.
 
 ## Contract
-`providers.json` sits beside `models.json`. Each key maps to an object with `billing` (`subscription` or `per-token`), `command` (`cmd:<name>`), `prices` keyed by model with input/output dollars per million tokens, `price_updated` (`YYYY-MM-DD`), and ordered `fallbacks` provider names. Providers without a catalog entry do not alter existing runs.
+`providers.json` sits beside `models.json`. Each key maps to an object with `billing` (`subscription` or `per-token`), `command` (`cmd:<name>`), `prices` keyed by model with input/output and optional cached-input/cache-write dollars per million tokens, `price_updated` (`YYYY-MM-DD`), and ordered `fallbacks` provider names. Current provider prices drive that provider's spend estimates; a missing or stale matching rate stays unknown. Providers without a catalog entry do not alter existing runs.
 
 ## Scenarios
 - If a provider has subscription billing and current prices, the board shows the mode and table date.
@@ -39,7 +39,7 @@ The board Config page shows provider billing mode, price entries, fallback order
 - Existing profiles and stage values remain valid; a provider selection stores its command reference in the existing models file.
 
 ## Test plan
-`chain/tests/test_issue_77_provider_settings.py`, `chain/tests/test_issue_77_command_probe.py`, `chain/tests/test_issue_77_quota_fallback.py`, `chain/tests/test_issue_77_provider_history.py`, and `chain/tests/test_issue_77_spend.py` cover provider validation and saving, no-prompt command checks, quota-only fallback, provider history, and unknown spend.
+`chain/tests/test_issue_77_provider_settings.py`, `chain/tests/test_issue_77_command_probe.py`, `chain/tests/test_issue_77_quota_fallback.py`, `chain/tests/test_issue_77_provider_history.py`, `chain/tests/test_issue_77_provider_prices.py`, `chain/tests/test_issue_77_usage_provider_price.py`, `chain/tests/test_issue_77_all_spend_unknown.py`, and `chain/tests/test_issue_77_spend.py` cover provider validation, safe command checks, quota-only fallback, provider history, provider pricing, and unknown spend totals.
 
 ## Docs and changelog fragment
 `docs/OPERATOR.md`; `changes/77.added.md`.
