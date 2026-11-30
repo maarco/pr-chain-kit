@@ -1438,7 +1438,10 @@ def _kill_pid(pid):
 
 
 def _stop_locked_run(n, path, actor, stage):
-    agent = (path / "agent-pgid").read_text().strip() if (path / "agent-pgid").exists() else ""
+    # Agents start a new session, so their PID is also their PGID. Use it while
+    # _run_agent is between writing agent-pid and agent-pgid.
+    agent_path = path / "agent-pgid" if (path / "agent-pgid").exists() else path / "agent-pid"
+    agent = agent_path.read_text().strip() if agent_path.exists() else ""
     if agent and _pid_alive(agent):
         try:
             _kill_process_group(agent)
