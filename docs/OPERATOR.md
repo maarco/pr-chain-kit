@@ -182,7 +182,9 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
 ## Guards
 
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
-- One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one claim per PR.
+- One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one file-locked claim per PR.
+- Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
+- Daily agent-token limiting is off by default. Set `[limits] daily_token_cap = 500000` to refuse new agent runs after that day's recorded token use reaches the cap. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
 - A head someone else pushed is left alone for `limits.head_min_age_minutes` (45).
 - The tripwire (when `[tripwire] settings_file` is set): every setting in that file is snapshotted before
   and after each agent as names and digests, never values. It stops every chain only on damage: the file

@@ -606,21 +606,31 @@ def issue_jumps_queue(pr_prio, issue_prio):
 
 def claim(pr):
     CLAIMS.mkdir(parents=True, exist_ok=True)
-    d = CLAIMS / str(pr)
-    if d.exists():
-        pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
-        if pid_alive(pid):
-            return False
-        shutil.rmtree(d)
-    d.mkdir()
-    (d / "pid").write_text(str(os.getpid()))
-    return True
+    import fcntl
+    locks = WORK / "claim-locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / str(pr), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = CLAIMS / str(pr)
+        if d.exists():
+            pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
+            if pid_alive(pid):
+                return False
+            shutil.rmtree(d)
+        d.mkdir()
+        (d / "pid").write_text(str(os.getpid()))
+        return True
 
 
 def release(pr):
-    d = CLAIMS / str(pr)
-    if d.exists():
-        shutil.rmtree(d, ignore_errors=True)
+    import fcntl
+    locks = WORK / "claim-locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / str(pr), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = CLAIMS / str(pr)
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- agents
@@ -807,11 +817,20 @@ def readonly_agent_command(role, cmd, outdir):
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     issue_budget_check(pr, role)
-    home = config.make_stage_home()  # [agent] home = "per-stage": a fresh HOME, removed when the agent is done
-    try:
-        return _run_agent(role, model, brief, cwd, outdir, pr, home)
-    finally:
-        config.remove_stage_home(home)
+    def invoke():
+        home = config.make_stage_home()  # [agent] home = "per-stage": a fresh HOME, removed when the agent is done
+        try:
+            return _run_agent(role, model, brief, cwd, outdir, pr, home)
+        finally:
+            config.remove_stage_home(home)
+    if LIM["daily_token_cap"] == math.inf:
+        return invoke()
+    import fcntl
+    (WORK / "locks").mkdir(parents=True, exist_ok=True)
+    with open(WORK / "locks" / "daily-token-cap", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        check_daily_token_cap()
+        return invoke()
 
 
 def _run_agent(role, model, brief, cwd, outdir, pr, home):
@@ -839,33 +858,102 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
-    with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-        try:
-            rc = subprocess.run(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                timeout=AGENT_TIMEOUT).returncode
-        except subprocess.TimeoutExpired:
-            rc = 124
-    turns = cost = None
     try:
-        for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
-            if '"type":"result"' in line.replace(" ", ""):
-                j = json.loads(line)
-                turns, cost = j.get("num_turns"), j.get("total_cost_usd")
-                break
-    except Exception:
-        pass
-    res = dict(rc=rc, secs=int(time.time() - t0), turns=turns, cost=cost)
-    res["tokens"] = agent_tokens(outdir, kind)
-    ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir), **res)
-    damage, changed = cfg_damage(before, cfg_snapshot())
-    if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
-        ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
-    if damage:
-        ledger(stage="TRIPWIRE", pr=pr, role=role, why=f"{TRIPWIRE_CFG} damaged during an agent run", paths=damage[:12])
-        STOPFILE.write_text("config.json damaged during an agent run (" + ", ".join(damage[:6])
-                            + "); check it against the work folder's backup/ copy before anything else\n")
-        raise SystemExit(f"TRIPWIRE: {TRIPWIRE_CFG} damaged (" + ", ".join(damage[:6]) + "); chain stopped, STOP file written")
-    return res
+        with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
+            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                    start_new_session=True)
+            try:
+                proc.wait(timeout=AGENT_TIMEOUT)
+                rc = proc.returncode
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                rc = 124
+        turns = cost = tokens = None
+        try:
+            for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
+                if '"type":"result"' in line.replace(" ", ""):
+                    j = json.loads(line)
+                    turns, cost = j.get("num_turns"), j.get("total_cost_usd")
+                    tokens = result_tokens(j)
+                    break
+        except (OSError, ValueError, TypeError):
+            pass
+        if tokens is None:
+            tokens = agent_tokens(outdir, kind)
+        res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir), **res)
+        return res
+    finally:
+        damage, changed = cfg_damage(before, cfg_snapshot())
+        if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
+            ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
+        if damage:
+            ledger(stage="TRIPWIRE", pr=pr, role=role, why=f"{TRIPWIRE_CFG} damaged during an agent run", paths=damage[:12])
+            STOPFILE.write_text("config.json damaged during an agent run (" + ", ".join(damage[:6])
+                                + "); check it against the work folder's backup/ copy before anything else\n")
+            raise SystemExit(f"TRIPWIRE: {TRIPWIRE_CFG} damaged (" + ", ".join(damage[:6]) + "); chain stopped, STOP file written")
+
+
+def result_tokens(result):
+    """Read a total token count from the result records emitted by supported agent CLIs."""
+    for key in ("total_tokens", "tokens"):
+        value = result.get(key)
+        if type(value) is int and value >= 0:
+            return value
+    for key in ("total_token_usage", "usage"):
+        usage = result.get(key)
+        if isinstance(usage, dict):
+            total = usage.get("total_tokens")
+            if type(total) is int and total >= 0:
+                return total
+            counts = [usage.get(k) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                             "cache_read_input_tokens")]
+            if all(type(v) is int and v >= 0 for v in counts[:2]):
+                return sum(v for v in counts if type(v) is int and v >= 0)
+    return None
+
+
+def daily_token_usage():
+    """Total known agent tokens in today's local ledger; missing or malformed usage is not treated as zero."""
+    try:
+        rows = [json.loads(line) for line in LEDGER.read_text().splitlines() if line.strip()]
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"daily token cap cannot read usage ledger: {exc}") from exc
+    today = time.strftime("%Y-%m-%d")
+    total = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            raise SystemExit("daily token cap cannot read usage: an agent ledger row is malformed")
+        if row.get("stage") != "agent" or not str(row.get("ts", "")).startswith(today):
+            continue
+        tokens = row.get("tokens")
+        if type(tokens) is not int or tokens < 0:
+            raise SystemExit("daily token cap cannot read usage: an agent ledger row has no token count")
+        total += tokens
+    return total
+
+
+def check_daily_token_cap():
+    cap = LIM["daily_token_cap"]
+    if cap == math.inf:
+        return True
+    used = daily_token_usage()
+    if used >= cap:
+        raise SystemExit(f"daily token cap reached ({used} of {cap}); no new agent run started")
+    return True
+
 
 
 def agent_tokens(outdir, kind):
