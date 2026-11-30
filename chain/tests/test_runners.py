@@ -62,13 +62,17 @@ check("default runner remains local", config.CFG.runner.get("type", "local"), "l
 template = runners.RunnerTemplate(image="python:3.13", size="2", tools=("git", "pytest"), network="isolated")
 check("template shape", (template.image, template.size, template.tools, template.network),
       ("python:3.13", "2", ("git", "pytest"), "isolated"))
+check("controller GH config path is not forwarded", "GH_CONFIG_DIR" in runners.stage_environment(
+    {"GH_CONFIG_DIR": "/controller/no-gh"}), False)
 with mock.patch.object(runners.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
     container = runners.ContainerRunner(template)
-    container.run(["pytest", "-q"], pathlib.Path("."), {"PATH": "/bin", "AZURE_CLIENT_SECRET": "secret"}, 10)
+    container.run(["pytest", "-q"], pathlib.Path("."), {"PATH": "/bin", "AZURE_CLIENT_SECRET": "secret",
+                                                          "GH_CONFIG_DIR": "/controller/no-gh"}, 10)
     args = run.call_args.args[0]
     check("container uses template image", args[args.index("python:3.13")], "python:3.13")
     check("container applies template network", args[args.index("--network") + 1], "isolated")
     check("container strips cloud credentials", "AZURE_CLIENT_SECRET=secret" in args, False)
+    check("container sets isolated GH config", "GH_CONFIG_DIR=/pr-chain-no-gh" in args, True)
 
 # Cloud credentials stay with the controller; instances receive only explicitly safe stage environment.
 provider = FakeProvider()
