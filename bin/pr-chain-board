@@ -169,6 +169,9 @@ def provider_state(today=None):
         pass
     out = {}
     for name, provider in providers.items():
+        if not isinstance(provider, dict):
+            out[name] = {"price_warning": "provider configuration is invalid"}
+            continue
         warning = "price table missing" if not provider.get("prices") else ("shared price table is old" if rates_stale else None)
         updated = provider.get("price_updated")
         if warning is None:
@@ -390,7 +393,8 @@ def apply_config(body):
         provider = read_providers().get(name)
         if not provider:
             return False, "unknown provider"
-        command = read_commands().get(provider.get("command", "")[4:])
+        command_ref = provider.get("command")
+        command = read_commands().get(command_ref[4:]) if isinstance(command_ref, str) and command_ref.startswith("cmd:") else None
         if not isinstance(command, str) or not command_available(command):
             return False, "provider command executable is unavailable; stage was not changed"
         write_models({role: provider["command"]})

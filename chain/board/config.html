@@ -230,7 +230,7 @@ $('commands').onclick=e=>{const a=e.target.closest('a');if(!a)return;
 $('padd').onclick=()=>{let prices;try{prices=JSON.parse($('pprices').value||'{}')}catch(e){$('provmsg').textContent='Prices must be valid JSON';$('provmsg').className='msg bad';return}
  post({save_provider:{name:$('pn').value.trim(),billing:$('pb').value,command:$('pcmd').value,fallbacks:$('pfallback').value.split(',').map(s=>s.trim()).filter(Boolean),prices,price_updated:$('pdate').value}},$('provmsg'))};
 $('providers').onclick=e=>{const a=e.target.closest('[data-provider-save]');if(!a)return;let prices;try{prices=JSON.parse($(`providers`).querySelector(`[data-provider-prices="${a.dataset.providerSave}"]`).value)}catch(err){$(`price-${a.dataset.providerSave}`).textContent='Prices must be valid JSON';return}
- const old=D.provider_state.providers[a.dataset.providerSave];post({save_provider:{...old,prices,price_updated:new Date().toISOString().slice(0,10)}},$(`price-${a.dataset.providerSave}`))};
+ const {price_warning,...old}=D.provider_state.providers[a.dataset.providerSave];post({save_provider:{...old,prices,price_updated:new Date().toISOString().slice(0,10)}},$(`price-${a.dataset.providerSave}`))};
 const promptDraft={};
 function paintPrompts(){if($('prompts').contains(document.activeElement))return;
  $('prompts').innerHTML=(D.prompts||[]).map(p=>{const v=p.name in promptDraft?promptDraft[p.name]:p.text,dirty=v!==p.text;
