@@ -64,4 +64,19 @@ pc._run_agent = ordinary_failure
 result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "other-run", 18)
 assert calls == ["primary"], calls
 assert result["rc"] == 1
+
+calls.clear()
+
+
+def http_429(role, model, brief, cwd, outdir, pr, _home):
+    calls.append(getattr(model, "name", ""))
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "err.txt").write_text("HTTP 429 Too Many Requests")
+    return {"rc": 1, "provider": "primary"}
+
+
+pc._run_agent = http_429
+result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "http-429-run", 19)
+assert calls == ["primary", "backup"], calls
+assert result["rc"] == 0 and result["provider"] == "backup", result
 print("PASS")
