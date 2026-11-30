@@ -25,3 +25,11 @@ def test_recovery_lock_wait_times_out(tmp_path):
     finally:
         holder.terminate()
         holder.wait(timeout=2)
+
+
+def test_recovery_lock_accepts_unlimited_wait_when_uncontended(tmp_path):
+    lock, waited = recovery.acquire_stage_lock(tmp_path, timeout=None)
+    try:
+        assert waited is False
+    finally:
+        lock.close()
