@@ -1,9 +1,22 @@
 """Per-issue spend budgets: estimation, overrides, stage stops, and unknown actuals."""
 import pathlib
 import sys
+import importlib.machinery
+import importlib.util
+import json
+import os
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import budgets
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRATCH = pathlib.Path(tempfile.mkdtemp(prefix="issue-budget-test-")).resolve()
+os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=str(SCRATCH / "work"))
+sys.path.insert(0, str(ROOT / "agent-kit"))
+loader = importlib.machinery.SourceFileLoader("prchain_budget", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_budget", loader))
+loader.exec_module(pc)
 
 
 def check_plan_estimate_uses_acceptance_items_files_and_effort_tags():
@@ -44,10 +57,32 @@ def check_unicode_acceptance_and_bare_named_file_are_counted():
     assert estimate["basis"]["files"] == 1
 
 
+def check_chain_stops_at_next_agent_boundary_after_issue_overrun():
+    work = SCRATCH / "budget-work"
+    issue_dir = work / "issues" / "73"
+    issue_dir.mkdir(parents=True)
+    (issue_dir / "STATE.json").write_text(json.dumps({"budget": {"usd": 10, "tokens": 1000}}))
+    (work / "ledger.jsonl").write_text(json.dumps({"stage": "agent", "pr": "i73", "cost": 12, "tokens": 1200}) + "\n")
+    pc.WORK = work
+    pc.CFG.budgets["enabled"] = True
+    pc.pr_info = lambda pr: {"closingIssuesReferences": [{"number": 73}]}
+    stopped = []
+    pc.die = lambda pr, status, why: stopped.append((pr, status, why))
+    try:
+        pc.issue_budget_check(456, "audit")
+    except pc.IssueBudgetStop as exc:
+        assert "spent $12.00" in str(exc)
+    else:
+        raise AssertionError("the audit stage should not start after the issue budget is exceeded")
+    assert stopped[0][1] == "NEEDS-PERSON"
+    assert "budget $10.00" in stopped[0][2] and "remaining work: audit" in stopped[0][2]
+
+
 check_plan_estimate_uses_acceptance_items_files_and_effort_tags()
 check_person_size_override_wins_and_is_optional()
 check_over_budget_stops_with_spend_budget_and_remaining_work()
 check_unknown_actual_cost_stays_unknown()
 check_empty_issue_body_has_a_small_estimate_without_invented_basis()
 check_unicode_acceptance_and_bare_named_file_are_counted()
+check_chain_stops_at_next_agent_boundary_after_issue_overrun()
 print("issue budget tests: PASS")
