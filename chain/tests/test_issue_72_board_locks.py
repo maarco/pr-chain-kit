@@ -1,5 +1,13 @@
 """Board lock controls and request delivery use only a scratch work folder."""
-import importlib.machinery, importlib.util, json, os, pathlib, shutil, sys, tempfile, threading, time, urllib.request
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import tempfile
+import threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="lockswork--"))
