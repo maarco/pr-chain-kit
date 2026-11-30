@@ -1,7 +1,7 @@
 # Disposable stage runners
 
-Issue: #81  
-Status: Implemented  
+Issue: #81
+Status: Implemented
 Owner: pr-chain maintainers
 
 ## Problem
@@ -20,7 +20,7 @@ image; `ssh` distributes stages across the configured host pool and copies the w
 `chain/runners.py` provides `RunnerTemplate`, `SSHRunner`, `ContainerRunner`, `CloudProvider`, and
 `ManagedCloudRunner`. Cloud providers implement tagged listing, creation, health checks, stage execution, and
 permanent deletion. The manager applies maximum instance, lifetime, idle, and spend limits. Runner environments
-exclude cloud-provider credentials. `chain/config.py` reads optional runner settings; `bin/pr-chain` selects only
+exclude cloud-provider credentials and controller GitHub config paths. `chain/config.py` reads optional runner settings; `bin/pr-chain` selects only
 local, container, or SSH execution. Cloud providers are injected by an embedding host until an adapter is added.
 
 ## Scenarios

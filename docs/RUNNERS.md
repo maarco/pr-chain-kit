@@ -39,7 +39,8 @@ per_host_limit = 1
 
 `chain/runners.py` defines the shared `RunnerTemplate`, the `CloudProvider` interface, and `ManagedCloudRunner`.
 An adapter keeps its account credentials in the controller process and implements create, health check, stage
-execution, tagged listing, and permanent delete. The manager creates VMs on demand, reuses healthy VMs, enforces
+execution (including staging the worktree and copying its results back), tagged listing, and permanent delete.
+The manager creates VMs on demand, reuses healthy VMs, enforces
 instance, maximum lifetime, and reserved spend limits, and deletes VMs after the idle timeout. `cleanup_leftovers()`
 deletes instances matching the configured ownership tags after a controller restart. The provider contract has
 no stop or power-off operation. No provider SDK or real cloud adapter is included in this slice; its lifecycle
@@ -47,7 +48,9 @@ contract is exercised with a fake provider.
 
 Cloud credential environment variables (`AWS_*`, `AZURE_*`, `ARM_*`, `LINODE_*`, `LKE_*`, `CLOUD_*`, and
 DigitalOcean tokens) are removed before a stage environment reaches an SSH host, container, or provider. Configure
-agent-side credentials on the runner image or host when the model CLI requires them.
+agent-side credentials on the runner image or host when the model CLI requires them. The controller's GitHub CLI
+config path is never forwarded: SSH and container runners use a separate empty config directory, and cloud
+providers must provide the same isolation.
 
 The template's `image`, `size`, `tools`, and `network` fields are shared by local container and cloud execution.
 The meaning of `size` is provider-specific for cloud adapters and a CPU count for Docker.
