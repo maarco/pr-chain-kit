@@ -1,10 +1,8 @@
 """Unknown spend remains visibly unknown in all board spend totals."""
 import importlib.machinery
 import importlib.util
-import json
 import os
 import pathlib
-import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config.toml"))
