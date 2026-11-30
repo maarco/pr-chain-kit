@@ -11,7 +11,7 @@ Operators need to move a stage between agent providers as limits and prices chan
 Keep the existing stage command configuration working. Add an opt-in provider catalog, a local CLI check before a stage switch, quota fallback order, and explicit price freshness warnings. The feature makes no model request during a check and adds no service or purchase flow.
 
 ## What people see
-The board Config page shows provider billing mode, price entries, fallback order, and price freshness. A stage can be assigned to a provider; the board probes the local version of a supported provider CLI before saving. Spend remains an estimate, and unknown values are not treated as free.
+The board Config page shows provider billing mode, price entries, fallback order, and price freshness. A stage can be assigned to a provider; the board probes the local version of a supported provider CLI before saving. Chain History names the provider used after a run. Spend remains an estimate, and unknown values are not treated as free.
 
 ## Contract
 `providers.json` sits beside `models.json`. Each key maps to an object with `billing` (`subscription` or `per-token`), `command` (`cmd:<name>`), `prices` keyed by model with input/output dollars per million tokens, `price_updated` (`YYYY-MM-DD`), and ordered `fallbacks` provider names. Providers without a catalog entry do not alter existing runs.
