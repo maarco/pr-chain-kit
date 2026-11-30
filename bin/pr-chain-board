@@ -1494,11 +1494,15 @@ def lock_action(n, body, actor="board"):
             return 400, {"error": "message must contain 1 to 4000 characters"}
         if not info["agent_running"]:
             return 409, {"error": "agent has already exited; request timed out"}
-        request = {"id": f"{time.time_ns()}", "action": action, "message": message,
+        request = {"id": f"{time.time_ns()}-{threading.get_ident()}", "action": action, "message": message,
                    "actor": str(actor)[:100], "created": datetime.now(timezone.utc).isoformat()}
-        tmp = path / "request.json.tmp"
+        request_dir = path / "requests"
+        request_dir.mkdir(exist_ok=True)
+        request_file = request_dir / f"{request['id']}.json"
+        tmp = path / f".request-{request['id']}.tmp"
         tmp.write_text(json.dumps(request, ensure_ascii=False))
-        os.replace(tmp, path / "request.json")
+        os.replace(tmp, request_file)
+        (path / "request.json").write_text(json.dumps(request, ensure_ascii=False))
         if action == "save":
             deadline = time.monotonic() + float(os.environ.get("PR_CHAIN_REQUEST_TIMEOUT", "8"))
             while time.monotonic() < deadline:

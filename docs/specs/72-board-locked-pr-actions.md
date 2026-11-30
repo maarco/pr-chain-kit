@@ -16,7 +16,7 @@ On `/prs`, an active PR row shows “Locked · Actions”. Opening it exposes �
 ## Contract
 - `GET /api/prs` and `GET /api/pr/<n>` include `lock: {locked, agent_running}`.
 - Same-origin JSON `POST /api/pr/<n>/lock` accepts `{action: "stop", confirmed: true}`, `{action: "save"}`, or `{action: "message", message: "…"}`.
-- Requests are atomically written to `locks/<n>/request.json`; the running agent is told to check that file and acknowledge handled requests in `ack.json`.
+- Each request is atomically queued as `locks/<n>/requests/<id>.json`; the running agent checks that directory and acknowledges handled requests in `ack.json`. `request.json` remains a snapshot of the latest request for inspection.
 - Stop actions end the agent process group and chain owner, release `claims/<n>` and `locks/<n>`, set state to STOPPED, and append an actor/action row to `ledger.jsonl`.
 
 ## Scenarios

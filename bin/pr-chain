@@ -763,11 +763,11 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
     env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home),
                         fresh=True)
     lock_dir = LOCKS / str(pr) if str(pr).isdigit() else None
-    request_path = lock_dir / "request.json" if lock_dir else None
+    request_path = lock_dir / "requests" if lock_dir else None
     ack_path = lock_dir / "ack.json" if lock_dir else None
     prompt = f"Read {brief} and follow it exactly."
     if request_path:
-        prompt += (f" While working, check {request_path} for maintainer requests. For each new request, follow its message, "
+        prompt += (f" While working, check {request_path} for new maintainer request JSON files. For each unhandled request, follow its message, "
                    f"then write its id as JSON {{\"id\": \"...\"}} to {ack_path} after you have handled it.")
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
