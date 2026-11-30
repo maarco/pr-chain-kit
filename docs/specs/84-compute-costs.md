@@ -1,7 +1,7 @@
 # Per-stage compute cost estimates
 
-Issue: #84  
-Status: Implemented  
+Issue: #84
+Status: Implemented
 Owner: pr-chain maintainers
 
 ## Problem
