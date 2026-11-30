@@ -188,16 +188,23 @@ def command_available(command):
                     continue
                 tool = value
                 break
+    probe_command = [shutil.which(tool) or tool, "--version"]
     if Path(tool).name in {"python", "python2", "python3", "node", "ruby", "perl"}:
-        script = next((value for value in probe_words[1:] if not value.startswith("-")), "")
-        if script and (Path(script).suffix in {".js", ".mjs", ".pl", ".py", ".rb"}
-                       or script.startswith(("/", "./", "../"))) and not Path(script).is_file():
+        script_index = next((index for index, value in enumerate(probe_words[1:], 1)
+                             if Path(value).suffix in {".js", ".mjs", ".pl", ".py", ".rb"}
+                             or value.startswith(("/", "./", "../"))), None)
+        if script_index is None:
             return False
+        script = probe_words[script_index]
+        if not Path(script).is_file():
+            return False
+        probe_command = [shutil.which(tool) or tool, *probe_words[1:script_index], script, "--version"]
     executable = shutil.which(tool)
     if not executable:
         return False
     try:
-        probe = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
+        probe_command[0] = executable
+        probe = subprocess.run(probe_command, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
         return False
