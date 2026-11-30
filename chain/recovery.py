@@ -44,10 +44,10 @@ def process_alive(record: dict) -> bool:
     return start is not None and start == session.get("start")
 
 
-def acquire_stage_lock(outdir: Path, timeout: float):
+def acquire_stage_lock(outdir: Path, timeout: float | None):
     """Lock a stage across controller restarts; the spawned agent inherits this descriptor."""
     lock = open(outdir / "run.lock", "a")  # noqa: SIM115 - the caller passes this descriptor to the agent process
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     waited = False
     while True:
         try:
@@ -55,11 +55,11 @@ def acquire_stage_lock(outdir: Path, timeout: float):
             return lock, waited
         except BlockingIOError:
             waited = True
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
                 lock.close()
                 raise TimeoutError(f"timed out waiting for stage lock: {outdir}")
-            time.sleep(min(0.1, remaining))
+            time.sleep(0.1 if remaining is None else min(0.1, remaining))
 
 
 def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_waited: bool = False) -> tuple[str, dict]:
