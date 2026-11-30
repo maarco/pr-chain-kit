@@ -23,25 +23,36 @@ def check(name, got, want):
 with tempfile.TemporaryDirectory(prefix="issue83-recovery-") as raw:
     root = pathlib.Path(raw)
     marker, starts, agent, controller = root / "agent.pid", root / "starts", root / "agent.sh", root / "controller.py"
-    agent.write_text('#!/bin/sh\necho start >> "$ISSUE83_STARTS"\necho $$ > "$ISSUE83_MARKER"\nsleep 1\necho done\n')
+    agent.write_text("""#!/bin/sh
+echo start >> "$ISSUE83_STARTS"
+echo $$ > "$ISSUE83_MARKER"
+sleep 1
+echo '{"type":"result","num_turns":1,"total_cost_usd":0}'
+""")
     agent.chmod(0o755)
     controller.write_text('''import importlib.machinery, importlib.util, os, pathlib, sys
 src = pathlib.Path(os.environ["ISSUE83_ROOT"]) / "bin/pr-chain"
 loader = importlib.machinery.SourceFileLoader("prchain_issue83", str(src))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue83", loader)); loader.exec_module(pc)
+assert pc.CFG.recover_runs is False
+pc.CFG.recover_runs = True
 pc.agent_cmd = lambda *a, **k: [os.environ["ISSUE83_AGENT"]]
 pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.environ["ISSUE83_DIR"]), pathlib.Path(os.environ["ISSUE83_DIR"]), "83")
 ''')
     env = dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home", ISSUE83_ROOT=str(ROOT),
                ISSUE83_DIR=str(root), ISSUE83_AGENT=str(agent), ISSUE83_MARKER=str(marker), ISSUE83_STARTS=str(starts),
                PR_CHAIN_CONFIG=str(TEST_CONFIG), KIT_WORK=str(root / "work"), PR_CHAIN_WT_ROOT=str(root / "wt"))
+    (root / "work").mkdir()
     first = subprocess.Popen([sys.executable, "-B", str(controller)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(200):
-        if marker.exists() or first.poll() is not None:
+        record = root / "run.json"
+        if marker.exists() and record.exists() and '"status": "running"' in record.read_text():
+            break
+        if first.poll() is not None:
             break
         time.sleep(0.01)
-    check("first controller starts the stage agent", marker.exists(), True)
-    if marker.exists():
+    check("first controller records its running stage agent", marker.exists() and (root / "run.json").exists(), True)
+    if marker.exists() and record.exists():
         os.kill(first.pid, signal.SIGKILL)
         first.wait()
         second = subprocess.run([sys.executable, "-B", str(controller)], env=env, capture_output=True, text=True, timeout=10, check=False)
@@ -53,6 +64,27 @@ pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.e
             saved = json.loads(record.read_text())
             check("run record has checkout and template identity", bool(saved.get("checkout")) and bool(saved.get("template_version")), True)
             check("run record has agent session", bool(saved.get("agent_session")), True)
+    recreated = root / "recreated"
+    recreated.mkdir()
+    env.update(ISSUE83_DIR=str(recreated), ISSUE83_MARKER=str(recreated / "agent.pid"), ISSUE83_STARTS=str(recreated / "starts"))
+    first = subprocess.Popen([sys.executable, "-B", str(controller)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(200):
+        record = recreated / "run.json"
+        if (recreated / "agent.pid").exists() and record.exists() and '"status": "running"' in record.read_text():
+            break
+        if first.poll() is not None:
+            break
+        time.sleep(0.01)
+    check("second scenario records its running agent", (recreated / "run.json").exists(), True)
+    if (recreated / "agent.pid").exists():
+        os.kill(first.pid, signal.SIGKILL)
+        first.wait()
+        os.killpg(int((recreated / "agent.pid").read_text()), signal.SIGKILL)
+        replacement = subprocess.run([sys.executable, "-B", str(controller)], env=env, capture_output=True,
+                                     text=True, timeout=10, check=False)
+        check("lost agent is recreated successfully", replacement.returncode, 0)
+        check("recreation is recorded", json.loads((recreated / "run.json").read_text()).get("recreated"), True)
+        check("replacement launches exactly once", (recreated / "starts").read_text().splitlines(), ["start", "start"])
     else:
         first.terminate()
         first.wait()
