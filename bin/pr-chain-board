@@ -1431,7 +1431,7 @@ def _kill_pid(pid):
     os.kill(int(pid), signal.SIGTERM)
 
 
-def _stop_locked_run(n, path, info, actor, stage):
+def _stop_locked_run(n, path, actor, stage):
     agent = (path / "agent-pgid").read_text().strip() if (path / "agent-pgid").exists() else ""
     if agent and _pid_alive(agent):
         try:
@@ -1439,7 +1439,7 @@ def _stop_locked_run(n, path, info, actor, stage):
         except (ValueError, ProcessLookupError, PermissionError):
             pass
     try:
-        _kill_pid(info["pid"])
+        _kill_pid((path / "pid").read_text().strip())
     except (ValueError, ProcessLookupError, PermissionError):
         pass
     shutil.rmtree(WORK / "claims" / str(n), ignore_errors=True)
@@ -1470,7 +1470,7 @@ def lock_info(n):
         agent = (path / "agent-pid").read_text().strip()
     except OSError:
         agent = ""
-    return {"locked": True, "agent_running": _pid_alive(agent), "pid": pid}
+    return {"locked": True, "agent_running": _pid_alive(agent)}
 
 
 def lock_action(n, body, actor="board"):
@@ -1499,7 +1499,7 @@ def lock_action(n, body, actor="board"):
                 try:
                     ack = json.loads((path / "ack.json").read_text())
                     if ack.get("id") == request["id"]:
-                        _stop_locked_run(n, path, info, actor, "board-save-stop")
+                        _stop_locked_run(n, path, actor, "board-save-stop")
                         return 200, {"saved": "delivered", "request_id": request["id"]}
                 except (OSError, ValueError):
                     pass
@@ -1511,7 +1511,7 @@ def lock_action(n, body, actor="board"):
     if action == "stop":
         if body.get("confirmed") is not True:
             return 400, {"error": "confirmation required"}
-        _stop_locked_run(n, path, info, actor, "board-stop")
+        _stop_locked_run(n, path, actor, "board-stop")
         return 200, {"saved": "stopped"}
     return 400, {"error": "action must be stop, save, or message"}
 
