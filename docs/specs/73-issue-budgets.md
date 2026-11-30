@@ -1,7 +1,7 @@
 # Per-issue spend budgets
 
-Issue: #73  
-Status: Implemented  
+Issue: #73
+Status: Implemented
 Owner: pr-chain maintainers
 
 ## Problem
