@@ -119,6 +119,10 @@ pr-chain path                 # where the kit's own files live
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate); the kollab setup (Codex) is `examples/kollab/models.json`.
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
+- The board's provider catalog in `providers.json` records subscription or per-token billing, per-model prices,
+  and quota fallback order. A stage provider change checks that the command executable exists without invoking it.
+  A quota error can advance to the next configured provider; ordinary errors do not. Missing or old prices are
+  marked unknown, and a run records the provider it used.
 
 ## Loop and board
 

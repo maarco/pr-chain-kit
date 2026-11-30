@@ -12,6 +12,7 @@ Run: pr-chain-board [port]
 """
 import hashlib
 import json
+import math
 import shlex
 import urllib.request
 import os
@@ -59,6 +60,8 @@ NO_BUILD = WORK / "NO-BUILD"
 CONFIG_PAGE = PC / "board" / "config.html"
 PROFILES_FILE = MODELS_FILE.with_name("profiles.json")
 COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a stage value cmd:<name> runs one
+PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
+RATES_FILE = MODELS_FILE.with_name("rates.json")
 # keep in sync with MODEL_ROLES in bin/pr-chain
 BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku"}
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
@@ -96,6 +99,87 @@ def read_commands():
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def read_providers():
+    try:
+        data = json.loads(PROVIDERS_FILE.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def validate_provider(provider):
+    if not isinstance(provider, dict):
+        return "provider must be an object"
+    name = provider.get("name")
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        return "provider name must use letters, digits, . _ - (max 32)"
+    if provider.get("billing") not in ("subscription", "per-token"):
+        return "billing must be subscription or per-token"
+    command = provider.get("command")
+    if not isinstance(command, str) or not re.fullmatch(r"cmd:[A-Za-z0-9][A-Za-z0-9._-]{0,31}", command):
+        return "provider command must be a cmd:<name> reference"
+    fallbacks = provider.get("fallbacks", [])
+    providers = read_providers()
+    if not isinstance(fallbacks, list) or any(not isinstance(item, str) or item == name for item in fallbacks):
+        return "fallbacks must be a list of other provider names"
+    if any(item not in providers and item != name for item in fallbacks):
+        return "fallbacks must name saved providers"
+    prices = provider.get("prices", {})
+    if not isinstance(prices, dict):
+        return "prices must be a model-to-price table"
+    for model, price in prices.items():
+        if not isinstance(model, str) or not model or not isinstance(price, dict):
+            return "each price needs a model name and price object"
+        for key in ("input", "output"):
+            value = price.get(key)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                return f"{model}: {key} price must be a non-negative number"
+    updated = provider.get("price_updated", "")
+    if updated:
+        try:
+            if not isinstance(updated, str) or datetime.fromisoformat(updated).date().isoformat() != updated:
+                return "price_updated must be YYYY-MM-DD"
+        except ValueError:
+            return "price_updated must be YYYY-MM-DD"
+    return None
+
+
+def command_available(command):
+    """Check that a configured command's executable exists; never run a provider command."""
+    try:
+        words = shlex.split(command.replace("<brief.md>", "brief.md"))
+    except (TypeError, ValueError):
+        return False
+    return bool(words and shutil.which(words[0]))
+
+
+def provider_state(today=None):
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    providers = read_providers()
+    try:
+        rates_date = json.loads(RATES_FILE.read_text()).get("_looked_up")
+    except (OSError, ValueError, AttributeError):
+        rates_date = None
+    rates_stale = False
+    try:
+        rates_stale = (datetime.fromisoformat(today).date() - datetime.fromisoformat(rates_date).date()).days > 30
+    except (TypeError, ValueError):
+        pass
+    out = {}
+    for name, provider in providers.items():
+        warning = "price table missing" if not provider.get("prices") else ("shared price table is old" if rates_stale else None)
+        updated = provider.get("price_updated")
+        if warning is None:
+            try:
+                age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(updated).date()).days
+                if age > 30:
+                    warning = f"prices are {age} days old"
+            except (TypeError, ValueError):
+                warning = "price date missing or invalid"
+        out[name] = {**provider, "price_warning": warning}
+    return {"providers": out, "unknown_cost": None, "rates_date": rates_date}
 
 
 def command_uses(name):
@@ -232,6 +316,7 @@ def config_state():
     return {"prompts": [dict(name=f.name, text=f.read_text(), use=PROMPT_USE.get(f.name, "")) for f in prompt_files()],
             "models": models, "builtins": BUILTIN_MODELS, "models_file": str(MODELS_FILE),
             "commands": commands, "labels": labels, "profiles": profiles,
+            "provider_state": provider_state(),
             "named": {n: {"cmd": c, "uses": dict(zip(("stages", "profiles"), command_uses(n)))}
                       for n, c in sorted(read_commands().items())},
             "threads": read_threads(), "prs_at_once": read_prs_at_once(), "build_issues": not NO_BUILD.exists(), "land_mode": CONF.land_mode,
@@ -288,6 +373,28 @@ def apply_config(body):
     Profile operations run first and return before anything else writes, so a rejected
     request never touches models.json."""
     saved = []
+    if "save_provider" in body:
+        provider = body["save_provider"]
+        err = validate_provider(provider)
+        if err:
+            return False, err
+        providers = read_providers()
+        providers[provider["name"]] = provider
+        write_atomic(PROVIDERS_FILE, json.dumps(providers, indent=2, sort_keys=True) + "\n")
+        return True, f"provider saved: {provider['name']}"
+    if "set_stage_provider" in body:
+        choice = body["set_stage_provider"] if isinstance(body["set_stage_provider"], dict) else {}
+        role, name = choice.get("role"), choice.get("provider")
+        if role not in BUILTIN_MODELS:
+            return False, "unknown stage"
+        provider = read_providers().get(name)
+        if not provider:
+            return False, "unknown provider"
+        command = read_commands().get(provider.get("command", "")[4:])
+        if not isinstance(command, str) or not command_available(command):
+            return False, "provider command executable is unavailable; stage was not changed"
+        write_models({role: provider["command"]})
+        return True, f"checked local command and saved {role} -> {name}"
     if "save_prompt" in body:  # a stage brief; the old text is kept in prompts/.history, and no {{SLOT}} may disappear
         c = body["save_prompt"] if isinstance(body["save_prompt"], dict) else {}
         name, text = c.get("name"), c.get("text")
@@ -1806,11 +1913,11 @@ def spend_table():
     if table_cache["data"] and time.time() - table_cache["at"] < 5:
         return table_cache["data"]
     today = time.strftime("%Y-%m-%d")
-    per, days, dusd, by_model = {}, {}, {}, {}
+    per, days, dusd, days_unpriced, by_model = {}, {}, {}, {}, {}
     for r in spend_runs():
         if r["end"]:
             continue
-        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, missing=0, last="", models={}))
+        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, unpriced_today=0, runs=0, missing=0, last="", models={}))
         tok, usd = r["tok"] or 0, r["usd"] or 0.0
         d["tok"] += tok
         d["usd"] += usd
@@ -1821,13 +1928,16 @@ def spend_table():
         if r["ts"].startswith(today):
             d["today"] += tok
             d["usd_today"] += usd
+            d["unpriced_today"] += r["usd"] is None
         m = r.get("real") or str(r["model"]).replace("codex:", "")
         for bag in (d["models"], by_model):
-            e = bag.setdefault(m, [0, 0.0])
+            e = bag.setdefault(m, [0, 0.0, 0])
             e[0] += tok
             e[1] += usd
+            e[2] += r["usd"] is None
         days[r["ts"][:10]] = days.get(r["ts"][:10], 0) + tok
         dusd[r["ts"][:10]] = dusd.get(r["ts"][:10], 0.0) + usd
+        days_unpriced[r["ts"][:10]] = days_unpriced.get(r["ts"][:10], 0) + (r["usd"] is None)
     try:
         idx = {q["number"]: q for q in gh_json("spendidx", 600, ["pr", "list", "--state", "all", "--limit", "400", "--json",
                                                                   "number,title,state,headRefName,closingIssuesReferences"])}
@@ -1841,12 +1951,14 @@ def spend_table():
     for n, d in per.items():
         if isinstance(n, str):
             if n[:1] == "i" and n[1:].isdigit():
-                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0))
+                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, unpriced_today=0, prs=[], build=0))
                 e["tok"] += d["tok"]
                 e["today"] += d["today"]
                 e["usd"] += d["usd"]
                 e["usd_today"] += d["usd_today"]
                 e["build"] += d["tok"]
+                e["unpriced"] += d["unpriced"]
+                e["unpriced_today"] += d["unpriced_today"]
             continue
         q = idx.get(n) or {}
         links = {i["number"] for i in q.get("closingIssuesReferences") or []}
@@ -1862,13 +1974,16 @@ def spend_table():
             e["usd"] += d["usd"]
             e["usd_today"] += d["usd_today"]
             e["prs"].append(n)
+            e["unpriced"] = e.get("unpriced", 0) + d["unpriced"]
+            e["unpriced_today"] = e.get("unpriced_today", 0) + d["unpriced_today"]
     issues = [dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""), **e) for i, e in iss.items()]
     data = dict(prs=prs, issues=issues, total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
                 usd=sum(d["usd"] for d in per.values()), usd_today=dusd.get(today, 0.0),
                 unpriced=sum(d["unpriced"] for d in per.values()), runs=sum(d["runs"] for d in per.values()),
-                models=[dict(model=k, tok=v[0], usd=v[1]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
+                unpriced_today=sum(d["unpriced_today"] for d in per.values()),
+                models=[dict(model=k, tok=v[0], usd=v[1], unpriced=v[2]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
                 rates=dict(rate_used), rates_at=time.strftime("%Y-%m-%d %H:%M", time.localtime(table["at"])) if table["at"] else "",
-                days=[dict(day=k, tok=v, usd=dusd.get(k, 0.0)) for k, v in sorted(days.items())][-10:], since=min((r["ts"] for r in spend_runs()), default="")[:10],
+                days=[dict(day=k, tok=v, usd=dusd.get(k, 0.0), unpriced=days_unpriced.get(k, 0)) for k, v in sorted(days.items())][-10:], since=min((r["ts"] for r in spend_runs()), default="")[:10],
                 unlinked=sum(1 for q in prs if not q["issues"]))
     table_cache.update(at=time.time(), data=data)
     return data
@@ -1881,7 +1996,8 @@ def tok_maps():
 
 def usd_maps():
     t = spend_table()
-    return {q["n"]: round(q["usd"], 2) for q in t["prs"]}, {i["n"]: round(i["usd"], 2) for i in t["issues"]}
+    return ({q["n"]: None if q.get("unpriced") else round(q["usd"], 2) for q in t["prs"]},
+            {i["n"]: None if i.get("unpriced") else round(i["usd"], 2) for i in t["issues"]})
 
 
 class H(BaseHTTPRequestHandler):
