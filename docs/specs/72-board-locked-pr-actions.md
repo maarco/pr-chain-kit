@@ -1,7 +1,7 @@
 # Board controls for locked pull requests
 
-Issue: #72  
-Status: Implemented  
+Issue: #72
+Status: Implemented
 Owner: pr-chain maintainers
 
 ## Problem
