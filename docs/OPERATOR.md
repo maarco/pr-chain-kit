@@ -143,7 +143,8 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 ## Commands
 
 ```bash
-pr-chain init                 # write ~/.config/pr-chain/pr-chain.toml and check gh, git and an agent CLI
+pr-chain init                 # configure pr-chain and check setup requirements
+pr-chain init --dry-run       # preview setup without writing files
 pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows); requires an existing work folder
 pr-chain run 970 --land       # the loop: review/fix/audit/UI/CI/merge
 pr-chain land 970 --land      # skip review/fix: gate + land at the current head
@@ -214,7 +215,7 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
 - One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one file-locked claim per PR.
 - Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
-- Daily agent-token limiting is off by default. Set `[limits] daily_token_cap = 500000` to refuse new agent runs after that day's recorded token use reaches the cap. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
+- Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
 - A head someone else pushed is left alone for `limits.head_min_age_minutes` (45).
 - The tripwire (when `[tripwire] settings_file` is set): every setting in that file is snapshotted before
   and after each agent as names and digests, never values. It stops every chain only on damage: the file
