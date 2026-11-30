@@ -43,6 +43,7 @@ Stable release updates are off by default and require an explicit managed instal
 | Model choice per stage | `~/.config/pr-chain/models.json`, `commands.json`, `profiles.json` |
 | Prompts you edit on the board | `~/.config/pr-chain/prompts/<name>.md`; prompts you never edited keep updating with the kit |
 | Limits (PRs at once, rounds...) | `[limits]` in your `pr-chain.toml` |
+| Stage execution location | Optional `[runner]` settings; see [runner guide](docs/RUNNERS.md) |
 | Run history, per-PR state, agent logs | `~/.local/state/pr-chain/work` |
 | One checkout of your repo per stage | `~/.local/state/pr-chain/wt`, removed when a chain ends |
 | The kit's own files | `pr-chain path` prints it |
@@ -81,6 +82,7 @@ prompt edits go straight into `chain/prompts/`.
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
 | `[limits]` | Overrides any limit in `chain/flow.json`, e.g. `prs_at_once = 3` (PRs worked on at once) or `max_rounds = 4`. An unknown name is an error. |
+| `[runner]` | Opt-in local container or SSH execution for stage agents. The default `local` keeps the current controller execution. |
 
 Agents run unattended with permission prompts off (`--dangerously-skip-permissions` /
 `--dangerously-bypass-approvals-and-sandbox` in `chain/commands.json`). Run the chain on a machine
