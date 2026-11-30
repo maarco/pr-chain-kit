@@ -179,10 +179,10 @@ function paintProfiles(){
   <div class="act"><a class="go" id="savep">Save Stages As Profile</a></div></div>`;
  $('savep').onclick=()=>post({save_profile:$('pname').value.trim(),models:Object.fromEntries(ROLES.map(r=>[r,stageVal(r)]))},$('pmsg'));
 }
-function usesText(u){const a=[];if(u.stages.length)a.push(`stages <b>${esc(u.stages.join(', '))}</b>`);if(u.profiles.length)a.push(`profiles <b>${esc(u.profiles.join(', '))}</b>`);return a.length?'used by '+a.join(' · '):'not used'}
+function usesText(u){const a=[];if(u.stages.length)a.push(`stages <b>${esc(u.stages.join(', '))}</b>`);if(u.profiles.length)a.push(`profiles <b>${esc(u.profiles.join(', '))}</b>`);if(u.providers.length)a.push(`providers <b>${esc(u.providers.join(', '))}</b>`);return a.length?'used by '+a.join(' · '):'not used'}
 function paintCommands(){
  if($('commands').contains(document.activeElement))return;
- const rows=Object.entries(D.named||{}).map(([n,o])=>{const t=n in cmdDraft?cmdDraft[n]:o.cmd,dirty=n in cmdDraft&&cmdDraft[n]!==o.cmd,used=o.uses.stages.length||o.uses.profiles.length;
+ const rows=Object.entries(D.named||{}).map(([n,o])=>{const t=n in cmdDraft?cmdDraft[n]:o.cmd,dirty=n in cmdDraft&&cmdDraft[n]!==o.cmd,used=o.uses.stages.length||o.uses.profiles.length||o.uses.providers.length;
   return `<div class="cm"><div class="hd"><span class="nm">${esc(n)}</span><span class="uses">${summary(t)}<span class="sep">·</span>${usesText(o.uses)}</span>
    <div class="act">${dirty?'<span class="dirty">edited</span>':''}<a class="go" data-save="${esc(n)}"${dirty?'':' aria-disabled="true"'}>Save</a><a data-dup="${esc(n)}">Duplicate</a><a class="del" data-cdel="${esc(n)}"${used?' aria-disabled="true" title="still used"':''}>Delete</a></div></div>
    <textarea data-c="${esc(n)}" spellcheck="false" rows="2">${esc(t)}</textarea></div>`}).join('');

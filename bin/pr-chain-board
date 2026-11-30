@@ -247,7 +247,7 @@ def provider_rate(provider_name, model):
 
 
 def command_uses(name):
-    """Where cmd:<name> is referenced: stage names in models.json and profile names."""
+    """Where cmd:<name> is referenced by stages, profiles, or provider entries."""
     ref = f"cmd:{name}"
     try:
         cur = json.loads(MODELS_FILE.read_text())
@@ -255,7 +255,8 @@ def command_uses(name):
         cur = {}
     stages = sorted(r for r, v in cur.items() if v == ref)
     profiles = sorted(n for n, p in read_profiles().items() if isinstance(p, dict) and ref in p.values())
-    return stages, profiles
+    providers = sorted(n for n, p in read_providers().items() if isinstance(p, dict) and p.get("command") == ref)
+    return stages, profiles, providers
 
 
 def validate_command(name, cmd):
@@ -381,7 +382,7 @@ def config_state():
             "models": models, "builtins": BUILTIN_MODELS, "models_file": str(MODELS_FILE),
             "commands": commands, "labels": labels, "profiles": profiles,
             "provider_state": provider_state(),
-            "named": {n: {"cmd": c, "uses": dict(zip(("stages", "profiles"), command_uses(n)))}
+            "named": {n: {"cmd": c, "uses": dict(zip(("stages", "profiles", "providers"), command_uses(n)))}
                       for n, c in sorted(read_commands().items())},
             "threads": read_threads(), "prs_at_once": read_prs_at_once(), "build_issues": not NO_BUILD.exists(), "land_mode": CONF.land_mode,
             "running": {"chains": len(chains), "agents": agents, "loop_cmd": loop_cmd, "chain_cmds": chains}}
@@ -494,10 +495,11 @@ def apply_config(body):
         cmds = read_commands()
         if not isinstance(name, str) or name not in cmds:
             return False, f"no such command: {name!r}"
-        stages, profs = command_uses(name)
-        if stages or profs:
+        stages, profs, providers = command_uses(name)
+        if stages or profs or providers:
             return False, f"{name} is still used by " + ", ".join(
-                ([f"stages {', '.join(stages)}"] if stages else []) + ([f"profiles {', '.join(profs)}"] if profs else []))
+                ([f"stages {', '.join(stages)}"] if stages else []) + ([f"profiles {', '.join(profs)}"] if profs else [])
+                + ([f"providers {', '.join(providers)}"] if providers else []))
         del cmds[name]
         write_atomic(COMMANDS_FILE, json.dumps(cmds, indent=2, sort_keys=True) + "\n")
         return True, f"command deleted: {name}"
