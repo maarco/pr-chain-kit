@@ -120,7 +120,7 @@ pr-chain path                 # where the kit's own files live
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
 - The board's provider catalog in `providers.json` records subscription or per-token billing, per-model prices,
-  and quota fallback order. A stage provider change checks that the command executable exists without invoking it.
+  and quota fallback order. A stage provider change checks the local version of a supported provider CLI without sending a model request.
   A quota error can advance to the next configured provider; ordinary errors do not. Missing or old prices are
   marked unknown, and a run records the provider it used.
 

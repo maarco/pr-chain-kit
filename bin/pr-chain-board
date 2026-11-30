@@ -147,12 +147,35 @@ def validate_provider(provider):
 
 
 def command_available(command):
-    """Check that a configured command's executable exists; never run a provider command."""
+    """Check the local executable; known provider CLIs get only their non-network --version probe."""
     try:
         words = shlex.split(command.replace("<brief.md>", "brief.md"))
     except (TypeError, ValueError):
         return False
-    return bool(words and shutil.which(words[0]))
+    if not words:
+        return False
+    names = {"claude", "codex"}
+    tool = Path(words[0]).name
+    if tool in {"sh", "bash", "zsh", "fish"}:
+        for word in words[1:]:
+            try:
+                nested = shlex.split(word)
+            except ValueError:
+                continue
+            tool = next((Path(value).name for value in nested if Path(value).name in names), "")
+            if tool:
+                break
+    executable = shutil.which(tool if tool in names else words[0])
+    if not executable:
+        return False
+    if tool not in names:
+        return True
+    try:
+        probe = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
 
 
 def provider_state(today=None):
