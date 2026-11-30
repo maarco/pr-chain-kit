@@ -1,7 +1,6 @@
 """Plan-first per-issue spend budgets."""
 import re
 
-
 DEFAULTS = {
     "sizes": {
         "small": {"usd": 2.0, "tokens": 100_000},
@@ -15,8 +14,8 @@ DEFAULTS = {
 }
 
 SIZE_ORDER = ("small", "medium", "large", "extra_large")
-ACCEPTANCE = re.compile(r"^\s*[-*+]\s+\S", re.M)
-FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9_-]+(?=$|[\s,;:`])", re.M)
+ACCEPTANCE = re.compile(r"^\s*[-*+]\s+\S", re.MULTILINE)
+FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9_-]+(?=$|[\s,;:`])", re.MULTILINE)
 TAG_LINE = re.compile(r"(?im)^\s*(?:effort|tags?)\s*:\s*([^\n]+)")
 
 
@@ -26,7 +25,7 @@ def acceptance_count(body):
     for line in lines:
         heading = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
         if heading:
-            current = bool(re.search(r"acceptance|done when", heading.group(1), re.I))
+            current = bool(re.search(r"acceptance|done when", heading.group(1), re.IGNORECASE))
             if current:
                 sections.append([])
         elif current and ACCEPTANCE.match(line):

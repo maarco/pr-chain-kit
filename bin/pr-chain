@@ -90,21 +90,35 @@ class IssueBudgetStop(Exception):
 
 
 def issue_budget_check(pr, role):
-    if not CFG.budgets["enabled"] or not str(pr).isdigit():
+    if not CFG.budgets["enabled"]:
         return
-    try:
-        info = pr_info(pr)
-        issues = linked_issues(info)
-    except Exception:  # noqa: BLE001 - an unavailable issue link cannot safely be charged to a budget
+    run_id = str(pr)
+    issue_run = re.fullmatch(r"i([1-9]\d*)", run_id)
+    if issue_run:
+        issues = {int(issue_run.group(1))}
+    elif run_id.isdigit():
+        try:
+            issues = linked_issues(pr_info(int(run_id)))
+        except Exception:  # noqa: BLE001 - unknown links cannot safely bypass an enabled budget
+            detail = f"cannot verify issue budgets for PR #{run_id} at the {role} stage boundary"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+    elif run_id == "scout":
         return
+    else:
+        detail = f"cannot verify issue budgets for agent run {run_id!r} at the {role} stage boundary"
+        die(pr, "NEEDS-PERSON", detail)
+        raise IssueBudgetStop(detail)
     for issue in sorted(issues):
         state_path = WORK / "issues" / str(issue) / "STATE.json"
         try:
             state = json.loads(state_path.read_text())
-            budget = state.get("budget", {}).get("usd")
+            issue_budget = state.get("budget", {})
+            budget = issue_budget.get("usd")
+            token_budget = issue_budget.get("tokens")
         except (OSError, ValueError, TypeError):
             continue
-        if budget is None:
+        if budget is None and token_budget is None:
             continue
         costs, token_counts = [], []
         try:
@@ -127,18 +141,21 @@ def issue_budget_check(pr, role):
                     if issue in linked_issues(pr_info(int(row_pr))):
                         costs.append(row.get("cost"))
                         token_counts.append(row.get("tokens"))
-                except Exception:  # noqa: BLE001 - an unreadable historical PR cannot be assigned here
-                    continue
+                except Exception:  # noqa: BLE001 - unknown links cannot safely bypass an enabled budget
+                    detail = f"cannot verify whether PR #{row_pr} spent against issue #{issue}'s budget"
+                    die(pr, "NEEDS-PERSON", detail)
+                    raise IssueBudgetStop(detail)
         spent = budgets.actual_cost(costs)
         spent_tokens = sum(token_counts) if token_counts and all(isinstance(value, int) for value in token_counts) else None
         over_usd = budgets.at_boundary(spent, budget, role)
-        token_budget = state.get("budget", {}).get("tokens")
         over_tokens = budgets.at_boundary(spent_tokens, token_budget, role)
         if over_usd or over_tokens:
             actual = "unknown" if spent is None else f"${spent:.2f}"
             token_actual = "unknown" if spent_tokens is None else f"{spent_tokens:,} tokens"
+            usd_limit = "unknown" if budget is None else f"${budget:.2f}"
+            token_limit = "unknown" if token_budget is None else f"{token_budget:,} tokens"
             detail = (f"issue #{issue} spend exceeded its budget at the {role} stage boundary: spent {actual} / "
-                      f"{token_actual}, budget ${budget:.2f} / {token_budget:,} tokens, remaining work: {role}")
+                      f"{token_actual}, budget {usd_limit} / {token_limit}, remaining work: {role}")
             die(pr, "NEEDS-PERSON", detail)
             raise IssueBudgetStop(detail)
 
