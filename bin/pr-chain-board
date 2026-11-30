@@ -1453,23 +1453,83 @@ def _agent_descendants(pid):
     return found
 
 
+def _pid_stopped(pid):
+    try:
+        for line in (Path("/proc") / str(pid) / "status").read_text().splitlines():
+            if line.startswith("State:"):
+                return line.split()[1] in ("T", "t", "Z")
+    except OSError:
+        return True
+    return True
+
+
 def _kill_agent_processes(pgid):
-    """Stop the agent group and descendants that moved into another session."""
-    descendants = _agent_descendants(pgid)
-    for pid in reversed(descendants):
+    """Freeze the agent tree before killing it, including escaped descendants."""
+    pgid = int(pgid)
+    stopped = {pgid}
+    deadline = time.monotonic() + 2
+    try:
+        os.kill(pgid, signal.SIGSTOP)
+    except ProcessLookupError:
+        return
+    try:
+        while True:
+            descendants = set(_agent_descendants(pgid))
+            new = descendants - stopped
+            for pid in new:
+                try:
+                    os.kill(pid, signal.SIGSTOP)
+                    stopped.add(pid)
+                except ProcessLookupError:
+                    pass
+            if not new and all(_pid_stopped(pid) for pid in stopped):
+                if set(_agent_descendants(pgid)) <= stopped:
+                    break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("could not freeze the complete agent process tree")
+            time.sleep(0.01)
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.kill(pgid, signal.SIGTERM)
+            os.kill(pgid, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+        time.sleep(0.05)
+        try:
+            os.kill(pgid, signal.SIGSTOP)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + 2
+        while True:
+            descendants = set(_agent_descendants(pgid))
+            new = descendants - stopped
+            for pid in new:
+                try:
+                    os.kill(pid, signal.SIGSTOP)
+                    stopped.add(pid)
+                except ProcessLookupError:
+                    pass
+            if not new and all(_pid_stopped(pid) for pid in stopped):
+                if set(_agent_descendants(pgid)) <= stopped:
+                    break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("could not freeze the complete agent process tree")
+            time.sleep(0.01)
+    except Exception:
+        for pid in stopped:
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+        raise
+    for pid in stopped:
+        try:
+            os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
     try:
         _kill_process_group(pgid)
     except ProcessLookupError:
         pass
-    for pid in reversed(descendants):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
 
 
 def _stop_locked_run(n, path, actor, stage):

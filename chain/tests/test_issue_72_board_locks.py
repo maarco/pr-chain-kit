@@ -61,7 +61,7 @@ assert status == 504 and "timed out" in out["error"]
 (WORK / "claims/1580/pid").write_text(str(os.getpid()))
 (lock / "agent-pgid").write_text(str(os.getpid()))
 killed = []
-bd._kill_process_group = lambda pgid: killed.append(("group", pgid))
+bd._kill_agent_processes = lambda pgid: killed.append(("group", pgid))
 bd._kill_pid = lambda pid: killed.append(("owner", pid))
 status, out = bd.lock_action(1580, {"action": "stop", "confirmed": True}, "maintainer")
 assert status == 200 and out["saved"] == "stopped"
