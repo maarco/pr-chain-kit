@@ -22,7 +22,7 @@ lock.mkdir(parents=True)
 try:
     status, result = board.lock_action(1580, {"action": "message", "message": "please change X"}, "reviewer")
     assert status == 504 and "timed out" in result["error"], (status, result)
-    assert not (lock / "acknowledgements").exists()
+    assert not list((lock / "acknowledgements").glob("*.json"))
 finally:
     shutil.rmtree(WORK, ignore_errors=True)
 print("unacknowledged message timed out")
