@@ -100,6 +100,28 @@ field_guide = ""
 # prs_at_once = 3        # PRs the chain works on at the same time
 # max_rounds = 4         # review/fix rounds per run
 
+[budgets]
+# Per-issue budgets are opt-in; when enabled, issue builds estimate a size before the builder starts.
+enabled = false
+# Customize these amounts to match recorded spend in your organization before enabling budgets.
+# [budgets.sizes.small]
+# usd = 2.0
+# tokens = 100000
+# [budgets.sizes.medium]
+# usd = 10.0
+# tokens = 500000
+# [budgets.sizes.large]
+# usd = 25.0
+# tokens = 1250000
+# [budgets.sizes.extra_large]
+# usd = 50.0
+# tokens = 2500000
+# [budgets.tags.ui]
+# steps = 1
+# [budgets.tags."tests:deep"]
+# steps = 2
+# Per-issue size overrides: [budgets.overrides] then "123" = "large"
+
 [notify]
 command = ""                         # pages you when the loop is down (called with one message argument); empty = off
 

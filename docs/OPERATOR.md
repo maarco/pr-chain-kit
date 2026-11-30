@@ -139,6 +139,23 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
 
+### Per-issue spend budgets
+
+Budgets are opt-in with `[budgets] enabled = true`. Before an issue builder starts, the chain records an estimate using
+the acceptance bullet count, named files, and configured effort tags. The selected size and its basis are saved in the
+issue state. `[budgets.overrides]` can set an issue number to `small`, `medium`, `large`, or `extra_large`; without an
+override, the estimate is used. Size amounts default to $2/100k, $10/500k, $25/1.25M, and $50/2.5M (USD/tokens).
+The built-in tags are `ui`, `tests:shallow`, `tests:normal`, `tests:deep`, `tests:extra_deep`, and
+`tests:extra_extra_large`; their estimate steps are configurable under `[budgets.tags]`. Test-depth tags also
+ask the builder for deeper or lighter regression tests. The `ui` tag asks for matching docs and screenshot proof;
+the normal UI human approval gate still applies. These are starting values; tune them from your recorded spend
+before enabling the feature.
+
+At each agent stage boundary, the chain compares accumulated issue spend with both configured limits. If either known
+total exceeds its budget, the PR ends `NEEDS-PERSON` with the spend, budget, and remaining stage in its reason. Unknown
+actual cost stays unknown and cannot trigger the dollar limit. The `/spend` page shows issue actuals against budgets;
+the open-issue summary estimates fetched open issues before work begins.
+
 ## Stable release updates
 
 Updates default off and require an explicit managed installation. Ordinary checkouts, `uvx`, `uv tool`, and `pipx`
