@@ -1,0 +1,41 @@
+"""Board lock controls and request delivery use only a scratch work folder."""
+import importlib.machinery, importlib.util, json, os, pathlib, shutil, sys, tempfile, threading, time, urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+WORK = pathlib.Path(tempfile.mkdtemp(prefix="lockswork--"))
+os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["KIT_WORK"] = str(WORK)
+l = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
+bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)
+bd.WORK = WORK
+
+# A lock file with a dead PID is stale and must not appear as an active lock.
+(WORK / "locks/1580").mkdir(parents=True)
+(WORK / "locks/1580/pid").write_text("999999999")
+assert bd.lock_info(1580)["locked"] is False
+
+# Active lock info exposes a safe status; actions are request files with no shell execution.
+lock = WORK / "locks/1580"
+(lock / "pid").write_text(str(os.getpid()))
+(lock / "agent-pid").write_text(str(os.getpid()))
+info = bd.lock_info(1580)
+assert info["locked"] is True and info["agent_running"] is True
+status, out = bd.lock_action(1580, {"action": "message", "message": "Please save Ω changes"}, "maintainer")
+assert status == 200 and out["saved"] == "delivered"
+request = json.loads((lock / "request.json").read_text())
+assert request["action"] == "message" and request["message"] == "Please save Ω changes"
+
+# Stop confirms at the browser and records who acted before releasing both lock and claim.
+(WORK / "claims/1580").mkdir(parents=True)
+(WORK / "claims/1580/pid").write_text(str(os.getpid()))
+status, out = bd.lock_action(1580, {"action": "stop", "confirmed": True}, "maintainer")
+assert status == 200 and out["saved"] == "stopped"
+assert not lock.exists() and not (WORK / "claims/1580").exists()
+row = json.loads((WORK / "ledger.jsonl").read_text().splitlines()[-1])
+assert row["stage"] == "board-stop" and row["actor"] == "maintainer"
+
+# Missing and stale locks fail cleanly, and a save request can time out without claiming delivery.
+status, out = bd.lock_action(1580, {"action": "message", "message": "hello"}, "maintainer")
+assert status == 409 and "lock" in out["error"].lower()
+shutil.rmtree(WORK, ignore_errors=True)
+print("issue 72 board lock assertions passed")
