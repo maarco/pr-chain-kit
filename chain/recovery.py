@@ -71,6 +71,8 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
             prior = json.loads(path.read_text())
         except (OSError, ValueError):
             prior = {}
+        if not isinstance(prior, dict):
+            prior = {}
     version = hashlib.sha256("\0".join(command).encode()).hexdigest()
     if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
         return "attach", prior
