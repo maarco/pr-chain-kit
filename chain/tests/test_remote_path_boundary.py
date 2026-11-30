@@ -1,0 +1,51 @@
+"""Remote runners must use remote paths and keep controller config out of stage environments."""
+import io
+import tarfile
+from types import SimpleNamespace
+from unittest import mock
+
+from chain import runners
+
+
+def test_ssh_restores_results_and_drops_controller_temp_paths(monkeypatch, tmp_path):
+    worktree = tmp_path / "actual-worktree"
+    worktree.mkdir()
+    target = worktree / "edited.txt"
+    target.write_text("before")
+    remote_files = {"edited.txt": b"after"}
+    commands = []
+
+    def fake_run(args, **kwargs):
+        command = args[-1]
+        commands.append(command)
+        if "tar -czf -" in command:
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as archive:
+                for name, content in remote_files.items():
+                    info = tarfile.TarInfo(name)
+                    info.size = len(content)
+                    archive.addfile(info, io.BytesIO(content))
+            kwargs["stdout"].write(data.getvalue())
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.SSHTransport().run(
+        "test-host", ["agent"], worktree,
+        {"TMPDIR": "/controller/wt.tmp", "TMP": "/controller/tmp", "TEMP": "/controller/temp"}, 10,
+    )
+
+    assert target.read_text() == "after"
+    stage_command = next(command for command in commands if "cd " in command)
+    assert all(key not in stage_command for key in ("TMPDIR=", "TMP=", "TEMP="))
+
+
+def test_container_does_not_mount_controller_gh_config(tmp_path):
+    gh_config = tmp_path / "controller-gh"
+    gh_config.mkdir()
+    (gh_config / "hosts.yml").write_text("oauth_token: controller-secret")
+    with mock.patch.object(runners.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+        runners.ContainerRunner(runners.RunnerTemplate(image="agent:latest")).run(
+            ["agent"], tmp_path, {"GH_CONFIG_DIR": str(gh_config)}, 10
+        )
+    args = run.call_args.args[0]
+    assert not any(str(gh_config) in arg for arg in args)
