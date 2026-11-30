@@ -39,7 +39,7 @@ The board Config page shows provider billing mode, price entries, fallback order
 - Existing profiles and stage values remain valid; a provider selection stores its command reference in the existing models file.
 
 ## Test plan
-`chain/tests/test_issue_77_provider_settings.py`, `chain/tests/test_issue_77_command_probe.py`, `chain/tests/test_issue_77_quota_fallback.py`, `chain/tests/test_issue_77_provider_history.py`, `chain/tests/test_issue_77_provider_prices.py`, `chain/tests/test_issue_77_usage_provider_price.py`, `chain/tests/test_issue_77_all_spend_unknown.py`, and `chain/tests/test_issue_77_spend.py` cover provider validation, safe command checks, quota-only fallback, provider history, provider pricing, and unknown spend totals.
+`chain/tests/test_issue_77_provider_catalog.py`, `chain/tests/test_issue_77_command_probe.py`, `chain/tests/test_issue_77_quota_fallback.py`, `chain/tests/test_issue_77_provider_history.py`, `chain/tests/test_issue_77_provider_prices.py`, `chain/tests/test_issue_77_usage_provider_price.py`, `chain/tests/test_issue_77_all_spend_unknown.py`, and `chain/tests/test_issue_77_spend.py` cover provider validation, safe command checks, quota-only fallback, provider history, provider pricing, and unknown spend totals.
 
 ## Docs and changelog fragment
 `docs/OPERATOR.md`; `changes/77.added.md`.

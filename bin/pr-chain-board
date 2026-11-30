@@ -183,21 +183,12 @@ def command_available(command):
 def provider_state(today=None):
     today = today or datetime.now(timezone.utc).date().isoformat()
     providers = read_providers()
-    try:
-        rates_date = json.loads(RATES_FILE.read_text()).get("_looked_up")
-    except (OSError, ValueError, AttributeError):
-        rates_date = None
-    rates_stale = False
-    try:
-        rates_stale = (datetime.fromisoformat(today).date() - datetime.fromisoformat(rates_date).date()).days > 30
-    except (TypeError, ValueError):
-        pass
     out = {}
     for name, provider in providers.items():
         if not isinstance(provider, dict):
             out[name] = {"price_warning": "provider configuration is invalid"}
             continue
-        warning = "price table missing" if not provider.get("prices") else ("shared price table is old" if rates_stale else None)
+        warning = "price table missing" if not provider.get("prices") else None
         updated = provider.get("price_updated")
         if warning is None:
             try:
@@ -207,7 +198,7 @@ def provider_state(today=None):
             except (TypeError, ValueError):
                 warning = "price date missing or invalid"
         out[name] = {**provider, "price_warning": warning}
-    return {"providers": out, "unknown_cost": None, "rates_date": rates_date}
+    return {"providers": out, "unknown_cost": None}
 
 
 def provider_rate(provider_name, model):
