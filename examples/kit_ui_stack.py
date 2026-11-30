@@ -103,6 +103,12 @@ def up(args):
     proc = subprocess.Popen([args.python, "-B", str(wt / "bin" / "pr-chain-board"), str(port)], cwd=wt,
                             env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     (root / "board.pid").write_text(str(proc.pid))
+    claim = work / "claims" / "546"
+    claim.mkdir(parents=True, exist_ok=True)
+    (claim / "pid").write_text(str(proc.pid))
+    run = work / "prs" / "546" / "r1-review"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "brief.md").write_text("Board fixture review run with no output written yet.\n")
     url = f"http://127.0.0.1:{port}"
     for _ in range(100):
         if proc.poll() is not None:
