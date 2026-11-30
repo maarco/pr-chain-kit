@@ -1437,6 +1437,41 @@ def _kill_pid(pid):
     os.kill(int(pid), signal.SIGTERM)
 
 
+def _agent_descendants(pid):
+    """Return descendant PIDs while their parent links are still available."""
+    found, pending = [], [int(pid)]
+    while pending:
+        parent = pending.pop()
+        try:
+            children = (Path("/proc") / str(parent) / "task" / str(parent) / "children").read_text().split()
+        except OSError:
+            continue
+        for child in children:
+            child_pid = int(child)
+            found.append(child_pid)
+            pending.append(child_pid)
+    return found
+
+
+def _kill_agent_processes(pgid):
+    """Stop the agent group and descendants that moved into another session."""
+    descendants = _agent_descendants(pgid)
+    for pid in reversed(descendants):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    try:
+        _kill_process_group(pgid)
+    except ProcessLookupError:
+        pass
+    for pid in reversed(descendants):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def _stop_locked_run(n, path, actor, stage):
     import fcntl
 
@@ -1453,12 +1488,12 @@ def _stop_locked_run(n, path, actor, stage):
         agent = agent_path.read_text().strip() if agent_path.exists() else ""
         if agent and _pid_alive(agent):
             try:
-                _kill_process_group(agent)
-            except (ValueError, ProcessLookupError, PermissionError):
+                _kill_agent_processes(agent)
+            except (ValueError, ProcessLookupError):
                 pass
         try:
             _kill_pid((path / "pid").read_text().strip())
-        except (ValueError, ProcessLookupError, PermissionError):
+        except (ValueError, ProcessLookupError):
             pass
         shutil.rmtree(WORK / "claims" / str(n), ignore_errors=True)
         shutil.rmtree(path, ignore_errors=True)
