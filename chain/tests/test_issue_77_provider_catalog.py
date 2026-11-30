@@ -54,11 +54,12 @@ bd.COMMANDS_FILE.write_text(json.dumps({"local": "fake-agent <brief.md>"}))
 ok, message = bd.apply_config({"set_stage_provider": {"role": "review", "provider": "local-fake"}})
 assert ok, message
 assert json.loads(bd.MODELS_FILE.read_text())["review"] == "cmd:local"
-# Stale or absent price metadata yields warnings and unknown cost stays null.
+# Missing and stale provider price metadata warns while unknown cost remains null.
 state = bd.provider_state(today="2026-11-30")
 assert state["providers"]["local-fake"]["price_warning"] is None
 assert state["unknown_cost"] is None
-bd.RATES_FILE.write_text(json.dumps({"_looked_up": "2025-01-01"}))
+saved["local-fake"]["price_updated"] = "2025-01-01"
+bd.PROVIDERS_FILE.write_text(json.dumps(saved))
 state = bd.provider_state(today="2026-11-30")
 assert state["providers"]["local-fake"]["price_warning"]
 print("PASS")
