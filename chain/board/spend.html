@@ -21,6 +21,7 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 30px}
 h2{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:18px 0 6px;font-weight:500;display:flex;justify-content:space-between;gap:10px}
 h2 span{letter-spacing:.02em;text-transform:none;color:var(--muted)}
 .r{display:grid;grid-template-columns:46px minmax(0,1fr) 54px 58px;gap:0 10px;padding:3px 0;align-items:baseline;font-variant-numeric:tabular-nums}
+.compute .r{grid-template-columns:46px minmax(0,1fr) 118px 58px}
 .r .n{font:11px var(--mono);color:var(--muted)}.r:hover .n{color:var(--hi)}
 .r .t{color:var(--mid);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.r:hover .t{color:var(--fg)}
 .r .k{font:11.5px var(--mono);color:var(--fg);text-align:right}
@@ -43,7 +44,7 @@ const low=s=>String(s||'').toLowerCase().replace(/_/g,' ');
 const vcls=v=>/PASS|APPROVED|^READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 let P={};try{P=JSON.parse(localStorage.getItem('spend.p')||'{}')}catch(e){}
 let D=null;
-function paint(){if(!D)return;const f=P.win==='today'?'today':'tok',g=f==='today'?'usd_today':'usd',by=P.sort==='recent',byc=P.sort==='cost';
+function paint(){if(!D)return;document.body.classList.toggle('compute',D.compute_enabled);const f=P.win==='today'?'today':'tok',g=f==='today'?'usd_today':'usd',by=P.sort==='recent',byc=P.sort==='cost';
  const ord=(a,b)=>by?(a.last<b.last?1:-1):byc?b[g]-a[g]:b[f]-a[f];
  $('meta').innerHTML=D.compute_enabled?`<span>Today <b>${tk(D.today)}</b> · model ${usd(D.usd_today)} · compute ${usd(D.compute_usd_today)}${D.compute_unknown_today?` · ${D.compute_unknown_today} stage prices unknown`:''}</span><span>Since ${esc(D.since)} <b>${tk(D.total)}</b> · model ${usd(D.usd)}</span><span>Compute ${usd(D.compute_usd)}${D.compute_unknown?` · ${D.compute_unknown} stage prices unknown`:''}</span>`:`<span>Today <b>${tk(D.today)}</b> ~${usd(D.usd_today)}</span><span>Since ${esc(D.since)} <b>${tk(D.total)}</b> ~${usd(D.usd)}</span>`;
  $('sw').innerHTML=`<a data-w="all"${f==='tok'?' class="on"':''}>All Time</a><a data-w="today"${f==='today'?' class="on"':''}>Today</a><span>·</span><a data-s="tok"${by||byc?'':' class="on"'}>Most Tokens First</a><a data-s="cost"${byc?' class="on"':''}>Highest Cost First</a><a data-s="recent"${by?' class="on"':''}>Latest Run First</a>`;
