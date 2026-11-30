@@ -21,6 +21,7 @@ os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "import-wt")
 loader = importlib.machinery.SourceFileLoader("prchain_issue32", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue32", loader))
 loader.exec_module(pc)
+pc.WORK.mkdir(parents=True, exist_ok=True)
 
 
 def git(*args, cwd=None):

@@ -44,6 +44,9 @@ agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separ
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`).
+   The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
+   disposable work folder with sample PRs, issues, ledger rows and gate screenshots, plus a local `gh` fixture.
+   Other projects keep their own `[ui] stack_script`; it must start the PR worktree and return its loopback URL.
 6. Required CI, then merge (approve as the non-author account from `[accounts] approver_of`, merge
    commit). A person's approval (the `[labels] human_approved` label after the gate comment) stands for
    the gate head and any base-only move of it on every later run. If that approver cannot write commit
@@ -100,7 +103,7 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 
 ```bash
 pr-chain init                 # write ~/.config/pr-chain/pr-chain.toml and check gh, git and an agent CLI
-pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows)
+pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows); requires an existing work folder
 pr-chain run 970 --land       # the loop: review/fix/audit/UI/CI/merge
 pr-chain land 970 --land      # skip review/fix: gate + land at the current head
 pr-chain resume               # PRs waiting on a person
@@ -126,6 +129,7 @@ nohup pr-chain loop >> "<work>/logs/loop.log" 2>&1 &
 nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
 
+- The board binds directly to its configured address without resolving a fully qualified hostname at startup.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
 - Each loop lap: `resume`, `pick`, `run <first FREE PR> --land`; no free PR → `auto` if a slot is free,
   else look again in 10 minutes. A PR is tried at most twice per 6 hours.
@@ -134,6 +138,29 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+
+## Stable release updates
+
+Updates default off and require an explicit managed installation. Ordinary checkouts, `uvx`, `uv tool`, and `pipx`
+installs are unsupported for automatic replacement and remain untouched. Create a separate managed installation,
+put its `bin/` directory on PATH, and point the loop/board service at that command:
+
+```bash
+pr-chain updates install ~/.local/share/pr-chain/managed
+export PATH="$HOME/.local/share/pr-chain/managed/bin:$PATH"
+pr-chain updates enable
+pr-chain updates status
+```
+
+The destination must not already exist. If your existing setup uses `PR_CHAIN_CONFIG`, keep that environment value
+for the managed command; a checkout-local `pr-chain.local.toml` is not copied into the managed release.
+
+An enabled managed loop checks the latest stable GitHub release at most every six hours. Loops serialize staging
+and activation. New work uses the activated immutable version; active chains stay pinned to the version they started
+with, then an idle loop replaces itself on the new version. A running board stays on its starting version until
+restarted. Previous versions are retained. `pr-chain updates check` retries immediately; `pr-chain updates disable`
+turns automatic checks off. Status reports installed and available versions and any error. See [the managed update
+spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platform details.
 
 ## Guards
 
@@ -146,6 +173,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   recorded. Compare the TRIPWIRE ledger row with `<work>/backup/` before removing STOP.
 - Agents get no GitHub credentials and a scratch HOME. No force push, no rebase, no admin merge, never
   `gpt-6-astra`.
+- Agents and commands run from a stage worktree use a private temp folder beside that worktree. Removing the worktree removes
+  the temp folder too; `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs `pick` must skip, one per line as `<pr> <reason>`.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 

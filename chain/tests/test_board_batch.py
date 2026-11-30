@@ -1,6 +1,6 @@
 """Merge-flow batch on the board: GET /api/batch (open batch, none, missing, broken), batch-* ledger rows without a
 pr field next to the APIs the main page calls, and the Merge-Flow Batch panel in the page. Stubs only: no gh, no network."""
-import http.server, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, threading, time, urllib.request
+import importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, threading, time, urllib.request
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="batchwork--"))
@@ -56,7 +56,7 @@ OPEN = {"pr": 1530, "url": "https://github.com/o/r/pull/1530", "branch": "merge-
         "opened": "2026-11-28T04:12:00Z", "queue": [[1503, 1504]], "held": [1505]}
 put("batch.json", json.dumps(OPEN))
 
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bd.H)
+srv = bd.BoardHTTPServer(("127.0.0.1", 0), bd.H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{srv.server_address[1]}"
 

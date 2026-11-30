@@ -1,0 +1,154 @@
+"""Start the kit's board against isolated, seeded data for a UI review."""
+import argparse
+import base64
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+STATES = ("BUILDING", "REVIEWING", "FIXING", "AUDITING", "UI-REVIEW", "AWAIT-HUMAN", "CI", "MERGING")
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/X9sAAAAASUVORK5CYII=")
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def gh_data():
+    prs = []
+    for number, state in enumerate(STATES, 541):
+        prs.append({"number": number, "title": f"Board fixture: {state.lower()}", "author": {"login": "contributor"},
+                    "headRefName": f"fixture/{number}", "baseRefName": "main", "headRefOid": f"{number:040x}",
+                    "isDraft": False, "state": "OPEN", "mergeStateStatus": "CLEAN", "reviewDecision": "REVIEW_REQUIRED",
+                    "labels": [], "updatedAt": f"2026-11-{29 - (number - 541):02d}T12:00:00Z", "createdAt": "2026-11-01T12:00:00Z",
+                    "additions": 18 + number % 9, "deletions": 3, "changedFiles": 2,
+                    "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+                    "files": [{"path": "src/board.html", "additions": 18, "deletions": 3}], "commits": [], "comments": [], "reviews": [],
+                    "closingIssuesReferences": [], "url": f"https://example.invalid/pull/{number}"})
+    issues = [{"number": n, "title": title, "author": {"login": "contributor"}, "labels": [], "state": "OPEN",
+               "stateReason": "", "assignees": [], "updatedAt": "2026-11-29T12:00:00Z", "createdAt": "2026-11-20T12:00:00Z",
+               "closedAt": None, "closedByPullRequestsReferences": [], "body": "Seeded board fixture issue.",
+               "comments": [], "milestone": None, "url": f"https://example.invalid/issues/{n}"}
+              for n, title in ((54, "Add the board UI stack"), (53, "Improve review summaries"), (52, "Track chain activity"))]
+    return prs, issues
+
+
+def seed(work):
+    prs, issues = gh_data()
+    for i, (pr, state) in enumerate(zip(prs, STATES)):
+        n = pr["number"]
+        pdir = work / "prs" / str(n)
+        pdir.mkdir(parents=True, exist_ok=True)
+        status = "AWAIT-HUMAN" if state == "AWAIT-HUMAN" else state
+        record = {"pr": n, "status": status, "round": 1, "head": pr["headRefOid"], "title": pr["title"], "updated_at": pr["updatedAt"]}
+        if status == "AWAIT-HUMAN":
+            record["gate_head"] = pr["headRefOid"]
+            record["gate_comment"] = 1
+            shots = pdir / "r1-ui" / "shots"
+            shots.mkdir(parents=True, exist_ok=True)
+            (shots / "board.png").write_bytes(PNG)
+            (shots.parent / "ui-verdict.md").write_text("PASS\nFixture UI review passed.\n")
+        (pdir / "STATE.json").write_text(json.dumps(record, indent=2) + "\n")
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "ledger.jsonl").write_text("\n".join(json.dumps({"pr": pr["number"], "stage": "agent", "role": "review", "model": "fixture",
+                                                           "ts": f"2026-11-29T{10 + i:02d}:20:00", "tokens": 1200 + i * 100,
+                                                           "input_tokens": 900 + i * 50, "output_tokens": 300 + i * 50})
+                                                for i, pr in enumerate(prs)) + "\n")
+    (work / "logs").mkdir(exist_ok=True)
+    (work / "logs" / "loop.log").write_text("Board UI fixture is ready.\n")
+    fixture = work / "gh-fixture.json"
+    fixture.write_text(json.dumps({"prs": prs, "issues": issues}, indent=2) + "\n")
+    shim = work / "bin"
+    shim.mkdir(exist_ok=True)
+    gh = shim / "gh"
+    gh.write_text('''#!/usr/bin/env python3
+import json, os, sys
+data=json.load(open(os.environ["KIT_GH_FIXTURE"]))
+args=sys.argv[1:]
+if args[:2] == ["pr", "list"]: out=data["prs"]
+elif args[:2] == ["issue", "list"]: out=data["issues"]
+elif args[:2] == ["pr", "view"]:
+    n=int(args[2]); out=next((x for x in data["prs"] if x["number"]==n), {})
+elif args[:2] == ["issue", "view"]:
+    n=int(args[2]); out=next((x for x in data["issues"] if x["number"]==n), {})
+elif args[:2] == ["pr", "diff"]: print(""); raise SystemExit
+else: out=[]
+print(json.dumps(out))
+''')
+    gh.chmod(0o755)
+
+
+def up(args):
+    wt, root = Path(args.wt).resolve(), Path(args.dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    work = root / "fixture-work"
+    seed(work)
+    port = free_port()
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
+    env.update(HOME=str(root / "home"), KIT_WORK=str(work), KIT_CHECKOUT=str(wt), KIT_REPO="fixture/board",
+               KIT_GH_FIXTURE=str(work / "gh-fixture.json"), PR_CHAIN_CONFIG=str(wt / "pr-chain.toml"),
+               PATH=str(work / "bin") + os.pathsep + os.environ.get("PATH", ""))
+    (root / "home").mkdir(exist_ok=True)
+    log = (root / "board.log").open("w")
+    proc = subprocess.Popen([args.python, "-B", str(wt / "bin" / "pr-chain-board"), str(port)], cwd=wt,
+                            env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    (root / "board.pid").write_text(str(proc.pid))
+    url = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        if proc.poll() is not None:
+            raise SystemExit((root / "board.log").read_text()[-2000:])
+        try:
+            urllib.request.urlopen(url, timeout=1).read(1)
+        except (OSError, TimeoutError, urllib.error.URLError):
+            time.sleep(0.1)
+        else:
+            # The board's first PR and issue reads go to GitHub (the fixture gh here) and take seconds on a busy host.
+            # Make them before the URL is handed out, so no timed request and no first page load waits on them.
+            try:
+                for path in ("/api/prs?state=open", "/api/issues?state=open"):
+                    urllib.request.urlopen(url + path, timeout=60).read()
+            except OSError:
+                proc.terminate()
+                raise SystemExit("board could not read its fixture PR and issue lists")
+            print(url)
+            return
+    proc.terminate()
+    raise SystemExit("board did not start")
+
+
+def down(args):
+    root = Path(args.dir).resolve()
+    try:
+        pid = int((root / "board.pid").read_text())
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(30):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+    except (OSError, ValueError):
+        pass
+    shutil.rmtree(root, ignore_errors=True)
+
+
+ap = argparse.ArgumentParser()
+subs = ap.add_subparsers(dest="command", required=True)
+for name in ("up", "down"):
+    p = subs.add_parser(name)
+    p.add_argument("--dir", required=True)
+    if name == "up":
+        p.add_argument("--wt", required=True)
+        p.add_argument("--python", default=sys.executable)
+a = ap.parse_args()
+{"up": up, "down": down}[a.command](a)

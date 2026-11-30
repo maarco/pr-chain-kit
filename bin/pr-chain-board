@@ -24,6 +24,17 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
+
+
+class BoardHTTPServer(ThreadingHTTPServer):
+    """HTTP server that avoids a reverse hostname lookup when binding."""
+
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name = self.server_address[0]
+        self.server_port = self.server_address[1]
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
@@ -2039,4 +2050,4 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8790
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    BoardHTTPServer(("127.0.0.1", port), H).serve_forever()

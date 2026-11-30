@@ -1,5 +1,5 @@
 """Human-gate screenshots and approval on the Pull Requests board. Stubs only: no gh, no network."""
-import http.server, importlib.machinery, importlib.util, json, os, pathlib, shutil, struct, sys, tempfile, threading, time, urllib.error, urllib.request, zlib
+import importlib.machinery, importlib.util, json, os, pathlib, shutil, struct, sys, tempfile, threading, time, urllib.error, urllib.request, zlib
 
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -86,7 +86,7 @@ assert bd.screens_of(1582) is None, "listed PNGs through a symlinked PR folder"
 shutil.rmtree(OUTSIDE, ignore_errors=True)
 
 try:
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bd.H)
+    srv = bd.BoardHTTPServer(("127.0.0.1", 0), bd.H)
 except OSError as exc:
     if not isinstance(exc, PermissionError):
         raise

@@ -10,6 +10,7 @@ src = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
 loader = importlib.machinery.SourceFileLoader("prchain", str(src))
 sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
+pc.WORK.mkdir(parents=True, exist_ok=True)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 fails = []
 def check(name, got, want):

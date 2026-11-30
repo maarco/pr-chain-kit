@@ -1,6 +1,6 @@
 """Issue #30: the board's Wiki page shows batch landing. GET /api/config carries land_mode from the loaded [land] config;
 GET /wiki carries the Batch Land step, its rules, the header's landing mode and the Loop Lap order. Stubs only: no gh, no network."""
-import http.server, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, threading, time, urllib.request
+import importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, threading, time, urllib.request
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="wikibatch--"))
@@ -21,7 +21,7 @@ bd.gh_json = fake_gh_json
 bd.refresh_pick = lambda: None
 bd.table.update(loaded=True, at=time.time(), tried=time.time())  # no LiteLLM download
 
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bd.H)
+srv = bd.BoardHTTPServer(("127.0.0.1", 0), bd.H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{srv.server_address[1]}"
 RESULTS = []

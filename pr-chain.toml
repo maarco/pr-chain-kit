@@ -62,7 +62,7 @@ paths_regex = '(\.tsx$|\.css$|\.html$)'   # a diff touching these paths needs a 
 proof_regex = 'frontend/tests/.+\.mjs$'   # browser-proof test files the UI reviewer is told to run
 frontend_dir = ""                    # frontend folder inside the repo; node_modules is linked from the main checkout
 stamp_file = ""                      # the stack stamps this file; a dirty stamp alone never blocks a worktree drop
-stack_script = ""                    # script with `up --wt W --dir D --python P` / `down --dir D` (see examples/kollab/ui_stack.py)
+stack_script = "examples/kit_ui_stack.py" # seeded copy of this kit's board for UI review
 shoot_script = ""                    # screenshot helper (default: chain/ui_shoot.py)
 term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (see examples/kollab/term_shots.py)
 playwright_browsers_path = ""        # browser cache for agents with a scratch HOME; empty = let playwright find it
@@ -102,3 +102,6 @@ field_guide = ""
 
 [notify]
 command = ""                         # pages you when the loop is down (called with one message argument); empty = off
+
+[updates]
+enabled = false                       # opt in to stable GitHub release updates (managed installations only)

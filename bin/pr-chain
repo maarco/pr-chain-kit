@@ -53,6 +53,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -113,7 +114,6 @@ def retire_wt(d):
         drop_wt(wt)
     if wt.exists():
         sh("git", "-C", str(CHECKOUT), "worktree", "move", str(wt), str(wt.with_name(wt.name + f".old{int(time.time())}")))
-WORK.mkdir(parents=True, exist_ok=True)
 LEDGER = WORK / "ledger.jsonl"
 STOPFILE = WORK / "STOP"
 LOCK = WORK / "chain.lock"          # pre-threads global lock; cleaned up if left by a dead run
@@ -123,7 +123,6 @@ CLAIMS = WORK / "claims"
 OUR_AUTHORS = CFG.authors  # the chain only ever works on PRs these accounts opened; outside contributors' PRs are never touched
 EXCLUDE = WORK / "exclude.txt"          # lines: "<pr> <reason>" or "branch:<prefix> <reason>" (held by the maintainer or owned by someone else)
 SCRATCH_HOME = WORK / "scratch-home"    # HOME for every python/node command an agent runs
-SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
 REPO, CHECKOUT, PY = kit.REPO, kit.CHECKOUT, kit.PYTHON
 TRIPWIRE_CFG = CFG.tripwire_file or WORK / "absent-tripwire"  # damage tripwire; off when [tripwire] is unset
 UI_RE = re.compile(CFG.ui_paths_re if CFG.ui_enabled else r"(?!)")  # [ui] enabled = false: no path is a UI path, no UI review
@@ -148,6 +147,37 @@ TERM_SHOTS = CFG.term_shots_script or WORK / "absent-term-shots"  # terminal scr
 UV = shutil.which("uv") or "/opt/homebrew/bin/uv"
 
 
+def stage_tmp_env(cwd, env=None, fresh=False):
+    """Give commands run from a stage worktree its private temp folder."""
+    if cwd is None:
+        return env
+    try:
+        relative = Path(cwd).resolve().relative_to(Path(WT_ROOT).resolve())
+    except ValueError:
+        return env
+    if not relative.parts:
+        return env
+    worktree = Path(WT_ROOT) / relative.parts[0]
+    tmp = config.make_stage_tmp(worktree, fresh=fresh, worktree_root=WT_ROOT)
+    result = dict(os.environ if env is None else env)
+    result.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
+    return result
+
+
+def system_temp_warning(path=None):
+    """Return a doctor row when the system temp filesystem is more than 80% full."""
+    path = path or tempfile.gettempdir()
+    try:
+        usage = shutil.disk_usage(path)
+    except OSError:
+        return None
+    percent = usage.used * 100 / usage.total if usage.total else 0
+    if percent <= 80:
+        return None
+    return {"kind": "system-temp-high", "what": f"system temp is {math.ceil(percent)}% full ({path})",
+            "action": "free temp space"}
+
+
 def now():
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
@@ -159,6 +189,7 @@ def log(msg):
 def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
     if cmd and cmd[0] == "gh":
         cmd = (config.gh_bin(), *cmd[1:])  # one resolver: [tools] gh, then PATH, then the old paths
+    env = stage_tmp_env(cwd, env)
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:  # a hung git/gh/fold call ends the chain through die(), not with STATE left at running
@@ -729,7 +760,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home):
     nogh = outdir / "no-gh"
     nogh.mkdir(exist_ok=True)
     # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
-    env = config.stage_env(extra=dict(GH_CONFIG_DIR=str(nogh), GIT_TERMINAL_PROMPT="0"), home=home)
+    env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home),
+                        fresh=True)
     prompt = f"Read {brief} and follow it exactly."
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
@@ -900,6 +932,7 @@ def drop_wt(path, force=False, quiet=False):
     `quiet`: a worktree that cannot go yet is not logged (the doctor tries again every lap)."""
     drop_index(path)
     stop_procs_in(path)
+    config.remove_stage_tmp(path, worktree_root=WT_ROOT)
     link = path / CFG.ui_frontend_dir / "node_modules" if CFG.ui_frontend_dir else None
     if link and link.is_symlink():
         link.unlink()
@@ -2862,6 +2895,9 @@ def doctor():
     itself; pages the operator once ([notify] command) only when the loop is down (restarting it is their call). Writes doctor.json for the board."""
     old = json.loads(DOCTOR.read_text()) if DOCTOR.exists() else {}
     rows = []
+    temp_warning = system_temp_warning()
+    if temp_warning:
+        rows.append(temp_warning)
     try:
         open_prs = {p["number"]: p for p in gh_json("pr", "list", "-R", REPO, "--state", "open", "--limit", "200",
                                                      "--json", "number,labels,author")}
@@ -3669,6 +3705,12 @@ def main():
     cl.add_argument("pr", type=int)
     a = ap.parse_args()
     DRY = getattr(a, "dry_run", False)
+    if a.cmd in ("pick", "status", "report"):
+        if not WORK.is_dir():
+            raise SystemExit(f"pr-chain: work folder does not exist: {WORK}")
+    elif a.cmd != "models":
+        WORK.mkdir(parents=True, exist_ok=True)
+        SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
     for role in MODEL_ROLES:  # cmd:<name> -> Cmd, failing here (before any work) on a missing or bad command
         if getattr(a, f"{role}_model", None):
             setattr(a, f"{role}_model", resolve_cmd(getattr(a, f"{role}_model")))
