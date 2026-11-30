@@ -17,6 +17,7 @@ USAGE = """usage: pr-chain <command> [args]
   loop                 run continuously
   janitor              remove worktrees of finished PRs
   updates              status | check | enable | disable | install <directory>
+  permissions          check GitHub credential permissions for the configured repository
   path                 print where the kit's files live
   <other>              any bin/pr-chain subcommand (pr-chain help lists them)
 """
