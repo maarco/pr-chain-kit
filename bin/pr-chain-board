@@ -163,6 +163,7 @@ def command_available(command):
     names = {"claude", "codex"}
     shells = {"sh", "bash", "zsh", "fish"}
     tool = words[0]
+    probe_words = words
     if Path(tool).name in shells:
         nested_words = []
         for word in words[1:]:
@@ -171,6 +172,7 @@ def command_available(command):
             except ValueError:
                 continue
             nested_words.extend(nested)
+        probe_words = nested_words
         tool = next((value for value in nested_words if Path(value).name in names), "")
         if not tool:
             shell_builtins = {
@@ -186,6 +188,11 @@ def command_available(command):
                     continue
                 tool = value
                 break
+    if Path(tool).name in {"python", "python2", "python3", "node", "ruby", "perl"}:
+        script = next((value for value in probe_words[1:] if not value.startswith("-")), "")
+        if script and (Path(script).suffix in {".js", ".mjs", ".pl", ".py", ".rb"}
+                       or script.startswith(("/", "./", "../"))) and not Path(script).is_file():
+            return False
     executable = shutil.which(tool)
     if not executable:
         return False
