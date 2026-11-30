@@ -69,7 +69,7 @@ with mock.patch.object(runners.subprocess, "run", return_value=mock.Mock(returnc
     check("container uses template image", args[args.index("python:3.13")], "python:3.13")
     check("container applies template network", args[args.index("--network") + 1], "isolated")
     check("container strips cloud credentials", "AZURE_CLIENT_SECRET=secret" in args, False)
-    check("container sets isolated GH config", "GH_CONFIG_DIR=/pr-chain-no-gh" in args, True)
+    check("container sets isolated GH config", "GH_CONFIG_DIR=/tmp/pr-chain-no-gh" in args, True)
 
 # Cloud credentials stay with the controller; instances receive only explicitly safe stage environment.
 provider = FakeProvider()

@@ -36,7 +36,8 @@ def stage_environment(env):
     return {key: value for key, value in env.items()
             if key != "PR_CHAIN_RUNNER_BRIEF" and not key.upper().startswith(blocked)
             and key.upper() not in {"DO_TOKEN", "DO_ACCESS_TOKEN", "DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN",
-                                    "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR"}}
+                                    "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR",
+                                    "TMPDIR", "TMP", "TEMP"}}
 
 
 class SSHTransport:
@@ -74,10 +75,11 @@ class SSHTransport:
                                         stdout=stdout, stderr=stderr)
                 result_archive = Path(temp_dir) / "result.tar.gz"
                 with open(result_archive, "wb") as out:
-                    subprocess.run(["ssh", host, f"tar -czf - -C {shlex.quote(remote)} workspace"],
+                    subprocess.run(["ssh", host,
+                                    f"tar -czf - -C {shlex.quote(remote + '/workspace')} ."],
                                    stdout=out, check=True, timeout=timeout)
                 with tarfile.open(result_archive, "r:gz") as bundle:
-                    bundle.extractall(workspace.parent, filter="data")
+                    bundle.extractall(workspace, filter="data")
                 return result.returncode
             finally:
                 subprocess.run(["ssh", host, f"rm -rf -- {shlex.quote(remote)}"], check=False, timeout=30,
@@ -125,18 +127,15 @@ class ContainerRunner:
     def run(self, command, workspace, env, timeout, stdout=None, stderr=None):
         workspace = Path(workspace).resolve()
         local_brief = Path(env["PR_CHAIN_RUNNER_BRIEF"]).resolve() if env.get("PR_CHAIN_RUNNER_BRIEF") else None
-        local_gh_config = Path(env["GH_CONFIG_DIR"]).resolve() if env.get("GH_CONFIG_DIR") else None
         args = [self.runtime, "run", "--rm", "--network", self.template.network,
                 "--volume", f"{workspace}:/workspace", "--workdir", "/workspace"]
         if local_brief and not local_brief.is_relative_to(workspace):
             args.extend(["--volume", f"{local_brief}:/pr-chain-brief:ro"])
-        if local_gh_config:
-            args.extend(["--volume", f"{local_gh_config}:/pr-chain-no-gh:ro"])
         if self.template.size != "default":
             args.extend(["--cpus", self.template.size])
         remote_env = stage_environment(env)
-        if local_gh_config:
-            remote_env["GH_CONFIG_DIR"] = "/pr-chain-no-gh"
+        if env.get("GH_CONFIG_DIR"):
+            remote_env["GH_CONFIG_DIR"] = "/tmp/pr-chain-no-gh"
         for key, value in remote_env.items():
             args.extend(["--env", f"{key}={value}"])
         args.extend(["--env", "HOME=/tmp/pr-chain-home", "--env", "XDG_CONFIG_HOME=/tmp/pr-chain-home/.config",
