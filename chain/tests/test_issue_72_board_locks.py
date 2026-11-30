@@ -38,10 +38,13 @@ assert status == 504 and "timed out" in out["error"]
 # Stop confirms at the browser and records who acted before releasing both lock and claim.
 (WORK / "claims/1580").mkdir(parents=True)
 (WORK / "claims/1580/pid").write_text(str(os.getpid()))
-bd._kill_process_group = lambda pgid: None
-bd._kill_pid = lambda pid: None
+(lock / "agent-pgid").write_text(str(os.getpid()))
+killed = []
+bd._kill_process_group = lambda pgid: killed.append(("group", pgid))
+bd._kill_pid = lambda pid: killed.append(("owner", pid))
 status, out = bd.lock_action(1580, {"action": "stop", "confirmed": True}, "maintainer")
 assert status == 200 and out["saved"] == "stopped"
+assert killed == [("group", str(os.getpid())), ("owner", str(os.getpid()))]
 assert not lock.exists() and not (WORK / "claims/1580").exists()
 row = json.loads((WORK / "ledger.jsonl").read_text().splitlines()[-1])
 assert row["stage"] == "board-stop" and row["actor"] == "maintainer"
