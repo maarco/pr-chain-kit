@@ -1,10 +1,10 @@
 """Per-issue spend budgets: estimation, overrides, stage stops, and unknown actuals."""
-import pathlib
-import sys
 import importlib.machinery
 import importlib.util
 import json
 import os
+import pathlib
+import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -85,6 +85,25 @@ def check_chain_stops_at_next_agent_boundary_after_issue_overrun():
     assert "budget $10.00" in stopped[0][2] and "remaining work: audit" in stopped[0][2]
 
 
+def check_issue_agent_id_stops_retry_after_issue_overrun():
+    work = SCRATCH / "issue-agent-budget-work"
+    issue_dir = work / "issues" / "73"
+    issue_dir.mkdir(parents=True)
+    (issue_dir / "STATE.json").write_text(json.dumps({"budget": {"usd": 10, "tokens": 1000}}))
+    (work / "ledger.jsonl").write_text(json.dumps({"stage": "agent", "pr": "i73", "cost": 12, "tokens": 1200}) + "\n")
+    pc.WORK = work
+    pc.CFG.budgets["enabled"] = True
+    stopped = []
+    pc.die = lambda pr, status, why: stopped.append((pr, status, why))
+    try:
+        pc.issue_budget_check("i73", "build")
+    except pc.IssueBudgetStop as exc:
+        assert "spent $12.00" in str(exc)
+    else:
+        raise AssertionError("issue build retry should stop when prior issue spend exceeds budget")
+    assert stopped[0][1] == "NEEDS-PERSON"
+
+
 check_plan_estimate_uses_acceptance_items_files_and_effort_tags()
 check_person_size_override_wins_and_is_optional()
 check_over_budget_stops_with_spend_budget_and_remaining_work()
@@ -93,4 +112,5 @@ check_empty_issue_body_has_a_small_estimate_without_invented_basis()
 check_unicode_acceptance_and_bare_named_file_are_counted()
 check_organization_effort_tags_are_configurable()
 check_chain_stops_at_next_agent_boundary_after_issue_overrun()
+check_issue_agent_id_stops_retry_after_issue_overrun()
 print("issue budget tests: PASS")
