@@ -6,6 +6,7 @@ CloudProvider contract below; stage environment values never include cloud crede
 from __future__ import annotations
 
 import shlex
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -78,8 +79,17 @@ class SSHTransport:
                     subprocess.run(["ssh", host,
                                     f"tar -czf - -C {shlex.quote(remote + '/workspace')} ."],
                                    stdout=out, check=True, timeout=timeout)
+                result_workspace = Path(temp_dir) / "result-workspace"
+                result_workspace.mkdir()
                 with tarfile.open(result_archive, "r:gz") as bundle:
-                    bundle.extractall(workspace, filter="data")
+                    bundle.extractall(result_workspace, filter="data")
+                for path in workspace.iterdir():
+                    if path.is_dir() and not path.is_symlink():
+                        shutil.rmtree(path)
+                    else:
+                        path.unlink()
+                for path in result_workspace.iterdir():
+                    shutil.move(str(path), str(workspace / path.name))
                 return result.returncode
             finally:
                 subprocess.run(["ssh", host, f"rm -rf -- {shlex.quote(remote)}"], check=False, timeout=30,
