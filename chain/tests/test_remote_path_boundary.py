@@ -1,9 +1,12 @@
 """Remote runners must use remote paths and keep controller config out of stage environments."""
 import io
+import pathlib
+import sys
 import tarfile
 from types import SimpleNamespace
 from unittest import mock
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from chain import runners
 
 
