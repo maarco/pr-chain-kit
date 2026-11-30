@@ -25,13 +25,16 @@ board.spend_runs = lambda: [
 ]
 board.gh_json = lambda *args, **kwargs: []
 board.chain_state = lambda *args, **kwargs: {}
+board.CONF.compute_enabled = True
 board.table_cache.update(at=0, data=None)
 report = board.spend_table()
 
 assert report["usd"] == 5.0, report
 assert report["compute_usd"] is None, report
 assert report["compute_unknown"] == 1, report
+assert report["compute_enabled"] is True, report
 assert report["prs"][0]["compute_usd"] == 0.25, report["prs"]
 assert report["prs"][1]["compute_usd"] is None, report["prs"]
 assert report["prs"][0]["usd"] == 2.0 and report["prs"][1]["usd"] == 3.0, report["prs"]
+assert report["prs"][0]["compute_stages"][0]["role"] == "review", report["prs"]
 print("PASS compute totals, unknown prices and per-PR model/compute separation")
