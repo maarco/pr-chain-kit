@@ -933,7 +933,9 @@ def state(pick_pr=None):
         # out.jsonl (its err.txt holds only startup warnings)
         cands = [f for f in (sd / "err.txt", sd / "out.jsonl") if f.exists() and f.stat().st_size]
         src = max(cands, key=lambda f: f.stat().st_size) if cands else sd / "out.jsonl"
-        if src.name == "out.jsonl" and src.open("rb").read(1) == b"{":
+        if not src.exists():
+            ev = []
+        elif src.name == "out.jsonl" and src.open("rb").read(1) == b"{":
             ev = stream_events(tail(src, 1500000).splitlines()[1:])  # hook lines dominate the file; read deep
         else:
             ev = events([ANSI.sub("", ln) for ln in tail(src, 60000).splitlines()][1:])
