@@ -806,6 +806,9 @@ def spend_runs():
                 continue
             if r.get("stage") == "agent":
                 runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
+                                 compute_usd=r.get("compute_usd"), compute_unknown=r.get("compute_unknown", CONF.compute_enabled),
+                                 instance_type=r.get("instance_type"), storage_gb=r.get("storage_gb"),
+                                 instance_usd=r.get("instance_usd"), storage_usd=r.get("storage_usd"), secs=r.get("secs"),
                                  **dict(zip(("tok", "usd", "real"), run_usage(r)))))
             elif r.get("stage") == "end":
                 runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
@@ -1810,13 +1813,30 @@ def spend_table():
     for r in spend_runs():
         if r["end"]:
             continue
-        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, missing=0, last="", models={}))
+        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
+                                          compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                          compute_unknown=0, compute_runs=0, compute_stages=[], unpriced=0,
+                                          runs=0, missing=0, last="", models={}))
         tok, usd = r["tok"] or 0, r["usd"] or 0.0
         d["tok"] += tok
         d["usd"] += usd
         d["runs"] += 1
         d["missing"] += r["tok"] is None
         d["unpriced"] += r["usd"] is None
+        if r.get("compute_unknown") or r.get("compute_usd") is not None:
+            d["compute_runs"] += 1
+            d["compute_unknown"] += bool(r.get("compute_unknown"))
+            if r.get("compute_usd") is not None:
+                d["compute_sum"] += r["compute_usd"]
+            if r["ts"].startswith(today):
+                d["compute_runs_today"] += 1
+                d["compute_unknown_today"] += bool(r.get("compute_unknown"))
+                if r.get("compute_usd") is not None:
+                    d["compute_sum_today"] += r["compute_usd"]
+            d["compute_stages"].append({"role": r["role"], "instance_type": r.get("instance_type") or "unknown",
+                                        "secs": r.get("secs"), "storage_gb": r.get("storage_gb"),
+                                        "instance_usd": r.get("instance_usd"), "storage_usd": r.get("storage_usd"),
+                                        "compute_usd": r.get("compute_usd")})
         d["last"] = max(d["last"], r["ts"])
         if r["ts"].startswith(today):
             d["today"] += tok
@@ -1839,13 +1859,26 @@ def spend_table():
         names = {}
     prs, iss = [], {}
     for n, d in per.items():
+        d["compute_usd"] = None if d["compute_unknown"] or not d["compute_runs"] else round(d["compute_sum"], 4)
+        d["compute_usd_today"] = (None if d["compute_unknown_today"] or not d["compute_runs_today"]
+                                   else round(d["compute_sum_today"], 4))
+        del d["compute_sum"]
+        del d["compute_sum_today"]
         if isinstance(n, str):
             if n[:1] == "i" and n[1:].isdigit():
-                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0))
+                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
+                                                    compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                                    compute_unknown=0, compute_runs=0, prs=[], build=0))
                 e["tok"] += d["tok"]
                 e["today"] += d["today"]
                 e["usd"] += d["usd"]
                 e["usd_today"] += d["usd_today"]
+                e["compute_sum"] += d["compute_usd"] or 0.0
+                e["compute_unknown"] += d["compute_unknown"]
+                e["compute_runs"] += d["compute_runs"]
+                e["compute_sum_today"] += d["compute_usd_today"] or 0.0
+                e["compute_unknown_today"] += d["compute_unknown_today"]
+                e["compute_runs_today"] += d["compute_runs_today"]
                 e["build"] += d["tok"]
             continue
         q = idx.get(n) or {}
@@ -1856,15 +1889,40 @@ def spend_table():
         prs.append(dict(n=n, title=q.get("title", ""), state=q.get("state", ""), chain=(chain_state(n) or {}).get("status", ""),
                         issues=sorted(links), **d))
         for i in links:
-            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0))
+            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
+                                       compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                       compute_unknown=0, compute_runs=0, prs=[], build=0))
             e["tok"] += d["tok"]
             e["today"] += d["today"]
             e["usd"] += d["usd"]
             e["usd_today"] += d["usd_today"]
+            e["compute_sum"] += d["compute_usd"] or 0.0
+            e["compute_unknown"] += d["compute_unknown"]
+            e["compute_runs"] += d["compute_runs"]
+            e["compute_sum_today"] += d["compute_usd_today"] or 0.0
+            e["compute_unknown_today"] += d["compute_unknown_today"]
+            e["compute_runs_today"] += d["compute_runs_today"]
             e["prs"].append(n)
-    issues = [dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""), **e) for i, e in iss.items()]
-    data = dict(prs=prs, issues=issues, total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
+    issues = [dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
+                   compute_usd=None if e["compute_unknown"] or not e["compute_runs"] else round(e["compute_sum"], 4),
+                   compute_usd_today=(None if e["compute_unknown_today"] or not e["compute_runs_today"]
+                                      else round(e["compute_sum_today"], 4)), **e)
+              for i, e in iss.items()]
+    for issue in issues:
+        del issue["compute_sum"]
+    compute_unknown = sum(d["compute_unknown"] for d in per.values())
+    compute_runs = sum(d["compute_runs"] for d in per.values())
+    compute_sum = sum(d["compute_usd"] or 0.0 for d in per.values())
+    compute_unknown_today = sum(d["compute_unknown_today"] for d in per.values())
+    compute_runs_today = sum(d["compute_runs_today"] for d in per.values())
+    compute_sum_today = sum(d["compute_usd_today"] or 0.0 for d in per.values())
+    data = dict(prs=prs, issues=issues, compute_enabled=CONF.compute_enabled,
+                total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
                 usd=sum(d["usd"] for d in per.values()), usd_today=dusd.get(today, 0.0),
+                compute_usd=None if compute_unknown or not compute_runs else round(compute_sum, 4),
+                compute_usd_today=(None if compute_unknown_today or not compute_runs_today else round(compute_sum_today, 4)),
+                compute_unknown=compute_unknown,
+                compute_unknown_today=compute_unknown_today,
                 unpriced=sum(d["unpriced"] for d in per.values()), runs=sum(d["runs"] for d in per.values()),
                 models=[dict(model=k, tok=v[0], usd=v[1]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
                 rates=dict(rate_used), rates_at=time.strftime("%Y-%m-%d %H:%M", time.localtime(table["at"])) if table["at"] else "",

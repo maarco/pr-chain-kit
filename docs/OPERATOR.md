@@ -157,6 +157,10 @@ pr-chain path                 # where the kit's own files live
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
+- Compute estimates are opt-in. Set `[compute] enabled = true`, choose an `instance_type`, and set `storage_gb` in
+  `pr-chain.toml`; edit `chain/compute-rates.json` with `hourly_usd` per instance type and
+  `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
+  are shown as unknown. These estimates cover agent runtime and allocated storage only; they do not represent a bill.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate); the kollab setup (Codex) is `examples/kollab/models.json`.
