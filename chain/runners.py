@@ -5,7 +5,6 @@ CloudProvider contract below; stage environment values never include cloud crede
 """
 from __future__ import annotations
 
-import os
 import shlex
 import subprocess
 import tarfile
@@ -48,42 +47,43 @@ class SSHTransport:
         local_brief = Path(env["PR_CHAIN_RUNNER_BRIEF"]).resolve() if env.get("PR_CHAIN_RUNNER_BRIEF") else None
         remote = f"/tmp/pr-chain-{uuid.uuid4().hex}"
         brief_name = f".pr-chain-brief-{uuid.uuid4().hex}"
-        archive = tempfile.NamedTemporaryFile(suffix=".tar.gz")
-        try:
-            with tarfile.open(archive.name, "w:gz") as bundle:
-                bundle.add(workspace, arcname="workspace")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = Path(temp_dir) / "workspace.tar.gz"
+            try:
+                with tarfile.open(archive, "w:gz") as bundle:
+                    bundle.add(workspace, arcname="workspace")
+                    if local_brief and not local_brief.is_relative_to(workspace):
+                        bundle.add(local_brief, arcname=f"workspace/{brief_name}")
+                with open(archive, "rb") as bundle:
+                    subprocess.run(["ssh", host,
+                                    (f"mkdir -p {shlex.quote(remote)} {shlex.quote(remote + '/no-gh')} && "
+                                     f"tar -xzf - -C {shlex.quote(remote)}")],
+                                   stdin=bundle, check=True, timeout=timeout)
+                remote_cwd = remote + "/workspace"
+                remote_env = stage_environment(env)
+                for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+                    remote_env.pop(key, None)  # use the remote account's own home and CLI setup
+                if env.get("GH_CONFIG_DIR"):
+                    remote_env["GH_CONFIG_DIR"] = remote + "/no-gh"
+                assignments = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in remote_env.items())
+                remote_command = [part.replace(str(workspace), remote_cwd) for part in command]
                 if local_brief and not local_brief.is_relative_to(workspace):
-                    bundle.add(local_brief, arcname=f"workspace/{brief_name}")
-            with open(archive.name, "rb") as bundle:
-                subprocess.run(["ssh", host,
-                                f"mkdir -p {shlex.quote(remote)} {shlex.quote(remote + '/no-gh')} && "
-                                f"tar -xzf - -C {shlex.quote(remote)}"],
-                               stdin=bundle, check=True, timeout=timeout)
-            remote_cwd = remote + "/workspace"
-            remote_env = stage_environment(env)
-            for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
-                remote_env.pop(key, None)  # use the remote account's own home and CLI setup
-            if env.get("GH_CONFIG_DIR"):
-                remote_env["GH_CONFIG_DIR"] = remote + "/no-gh"
-            assignments = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in remote_env.items())
-            remote_command = [part.replace(str(workspace), remote_cwd) for part in command]
-            if local_brief and not local_brief.is_relative_to(workspace):
-                remote_command = [part.replace(str(local_brief), remote_cwd + "/" + brief_name) for part in remote_command]
-            run = f"cd {shlex.quote(remote_cwd)} && env {assignments} {shlex.join(remote_command)}"
-            result = subprocess.run(["ssh", host, run], timeout=timeout, check=False, stdout=stdout, stderr=stderr)
-            with tempfile.NamedTemporaryFile(suffix=".tar.gz") as result_archive:
-                with open(result_archive.name, "wb") as out:
+                    remote_command = [part.replace(str(local_brief), remote_cwd + "/" + brief_name) for part in remote_command]
+                run = f"cd {shlex.quote(remote_cwd)} && env {assignments} {shlex.join(remote_command)}"
+                result = subprocess.run(["ssh", host, run], timeout=timeout, check=False,
+                                        stdout=stdout, stderr=stderr)
+                result_archive = Path(temp_dir) / "result.tar.gz"
+                with open(result_archive, "wb") as out:
                     subprocess.run(["ssh", host, f"tar -czf - -C {shlex.quote(remote)} workspace"],
                                    stdout=out, check=True, timeout=timeout)
-                with tarfile.open(result_archive.name, "r:gz") as bundle:
+                with tarfile.open(result_archive, "r:gz") as bundle:
                     bundle.extractall(workspace.parent, filter="data")
-            return result.returncode
-        finally:
-            subprocess.run(["ssh", host, f"rm -rf -- {shlex.quote(remote)}"], check=False, timeout=30,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if local_brief and not local_brief.is_relative_to(workspace):
-                (workspace / brief_name).unlink(missing_ok=True)
-            archive.close()
+                return result.returncode
+            finally:
+                subprocess.run(["ssh", host, f"rm -rf -- {shlex.quote(remote)}"], check=False, timeout=30,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if local_brief and not local_brief.is_relative_to(workspace):
+                    (workspace / brief_name).unlink(missing_ok=True)
 
 
 class SSHRunner:
@@ -234,7 +234,7 @@ class ManagedCloudRunner:
             return instance_id, item
 
     def run(self, command, workspace, env, timeout, stdout=None, stderr=None):
-        instance_id, item = self._acquire()
+        _, item = self._acquire()
         try:
             remaining = max(0.0, self.max_lifetime - (time.monotonic() - item["started"]))
             timeout = remaining if timeout is None else min(timeout, remaining)

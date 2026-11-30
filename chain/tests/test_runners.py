@@ -1,16 +1,13 @@
-#!/usr/bin/env python3
 """Runner contract: host caps, container template parity, and safe managed-VM lifecycle."""
-import importlib.util
 import pathlib
 import sys
-import tempfile
 import time
 from unittest import mock
 
 root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "chain"))
-import runners  # noqa: E402
-import config  # noqa: E402
+import config
+import runners
 
 
 class FakeProvider:
