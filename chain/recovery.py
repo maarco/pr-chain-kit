@@ -55,7 +55,11 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path) -> tupl
     version = hashlib.sha256("\0".join(command).encode()).hexdigest()
     if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
         return "attach", prior
-    if prior.get("status") == "complete" and prior.get("template_version") == version:
+    if prior.get("status") == "running" and prior.get("template_version") == version and result_rc(outdir) == 0:
+        prior.update(status="complete", rc=0, updated=time.time())
+        write_json_atomic(path, prior, indent=1)
+        return "complete", prior
+    if prior.get("status") == "complete" and prior.get("rc") == 0 and prior.get("template_version") == version:
         return "complete", prior
     recreated = prior.get("status") == "running"
     if recreated and prior.get("template_version") != version:
@@ -104,8 +108,11 @@ def result_rc(outdir: Path) -> int:
     """Recover the successful exit signal emitted by supported agent CLIs after a controller crash."""
     try:
         for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
-            if '"type":"result"' in line.replace(" ", ""):
-                return 0
+            try:
+                if json.loads(line).get("type") == "result":
+                    return 0
+            except (TypeError, ValueError):
+                continue
     except OSError:
         pass
     return 1
