@@ -13,6 +13,7 @@ Usage:
   pr-chain status                            one line per PR the chain has touched
   pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]
                                              read-only effectiveness report: end states, review rounds, minutes, rests, reverts (chain/report.py)
+  pr-chain permissions                         inspect the configured GitHub credential's repository permissions
   pr-chain stop                              ask a running chain to stop after its current stage
   pr-chain clean <pr>                        remove the PR's leftover worktrees (never --force)
 
@@ -3890,6 +3891,7 @@ def main():
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
+    sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
     cl = sub.add_parser("clean")
     cl.add_argument("pr", type=int)
@@ -3898,7 +3900,7 @@ def main():
     if a.cmd in ("pick", "status", "report"):
         if not WORK.is_dir():
             raise SystemExit(f"pr-chain: work folder does not exist: {WORK}")
-    elif a.cmd != "models":
+    elif a.cmd not in ("models", "permissions"):
         WORK.mkdir(parents=True, exist_ok=True)
         SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
     for role in MODEL_ROLES:  # cmd:<name> -> Cmd, failing here (before any work) on a missing or bad command
@@ -3910,6 +3912,12 @@ def main():
             print(f"{role:7} {m:24} ({src})" + (f"\n        runs: {t}" if t else ""))
         print(f"config file: {MODELS_FILE}{'' if MODELS_FILE.exists() else ' (not created yet)'}")
         return
+    if a.cmd == "permissions":
+        if not CFG.configured:
+            raise SystemExit("pr-chain permissions: set [repo].slug to owner/name first")
+        import permissions
+        result = permissions.run_doctor(CFG.slug)
+        raise SystemExit(0 if result["ok"] else 1)
     if a.cmd == "pick":
         cmd_pick(a)
     elif a.cmd == "status":
