@@ -29,6 +29,19 @@ lock.mkdir(parents=True, exist_ok=True)
 (lock / "agent-pid").write_text(str(os.getpid()))
 info = bd.lock_info(1580)
 assert info["locked"] is True and info["agent_running"] is True
+def acknowledge_message():
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        try:
+            request = json.loads((lock / "request.json").read_text())
+            if request.get("action") == "message":
+                ack_dir = lock / "acknowledgements"
+                ack_dir.mkdir(exist_ok=True)
+                (ack_dir / f"{request['id']}.json").write_text(json.dumps({"id": request["id"]}))
+                return
+        except (OSError, ValueError):
+            time.sleep(.01)
+threading.Thread(target=acknowledge_message, daemon=True).start()
 status, out = bd.lock_action(1580, {"action": "message", "message": "Please save Ω changes"}, "maintainer")
 assert status == 200 and out["saved"] == "delivered"
 request = json.loads((lock / "request.json").read_text())
@@ -70,7 +83,9 @@ def acknowledge():
         try:
             request = json.loads((lock / "request.json").read_text())
             if request.get("action") == "save":
-                (lock / "ack.json").write_text(json.dumps({"id": request["id"]}))
+                ack_dir = lock / "acknowledgements"
+                ack_dir.mkdir(exist_ok=True)
+                (ack_dir / f"{request['id']}.json").write_text(json.dumps({"id": request["id"]}))
                 return
         except (OSError, ValueError):
             time.sleep(.01)

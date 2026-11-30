@@ -1438,21 +1438,34 @@ def _kill_pid(pid):
 
 
 def _stop_locked_run(n, path, actor, stage):
-    # Agents start a new session, so their PID is also their PGID. Use it while
-    # _run_agent is between writing agent-pid and agent-pgid.
-    agent_path = path / "agent-pgid" if (path / "agent-pgid").exists() else path / "agent-pid"
-    agent = agent_path.read_text().strip() if agent_path.exists() else ""
-    if agent and _pid_alive(agent):
+    import fcntl
+
+    try:
+        registration = open(path / "registration.lock", "a")
+    except FileNotFoundError:
+        registration = None
+    if registration:
+        fcntl.flock(registration, fcntl.LOCK_EX)
+    try:
+        # Agents start a new session, so their PID is also their PGID. The shared
+        # registration lock prevents stopping before _run_agent publishes that PID.
+        agent_path = path / "agent-pgid" if (path / "agent-pgid").exists() else path / "agent-pid"
+        agent = agent_path.read_text().strip() if agent_path.exists() else ""
+        if agent and _pid_alive(agent):
+            try:
+                _kill_process_group(agent)
+            except (ValueError, ProcessLookupError, PermissionError):
+                pass
         try:
-            _kill_process_group(agent)
+            _kill_pid((path / "pid").read_text().strip())
         except (ValueError, ProcessLookupError, PermissionError):
             pass
-    try:
-        _kill_pid((path / "pid").read_text().strip())
-    except (ValueError, ProcessLookupError, PermissionError):
-        pass
-    shutil.rmtree(WORK / "claims" / str(n), ignore_errors=True)
-    shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(WORK / "claims" / str(n), ignore_errors=True)
+        shutil.rmtree(path, ignore_errors=True)
+    finally:
+        if registration:
+            fcntl.flock(registration, fcntl.LOCK_UN)
+            registration.close()
     sp = WORK / "prs" / str(n) / "STATE.json"
     if sp.exists():
         try:
@@ -1501,26 +1514,30 @@ def lock_action(n, body, actor="board"):
                    "actor": str(actor)[:100], "created": datetime.now(timezone.utc).isoformat()}
         request_dir = path / "requests"
         request_dir.mkdir(exist_ok=True)
+        ack_dir = path / "acknowledgements"
+        ack_dir.mkdir(exist_ok=True)
         request_file = request_dir / f"{request['id']}.json"
         tmp = path / f".request-{request['id']}.tmp"
         tmp.write_text(json.dumps(request, ensure_ascii=False))
         os.replace(tmp, request_file)
         (path / "request.json").write_text(json.dumps(request, ensure_ascii=False))
-        if action == "save":
-            deadline = time.monotonic() + float(os.environ.get("PR_CHAIN_REQUEST_TIMEOUT", "8"))
-            while time.monotonic() < deadline:
-                try:
-                    ack = json.loads((path / "ack.json").read_text())
-                    if ack.get("id") == request["id"]:
+        deadline = time.monotonic() + float(os.environ.get("PR_CHAIN_REQUEST_TIMEOUT", "8"))
+        while time.monotonic() < deadline:
+            try:
+                ack = json.loads((ack_dir / f"{request['id']}.json").read_text())
+                if ack.get("id") == request["id"]:
+                    if action == "save":
                         _stop_locked_run(n, path, actor, "board-save-stop")
-                        return 200, {"saved": "delivered", "request_id": request["id"]}
-                except (OSError, ValueError):
-                    pass
+                    return 200, {"saved": "delivered", "request_id": request["id"]}
+            except (OSError, ValueError):
+                pass
+            try:
                 if not _pid_alive((path / "agent-pid").read_text().strip()):
                     break
-                time.sleep(.1)
-            return 504, {"error": "timed out waiting for the agent to acknowledge the save request"}
-        return 200, {"saved": "delivered", "request_id": request["id"]}
+            except OSError:
+                break
+            time.sleep(.1)
+        return 504, {"error": f"timed out waiting for the agent to acknowledge the {action} request"}
     if action == "stop":
         if body.get("confirmed") is not True:
             return 400, {"error": "confirmation required"}
