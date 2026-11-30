@@ -1,7 +1,7 @@
 # Provider billing and fallback
 
-Issue: #77  
-Status: Implemented  
+Issue: #77
+Status: Implemented
 Owner: pr-chain maintainers
 
 ## Problem
