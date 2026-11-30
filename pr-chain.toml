@@ -99,6 +99,8 @@ field_guide = ""
 # the kit never loses them, while the flow itself stays the kit's current version. -1 means no limit.
 # prs_at_once = 3        # PRs the chain works on at the same time
 # max_rounds = 4         # review/fix rounds per run
+# agent_timeout_minutes = 60 # minutes before an agent process group is stopped; -1 disables the timeout
+# daily_token_cap = 500000 # tokens per local calendar day; -1 disables the cap (usage must be present in ledger.jsonl)
 
 [notify]
 command = ""                         # pages you when the loop is down (called with one message argument); empty = off
