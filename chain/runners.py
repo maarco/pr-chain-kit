@@ -71,6 +71,23 @@ class SSHTransport:
                 remote_command = [part.replace(str(workspace), remote_cwd) for part in command]
                 if local_brief and not local_brief.is_relative_to(workspace):
                     remote_command = [part.replace(str(local_brief), remote_cwd + "/" + brief_name) for part in remote_command]
+                if remote_command and Path(remote_command[0]).name == "bwrap":
+                    remote_workspace = Path(remote_cwd)
+                    isolated = []
+                    index = 0
+                    while index < len(remote_command):
+                        if remote_command[index] == "--":
+                            isolated.extend(remote_command[index:])
+                            break
+                        if remote_command[index] == "--ro-bind" and index + 2 < len(remote_command):
+                            paths = (Path(remote_command[index + 1]), Path(remote_command[index + 2]))
+                            if any(path.is_absolute() and path != Path("/")
+                                   and not path.is_relative_to(remote_workspace) for path in paths):
+                                index += 3
+                                continue
+                        isolated.append(remote_command[index])
+                        index += 1
+                    remote_command = isolated
                 run = f"cd {shlex.quote(remote_cwd)} && env {assignments} {shlex.join(remote_command)}"
                 result = subprocess.run(["ssh", host, run], timeout=timeout, check=False,
                                         stdout=stdout, stderr=stderr)
