@@ -198,7 +198,11 @@ def command_available(command):
     try:
         probe = subprocess.run([executable, *probe_words[1:], "--help"], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=8)
+        invalid = subprocess.run([executable, "--pr-chain-invalid-validation-option", *probe_words[1:], "--help"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
+        return False
+    if invalid.returncode == 0:
         return False
     help_text = f"{probe.stdout}\n{probe.stderr}"
     # Some CLIs print help and return zero even when another option is invalid.
