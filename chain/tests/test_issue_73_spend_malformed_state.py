@@ -17,7 +17,11 @@ board.WORK = WORK
 board.CONF.budgets["enabled"] = True
 (WORK / "issues/73").mkdir(parents=True)
 (WORK / "issues/73/STATE.json").write_text("[]")
-board.spend_runs = lambda: []
+def no_spend_runs():
+    return []
+
+
+board.spend_runs = no_spend_runs
 
 
 def fake_gh_json(key, *args, **kwargs):
