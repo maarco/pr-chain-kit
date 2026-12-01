@@ -70,6 +70,7 @@ head = "a" * 40
 called = []
 pc = types.SimpleNamespace(
     DRY=False,
+    CHECKS=("ci/tests",),
     ci_red=lambda _pr, _head: [{"name": "ci/tests", "conclusion": "FAILURE"}],
     foreign_platform_ci_failures=lambda _bad: ["macOS tests (macOS)"] ,
     pr_info=lambda _pr: {},
@@ -88,6 +89,10 @@ assert "macOS tests" in ctx.why and "macOS" in ctx.why, ctx.why
 assert called == [], called
 flow = module.FLOW
 assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
+pc.ci_red = lambda _pr, _head: [{"name": "optional-check", "conclusion": "FAILURE"}]
+outcome = chain_steps.ci_red(ctx, {})
+assert outcome == "red", (outcome, ctx.why)
+assert called == ["fixer"], called
 """,
     )
 
