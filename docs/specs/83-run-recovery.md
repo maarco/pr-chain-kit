@@ -1,8 +1,8 @@
 # Recover a stage agent after a controller crash
 
-Issue: #83  
-Status: Implemented  
-Owner: pr-chain maintainers
+- Issue: #83
+- Status: Implemented
+- Owner: pr-chain maintainers
 
 ## Problem
 
