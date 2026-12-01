@@ -1189,8 +1189,9 @@ class FoldResource(FoldRed):
 def fold_resource_error(output):
     """Recognize OS/Git diagnostics, not arbitrary mentions in a failed assertion."""
     return bool(re.search(
-        r"(?im)^(?:[^\n]*\b(?:fatal|error):[^\n]*(?:disk quota exceeded|no space left on device)"
-        r"|[^\n]*\b(?:OSError|IOError):\s*\[Errno (?:28|122)\][^\n]*)$", output))
+        r"(?im)^[ \t]*(?:[A-Za-z0-9_.-]+:[ \t]*)?(?:"
+        r"(?:fatal|error):[^\n]*(?:disk quota exceeded|no space left on device)"
+        r"|(?:E[ \t]+)?(?:OSError|IOError):[ \t]*\[Errno (?:28|122)\][^\n]*)$", output))
 
 
 def fold(pr, info):
