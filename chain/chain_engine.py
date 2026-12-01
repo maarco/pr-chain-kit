@@ -65,7 +65,7 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
             continue
         node, ctx.node = nodes[at], at
-        if node.get("kind") == "agent":
+        if node.get("kind") == "agent" and not pc.DRY:
             cap = pc.LIM["max_agent_runs_per_pr"]
             runs = pc.agent_run_count(pr)
             if runs >= cap:
