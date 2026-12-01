@@ -15,7 +15,7 @@ try:
     )
 except subprocess.CalledProcessError as error:
     raise AssertionError((error.stdout or "") + (error.stderr or "")) from error
-if "2 passed" not in result.stdout:
+if "3 passed" not in result.stdout:
     raise AssertionError(
         f"direct CI invocation executed no pytest cases: {result.stdout!r}"
     )
