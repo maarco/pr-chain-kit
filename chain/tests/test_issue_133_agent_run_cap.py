@@ -89,3 +89,35 @@ flow = json.loads(module.FLOW.read_text())
 assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
 """,
     )
+
+
+def test_agent_run_count_and_foreign_platform_detection_use_ledger_and_job_os(tmp_path):
+    run_probe(
+        tmp_path,
+        f"""
+module.LEDGER = pathlib.Path({str(tmp_path / 'ledger.jsonl')!r})
+module.LEDGER.write_text("\\n".join([
+    json.dumps({{"stage": "agent", "pr": 133, "head": "old"}}),
+    json.dumps({{"stage": "agent", "pr": 8, "head": "other"}}),
+    json.dumps({{"stage": "agent", "pr": 133, "head": "new"}}),
+]) + "\\n")
+assert module.agent_run_count(133) == 2
+
+module.sys.platform = "linux"
+module.gh_json = lambda *_args: {{"jobs": [{{
+    "databaseId": 34,
+    "name": "tests (macOS, 3.13)",
+    "labels": ["macos-15"],
+    "conclusion": "failure",
+}}]}}
+bad = [{{"name": "ci/tests", "detailsUrl": "https://github.com/example-org/example-repo/actions/runs/12/job/34"}}]
+assert module.foreign_platform_ci_failures(bad) == ["tests (macOS, 3.13) (macOS)"]
+module.gh_json = lambda *_args: {{"jobs": [{{
+    "databaseId": 34,
+    "name": "tests (ubuntu, 3.13)",
+    "labels": ["ubuntu-24.04"],
+    "conclusion": "failure",
+}}]}}
+assert module.foreign_platform_ci_failures(bad) == []
+""",
+    )
