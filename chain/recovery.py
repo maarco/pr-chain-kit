@@ -138,6 +138,9 @@ def result_rc(outdir: Path) -> int:
             try:
                 event = json.loads(line)
                 if isinstance(event, dict) and event.get("type") == "result":
+                    subtype = event.get("subtype", "")
+                    if event.get("is_error") is True or (isinstance(subtype, str) and subtype.startswith("error")):
+                        return 1
                     return 0
             except (TypeError, ValueError):
                 continue
