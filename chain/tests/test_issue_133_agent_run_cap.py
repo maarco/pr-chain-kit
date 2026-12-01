@@ -103,6 +103,12 @@ module.LEDGER.write_text("\\n".join([
     json.dumps({{"stage": "agent", "pr": 133, "head": "new"}}),
 ]) + "\\n")
 assert module.agent_run_count(133) == 2
+verdict_dir = module.WORK / "prs" / "133"
+(verdict_dir / "r1").mkdir(parents=True)
+(verdict_dir / "r2").mkdir()
+(verdict_dir / "r1" / "verdict.md").write_text("FAIL\\nFindings:\\n- P1 src/a.py:4 - same finding - details\\n")
+(verdict_dir / "r2" / "verdict.md").write_text("FAIL\\nFindings:\\n- P1 src/a.py:9 - same finding - details\\n")
+assert "seen 2 times" in module.repeated_findings(133)[0]
 
 module.sys.platform = "linux"
 module.gh_json = lambda *_args: {{"jobs": [{{
