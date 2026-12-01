@@ -191,7 +191,9 @@ def command_available(command):
                                capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return probe.returncode == 0
+    help_text = f"{probe.stdout}\n{probe.stderr}"
+    has_help_signature = re.search(r"(?im)^\s*(usage|options|commands)\s*[:\n]|\B--help\b", help_text)
+    return probe.returncode == 0 and bool(has_help_signature)
 
 
 def provider_state(today=None):
