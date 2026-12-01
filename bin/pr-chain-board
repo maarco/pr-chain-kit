@@ -1543,7 +1543,7 @@ def _stop_locked_run(n, path, actor, stage):
         # registration lock prevents stopping before _run_agent publishes that PID.
         agent_path = path / "agent-pgid" if (path / "agent-pgid").exists() else path / "agent-pid"
         agent = agent_path.read_text().strip() if agent_path.exists() else ""
-        if agent and _pid_alive(agent):
+        if agent:
             try:
                 owner = (path / "pid").read_text().strip()
                 try:
@@ -1552,8 +1552,10 @@ def _stop_locked_run(n, path, actor, stage):
                     subreaper = ""
                 if subreaper == owner:
                     _kill_agent_processes(agent, owner_pid=owner)
-                else:
+                elif _pid_alive(agent):
                     _kill_agent_processes(agent)
+                else:
+                    raise RuntimeError("agent exited and detached processes cannot be verified")
             except (ValueError, ProcessLookupError):
                 pass
         try:
