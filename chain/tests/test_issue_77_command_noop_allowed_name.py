@@ -3,8 +3,8 @@ import importlib.machinery
 import importlib.util
 import json
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="provider-allowed-noop--prc"))
