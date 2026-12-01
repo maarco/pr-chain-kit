@@ -1,0 +1,91 @@
+"""A PR-wide agent-run cap and foreign-platform CI failures must stop before more agent work."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def run_probe(tmp_path, assertions):
+    root = Path(__file__).resolve().parents[2]
+    source = root / "bin" / "pr-chain"
+    code = f"""
+import importlib.machinery
+import importlib.util
+import json
+import pathlib
+import sys
+import types
+
+source = pathlib.Path({str(source)!r})
+loader = importlib.machinery.SourceFileLoader("prchain_issue133_probe", str(source))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+import chain_engine, chain_steps
+{assertions}
+"""
+    env = os.environ.copy()
+    env["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+    env["KIT_WORK"] = str(tmp_path / "work")
+    env["PR_CHAIN_WT_ROOT"] = str(tmp_path / "worktrees")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_total_agent_run_cap_stops_before_another_agent(tmp_path):
+    run_probe(
+        tmp_path,
+        """
+module.LIM["max_agent_runs_per_pr"] = 2
+module.agent_run_count = lambda _pr: 2
+module.repeated_findings = lambda _pr: ["same P1 finding on two runs"]
+module.die = lambda pr, status, why: (pr, status, why)
+flow = {
+    "start": "agent",
+    "limits": {"max_agent_runs_per_pr": {"value": 2}},
+    "nodes": {"agent": {"do": "noop", "kind": "agent", "next": {"ok": "DONE"}}},
+    "end_states": {"DONE": {"no_die": True}, "NEEDS-PERSON": {}},
+}
+result = chain_engine.run(vars(module), 133, types.SimpleNamespace(), flow=flow)
+assert result[1] == "NEEDS-PERSON", result
+assert "2" in result[2] and "same P1 finding on two runs" in result[2], result
+""",
+    )
+
+
+def test_foreign_platform_ci_failure_holds_before_fixer(tmp_path):
+    run_probe(
+        tmp_path,
+        """
+head = "a" * 40
+called = []
+pc = types.SimpleNamespace(
+    DRY=False,
+    ci_red=lambda _pr, _head: [{"name": "ci/tests", "conclusion": "FAILURE"}],
+    foreign_platform_ci_failures=lambda _bad: ["macOS tests (macOS)"] ,
+    pr_info=lambda _pr: {},
+    branch_head=lambda _info: head,
+    main_flake_rerun=lambda *_args: False,
+    ci_findings=lambda *_args: called.append("fixer"),
+    log=lambda *_args: None,
+    set_state=lambda *_args, **_kwargs: None,
+    WORK=pathlib.Path("/tmp"),
+)
+ctx = types.SimpleNamespace(pc=pc, pr=133, head=head, counts={"rounds": 1}, verdict=None, vp=None, src="", why="")
+outcome = chain_steps.ci_red(ctx, {})
+assert outcome == "platform_hold", (outcome, ctx.why)
+assert "macOS tests" in ctx.why and "macOS" in ctx.why, ctx.why
+assert called == [], called
+flow = json.loads(module.FLOW.read_text())
+assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
+""",
+    )
