@@ -1100,12 +1100,12 @@ function prBits(p){const b=[];
  if(p.draft)b.push(w('draft'));else if(!b.length)b.push(p.review==='APPROVED'?w('approved','ok'):p.ok?w('checks green'):w('no checks'));
  return b.join(' · ')}
 function paintPrs(){if(!prRows)return;const r=prRows,f=r.filter(p=>p.fail).length,h=r.filter(p=>/AWAIT-HUMAN|POLICY-HOLD|NEEDS-PERSON|STUCK/.test(String(p.chain).toUpperCase())).length,bt=r.filter(p=>String(p.chain).toUpperCase()==='BATCH-READY').length,d=r.filter(p=>p.draft).length;
- $('prc').innerHTML=[r.length+' open',f?w(f+' failing checks','bad'):'',h?w(h+' need you','warn'):'',bt?w(bt+' batch-ready','ok'):'',d?d+' drafts':''].filter(Boolean).join(' · ');
+ $('prc').innerHTML=[f?w(f+' failing checks','bad'):'',h?w(h+' need you','warn'):'',bt?w(bt+' batch-ready','ok'):'',d?d+' drafts':''].filter(Boolean).join(' · ');
  $('prl').innerHTML=r.length?r.map(p=>`<a class="lr${p.n===curPr?' now':''}" href="/prs#${p.n}" title="${esc(p.title)}"><span class="k">#${p.n}</span><span class="t">${esc(p.title)}</span><span class="s">${prBits(p)}${p.tok?' · '+tk(p.tok)+us(p.usd):''}</span><span class="a">${ago(p.at)}</span></a>`).join(''):'<div class="dim">No open pull requests.</div>'}
 function isBits(i){if(i.chain==='building')return w('in the chain now','ok');if(i.prs&&i.prs.length)return i.prs.map(q=>w('PR #'+q.n)+(q.chain?' '+w(low(q.chain),vcls(String(q.chain).toUpperCase())):'')).join(' · ');
  const l=i.labels.filter(x=>!/triage/.test(x)).slice(0,2).join(', ');return w(l||'no labels')}
 function paintIs(){if(!isRows)return;const r=isRows,b=r.filter(i=>i.labels.includes('bug')).length,n=r.filter(i=>!(i.prs&&i.prs.length)).length,top=[...r.filter(i=>i.chain==='building'),...r.filter(i=>i.chain!=='building')].slice(0,40);
- $('isc').innerHTML=[r.length+' open',b?b+' bugs':'',n?n+' without a pull request':''].filter(Boolean).join(' · ');
+ $('isc').innerHTML=[b?b+' bugs':'',n?n+' without a pull request':''].filter(Boolean).join(' · ');
  $('isl').innerHTML=r.length?top.map(i=>`<a class="lr" href="/issues#${i.n}" title="${esc(i.title)}"><span class="k">#${i.n}</span><span class="t">${esc(i.title)}</span><span class="s">${isBits(i)}${i.tok?' · '+tk(i.tok)+us(i.usd):''}</span><span class="a">${ago(i.at)}</span></a>`).join('')+(r.length>top.length?`<a class="more" href="/issues">All ${r.length} Open Issues</a>`:''):'<div class="dim">No open issues.</div>'}
 let batchS=null;
 const plink=ns=>[].concat(ns??[]).map(n=>`<a href="/prs#${esc(n)}">#${esc(n)}</a>`).join(' ');
