@@ -1427,12 +1427,16 @@ def _pid_alive(value):
 
 def _kill_process_group(pgid):
     pgid = int(pgid)
-    os.killpg(pgid, signal.SIGTERM)
-    time.sleep(.2)
     try:
+        os.killpg(pgid, signal.SIGTERM)
+        time.sleep(.2)
         os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        # macOS raises EPERM when the group holds only an exited leader nobody has reaped (#131); elsewhere it is real
+        if sys.platform != "darwin":
+            raise
 
 
 def _kill_pid(pid):
