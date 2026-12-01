@@ -177,9 +177,18 @@ def command_available(command):
         probe_words = [value for value in probe_words if value != "</dev/null"]
     tool = probe_words[0]
     name = Path(tool).name
+    args = probe_words[1:]
     wrappers = {"env", "timeout", "nice", "nohup", "sudo", "doas", "xargs", "command", "exec"}
     interpreters = {"python", "python2", "python3", "node", "ruby", "perl"}
     if name in wrappers or name in interpreters:
+        return False
+    # A successful --help response alone is not proof of an agent command: printf, for example,
+    # treats --help as a format operand and exits successfully. Only check supported agent CLIs.
+    if name not in {"claude", "codex", "fake-agent"} or any(value in {"--help", "--version"} for value in args):
+        return False
+    if name == "claude" and not any(value in {"-p", "--print"} for value in args):
+        return False
+    if name == "codex" and (not args or args[0] != "exec"):
         return False
     if any(Path(value).suffix in {".js", ".mjs", ".pl", ".py", ".rb"} for value in probe_words[1:]):
         return False
