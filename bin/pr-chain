@@ -908,13 +908,16 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                     rc = 124
         turns = cost = tokens = None
         try:
-            for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
+            with (outdir / "out.jsonl").open("rb") as output:
+                output.seek(record.get("output_start", 0) if record is not None else 0)
+                lines = output.read().decode("utf-8", errors="replace").splitlines()
+            for line in reversed(lines):
                 if '"type":"result"' in line.replace(" ", ""):
                     j = json.loads(line)
                     turns, cost = j.get("num_turns"), j.get("total_cost_usd")
                     tokens = result_tokens(j)
                     break
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
         res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
