@@ -6,6 +6,11 @@
   el.id = 'repotitle';
   el.style.cssText = 'margin:0 0 8px;font-size:17px;font-weight:500;letter-spacing:-.01em;display:flex;gap:10px;flex-wrap:wrap;align-items:baseline';
   nav.before(el);
+  // every board page loads this file: keep the tabs and title whole on narrow screens
+  const css = document.createElement('style');
+  css.textContent = '.top .brand{flex-wrap:wrap;row-gap:6px}@media(max-width:480px){.top .brand{column-gap:10px;letter-spacing:.05em;font-size:10.5px}'
+    + '#repotitle .bar{display:none}#repotitle span:first-child{flex-basis:100%}}';
+  document.head.append(css);
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const draw = d => {
     const parts = [d.repo];
@@ -18,6 +23,7 @@
       if (!i) return [span];
       const bar = document.createElement('span');
       bar.textContent = '|';
+      bar.className = 'bar';
       bar.style.color = 'var(--faint)';
       return [bar, span];
     }));

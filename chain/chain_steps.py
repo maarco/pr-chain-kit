@@ -36,11 +36,22 @@ def _verdict(ctx):
         pc.log("[dry] stopping after the review launch line; no fixer, audit or land in a dry run")
         pc.release(ctx.pr)
         return True
-    pc.set_state(ctx.pr, round=_rnd(ctx), head=ctx.head, last_verdict=ctx.verdict)
+    if ctx.verdict == "FETCH-FAILED":  # no review ran at this head, so it is not marked reviewed; _route ends the run
+        return False
+    pc.set_state(ctx.pr, round=_rnd(ctx), head=ctx.head, last_verdict=ctx.verdict, reviewed_head=ctx.head)
     return False
 
 
+def _fetch_failed(ctx, head, why):
+    """The remote fetch of the PR head failed before its worktree was made: a retryable end, counted at that head (#62)."""
+    ctx.pc.set_state(ctx.pr, head=head)
+    ctx.why = why
+    return "fetch_failed"
+
+
 def _route(ctx):
+    if ctx.verdict == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before its review; see the ledger")
     if ctx.verdict == "BEHIND":
         ctx.pc.ledger(pr=ctx.pr, stage="drift", where=f"review {_rnd(ctx)}", head=ctx.head)
         return "behind"
@@ -145,7 +156,8 @@ def standing_approval(ctx, args):
 
 def rest_check(ctx, args):
     pc = ctx.pc
-    if ctx.rested < pc.REST_STOP:
+    if (ctx.rested < pc.REST_STOP or ctx.prev.get("reviewed_head") != ctx.first_head
+            or ctx.prev.get("last_verdict") != "FAIL"):
         return "below"
     return "redesign" if (ctx.st0.get("redesigns") or 0) < pc.REDESIGN_TRIES else "stuck"
 
@@ -161,6 +173,8 @@ def agent_redesign(ctx, args):
     model = pc.resolve_cmd(pc.REDESIGN_MODEL) if not pc.DRY else pc.REDESIGN_MODEL
     new_head, note = pc.fix(pr, f"rd{tries}", model, hv, ctx.first_head, None, prompt="redesign.md")
     pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
+    if new_head == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.first_head, note)
     if new_head and new_head != "DISPUTE":
         pc.set_state(pr, rest_total=0, rests={}, head=new_head)
         ctx.rested, ctx.first_head, ctx.head = 0, new_head, new_head
@@ -346,6 +360,8 @@ def agent_audit(ctx, args):
     g, gp, ghead = pc.audit_current(pr, ctx.a, f"{_rnd(ctx)}a{n}", ctx.first_head)
     pc.log(f"#{pr} audit {n} ({_model(ctx, args)}): {g}")
     pc.ledger(pr=pr, stage="audit", n=n, verdict=g, head=ghead, model=_model(ctx, args))
+    if g == "FETCH-FAILED":
+        return _fetch_failed(ctx, ghead, f"the remote fetch of {ghead[:8]} failed before the audit")
     if g == "PASS":
         ctx.head = ghead
         return "pass"
@@ -376,6 +392,8 @@ def agent_ui_review(ctx, args):
     pc.ledger(pr=ctx.pr, stage="ui-review", n=ctx.ui_tag, verdict=ctx.uv, head=ctx.uhead, model=ctx.a.ui_model)
     if ctx.uv in ("PASS", "FAIL"):
         return ctx.uv.lower()
+    if ctx.uv == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before the UI review")
     ctx.why = f"UI review gave {ctx.uv}; see {ctx.uvp}"
     return "stack_down" if ctx.uv == "STACK-DOWN" else "no_verdict"
 
@@ -386,6 +404,8 @@ def agent_ui_fix(ctx, args):
     new_head, note = pc.fix(pr, tag, _model(ctx, args), ctx.uvp, ctx.uhead or ctx.head, None)
     pc.log(f"#{pr} UI fix {n}: {new_head or 'none'} ({note})")
     pc.ledger(pr=pr, stage="ui-fix", n=n, head=new_head, note=note[:160])
+    if new_head == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.uhead or ctx.head, note)
     if new_head is None or new_head == "DISPUTE":
         ctx.why = "UI fixer " + ("disputed the UI findings; see " + str(ctx.uvp) if new_head else "produced nothing usable: " + note)
         return "nothing"
@@ -409,6 +429,8 @@ def agent_audit_after_ui(ctx, args):
     g, gp, ghead = pc.audit_current(pr, ctx.a, f"{_rnd(ctx)}a{tag}", ctx.first_head)
     pc.log(f"#{pr} audit after the UI fixes ({_model(ctx, args)}): {g}")
     pc.ledger(pr=pr, stage="audit", n=tag, verdict=g, head=ghead, model=_model(ctx, args), after="ui-fix")
+    if g == "FETCH-FAILED":
+        return _fetch_failed(ctx, ghead, f"the remote fetch of {ghead[:8]} failed before the audit after the UI fixes")
     if g == "PASS":
         ctx.need_ui = ghead != ctx.head  # main was folded in under the audit: the landing step reshoots that head
         ctx.head = ghead
@@ -440,6 +462,8 @@ def agent_fix(ctx, args):
     else:
         new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
     pc.log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
+    if new_head == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.head, note)
     if new_head == "DISPUTE":
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
@@ -473,6 +497,8 @@ def agent_land_audit(ctx, args):
         return "fold_conflict"
     g, gp, ctx.head = pc.audit_current(pr, ctx.a, "land", ctx.first_head)
     pc.ledger(pr=pr, stage="audit", n="land", verdict=g, head=ctx.head, model=_model(ctx, args))
+    if g == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before the landing audit")
     if g == "PASS":
         return "pass"
     ctx.why = f"audit verdict {g}; see {gp}"
@@ -498,6 +524,8 @@ def land_try(ctx, args):
 def agent_land_cover(ctx, args):
     pc, pr, tries = ctx.pc, ctx.pr, ctx.counts["land_laps"]
     g, gp, covered, how = pc.cover_moved_head(pr, ctx.a, ctx.head, f"land{tries}", ctx.first_head)
+    if g == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.cur, f"the remote fetch of {ctx.cur[:8]} failed before the addendum")
     ctx.how, ctx.gp = how, gp
     if g in ("BEHIND", "CONFLICT") and tries < pc.DRIFT_TRIES:
         return "retry"  # main moved again before the reviewer could start: fold again; head stays the audited one
@@ -524,6 +552,8 @@ def agent_land_fix(ctx, args):
     new_head, note = pc.fix(pr, f"land{tries}", _model(ctx, args), ctx.gp, cur, None)
     pc.log(f"#{pr} landing fix {nfix + 1} of {pc.LAND_FIX_CAP}: {new_head or 'none'} ({note})")
     pc.ledger(pr=pr, stage="land-fix", n=nfix + 1, head=new_head, note=(note or "")[:160])
+    if new_head == "FETCH-FAILED":
+        return _fetch_failed(ctx, cur, note)
     if new_head is None or new_head == "DISPUTE":
         ctx.why = (f"{ctx.how} of the moved head: FAIL; the landing fixer "
                    + (f"disputed the findings; see {ctx.gp}" if new_head else f"produced nothing usable: {note}"))
@@ -563,6 +593,8 @@ def agent_ui_final(ctx, args):
     pc, pr = ctx.pc, ctx.pr
     uv, uvp, uhead = pc.ui_review(pr, "final", ctx.head, ctx.a)
     pc.ledger(pr=pr, stage="ui-review", n="final", verdict=uv, head=uhead, model=ctx.a.ui_model)
+    if uv == "FETCH-FAILED":
+        return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before the final UI review")
     if uv != "PASS":
         if uv == "FAIL":  # the next run's fixer takes these UI findings before any review (#1012)
             pc.set_state(pr, ui_seed=str(uvp), head=uhead or ctx.head)
