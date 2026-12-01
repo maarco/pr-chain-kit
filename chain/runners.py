@@ -68,6 +68,14 @@ class SSHTransport:
                 if env.get("GH_CONFIG_DIR"):
                     remote_env["GH_CONFIG_DIR"] = remote + "/no-gh"
                 assignments = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in remote_env.items())
+                # The legacy reviewer protects the worktree by binding a controller-side parent
+                # read-only. Recreate that protection at the remote workspace before dropping it.
+                protect_workspace = any(
+                    command[i] == "--ro-bind" and command[i + 1] == command[i + 2]
+                    and Path(command[i + 1]).is_absolute() and command[i + 1] != "/"
+                    and workspace.is_relative_to(Path(command[i + 1]).resolve())
+                    for i in range(len(command) - 2)
+                )
                 remote_command = [part.replace(str(workspace), remote_cwd) for part in command]
                 if local_brief and not local_brief.is_relative_to(workspace):
                     remote_command = [part.replace(str(local_brief), remote_cwd + "/" + brief_name) for part in remote_command]
@@ -77,6 +85,8 @@ class SSHTransport:
                     index = 0
                     while index < len(remote_command):
                         if remote_command[index] == "--":
+                            if protect_workspace:
+                                isolated.extend(["--ro-bind", remote_cwd, remote_cwd])
                             isolated.extend(remote_command[index:])
                             break
                         if remote_command[index] == "--ro-bind" and index + 2 < len(remote_command):
