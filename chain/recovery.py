@@ -28,11 +28,14 @@ def process_start(pid: int) -> str | None:
     """Read a stable process start marker on Linux and macOS to detect pid reuse."""
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] in {"Z", "X"}:
+            return None
         return fields[19]
     except (OSError, IndexError):
         try:
-            result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=True)
-            return result.stdout.strip() or None
+            result = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, check=True)
+            fields = result.stdout.strip().split(maxsplit=1)
+            return fields[1] if len(fields) == 2 and not fields[0].startswith(("Z", "X")) else None
         except (OSError, subprocess.CalledProcessError):
             return None
 
