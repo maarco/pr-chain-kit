@@ -86,6 +86,7 @@ if not _hosted:
 sys.path.insert(0, str(ROOT / "agent-kit"))
 import kit  # noqa: E402
 kit.configure(CFG)
+CHECKS = kit.CHECKS  # the flow engine and handwritten path share the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
 
 CHAIN = ROOT / "chain"                          # the engine folder: flow.json, prompts/, models.json, ...
@@ -817,8 +818,20 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
+class AgentRunLimit(Exception):
+    """An agent launch would exceed the PR-wide run limit."""
+
+
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
+    if not DRY and str(pr).isdigit():
+        cap = LIM["max_agent_runs_per_pr"]
+        runs = agent_run_count(pr)
+        if runs >= cap:
+            findings = repeated_findings(pr)
+            repeated = "; ".join(findings) if findings else "none recorded"
+            raise AgentRunLimit(f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+                                f"repeated findings: {repeated}")
     def invoke():
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
@@ -2182,9 +2195,12 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     if why:  # no claim, no STATE: nothing of this PR is the chain's
         log(f"#{pr} {why}: the chain leaves it to resume")
         return "BATCH-PR"
-    if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
-        return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
-    return _run_chain_py(pr, a, from_gate, approved, seed)
+    try:
+        if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
+            return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
+        return _run_chain_py(pr, a, from_gate, approved, seed)
+    except AgentRunLimit as exc:
+        return die(pr, "NEEDS-PERSON", str(exc))
 
 
 def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
@@ -2310,7 +2326,13 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
                           "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
             verdict, head, src = "FAIL", branch_head(pr_info(pr)), "review replaced by a merge conflict"
-        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
+        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and (foreign := foreign_platform_ci_failures(
+                [check for check in bad if (check.get("name") or check.get("context")) in CHECKS])):
+            head = branch_head(pr_info(pr))
+            ledger(pr=pr, stage="ci-platform-hold", head=head, jobs=foreign)
+            return die(pr, "NEEDS-PERSON", "required CI failed only on a platform this chain host does not run: "
+                       + ", ".join(foreign))
+        elif bad and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
             # red tests go to the fixer before any model reviews the head (a test main also fails is rerun once instead)
             head = branch_head(pr_info(pr))
             verdict, vp, src = "FAIL", ci_findings(pr, rnd, head, bad), "review replaced by red CI"
