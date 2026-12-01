@@ -153,8 +153,16 @@ pr-chain status               # one line per PR the chain has touched
 pr-chain models               # effective model per stage and its source
 pr-chain report [--json]       # read-only effectiveness report from the ledger
 pr-chain clean 970            # remove leftover worktrees (never --force)
+pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
 pr-chain path                 # where the kit's own files live
 ```
+
+`compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
+USD spend cap separately; Codex commands are rejected because Codex cannot enforce a per-run spend cap. Each run starts
+from the current clean checkout on its own local branch. The command prints available
+cost and token usage, elapsed time and process outcome, then keeps the worktrees, logs and `results.json` for inspection.
+Test and review results say `not run` in this build slice. The command does not publish or merge branches; remove
+retained worktrees with `git worktree remove` and branches with `git branch -d` when finished.
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
@@ -217,7 +225,7 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
 - One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one file-locked claim per PR.
 - Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
 - Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
-- A head someone else pushed is left alone for `limits.head_min_age_minutes` (45).
+- A head someone else pushed is left alone for `limits.head_min_age_minutes` from `flow.json` (45 by default); `pick` and the round-cap reason show that configured age.
 - The tripwire (when `[tripwire] settings_file` is set): every setting in that file is snapshotted before
   and after each agent as names and digests, never values. It stops every chain only on damage: the file
   gone or unreadable, a setting removed, or a credential/endpoint/repo setting changed. Any other edit is
