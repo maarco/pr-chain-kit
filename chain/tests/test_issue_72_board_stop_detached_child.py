@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="stop-detached-child-work--"))
@@ -37,7 +38,8 @@ try:
     assert pidfile.exists(), "agent did not start detached child"
     child_pid = int(pidfile.read_text())
     (lock / "agent-pgid").write_text(str(agent.pid))
-    board._stop_locked_run(1580, lock, "maintainer", "board-stop")
+    with mock.patch.object(board, "Path", side_effect=OSError("procfs unavailable")):
+        board._stop_locked_run(1580, lock, "maintainer", "board-stop")
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         try:
