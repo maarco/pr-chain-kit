@@ -46,12 +46,15 @@ with tempfile.TemporaryDirectory(prefix='agent-control-integration-') as tmp:
             for action, text in (('message', 'Please update tests'), ('save', '')):
                 request = mailbox.submit(action, text)
                 deadline = time.monotonic() + 10
-                while mailbox.status(request['id'])['status'] != 'completed' and time.monotonic() < deadline:
+                expected = 'ready_to_stop' if action == 'save' else 'completed'
+                while mailbox.status(request['id'])['status'] != expected and time.monotonic() < deadline:
                     time.sleep(.05)
-                assert mailbox.status(request['id'])['status'] == 'completed', (work / 'err').read_text()
+                assert mailbox.status(request['id'])['status'] == expected, (work / 'err').read_text()
             assert (work / 'handoff').read_text() == 'handoff from fake agent'
+            assert mailbox.pending()['status'] == 'ready_to_stop'
             scope.stop()
             assert scope.process.poll() is not None
+            assert mailbox.confirm_stopped(request['id'])['status'] == 'completed'
         finally:
             if scope.process is not None and scope.process.poll() is None:
                 scope.stop()

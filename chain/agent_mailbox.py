@@ -51,7 +51,7 @@ class AgentMailbox:
         return data
 
     def submit(self, action, message=''):
-        if action not in ('message', 'save') or not isinstance(message, str) or len(message) > 4000:
+        if action not in ('message', 'save', 'stop') or not isinstance(message, str) or len(message) > 4000:
             raise MailboxError('invalid request')
         if action == 'message' and not message.strip():
             raise MailboxError('message must not be empty')
@@ -98,9 +98,24 @@ class AgentMailbox:
                 raise MailboxError('invalid request transition')
             else:
                 request.pop('timed_out_from', None)
+            if status == 'completed' and request.get('action') in ('save', 'stop'):
+                status = 'ready_to_stop'
             request.update(status=status, detail=detail)
             # A timeout has an unknown outcome; keep it active until the agent answers.
             if status in ('completed', 'failed'):
                 data['active'] = None
+            write_json_atomic(self.file, data)
+            return dict(request)
+
+    def confirm_stopped(self, request_id):
+        """Called by the supervisor only after the owned scope is verified empty."""
+        with self._locked():
+            data = self._read()
+            request = data['requests'].get(request_id)
+            if (not request or data.get('active') != request_id or request.get('action') not in ('save', 'stop')
+                    or request.get('status') != 'ready_to_stop'):
+                raise MailboxError('request is not awaiting verified termination')
+            request['status'] = 'completed'
+            data['active'] = None
             write_json_atomic(self.file, data)
             return dict(request)
