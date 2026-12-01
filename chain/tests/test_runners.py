@@ -1,4 +1,5 @@
 """Runner contract: host caps, container template parity, and safe managed-VM lifecycle."""
+import importlib
 import pathlib
 import sys
 import time
@@ -6,8 +7,8 @@ from unittest import mock
 
 root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "chain"))
-import config
-import runners
+config = importlib.import_module("config")
+runners = importlib.import_module("runners")
 
 
 class FakeProvider:
