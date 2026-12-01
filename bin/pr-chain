@@ -155,8 +155,10 @@ def issue_budget_check(pr, role):
         costs, token_counts = [], []
         try:
             rows = (WORK / "ledger.jsonl").read_text(errors="replace").splitlines()
-        except FileNotFoundError:
-            continue
+        except FileNotFoundError as exc:
+            detail = f"cannot verify issue #{issue}'s budget because spend history is missing"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail) from exc
         except OSError:
             detail = f"cannot verify issue #{issue}'s budget because spend history is unreadable"
             die(pr, "NEEDS-PERSON", detail)
@@ -2768,11 +2770,14 @@ def build_issue(n, a):
     if info["state"] != "OPEN":
         return issue_end(n, "CLOSED", f"issue is {info['state']}")
     if CFG.budgets["enabled"] and not DRY:
+        state_existed = (d / "STATE.json").exists()
         planned = budgets.estimate(info.get("body") or "", CFG.budgets)
         override = CFG.budgets.get("overrides", {}).get(str(n))
         selected = budgets.resolve(planned["size"], override, CFG.budgets)
         selected.update(basis=planned["basis"], estimate=planned)
         issue_set(n, budget=selected)
+        if not state_existed and not LEDGER.exists():
+            ledger(stage="budget-plan", pr=f"i{n}")
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", "main", check=True)
     main = sh("git", "-C", str(CHECKOUT), "rev-parse", "origin/main", check=True).stdout.strip()
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
