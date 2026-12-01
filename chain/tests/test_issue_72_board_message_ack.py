@@ -10,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="message-ack-work--"))
 os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
 os.environ["KIT_WORK"] = str(WORK)
+previous_timeout = os.environ.get("PR_CHAIN_REQUEST_TIMEOUT")
 os.environ["PR_CHAIN_REQUEST_TIMEOUT"] = "0.1"
 loader = importlib.machinery.SourceFileLoader("board_message_ack", str(ROOT / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board_message_ack", loader))
@@ -25,4 +26,8 @@ try:
     assert not list((lock / "acknowledgements").glob("*.json"))
 finally:
     shutil.rmtree(WORK, ignore_errors=True)
+    if previous_timeout is None:
+        os.environ.pop("PR_CHAIN_REQUEST_TIMEOUT", None)
+    else:
+        os.environ["PR_CHAIN_REQUEST_TIMEOUT"] = previous_timeout
 print("unacknowledged message timed out")
