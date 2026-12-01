@@ -57,6 +57,18 @@ def test_container_does_not_mount_controller_gh_config(tmp_path):
     assert not any(str(gh_config) in arg for arg in args)
 
 
+def test_container_remaps_controller_readonly_bind_sources(tmp_path):
+    workspace = tmp_path / "review-worktree"
+    workspace.mkdir()
+    command = ["/usr/bin/bwrap", "--ro-bind", "/controller/repo", "/controller/repo",
+               "--ro-bind", "/controller/worktrees", "/controller/worktrees",
+               "--ro-bind", str(workspace), str(workspace), "--", "agent"]
+    with mock.patch.object(runners.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+        runners.ContainerRunner(runners.RunnerTemplate(image="agent:latest")).run(command, workspace, {}, 10)
+    args = run.call_args.args[0]
+    assert "/controller/repo" not in args and "/controller/worktrees" not in args, args
+
+
 if __name__ == "__main__":  # CI runs every test file as a script
     import pytest
 
