@@ -16,6 +16,7 @@ Usage:
   pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]
   pr-chain report --export csv|markdown
                                              read-only effectiveness report: end states, review rounds, minutes, rests, reverts (chain/report.py)
+  pr-chain simulate-spend <issue>...           estimate issue batch spend from recorded agent runs
   pr-chain permissions                         inspect the configured GitHub credential's repository permissions
   pr-chain stop                              ask a running chain to stop after its current stage
   pr-chain clean <pr>                        remove the PR's leftover worktrees (never --force)
@@ -1577,7 +1578,11 @@ def ruff_added(wt, base, head, changed):
     py = [c for c in changed if c.endswith(".py") and (wt / c).exists()]
     if not py:
         return []
-    r = sh(str(PY), "-m", "ruff", "check", "--output-format", "json", *[str(wt / c) for c in py],
+    ruff_bin = Path(PY).with_name("ruff")
+    if not ruff_bin.is_file():
+        ruff_bin = Path(shutil.which("ruff") or "")
+    cmd = ([str(ruff_bin), "check"] if ruff_bin.is_file() else [str(PY), "-m", "ruff", "check"])
+    r = sh(*cmd, "--output-format", "json", *[str(wt / c) for c in py],
            cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
     if r.returncode not in (0, 1) or (r.returncode == 1 and not r.stdout.strip()):
         detail = (r.stderr or r.stdout).strip()[-120:] or f"exit status {r.returncode} without JSON output"
@@ -3919,6 +3924,13 @@ def main():
     rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
+    sim = sub.add_parser("simulate-spend", help="estimate issue batch tokens, dollars, and time from recorded runs")
+    sim.add_argument("issues", nargs="+", type=int, metavar="ISSUE")
+    for role in ("build", "review", "fix", "gate"):
+        sim.add_argument(f"--{role}-model", default="", help=f"match recorded {role} runs to this exact model")
+    sim.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
+    sim.add_argument("--parallelism", type=int, default=1, help="issues processed at once (1-100)")
+    sim.add_argument("--review-rounds", type=int, default=2, help="review rounds per issue (1-20)")
     rp.add_argument("--export", choices=("csv", "markdown"), help="export project spend, effort and outcome data")
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
     sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
@@ -3960,6 +3972,14 @@ def main():
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
         raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))
+    elif a.cmd == "simulate-spend":
+        import spend_simulate  # noqa: E402 - read-only ledger analysis
+        models = {role: getattr(a, f"{role}_model") for role in ("build", "review", "fix", "gate")}
+        try:
+            result = spend_simulate.estimate(a.issues, WORK / "ledger.jsonl", models, a.effort, a.parallelism, a.review_rounds)
+        except ValueError as exc:
+            raise SystemExit(f"pr-chain simulate-spend: {exc}") from exc
+        print(spend_simulate.render(result, models))
     elif a.cmd == "stop":
         STOPFILE.write_text(f"stop requested {now()}\n")
         print("STOP file written; the chain stops after its current stage. Remove it with: rm", STOPFILE)
