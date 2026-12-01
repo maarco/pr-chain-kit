@@ -1883,10 +1883,13 @@ def spend_table():
             try:
                 issue = int(state_file.parent.name)
                 saved = json.loads(state_file.read_text())
+                if not isinstance(saved, dict):
+                    continue
                 budget = saved.get("budget")
             except (ValueError, OSError, TypeError):
                 continue
-            if budget and (names.get(issue) or {}).get("state") == "OPEN":
+            if (isinstance(budget, dict) and type(budget.get("usd")) in (int, float)
+                    and type(budget.get("tokens")) is int and (names.get(issue) or {}).get("state") == "OPEN"):
                 iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0, unpriced=0, runs=0))
     previews = {}
     if CONF.budgets["enabled"]:
@@ -1906,10 +1909,12 @@ def spend_table():
     issues = []
     for i, e in iss.items():
         try:
-            budget_state = json.loads((WORK / "issues" / str(i) / "STATE.json").read_text()).get("budget")
+            saved = json.loads((WORK / "issues" / str(i) / "STATE.json").read_text())
+            budget_state = saved.get("budget") if isinstance(saved, dict) else None
         except (OSError, ValueError, TypeError):
             budget_state = previews.get(i)
-        if budget_state is None:
+        if (not isinstance(budget_state, dict) or type(budget_state.get("usd")) not in (int, float)
+                or type(budget_state.get("tokens")) is not int):
             budget_state = previews.get(i)
         issues.append(dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
                            actual_usd=None if e["unpriced"] or not e.get("runs") else round(e["usd"], 2), budget=budget_state, **e))
