@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+import errno
 import hashlib
 import json
 import math
@@ -1230,6 +1231,12 @@ def fold(pr, info):
     if p.returncode == 0:
         info2 = pr_info(pr)
         return branch_head(info2)
+    if fold_resource_error(p.stdout + p.stderr):
+        try:
+            sh("git", "-C", str(train), "merge", "--abort")
+        except OSError:
+            pass  # the resource exhaustion can also prevent the cleanup command from starting
+        raise FoldResource((p.stdout + p.stderr)[-3000:])
     if p.returncode == 2:
         sh("git", "-C", str(train), "merge", "--abort")
         return None
@@ -1244,6 +1251,14 @@ def fold_or_red(pr):
         return fold(pr, pr_info(pr))
     except FoldRed as e:
         return FoldResource(str(e)) if fold_resource_error(str(e)) else e
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            return FoldResource(str(e))
+        raise
+    except RuntimeError as e:
+        if fold_resource_error(str(e)):
+            return FoldResource(str(e))
+        raise
 
 
 def issues_text(info):
