@@ -10,6 +10,8 @@ import check_test_discovery as guard
 assert guard.missing_tests('def test_not_run(tmp_path):\n    pass\n') == {'test_not_run'}
 assert guard.missing_tests('def test_called():\n    pass\ntest_called()\n') == set()
 assert guard.missing_tests('import pytest\ndef test_run(tmp_path):\n    pass\nif __name__ == "__main__":\n    pytest.main([__file__])\n') == set()
+assert guard.missing_tests('def test_run(): pass\ndef main(): test_run()\nmain()\n') == set()
+assert guard.missing_tests('def test_skipped(): pass\ndef helper(): test_skipped()\n') == {'test_skipped'}
 assert guard.missing_tests('class TestCases:\n    def test_case(self): pass\n') == {'TestCases'}
 with tempfile.TemporaryDirectory(prefix='ci-discovery-') as tmp:
     test = Path(tmp) / 'test_unregistered.py'

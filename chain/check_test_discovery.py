@@ -6,14 +6,15 @@ from pathlib import Path
 # These modules are intentionally run through pytest in .github/workflows/ci.yml.
 PYTEST_MODULES = {"test_project_report.py"}
 # These existing standalone files use dynamic dispatch to run their test functions.
-SCRIPT_HARNESSES = {"test_kollab_plugin.py", "test_pr_text_snapshot.py", "test_review_gate_routing.py",
-                    "test_updates_loop_adoption.py"}
+SCRIPT_HARNESSES = {"test_kollab_plugin.py", "test_pr_text_snapshot.py", "test_review_gate_routing.py"}
 
 
 class ExecutedCalls(ast.NodeVisitor):
     """Find module-level calls, including calls inside an entry-point guard."""
-    def __init__(self):
+    def __init__(self, functions):
+        self.functions = functions
         self.names = set()
+        self.visited = set()
         self.pytest_main = False
 
     def visit_FunctionDef(self, node):
@@ -24,7 +25,12 @@ class ExecutedCalls(ast.NodeVisitor):
 
     def visit_Call(self, node):
         if isinstance(node.func, ast.Name):
-            self.names.add(node.func.id)
+            name = node.func.id
+            self.names.add(name)
+            if name in self.functions and name not in self.visited:
+                self.visited.add(name)
+                for statement in self.functions[name].body:
+                    self.visit(statement)
         if (isinstance(node.func, ast.Attribute) and node.func.attr == "main"
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "pytest"):
             self.pytest_main = True
@@ -36,7 +42,8 @@ def missing_tests(source):
     functions = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                  and node.name.startswith("test_")}
     classes = {node.name for node in tree.body if isinstance(node, ast.ClassDef) and node.name.startswith("Test")}
-    calls = ExecutedCalls()
+    definitions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    calls = ExecutedCalls(definitions)
     calls.visit(tree)
     return set() if calls.pytest_main else (functions - calls.names) | classes
 
