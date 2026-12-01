@@ -55,3 +55,9 @@ def test_container_does_not_mount_controller_gh_config(tmp_path):
         )
     args = run.call_args.args[0]
     assert not any(str(gh_config) in arg for arg in args)
+
+
+if __name__ == "__main__":  # CI runs every test file as a script
+    import pytest
+
+    raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
