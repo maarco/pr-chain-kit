@@ -97,6 +97,38 @@ assert called == ["fixer"], called
     )
 
 
+def test_required_foreign_failure_holds_even_with_optional_host_failure(tmp_path):
+    run_probe(
+        tmp_path,
+        """
+module.sys.platform = "linux"
+module.gh_json = lambda *_args: {"jobs": [
+    {"databaseId": 34, "name": "required tests (macOS)", "labels": ["macos-15"], "conclusion": "failure"},
+    {"databaseId": 35, "name": "optional lint (ubuntu)", "labels": ["ubuntu-24.04"], "conclusion": "failure"},
+]}
+bad = [
+    {"name": "ci/tests", "detailsUrl": "https://github.com/example-org/example-repo/actions/runs/12/job/34"},
+    {"name": "optional-check", "detailsUrl": "https://github.com/example-org/example-repo/actions/runs/12/job/35"},
+]
+called = []
+pc = types.SimpleNamespace(
+    CHECKS=("ci/tests",), DRY=True, ci_red=lambda *_args: bad,
+    foreign_platform_ci_failures=module.foreign_platform_ci_failures,
+    branch_head=lambda _info: "a" * 40, pr_info=lambda _pr: {},
+    main_flake_rerun=lambda *_args: False,
+    ci_findings=lambda *_args: called.append("fixer"),
+    ledger=lambda **_kwargs: None, log=lambda *_args: None,
+    release=lambda *_args: None,
+)
+ctx = types.SimpleNamespace(pc=pc, pr=133, head="a" * 40, counts={"rounds": 1},
+                            verdict=None, vp=None, src="", why="")
+assert chain_steps.ci_red(ctx, {}) == "platform_hold"
+assert "required tests (macOS)" in ctx.why and "macOS" in ctx.why, ctx.why
+assert called == [], called
+""",
+    )
+
+
 def test_agent_run_count_and_foreign_platform_detection_use_ledger_and_job_os(tmp_path):
     run_probe(
         tmp_path,
