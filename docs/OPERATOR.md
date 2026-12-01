@@ -153,8 +153,16 @@ pr-chain status               # one line per PR the chain has touched
 pr-chain models               # effective model per stage and its source
 pr-chain report [--json]       # read-only effectiveness report from the ledger
 pr-chain clean 970            # remove leftover worktrees (never --force)
+pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
 pr-chain path                 # where the kit's own files live
 ```
+
+`compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
+USD spend cap separately; Codex commands are rejected because Codex cannot enforce a per-run spend cap. Each run starts
+from the current clean checkout on its own local branch. The command prints available
+cost and token usage, elapsed time and process outcome, then keeps the worktrees, logs and `results.json` for inspection.
+Test and review results say `not run` in this build slice. The command does not publish or merge branches; remove
+retained worktrees with `git worktree remove` and branches with `git branch -d` when finished.
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
