@@ -3233,9 +3233,15 @@ def resume_all(a):
             if st["status"] == "WAITING-CI":
                 cur = branch_head(info)
                 if st.get("ci_wait") == "review":  # parked before its review (flow.json ci_pending_wait): no gate to land on
-                    waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
                     if st.get("ci_settled"):
                         continue  # already handed to the loop's threads; pick runs it
+                    if st.get("head") != cur or not (st.get("ci_wait_at") or {}).get(cur):
+                        # A new head or older state needs a timer and cannot inherit another head's warning.
+                        started = time.time()
+                        set_state(pr, head=cur, ci_wait_at={cur: started}, ci_wait_long=False,
+                                  why="required checks still running; the review starts once none is pending")
+                        st.update(head=cur, ci_wait_at={cur: started}, ci_wait_long=False)
+                    waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
                     if not ci_pending(pr, cur):
                         # 11-17: resume ran each settled PR inline, one at a time, while 51 PRs waited and 3 threads sat idle
                         set_state(pr, ci_settled=True)

@@ -850,6 +850,17 @@ check("resume: long CI wait tells an operator what to inspect", "inspect CI" in 
 g9.FOCUS = tmp / "focus-long-ci.json"; g9.FOCUS.write_text("[19]"); g9.LIM["prs_at_once"] = 1
 long_owner = g9.owner_reason(p19, "")
 check("long CI wait releases the focus slot for another PR", g9.focus([{"number": 19, "owner": long_owner}, {"number": 20, "owner": None}]), [20])
+# A new head gets a fresh, persistent timer; its predecessor's long-wait warning does not carry over.
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h0", "ci_wait": "review", "ci_wait_long": True,
+                                            "ci_wait_at": {"h0": time.time() - 2 * 3600}, "why": "old warning"}))
+g9.resume_all(types.SimpleNamespace())
+moved_wait = json.loads(g9.state_path(19).read_text())
+check("resume: new head records its own CI wait start", "h1" in moved_wait.get("ci_wait_at", {}), True)
+check("resume: new head clears the previous long-wait flag", bool(moved_wait.get("ci_wait_long")), False)
+moved_wait["ci_wait_at"] = {"h1": time.time() - 2 * 3600}
+g9.state_path(19).write_text(json.dumps(moved_wait))
+g9.resume_all(types.SimpleNamespace())
+check("resume: new head eventually gets its own long-wait warning", bool(json.loads(g9.state_path(19).read_text()).get("ci_wait_long")), True)
 # a run GitHub has queued (or is still running) is CI on its way, not a PR fault (replay #1244 11-17: CI queued 40+ min)
 g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review", ci_wait_at={"h1": time.time() - 2 * 3600})))
 runs.clear(); g9.ci_runs_open = lambda h: True
