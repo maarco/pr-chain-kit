@@ -881,27 +881,6 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
             if record is not None and action != "complete":
                 recovery.finished(outdir, record, rc)
         else:
-            with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-                proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                        start_new_session=True)
-                try:
-                    proc.wait(timeout=AGENT_TIMEOUT)
-                    rc = proc.returncode
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        proc.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    proc.wait()
-                    rc = 124
         with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
             proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                     start_new_session=True)
