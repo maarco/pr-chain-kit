@@ -153,14 +153,13 @@ def validate_provider(provider):
 
 
 def command_available(command):
-    """Return whether the effective command passes a local, non-network version probe."""
+    """Check a direct CLI or supported provider shell command without running its prompt."""
     try:
         words = shlex.split(command.replace("<brief.md>", "brief.md"))
     except (TypeError, ValueError):
         return False
     if not words:
         return False
-    names = {"claude", "codex"}
     shells = {"sh", "bash", "zsh", "fish"}
     probe_words = words
     if Path(words[0]).name in shells:
@@ -176,52 +175,19 @@ def command_available(command):
                                   for value in probe_words):
             return False
     tool = probe_words[0]
-    probe_env = os.environ.copy()
-    if Path(tool).name == "env":
-        index = 1
-        while index < len(probe_words):
-            value = probe_words[index]
-            if value in {"-i", "--ignore-environment"}:
-                probe_env = {}
-                index += 1
-            elif value in {"-u", "--unset"}:
-                if index + 1 < len(probe_words):
-                    probe_env.pop(probe_words[index + 1], None)
-                index += 2
-            elif value.startswith("--unset="):
-                probe_env.pop(value.split("=", 1)[1], None)
-                index += 1
-            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", value):
-                key, setting = value.split("=", 1)
-                probe_env[key] = setting
-                index += 1
-            else:
-                break
-        if index >= len(probe_words):
-            return False
-        probe_words = probe_words[index:]
-        tool = probe_words[0]
-    wrappers = {"timeout", "nice", "nohup", "sudo", "doas", "xargs", "command", "exec"}
-    if Path(tool).name in wrappers:
+    name = Path(tool).name
+    wrappers = {"env", "timeout", "nice", "nohup", "sudo", "doas", "xargs", "command", "exec"}
+    interpreters = {"python", "python2", "python3", "node", "ruby", "perl"}
+    if name in wrappers or name in interpreters:
         return False
-    probe_command = [shutil.which(tool) or tool, "--version"]
-    if Path(tool).name in {"python", "python2", "python3", "node", "ruby", "perl"}:
-        script_index = next((index for index, value in enumerate(probe_words[1:], 1)
-                             if Path(value).suffix in {".js", ".mjs", ".pl", ".py", ".rb"}
-                             or value.startswith(("/", "./", "../"))), None)
-        if script_index is None:
-            return False
-        script = probe_words[script_index]
-        if not Path(script).is_file():
-            return False
-        probe_command = [shutil.which(tool) or tool, *probe_words[1:script_index], script, "--version"]
+    if any(Path(value).suffix in {".js", ".mjs", ".pl", ".py", ".rb"} for value in probe_words[1:]):
+        return False
     executable = shutil.which(tool)
     if not executable:
         return False
     try:
-        probe_command[0] = executable
-        probe = subprocess.run(probe_command, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=8, env=probe_env)
+        probe = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return probe.returncode == 0
