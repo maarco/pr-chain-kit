@@ -1437,8 +1437,6 @@ def _pid_alive(value):
 def _kill_process_group(pgid):
     pgid = int(pgid)
     try:
-        os.killpg(pgid, signal.SIGTERM)
-        time.sleep(.2)
         os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
@@ -1515,32 +1513,6 @@ def _kill_agent_processes(pgid):
             if time.monotonic() >= deadline:
                 raise RuntimeError("could not freeze the complete agent process tree")
             time.sleep(0.01)
-        try:
-            os.kill(pgid, signal.SIGTERM)
-            os.kill(pgid, signal.SIGCONT)
-        except ProcessLookupError:
-            pass
-        time.sleep(0.05)
-        try:
-            os.kill(pgid, signal.SIGSTOP)
-        except ProcessLookupError:
-            pass
-        deadline = time.monotonic() + 2
-        while True:
-            descendants = set(_agent_descendants(pgid))
-            new = descendants - stopped
-            for pid in new:
-                try:
-                    os.kill(pid, signal.SIGSTOP)
-                    stopped.add(pid)
-                except ProcessLookupError:
-                    pass
-            if not new and all(_pid_stopped(pid) for pid in stopped):
-                if set(_agent_descendants(pgid)) <= stopped:
-                    break
-            if time.monotonic() >= deadline:
-                raise RuntimeError("could not freeze the complete agent process tree")
-            time.sleep(0.01)
     except Exception:
         for pid in stopped:
             try:
@@ -1553,10 +1525,7 @@ def _kill_agent_processes(pgid):
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    try:
-        _kill_process_group(pgid)
-    except ProcessLookupError:
-        pass
+    _kill_process_group(pgid)
 
 
 def _stop_locked_run(n, path, actor, stage):
