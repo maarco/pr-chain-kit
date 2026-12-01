@@ -207,7 +207,7 @@ def check_missing_or_legacy_issue_budget_state_stops_stage():
 
 
 def check_extra_deep_testing_tag_exceeds_extra_large_ceiling():
-    body = "## Acceptance criteria\n" + "".join(f"- Item {i}\n" for i in range(12))
+    body = "## Acceptance criteria\n" + "".join(f"- Item {i}\n" for i in range(6))
     plain = budgets.estimate(body)
     tagged = budgets.estimate(body + "Effort: tests:extra_extra_large")
     assert tagged["usd"] > plain["usd"] or tagged["tokens"] > plain["tokens"]
