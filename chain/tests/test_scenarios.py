@@ -938,13 +938,13 @@ except RuntimeError:
     pass
 check("gh_json: a real error is not retried", len(seq), 1)
 
-# fold.py merges main in ONE shared worktree: two chains folding at once collided (replay #954 + #790, 00:43, 4 threads)
+# fold.py uses a PR-specific worktree and lock (replay #954 + #790, 00:43, 4 threads)
 import fcntl
 g4 = importlib.machinery.SourceFileLoader("pc4", str(src)).load_module()
 held = []
 def fold_sh(*c, **k):
     if any("fold.py" in str(x) for x in c):
-        lk = getattr(g4, "FOLD_LOCK", None) or tmp / "no-lock-in-script"
+        lk = g4.FOLD_LOCKS / "5.lock"
         try:
             fh = open(lk, "a"); fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB); held.append(False); fh.close()
         except BlockingIOError:
@@ -953,7 +953,7 @@ def fold_sh(*c, **k):
 g4.sh, g4.fetch, g4.branch_head, g4.contains_main, g4.pr_info = fold_sh, (lambda i: "m"), (lambda i: "h"), (lambda h, m: False), (lambda pr: {})
 g4.kit = types.SimpleNamespace(TRAIN=tmp)
 g4.fold(5, dict(isCrossRepository=False, headRefOid="h"))
-check("fold: fold.py runs while holding the shared fold lock", held, [True])
+check("fold: fold.py runs while holding its PR lock", held, [True])
 
 # gate_findings: failures and warnings from main's own gate script become findings; tool errors and land-time checks do not
 g5 = importlib.machinery.SourceFileLoader("pc5", str(src)).load_module()
