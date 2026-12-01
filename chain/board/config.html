@@ -110,7 +110,7 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
 
 <h2>Providers <span>billing, model prices per million tokens, command checks and quota fallbacks</span></h2>
 <div class="grid" id="providers"></div>
-<div class="cm new" id="newprovider"><div class="hd"><span class="nm">New Provider</span><span class="uses">A stage change checks the local CLI version; it never sends a model request.</span></div>
+<div class="cm new" id="newprovider"><div class="hd"><span class="nm">New Provider</span><span class="uses">A stage change checks the CLI arguments with local help; it never sends a model request.</span></div>
  <div class="act" style="margin-top:8px"><input id="pn" placeholder="provider name"><select id="pb"><option value="subscription">subscription with usage limits</option><option value="per-token">per-token</option></select>
  <select id="pcmd"></select><input id="pfallback" placeholder="fallback names, comma separated"><input id="pdate" type="date"><a class="go" id="padd">Save Provider</a><span class="msg" id="provmsg"></span></div>
  <textarea id="pprices" rows="3" spellcheck="false" placeholder='{"model-name":{"input":1.0,"output":4.0}}'></textarea>

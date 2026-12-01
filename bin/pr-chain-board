@@ -153,7 +153,7 @@ def validate_provider(provider):
 
 
 def command_available(command):
-    """Check a direct CLI or supported provider shell command without running its prompt."""
+    """Check effective CLI arguments with a local help request, without running its prompt."""
     try:
         words = shlex.split(command.replace("<brief.md>", "brief.md"))
     except (TypeError, ValueError):
@@ -172,8 +172,9 @@ def command_available(command):
         except ValueError:
             return False
         if not probe_words or any(value in {"&&", "||", ";", "|", "&", ">", "<"}
-                                  for value in probe_words):
+                                  for value in probe_words if value != "</dev/null"):
             return False
+        probe_words = [value for value in probe_words if value != "</dev/null"]
     tool = probe_words[0]
     name = Path(tool).name
     wrappers = {"env", "timeout", "nice", "nohup", "sudo", "doas", "xargs", "command", "exec"}
@@ -186,7 +187,7 @@ def command_available(command):
     if not executable:
         return False
     try:
-        probe = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
+        probe = subprocess.run([executable, *probe_words[1:], "--help"], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -454,9 +455,9 @@ def apply_config(body):
         command_ref = provider.get("command")
         command = read_commands().get(command_ref[4:]) if isinstance(command_ref, str) and command_ref.startswith("cmd:") else None
         if not isinstance(command, str) or not command_available(command):
-            return False, "provider command failed its local version check; stage was not changed"
+            return False, "provider command failed its local argument check; stage was not changed"
         write_models({role: provider["command"]})
-        return True, f"local command version check passed and saved {role} -> {name}"
+        return True, f"local command argument check passed and saved {role} -> {name}"
     if "save_prompt" in body:  # a stage brief; the old text is kept in prompts/.history, and no {{SLOT}} may disappear
         c = body["save_prompt"] if isinstance(body["save_prompt"], dict) else {}
         name, text = c.get("name"), c.get("text")
