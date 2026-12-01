@@ -201,6 +201,12 @@ def command_available(command):
     except (OSError, subprocess.TimeoutExpired):
         return False
     help_text = f"{probe.stdout}\n{probe.stderr}"
+    # Some CLIs print help and return zero even when another option is invalid.
+    # Verify long options against the CLI's reported options without running a prompt.
+    offered = set(re.findall(r"(?<![\w-])--[A-Za-z][\w-]*", help_text))
+    requested = {value.split("=", 1)[0] for value in args if value.startswith("--")}
+    if not requested <= offered:
+        return False
     has_help_signature = re.search(r"(?im)^\s*(usage|options|commands)\s*[:\n]|\B--help\b", help_text)
     if name == "claude":
         cli_signature = "--print" in help_text and "--model" in help_text
