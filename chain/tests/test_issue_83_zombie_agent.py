@@ -1,5 +1,6 @@
 import os
 import pathlib
+import subprocess
 import sys
 import time
 
@@ -13,11 +14,11 @@ def test_exited_zombie_agent_is_not_live():
         os._exit(0)
     try:
         for _ in range(100):
-            state = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-            if state == "Z":
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+            if state.startswith("Z"):
                 break
             time.sleep(0.01)
-        assert state == "Z"
+        assert state.startswith("Z")
         record = {"instance_id": recovery.instance_id(), "agent_session": {"pid": pid, "start": recovery.process_start(pid)}}
         assert recovery.process_alive(record) is False
     finally:
