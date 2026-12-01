@@ -1334,6 +1334,8 @@ ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
 GH = config.gh_bin()  # [tools] gh, else gh on PATH, else the old fixed paths
 gh_cache = {}
+# gh paginates until the list ends; this limit exceeds GitHub repository item counts.
+ALL_ITEMS = str(2**31 - 1)
 LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
 VIEW_FIELDS = ("number,title,body,author,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,labels,additions,"
                "deletions,changedFiles,files,commits,comments,reviews,statusCheckRollup,closingIssuesReferences,url,createdAt,updatedAt,mergedAt,closedAt")
@@ -1360,7 +1362,8 @@ def gh_save():
 
 
 def gh_fetch(key, args):
-    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
+    list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
+    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=300 if list_read else 60)
     if p.returncode:
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     data = json.loads(p.stdout or "null")
@@ -1472,7 +1475,7 @@ def chain_state(n):
 
 def pr_list(which, fresh=False):
     which = which if which in ("open", "merged", "closed") else "open"
-    rows = gh_json("list:" + which, 60, ["pr", "list", "--state", which, "--limit", "40", "--json", LIST_FIELDS], fresh)
+    rows = gh_json("list:" + which, 60, ["pr", "list", "--state", which, "--limit", ALL_ITEMS, "--json", LIST_FIELDS], fresh)
     pick = {q["pr"]: q for q in pick_cache["rows"]}
     ptok = tok_maps()[0]
     pusd = usd_maps()[0]
@@ -1689,7 +1692,7 @@ def issue_chain(n):
 def issue_pr_references(fresh=False):
     """Open PRs explicitly referencing issues in their bodies, including non-closing Refs lines."""
     try:
-        prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", "300",
+        prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", ALL_ITEMS,
                                                     "--json", "number,body"], fresh)
     except Exception:
         return {}
@@ -1715,9 +1718,9 @@ def issue_row(r, referenced_prs=()):
 
 
 def issue_list(which, fresh=False):
-    """Read-only `gh issue list`, cached 90 s. Open: up to 300. Closed: the 80 most recent."""
+    """Read-only `gh issue list`, cached for 90 seconds."""
     which = which if which in ("open", "closed") else "open"
-    rows = gh_json("ilist:" + which, 90, ["issue", "list", "--state", which, "--limit", "300" if which == "open" else "80", "--json", ILIST_FIELDS], fresh)
+    rows = gh_json("ilist:" + which, 90, ["issue", "list", "--state", which, "--limit", ALL_ITEMS, "--json", ILIST_FIELDS], fresh)
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
     refs = issue_pr_references(fresh)

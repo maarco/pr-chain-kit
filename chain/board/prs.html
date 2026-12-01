@@ -149,7 +149,7 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=
   :`<div class="empty">${prs.length?'No pull request matches the filter.':'Loading pull requests from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 let listStarted=0,listApplied=0;
-async function loadList(fresh){const request=++listStarted;try{const r=await (await fetch('/api/prs?state='+which+(fresh?'&fresh=1':''))).json();
+async function loadList(fresh){const request=++listStarted;$('meta').textContent=prs.length?'Showing cached list while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/prs?state='+which+(fresh?'&fresh=1':''))).json();
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
   if(r.state!==which||request<listApplied)return;listApplied=request;prs=r.prs;BoardCache.write('prs:list:'+which,r);BoardCache.prefetch('pr',prs.map(p=>p.n));markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
