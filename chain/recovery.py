@@ -131,7 +131,8 @@ def result_rc(outdir: Path) -> int:
     try:
         for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
             try:
-                if json.loads(line).get("type") == "result":
+                event = json.loads(line)
+                if isinstance(event, dict) and event.get("type") == "result":
                     return 0
             except (TypeError, ValueError):
                 continue
