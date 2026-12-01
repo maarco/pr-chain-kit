@@ -3,7 +3,6 @@
 import re
 from pathlib import Path
 
-
 workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
 text = workflow.read_text()
 match = re.search(r"(?ms)^  ci-tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", text)
