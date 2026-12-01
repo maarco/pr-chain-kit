@@ -859,17 +859,23 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
             elif action == "attach":
                 log(f"#{pr} {role} reattached to agent session {record['agent_session']['pid']} in the recorded environment")
                 recovery.wait_for_agent(record)
-                rc = recovery.result_rc(outdir, record.get("output_start"))
+                rc = recovery.recorded_rc(outdir, record)
+                if rc is None:
+                    rc = 1  # no verified exit status: do not claim success
             else:
                 if record["recreated"]:
                     log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
                 with open(outdir / "out.jsonl", "a" if record["recreated"] else "w") as out, open(outdir / "err.txt", "a" if record["recreated"] else "w") as err:
-                    proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                    worker = [sys.executable, "-B", str(ROOT / "chain/recovery_worker.py"), str(outdir),
+                              record["attempt_id"], str(recovery_lock.fileno()), *cmd]
+                    proc = subprocess.Popen(worker, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                             start_new_session=True, pass_fds=(recovery_lock.fileno(),))
                     recovery.started(outdir, record, proc.pid)
                     try:
                         proc.wait(timeout=AGENT_TIMEOUT)
-                        rc = proc.returncode
+                        rc = recovery.recorded_rc(outdir, record)
+                        if rc is None:
+                            rc = proc.returncode or 1  # a missing or invalid outcome cannot prove success
                     except subprocess.TimeoutExpired:
                         procs.kill_group(proc.pid, signal.SIGTERM)
                         try:

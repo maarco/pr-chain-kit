@@ -7,6 +7,7 @@ import json
 import socket
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 from atomic import write_json_atomic
@@ -81,11 +82,12 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
     version = hashlib.sha256("\0".join(command).encode()).hexdigest()
     if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
         return "attach", prior
-    if (prior.get("status") in ("starting", "running") and owner_waited
-            and prior.get("template_version") == version and result_rc(outdir, prior.get("output_start")) == 0):
-        prior.update(status="complete", rc=0, updated=time.time())
-        write_json_atomic(path, prior, indent=1)
-        return "complete", prior
+    if prior.get("status") in ("starting", "running") and prior.get("template_version") == version:
+        rc = recorded_rc(outdir, prior)
+        if rc is not None:
+            prior.update(status="complete", rc=rc, updated=time.time())
+            write_json_atomic(path, prior, indent=1)
+            return "complete", prior
     if prior.get("status") == "complete" and prior.get("rc") == 0 and prior.get("template_version") == version:
         return "complete", prior
     recreated = prior.get("status") in ("starting", "running")
@@ -109,6 +111,7 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
         output_start = 0
     record = {
         "status": "starting",
+        "attempt_id": uuid.uuid4().hex,
         "output_start": output_start,
         "instance_id": instance_id(),
         "template_version": version,
@@ -126,6 +129,20 @@ def started(outdir: Path, record: dict, pid: int) -> None:
     write_json_atomic(outdir / "run.json", record, indent=1)
 
 
+def recorded_rc(outdir: Path, record: dict) -> int | None:
+    """Return only an exit status written for this exact agent attempt."""
+    attempt = record.get("attempt_id")
+    if not isinstance(attempt, str) or not attempt:
+        return None
+    try:
+        outcome = json.loads((outdir / "exit.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(outcome, dict) or outcome.get("attempt_id") != attempt or type(outcome.get("rc")) is not int:
+        return None
+    return outcome["rc"]
+
+
 def wait_for_agent(record: dict) -> None:
     while process_alive(record):
         time.sleep(0.1)
@@ -137,7 +154,7 @@ def finished(outdir: Path, record: dict, rc: int) -> None:
 
 
 def result_rc(outdir: Path, output_start: int = 0) -> int:
-    """Recover the successful exit signal emitted by supported agent CLIs after a controller crash."""
+    """Parse a legacy result event; this does not establish the process exit status."""
     try:
         if type(output_start) is not int or output_start < 0:
             return 1
