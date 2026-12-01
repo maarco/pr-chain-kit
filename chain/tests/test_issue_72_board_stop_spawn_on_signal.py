@@ -43,16 +43,7 @@ def test_sigterm_spawned_detached_child_is_stopped(tmp_path, monkeypatch):
 
         board._stop_locked_run(1580, lock, "reviewer", "board-stop")
         agent.wait(timeout=2)
-        child_pid = int(child_file.read_text())
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            stat = pathlib.Path(f"/proc/{child_pid}/stat")
-            if not stat.exists() or stat.read_text().split()[2] == "Z":
-                break
-            time.sleep(0.01)
-        else:
-            state = pathlib.Path(f"/proc/{child_pid}/stat").read_text().split()[2]
-            raise AssertionError(f"detached child {child_pid} survived Stop in state {state}")
+        assert not child_file.exists(), "Stop ran the agent's SIGTERM handler before termination"
         assert not lock.exists(), "Stop did not remove the lock"
     finally:
         if child_file.exists():
