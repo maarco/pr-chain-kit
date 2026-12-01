@@ -12,6 +12,7 @@ Run: pr-chain-board [port]
 """
 import hashlib
 import json
+import math
 import shlex
 import urllib.request
 import os
@@ -1817,6 +1818,7 @@ def spend_table():
         return table_cache["data"]
     today = time.strftime("%Y-%m-%d")
     per, days, dusd, by_model = {}, {}, {}, {}
+    compute_overflow, compute_overflow_today = set(), set()
     for r in spend_runs():
         if r["end"]:
             continue
@@ -1866,9 +1868,14 @@ def spend_table():
         names = {}
     prs, iss = [], {}
     for n, d in per.items():
-        d["compute_usd"] = None if d["compute_unknown"] or not d["compute_runs"] else round(d["compute_sum"], 4)
+        if not math.isfinite(d["compute_sum"]):
+            compute_overflow.add(n)
+        if not math.isfinite(d["compute_sum_today"]):
+            compute_overflow_today.add(n)
+        d["compute_usd"] = (None if d["compute_unknown"] or not d["compute_runs"] or n in compute_overflow
+                            else round(d["compute_sum"], 4))
         d["compute_usd_today"] = (None if d["compute_unknown_today"] or not d["compute_runs_today"]
-                                   else round(d["compute_sum_today"], 4))
+                                   or n in compute_overflow_today else round(d["compute_sum_today"], 4))
         del d["compute_sum"]
         del d["compute_sum_today"]
         if isinstance(n, str):
@@ -1889,6 +1896,10 @@ def spend_table():
                 e["compute_sum_today"] += d["compute_usd_today"] or 0.0
                 e["compute_unknown_today"] += d["compute_unknown_today"]
                 e["compute_runs_today"] += d["compute_runs_today"]
+                if n in compute_overflow:
+                    e["compute_sum"] = math.inf
+                if n in compute_overflow_today:
+                    e["compute_sum_today"] = math.inf
                 e["build"] += d["tok"]
             continue
         q = idx.get(n) or {}
@@ -1914,25 +1925,37 @@ def spend_table():
             e["compute_sum_today"] += d["compute_usd_today"] or 0.0
             e["compute_unknown_today"] += d["compute_unknown_today"]
             e["compute_runs_today"] += d["compute_runs_today"]
+            if n in compute_overflow:
+                e["compute_sum"] = math.inf
+            if n in compute_overflow_today:
+                e["compute_sum_today"] = math.inf
             e["prs"].append(n)
     issues = [dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
-                   compute_usd=None if e["compute_unknown"] or not e["compute_runs"] else round(e["compute_sum"], 4),
+                   compute_usd=(None if e["compute_unknown"] or not e["compute_runs"] or not math.isfinite(e["compute_sum"])
+                                else round(e["compute_sum"], 4)),
                    compute_usd_today=(None if e["compute_unknown_today"] or not e["compute_runs_today"]
+                                      or not math.isfinite(e["compute_sum_today"])
                                       else round(e["compute_sum_today"], 4)), **e)
               for i, e in iss.items()]
     for issue in issues:
         del issue["compute_sum"]
+        del issue["compute_sum_today"]
     compute_unknown = sum(d["compute_unknown"] for d in per.values())
     compute_runs = sum(d["compute_runs"] for d in per.values())
     compute_sum = sum(d["compute_usd"] or 0.0 for d in per.values())
     compute_unknown_today = sum(d["compute_unknown_today"] for d in per.values())
     compute_runs_today = sum(d["compute_runs_today"] for d in per.values())
     compute_sum_today = sum(d["compute_usd_today"] or 0.0 for d in per.values())
+    compute_total_overflow = any(n in compute_overflow for n in per) or not math.isfinite(compute_sum)
+    compute_total_overflow_today = (any(n in compute_overflow_today for n in per)
+                                    or not math.isfinite(compute_sum_today))
     data = dict(prs=prs, issues=issues, compute_enabled=CONF.compute_enabled,
                 total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
                 usd=sum(d["usd"] for d in per.values()), usd_today=dusd.get(today, 0.0),
-                compute_usd=None if compute_unknown or not compute_runs else round(compute_sum, 4),
-                compute_usd_today=(None if compute_unknown_today or not compute_runs_today else round(compute_sum_today, 4)),
+                compute_usd=(None if compute_unknown or not compute_runs or compute_total_overflow
+                             else round(compute_sum, 4)),
+                compute_usd_today=(None if compute_unknown_today or not compute_runs_today or compute_total_overflow_today
+                                   else round(compute_sum_today, 4)),
                 compute_unknown=compute_unknown,
                 compute_unknown_today=compute_unknown_today,
                 unpriced=sum(d["unpriced"] for d in per.values()), runs=sum(d["runs"] for d in per.values()),
@@ -1955,7 +1978,7 @@ def budget_estimate(n):
     compute_unknown = issue["compute_unknown"] + int(not issue["compute_runs"])
     model_usd = None if model_unknown else round(issue["usd"], 4)
     compute_usd = None if compute_unknown else issue["compute_usd"]
-    total_usd = None if model_unknown or compute_unknown else round(model_usd + compute_usd, 4)
+    total_usd = None if model_unknown or compute_unknown or compute_usd is None else round(model_usd + compute_usd, 4)
     return dict(model_usd=model_usd, compute_usd=compute_usd, total_usd=total_usd,
                 model_unknown=model_unknown, compute_unknown=compute_unknown)
 
