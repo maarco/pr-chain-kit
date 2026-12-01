@@ -2620,6 +2620,8 @@ def build_issue(n, a):
     info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state")
     if info["state"] != "OPEN":
         return issue_end(n, "CLOSED", f"issue is {info['state']}")
+    if not DRY:
+        ledger(issue=n, stage="issue-start")
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", "main", check=True)
     main = sh("git", "-C", str(CHECKOUT), "rev-parse", "origin/main", check=True).stdout.strip()
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"

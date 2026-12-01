@@ -136,6 +136,8 @@ class Cfg:
         updates = data.get("updates", {})
         tools = data.get("tools", {})
         land = data.get("land", {})
+        board = data.get("board", {})
+        self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
 
         self.slug = env.get("KIT_REPO") or repo.get("slug") or ""

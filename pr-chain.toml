@@ -118,3 +118,12 @@ command = ""                         # pages you when the loop is down (called w
 
 [updates]
 enabled = false                       # opt in to stable GitHub release updates (managed installations only)
+
+# Optional board buttons. Commands run only after a person clicks and confirms the button;
+# argv is an argument array, not a shell command. The working directory is [repo].checkout.
+# Use scope "global", "pr", or "issue". A whole argument may be "{pr}" or "{issue}".
+# [[board.actions]]
+# id = "prepare-release"
+# label = "Prepare release"
+# scope = "global"
+# argv = ["./scripts/prepare-release.sh"]
