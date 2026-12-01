@@ -11,6 +11,8 @@ from pathlib import Path
 
 from atomic import write_json_atomic
 
+LOCK_WAIT_FALLBACK = 60.0
+
 
 def instance_id() -> str:
     """Identify the local host/container without recording credentials or environment values."""
@@ -47,7 +49,7 @@ def process_alive(record: dict) -> bool:
 def acquire_stage_lock(outdir: Path, timeout: float | None):
     """Lock a stage across controller restarts; the spawned agent inherits this descriptor."""
     lock = open(outdir / "run.lock", "a")  # noqa: SIM115 - the caller passes this descriptor to the agent process
-    deadline = None if timeout is None else time.monotonic() + timeout
+    deadline = time.monotonic() + (timeout if timeout is not None else LOCK_WAIT_FALLBACK)
     waited = False
     while True:
         try:
@@ -55,11 +57,11 @@ def acquire_stage_lock(outdir: Path, timeout: float | None):
             return lock, waited
         except BlockingIOError:
             waited = True
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 lock.close()
                 raise TimeoutError(f"timed out waiting for stage lock: {outdir}")
-            time.sleep(0.1 if remaining is None else min(0.1, remaining))
+            time.sleep(min(0.1, remaining))
 
 
 def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_waited: bool = False) -> tuple[str, dict]:

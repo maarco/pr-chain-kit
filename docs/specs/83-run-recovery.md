@@ -40,6 +40,7 @@ Set `[agent] recover_runs = true` in `pr-chain.toml`. After a surviving agent re
 - A reused pid does not count as the same process because the process start marker must match.
 - A different host/container identity makes the prior process unavailable and triggers recreation.
 - A changed runner template fails visibly rather than running a different environment.
+- If no agent timeout is configured, recovery waits up to 60 seconds for the inherited stage lock, then reports a timeout.
 - An agent that exits without a result record after controller loss is reported as failed because its exit code cannot be recovered.
 - A controller crash between spawning the agent and writing its pid record can leave an untracked process; the next retry may start a replacement.
 

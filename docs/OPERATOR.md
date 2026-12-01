@@ -248,7 +248,8 @@ the host/container identity, runner-template digest, checkout and agent process 
 the same environment, it waits for the agent's inherited stage lock and reuses its result instead of launching the stage again. If the old process is gone,
 it starts a replacement using the same configured runner template and logs that recreation. Stage work remains in the
 stage worktree under the configured worktree root, outside the agent process. The current runner executes on the local
-host; remote container lifecycle management requires a runner that exposes those operations.
+host; remote container lifecycle management requires a runner that exposes those operations. If no agent timeout is
+configured, recovery waits up to 60 seconds for the inherited lock before reporting a timeout.
 
 ## Editing the code
 
