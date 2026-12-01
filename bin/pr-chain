@@ -116,12 +116,40 @@ def issue_budget_check(pr, role):
     for issue in sorted(issues):
         state_path = WORK / "issues" / str(issue) / "STATE.json"
         try:
-            state = json.loads(state_path.read_text())
-            issue_budget = state.get("budget", {})
-            budget = issue_budget.get("usd")
-            token_budget = issue_budget.get("tokens")
-        except (OSError, ValueError, TypeError):
+            state_text = state_path.read_text()
+        except FileNotFoundError:
             continue
+        except OSError as exc:
+            detail = f"cannot verify issue #{issue}'s budget because its state is unreadable"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail) from exc
+        try:
+            state = json.loads(state_text)
+        except (ValueError, TypeError) as exc:
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail) from exc
+        if not isinstance(state, dict):
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        issue_budget = state.get("budget")
+        if issue_budget is None:
+            continue
+        if not isinstance(issue_budget, dict):
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        budget = issue_budget.get("usd")
+        token_budget = issue_budget.get("tokens")
+        invalid_usd = budget is not None and (
+            not isinstance(budget, (int, float)) or isinstance(budget, bool) or not math.isfinite(budget) or budget < 0
+        )
+        invalid_tokens = token_budget is not None and (type(token_budget) is not int or token_budget < 0)
+        if invalid_usd or invalid_tokens:
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
         if budget is None and token_budget is None:
             continue
         costs, token_counts = [], []
