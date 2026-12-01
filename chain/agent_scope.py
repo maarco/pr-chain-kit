@@ -56,8 +56,9 @@ class AgentScope:
         raise ScopeError("agent scope did not become active before startup timed out")
 
     def stop(self):
-        if not self.registered or self.process is None:
-            raise ScopeError("agent scope was not registered")
+        """Stop this unique scope, including after an uncertain startup, and verify termination."""
+        if self.process is None:
+            raise ScopeError("agent scope was not started")
         try:
             result = subprocess.run(["systemctl", "--user", "stop", self.unit], capture_output=True, text=True,
                                     timeout=10, check=False)

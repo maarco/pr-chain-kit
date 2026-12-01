@@ -48,4 +48,25 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-') as tmp:
         finally:
             if scope.registered and scope.process.poll() is None:
                 scope.stop()
+# A startup timeout does not release ownership or prevent later cleanup.
+with tempfile.TemporaryDirectory(prefix='agent-scope-startup-') as tmp:
+    root = Path(tmp)
+    scope = AgentScope()
+    with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
+        try:
+            try:
+                scope.start([sys.executable, '-c', 'import time; time.sleep(60)'], cwd=root,
+                            env=os.environ.copy(), stdout=out, stderr=err, startup_timeout=0)
+                raise AssertionError('zero startup timeout unexpectedly succeeded')
+            except ScopeError:
+                assert scope.process is not None and not scope.registered
+            deadline = time.monotonic() + 10
+            while scope._state() != 'active' and scope.process.poll() is None and time.monotonic() < deadline:
+                time.sleep(.05)
+            assert scope._state() == 'active'
+            scope.stop()
+            assert scope.process.poll() is not None
+        finally:
+            if scope.process is not None and scope.process.poll() is None:
+                scope.stop()
 print('agent scope containment: PASS')
