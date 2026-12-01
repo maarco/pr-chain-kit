@@ -1718,7 +1718,7 @@ def foreign_platform_ci_failures(bad):
             return []
         jobs = payload["jobs"]
         if job_id:
-            jobs = [job for job in jobs if str(job.get("databaseId")) == job_id]
+            jobs = [job for job in jobs if str(job.get("id", job.get("databaseId"))) == job_id]
         else:
             jobs = [job for job in jobs if (job.get("conclusion") or "").lower() in
                     ("failure", "timed_out", "cancelled", "action_required", "startup_failure")]
