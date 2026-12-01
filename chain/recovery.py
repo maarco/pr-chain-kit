@@ -82,7 +82,7 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
     if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
         return "attach", prior
     if (prior.get("status") in ("starting", "running") and owner_waited
-            and prior.get("template_version") == version and result_rc(outdir) == 0):
+            and prior.get("template_version") == version and result_rc(outdir, prior.get("output_start", 0)) == 0):
         prior.update(status="complete", rc=0, updated=time.time())
         write_json_atomic(path, prior, indent=1)
         return "complete", prior
@@ -103,8 +103,13 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
             worktree = checkout
         except (OSError, subprocess.CalledProcessError):
             head = ""
+    try:
+        output_start = (outdir / "out.jsonl").stat().st_size if recreated else 0
+    except FileNotFoundError:
+        output_start = 0
     record = {
         "status": "starting",
+        "output_start": output_start,
         "instance_id": instance_id(),
         "template_version": version,
         "checkout": {"path": str(worktree.resolve()), "head": head},
@@ -131,10 +136,15 @@ def finished(outdir: Path, record: dict, rc: int) -> None:
     write_json_atomic(outdir / "run.json", record, indent=1)
 
 
-def result_rc(outdir: Path) -> int:
+def result_rc(outdir: Path, output_start: int = 0) -> int:
     """Recover the successful exit signal emitted by supported agent CLIs after a controller crash."""
     try:
-        for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
+        if type(output_start) is not int or output_start < 0:
+            return 1
+        with (outdir / "out.jsonl").open("rb") as output:
+            output.seek(output_start)
+            lines = output.read().decode("utf-8", errors="replace").splitlines()
+        for line in reversed(lines):
             try:
                 event = json.loads(line)
                 if isinstance(event, dict) and event.get("type") == "result":
