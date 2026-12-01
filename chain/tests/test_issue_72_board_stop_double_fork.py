@@ -38,7 +38,12 @@ def test_stop_kills_double_forked_descendant(tmp_path, monkeypatch):
     owner = subprocess.Popen([sys.executable, "-c", owner_code])
     try:
         deadline = time.monotonic() + 3
-        while not agent_file.exists() or not daemon_file.exists():
+        while (
+            not agent_file.exists()
+            or not agent_file.read_text().strip()
+            or not daemon_file.exists()
+            or not daemon_file.read_text().strip()
+        ):
             if time.monotonic() >= deadline:
                 raise AssertionError("owner did not start agent and double-forked child")
             time.sleep(0.01)
