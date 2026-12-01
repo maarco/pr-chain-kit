@@ -858,6 +858,11 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                 registration = open(lock_dir / "registration.lock", "a")
                 fcntl.flock(registration, fcntl.LOCK_EX)
             try:
+                if lock_dir and lock_dir.is_dir() and sys.platform == "linux":
+                    import ctypes
+                    if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
+                        raise OSError(ctypes.get_errno(), "could not register chain as child subreaper")
+                    (lock_dir / "subreaper").write_text(str(os.getpid()))
                 proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                         start_new_session=True)
                 if lock_dir and lock_dir.is_dir():

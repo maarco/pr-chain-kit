@@ -1488,18 +1488,19 @@ def _pid_stopped(pid):
     return state[0] in ("T", "t", "Z")
 
 
-def _kill_agent_processes(pgid):
+def _kill_agent_processes(pgid, owner_pid=None):
     """Freeze the agent tree before killing it, including escaped descendants."""
     pgid = int(pgid)
-    stopped = {pgid}
+    root = int(owner_pid) if owner_pid else pgid
+    stopped = {root}
     deadline = time.monotonic() + 2
     try:
-        os.kill(pgid, signal.SIGSTOP)
+        os.kill(root, signal.SIGSTOP)
     except ProcessLookupError:
         return
     try:
         while True:
-            descendants = set(_agent_descendants(pgid))
+            descendants = set(_agent_descendants(root))
             new = descendants - stopped
             for pid in new:
                 try:
@@ -1508,7 +1509,7 @@ def _kill_agent_processes(pgid):
                 except ProcessLookupError:
                     pass
             if not new and all(_pid_stopped(pid) for pid in stopped):
-                if set(_agent_descendants(pgid)) <= stopped:
+                if set(_agent_descendants(root)) <= stopped:
                     break
             if time.monotonic() >= deadline:
                 raise RuntimeError("could not freeze the complete agent process tree")
@@ -1544,7 +1545,15 @@ def _stop_locked_run(n, path, actor, stage):
         agent = agent_path.read_text().strip() if agent_path.exists() else ""
         if agent and _pid_alive(agent):
             try:
-                _kill_agent_processes(agent)
+                owner = (path / "pid").read_text().strip()
+                try:
+                    subreaper = (path / "subreaper").read_text().strip()
+                except OSError:
+                    subreaper = ""
+                if subreaper == owner:
+                    _kill_agent_processes(agent, owner_pid=owner)
+                else:
+                    _kill_agent_processes(agent)
             except (ValueError, ProcessLookupError):
                 pass
         try:
