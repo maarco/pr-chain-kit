@@ -1,6 +1,7 @@
 """The board includes items beyond its former list cutoffs."""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import tempfile
 import time
@@ -9,9 +10,19 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=tmp)
+    cache = Path(tmp) / 'board-gh-cache.json'
+    cache.write_text(json.dumps({'list:open': [time.time(), ['old capped']], 'issue-pr-references': [time.time(), []],
+                                 'pr:12': [time.time(), {'number': 12}]}))
     loader = importlib.machinery.SourceFileLoader('board_full_lists', str(root / 'bin/pr-chain-board'))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(board)
+    assert 'list:open' not in board.gh_cache and 'issue-pr-references' not in board.gh_cache
+    assert board.gh_cache['pr:12'][1]['number'] == 12
+    board.gh_cache['list:open'] = (time.time(), ['complete'])
+    board.gh_save()
+    reloaded = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(reloaded)
+    assert reloaded.gh_cache['list:open'][1] == ['complete']
     prs = [{'number': n, 'title': f'PR {n}', 'headRefName': f'pr-{n}', 'isDraft': False, 'state': 'OPEN',
                 'updatedAt': '2026-01-01', 'additions': 0, 'deletions': 0, 'changedFiles': 0} for n in range(1, 321)]
     issues = [{'number': n, 'title': f'Issue {n}', 'state': 'OPEN', 'updatedAt': '2026-01-01', 'createdAt': '2026-01-01'}
