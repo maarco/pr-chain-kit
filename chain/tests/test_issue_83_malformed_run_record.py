@@ -17,3 +17,9 @@ def test_non_object_run_record_is_replaced_as_malformed(tmp_path):
     assert record["status"] == "starting"
     assert record["recreated"] is False
     assert json.loads((outdir / "run.json").read_text()) == record
+
+
+def test_non_object_json_output_is_not_a_successful_result(tmp_path):
+    (tmp_path / "out.jsonl").write_text("[]\n")
+
+    assert recovery.result_rc(tmp_path) == 1
