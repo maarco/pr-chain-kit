@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import signal
 import shutil
 import subprocess
 import sys
@@ -47,14 +48,34 @@ assert pc.LIM["agent_timeout_minutes"] == 60, pc.LIM["agent_timeout_minutes"]
 pidfile = TMP / "child.pid"
 outdir = TMP / "agent"
 pc.runner = lambda model: ("stub", "stub")
-# Leave time for a slow child startup before timeout handling reads its PID.
-pc.AGENT_TIMEOUT = 5.0
+pc.AGENT_TIMEOUT = 1.0
+startup_delay = float(os.environ.get("PR_CHAIN_TEST_CHILD_DELAY", "0"))
+ready_timeout = float(os.environ.get("PR_CHAIN_TEST_READY_TIMEOUT", "30"))
+child_code = ("import os,signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+              f"time.sleep({startup_delay!r}); "
+              f"open({str(pidfile) + '.tmp'!r},'w').write(str(os.getpid())); "
+              f"os.replace({str(pidfile) + '.tmp'!r},{str(pidfile)!r}); time.sleep(60)")
 pc.agent_cmd = lambda model, prompt, brief=None: [sys.executable, "-c", (
-    "import subprocess,sys,time; p=subprocess.Popen([sys.executable,'-c',"
-    "'import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(60)']); "
-    f"open({str(pidfile)!r},'w').write(str(p.pid)); time.sleep(60)"
+    f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child_code!r}]); time.sleep(60)"
 )]
-result = pc.run_agent("fix", None, TMP / "brief.md", TMP, outdir, 70)
+real_popen = subprocess.Popen
+def ready_popen(*args, **kwargs):
+    proc = real_popen(*args, **kwargs)
+    deadline = time.monotonic() + ready_timeout
+    while not pidfile.exists() and time.monotonic() < deadline and proc.poll() is None:
+        time.sleep(.01)
+    if not pidfile.exists():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise AssertionError("agent descendant did not reach readiness")
+    return proc
+
+# Start the timeout only after the descendant has installed its SIGTERM handler.
+with mock.patch.object(pc.subprocess, "Popen", side_effect=ready_popen):
+    result = pc.run_agent("fix", None, TMP / "brief.md", TMP, outdir, 70)
 assert result["rc"] == 124, result
 child_pid = int(pidfile.read_text())
 
@@ -144,7 +165,7 @@ child_home.mkdir()
 child_env = dict(os.environ, HOME=str(child_home))
 workers = [subprocess.Popen([sys.executable, "-c", claim_code, str(p)], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, env=child_env) for p in ready]
-deadline = time.monotonic() + 5
+deadline = time.monotonic() + 30
 while not all(p.exists() for p in ready) and time.monotonic() < deadline:
     time.sleep(.01)
 assert all(p.exists() for p in ready), "claimers did not reach barrier"
