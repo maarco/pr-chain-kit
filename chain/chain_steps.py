@@ -263,7 +263,7 @@ def ci_red(ctx, args):
     pc = ctx.pc
     bad = pc.ci_red(ctx.pr, _head(ctx))
     required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
-    if required_bad and (foreign := pc.foreign_platform_ci_failures(bad)):
+    if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):
         ctx.head = _head(ctx)
         ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
         pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
