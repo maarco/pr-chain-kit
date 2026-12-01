@@ -202,7 +202,11 @@ def command_available(command):
         return False
     help_text = f"{probe.stdout}\n{probe.stderr}"
     has_help_signature = re.search(r"(?im)^\s*(usage|options|commands)\s*[:\n]|\B--help\b", help_text)
-    return probe.returncode == 0 and bool(has_help_signature)
+    if name == "claude":
+        cli_signature = "--print" in help_text and "--model" in help_text
+    else:
+        cli_signature = re.search(r"(?i)\bexec\b", help_text) and "--model" in help_text
+    return probe.returncode == 0 and bool(has_help_signature and cli_signature)
 
 
 def provider_state(today=None):

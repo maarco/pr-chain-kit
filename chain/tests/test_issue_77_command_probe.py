@@ -19,7 +19,7 @@ fakebin = TMP / "bin"
 fakebin.mkdir()
 called = TMP / "prompt-was-run"
 cli = fakebin / "claude"
-cli.write_text(f"#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\ncase \"$*\" in *--bogus*) exit 2;; esac\ncase \"$*\" in *--help*) echo 'Usage: Claude [options]'; exit 0;; esac\ntouch {called}\nexit 1\n")
+cli.write_text(f"#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\ncase \"$*\" in *--bogus*) exit 2;; esac\ncase \"$*\" in *--help*) echo 'Usage: Claude [options]\n--print\n--model'; exit 0;; esac\ntouch {called}\nexit 1\n")
 cli.chmod(0o755)
 os.environ["PATH"] = str(fakebin) + os.pathsep + os.environ.get("PATH", "")
 assert bd.command_available("claude -p 'provider request' --model example") is True

@@ -29,7 +29,7 @@ bd.RATES_FILE = TMP / "rates.json"
 fakebin = TMP / "bin"
 fakebin.mkdir()
 fake = fakebin / "claude"
-fake.write_text("#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\ncase \"$*\" in *--help*) echo 'Usage: fake-agent [options]'; exit 0;; esac\nexit 99\n")
+fake.write_text("#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\ncase \"$*\" in *--help*) echo 'Usage: claude [options]\n--print\n--model'; exit 0;; esac\nexit 99\n")
 fake.chmod(0o755)
 os.environ["PATH"] = str(fakebin) + os.pathsep + os.environ.get("PATH", "")
 provider = {
