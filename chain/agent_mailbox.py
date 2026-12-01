@@ -18,12 +18,15 @@ class MailboxError(RuntimeError):
 
 
 class AgentMailbox:
-    def __init__(self, root, run_id):
+    def __init__(self, root, run_id, *, create=True):
         if not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id):
             raise MailboxError('invalid agent run identity')
         self.run_id = run_id
         self.path = Path(root) / run_id
-        self.path.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if create:
+            self.path.mkdir(parents=True, mode=0o700, exist_ok=True)
+        elif not self.path.is_dir():
+            raise MailboxError('agent run mailbox does not exist')
         self.lock = self.path / 'mailbox.lock'
         self.file = self.path / 'requests.json'
 
