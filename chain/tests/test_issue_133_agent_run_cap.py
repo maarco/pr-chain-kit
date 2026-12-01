@@ -182,3 +182,15 @@ bad = [{"name": "ci/tests", "detailsUrl": "https://github.com/example-org/exampl
 assert module.foreign_platform_ci_failures(bad) == ["required tests (macOS)"]
 """,
     )
+
+
+if __name__ == "__main__":  # CI runs these files directly, not through pytest.
+    import tempfile
+    for test in (test_total_agent_run_cap_stops_before_another_agent,
+                 test_foreign_platform_ci_failure_holds_before_fixer,
+                 test_required_foreign_failure_holds_even_with_optional_host_failure,
+                 test_agent_run_count_and_foreign_platform_detection_use_ledger_and_job_os,
+                 test_foreign_platform_detection_matches_rest_job_id):
+        with tempfile.TemporaryDirectory(prefix="issue133-") as tmp:
+            test(Path(tmp))
+    print("issue 133 agent run cap: PASS")
