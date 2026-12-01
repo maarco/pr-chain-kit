@@ -352,6 +352,7 @@ scenario("max_audits 1, the gate always fails: RESTING after one gate", "RESTING
 check("max_audits 1: why names the audit cap", json.loads(pc.state_path(1).read_text())["why"], "the audit failed 1 times")
 scenario("max_ui 1, the UI review always fails: RESTING after one UI fix", "RESTING", ui=True, uis=["FAIL", "FAIL"], fixes=["OK"], max_ui=1)
 scenario("max_rounds 0: not even one review runs", "RESTING", reviews=[], max_rounds=0)
+scenario("max_rounds -2 does not disable the round cap", "RESTING", reviews=[("review", "PASS"), ("gate", "PASS")], max_rounds=-2)
 dt = pc.LIM["drift_tries"]; pc.LIM["drift_tries"] = pc.DRIFT_TRIES = 1
 scenario("drift_tries 1, main always moving: MAIN-MOVING after one fold", "MAIN-MOVING", reviews=[("review", "BEHIND")] * 2)
 pc.LIM["drift_tries"] = pc.DRIFT_TRIES = dt
