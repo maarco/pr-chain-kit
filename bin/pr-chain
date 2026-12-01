@@ -6,12 +6,15 @@ Usage:
   pr-chain run <pr> [options]                run the loop on one PR
   pr-chain auto [options]                    first eligible PR; none -> first free issue (build, open DRAFT PR, run it); none -> scout files issues
   pr-chain issue <n> [options]               build one issue into a DRAFT PR, then run the loop on it
+  pr-chain compare <n> --brief FILE --command NAME --command NAME [--spend-limit USD]
+                                             run an issue brief on isolated local branches for each named model/effort command
   pr-chain scout [options]                   a scout agent files new bug issues (status/ready-for-agent) and exits
   pr-chain resume [options]                  PRs waiting on a person: label human-approved -> CI + merge; comment -> fixer, loop restarts
   pr-chain land <pr> [options]               skip review/fix: gate + land the PR at its current head
   pr-chain models                            effective model per role (review/fix/gate/ui/build/scout) and its source
   pr-chain status                            one line per PR the chain has touched
   pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]
+  pr-chain report --export csv|markdown
                                              read-only effectiveness report: end states, review rounds, minutes, rests, reverts (chain/report.py)
   pr-chain permissions                         inspect the configured GitHub credential's repository permissions
   pr-chain stop                              ask a running chain to stop after its current stage
@@ -455,7 +458,7 @@ def owner_reason(p, ps_text):
         c = gh_json("api", f"repos/{REPO}/commits/{p['headRefOid']}")
         age = time.time() - calendar.timegm(time.strptime(c["commit"]["committer"]["date"], "%Y-%m-%dT%H:%M:%SZ"))
         if age < LIM["head_min_age_minutes"] * 60 and not chain_pushed(p["headRefOid"]):  # the chain's own fixer push never blocks the chain
-            return "head pushed less than 45 min ago"
+            return f"head pushed less than {LIM['head_min_age_minutes']:g} min ago"
     except Exception:
         pass
     return None
@@ -2142,7 +2145,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         rnd += 1
         if rnd > a.max_rounds:
             return die(pr, "RESTING", f"round cap: no audited PASS after {a.max_rounds} rounds; the last fix is pushed and not reviewed yet; "
-                       "nothing to do by hand, the loop runs this PR again once its head is 45 min old")
+                       f"nothing to do by hand, the loop runs this PR again once its head is {LIM['head_min_age_minutes']:g} min old")
         if STOPFILE.exists():
             return die(pr, "STOPPED", "STOP file")
         fixed_in = None
@@ -3828,11 +3831,17 @@ def main():
     rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
+    rp.add_argument("--export", choices=("csv", "markdown"), help="export project spend, effort and outcome data")
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
     sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
     cl = sub.add_parser("clean")
     cl.add_argument("pr", type=int)
+    cp = sub.add_parser("compare", help="run one issue brief against model/effort commands on local branches")
+    cp.add_argument("issue", type=int)
+    cp.add_argument("--brief", required=True, type=Path, help="file containing the issue to implement")
+    cp.add_argument("--command", action="append", required=True, help="command name from commands.json; repeat at least twice")
+    cp.add_argument("--spend-limit", type=float, default=5.0, help="maximum provider spend in USD for each run")
     a = ap.parse_args()
     DRY = getattr(a, "dry_run", False)
     if a.cmd in ("pick", "status", "report"):
@@ -3862,12 +3871,20 @@ def main():
         cmd_status(a)
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
-        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git))
+        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))
     elif a.cmd == "stop":
         STOPFILE.write_text(f"stop requested {now()}\n")
         print("STOP file written; the chain stops after its current stage. Remove it with: rm", STOPFILE)
     elif a.cmd == "clean":
         cmd_clean(a)
+    elif a.cmd == "compare":
+        import compare_runs
+        try:
+            raise SystemExit(compare_runs.run(repo=CHECKOUT, worktree_root=WT_ROOT, work=WORK, issue=a.issue,
+                                              brief=a.brief.expanduser().resolve(), commands=a.command,
+                                              spend_limit=a.spend_limit, command_file=COMMANDS_FILE))
+        except (TypeError, ValueError, RuntimeError) as e:
+            raise SystemExit(f"pr-chain compare: {e}") from e
     elif a.cmd == "doctor":
         for r in doctor():
             print(f"{('#' + str(r['pr'])) if r.get('pr') else '-':>6}  {r['kind']:<17} {r['what'][:90]}  [{r['action']}]")
