@@ -223,7 +223,7 @@ with section("behind but clean"):
     pc.DRY, pc.CFG.land_mode = False, "pr"
     check("needs_main: pr mode, behind -> True", pc.needs_main(head, main), True)
     check("review: pr mode says BEHIND", pc.review(1, 2, "review", "rev", False)[0], "BEHIND")
-    pc.heal_train = lambda: None
+    pc.heal_train = lambda train: None
     pc.fold(1, pc.pr_info(1))
     check("fold: pr mode folds as today", [c for c in w.calls if c == ("fold.py",)], [("fold.py",)])
 
@@ -235,14 +235,14 @@ with section("head contains main"):
 
 with section("conflict folds"):
     w = World(); head = w.pr(1, {"a.py": "pr\n"}); main = w.move_main({"a.py": "main\n"})
-    pc.heal_train = lambda: None
+    pc.heal_train = lambda train: None
     check("needs_main: batch, conflict -> True", pc.needs_main(head, main), True)
     check("fold: a behind PR that conflicts folds (conflict -> None)", (pc.fold(1, pc.pr_info(1)), [c for c in w.calls if c == ("fold.py",)]), (None, [("fold.py",)]))
     check("review: batch says BEHIND on a conflict", pc.review(1, 1, "review", "rev", False)[0], "BEHIND")
 
 with section("old base folds"):
     w = World(base_age_hours=72); head = w.pr(1, {"f1.py": "1\n"}); main = w.move_main({"m.py": "m\n"})
-    pc.heal_train = lambda: None
+    pc.heal_train = lambda train: None
     check("needs_main: batch, base older than the limit -> True", pc.needs_main(head, main), True)
     pc.fold(1, pc.pr_info(1))
     check("fold: an old base folds", [c for c in w.calls if c == ("fold.py",)], [("fold.py",)])
