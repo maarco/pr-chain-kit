@@ -1428,7 +1428,11 @@ def read_only_worktree_changed(wt, head):
 def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
     """Run a fresh exact-head review; only review-fix mode may edit after writing a FAIL verdict."""
     info = pr_info(pr)
-    main = fetch(info)
+    try:
+        main = fetch(info)
+    except RuntimeError as e:  # the PR head is not in the clone: no review ran, so none is recorded; retried at that head (#62)
+        ledger(pr=pr, stage="fetch-failed", kind=kind, round=rnd, head=info["headRefOid"], why=str(e)[:200])
+        return "FETCH-FAILED", None, info["headRefOid"]
     head = branch_head(info)
     if needs_main(head, main):
         return "BEHIND", None, head
@@ -1527,10 +1531,14 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if DRY:
             run_agent("fix", model, d / "brief.md", d, d, pr)
             return None, "dry run"
+        try:
+            main = fetch(info)
+        except RuntimeError as e:  # the new head is not in the clone (or the remote failed): retried at that head, never a fixer's ERROR (#62)
+            ledger(pr=pr, stage="fetch-failed", round=rnd, head=head, why=str(e)[:200])
+            return "FETCH-FAILED", str(e)[:200]
         make_wt(wt, head)
         (d / "pr.md").write_text(public_pr_body(info))
         (d / "issues.md").write_text(issues_text(info))
-        main = fetch(info)
         state = "main is already merged in; nothing to resolve."
         # a batch-red seed must reproduce the combined batch; otherwise a clean, recent head stays as reviewed (batch mode)
         take = not contains_main(head, main) and (needs_main(head, main) or verdict_path.name.startswith("batch-red-"))
@@ -2006,12 +2014,18 @@ def cover_moved_head(pr, a, old, tag, first_head):
     """The head moved after `old` was audited. Moved only by merging main: the short merge-only addendum covers it.
     Anything else, or an addendum that does not pass: the full audit. Returns (verdict, path, head, how)."""
     info = pr_info(pr)
-    fetch(info)
+    try:
+        fetch(info)
+    except RuntimeError as e:  # the moved head is not in the clone: the addendum never starts; retried at that head (#62)
+        ledger(pr=pr, stage="fetch-failed", old=old, head=info["headRefOid"], why=str(e)[:200])
+        return "FETCH-FAILED", None, info["headRefOid"], "addendum"
     cur = branch_head(info)
     if main_only_move(old, cur):
         g, gp, h = review(pr, tag, "addendum", a.gate_model, not a.no_post, old=old)
         log(f"#{pr} merge-only addendum {old[:8]} -> {(h or cur)[:8]} ({a.gate_model}): {g}")
         ledger(pr=pr, stage="addendum", old=old, head=h, verdict=g, model=a.gate_model)
+        if g == "FETCH-FAILED":
+            return g, gp, h, "addendum"
         if g in ("PASS", "BEHIND"):
             return g, gp, h, "addendum"
         log(f"#{pr} the addendum did not pass; running the full audit at the new head")
@@ -2162,7 +2176,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             ledger(pr=pr, stage="stuck-lifted", head=first_head, n=lifts)
     if approved is None and not from_gate and seed is None and not DRY and ui and st0.get("gate_head") and st0.get("gate_at"):
         approved = standing_approval(pr, info, st0, first_head)
-    if rested >= REST_STOP and not approved and not from_gate and (st0.get("redesigns") or 0) < REDESIGN_TRIES:  # `land` runs no review loop: no redesign, no STUCK (#1055, 11-16)
+    failed_review_at_head = prev.get("reviewed_head") == first_head and prev.get("last_verdict") == "FAIL"
+    if rested >= REST_STOP and failed_review_at_head and not approved and not from_gate and (st0.get("redesigns") or 0) < REDESIGN_TRIES:  # `land` runs no review loop: no redesign, no STUCK (#1055, 11-16)
         # whack-a-mole that the class note did not end: one strong agent redesigns the whole class before the PR is called STUCK
         tries = (st0.get("redesigns") or 0) + 1
         set_state(pr, redesigns=tries)
@@ -2172,12 +2187,15 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         new_head, note = fix(pr, f"rd{tries}", resolve_cmd(REDESIGN_MODEL) if not DRY else REDESIGN_MODEL, hv, first_head, None,
                              prompt="redesign.md")
         ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
+        if new_head == "FETCH-FAILED":  # the head is not in the clone: the redesign never ran; retried at that head (#62)
+            set_state(pr, head=first_head)
+            return die(pr, "FETCH-FAILED", note)
         if new_head and new_head != "DISPUTE":
             set_state(pr, rest_total=0, rests={}, head=new_head)
             rested, first_head = 0, new_head
         else:
             rested = REST_STOP  # the redesign could not land: STUCK below
-    if rested >= REST_STOP and not approved and not from_gate:
+    if rested >= REST_STOP and failed_review_at_head and not approved and not from_gate:
         hist = finding_history(pr)
         if not st0.get("stuck_issue") and hist and not DRY:
             c = sh("gh", "issue", "create", "-R", REPO, "--label", "bug", "--title", f"Design needed: #{pr} keeps failing review in the same area"[:120],
@@ -2283,7 +2301,10 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             log("[dry] stopping after the review launch line; no fixer, audit or land in a dry run")
             release(pr)
             return "DRY"
-        set_state(pr, round=rnd, head=head, last_verdict=verdict)
+        if verdict == "FETCH-FAILED":  # no review ran at this head, so it is not marked reviewed; retried at it (#62)
+            set_state(pr, head=head)
+            return die(pr, "FETCH-FAILED", f"the remote fetch of {head[:8]} failed before its review; see the ledger")
+        set_state(pr, round=rnd, head=head, last_verdict=verdict, reviewed_head=head)
         if verdict == "BEHIND":  # main moved between the fold and the review: no reviewer ran, so fold again
             drifts += 1
             ledger(pr=pr, stage="drift", where=f"review {rnd}", head=head)
@@ -2303,6 +2324,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 g, gp, ghead = audit_current(pr, a, f"{rnd}a{audits}", first_head)
                 log(f"#{pr} audit {audits} ({a.gate_model}): {g}")
                 ledger(pr=pr, stage="audit", n=audits, verdict=g, head=ghead, model=a.gate_model)
+                if g == "FETCH-FAILED":  # the head is not in the clone: no audit ran; retried at that head (#62)
+                    set_state(pr, head=ghead)
+                    return die(pr, "FETCH-FAILED", f"the remote fetch of {ghead[:8]} failed before the audit")
                 if g == "PASS":
                     head = ghead
                 elif g == "FAIL":
@@ -2335,6 +2359,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                     new_head, note = fix(pr, tag, a.fix_model, uvp, uhead or head, None)
                     log(f"#{pr} UI fix {ui_fails}: {new_head or 'none'} ({note})")
                     ledger(pr=pr, stage="ui-fix", n=ui_fails, head=new_head, note=note[:160])
+                    if new_head == "FETCH-FAILED":  # the fixer never ran at a head the clone lacks; retried at that head (#62)
+                        set_state(pr, head=uhead or head)
+                        return die(pr, "FETCH-FAILED", note)
                     if new_head is None or new_head == "DISPUTE":
                         return die(pr, "RESTING", "UI fixer " + ("disputed the UI findings; see " + str(uvp)
                                                                      if new_head else "produced nothing usable: " + note))
@@ -2343,6 +2370,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                     uv, uvp, uhead = ui_review(pr, tag, head, a)
                     log(f"#{pr} UI review after fix {ui_fails} ({a.ui_model}): {uv} at {uhead[:8] if uhead else '?'}")
                     ledger(pr=pr, stage="ui-review", n=tag, verdict=uv, head=uhead, model=a.ui_model)
+                if uv == "FETCH-FAILED":  # no UI review ran at a head the clone lacks; retried at that head (#62)
+                    set_state(pr, head=uhead or head)
+                    return die(pr, "FETCH-FAILED", f"the remote fetch of {(uhead or head)[:8]} failed before the UI review")
                 if uv != "PASS":
                     # No NOT-SHOWN here since 11-16: a reviewer that cannot get THE shot FAILs with a fix agents can
                     # make (a proof or a tmux spec that shows it), and a NOT-SHOWN file parses as no verdict (retried).
@@ -2358,6 +2388,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 g, gp, ghead = audit_current(pr, a, f"{rnd}a{audits}u{ui_fails}", first_head)
                 log(f"#{pr} audit after the UI fixes ({a.gate_model}): {g}")
                 ledger(pr=pr, stage="audit", n=f"{audits}u{ui_fails}", verdict=g, head=ghead, model=a.gate_model, after="ui-fix")
+                if g == "FETCH-FAILED":  # the head is not in the clone: no audit after the UI fixes ran; retried at that head (#62)
+                    set_state(pr, head=ghead)
+                    return die(pr, "FETCH-FAILED", f"the remote fetch of {ghead[:8]} failed before the audit after the UI fixes")
                 if g == "PASS":
                     need_ui = ghead != head  # main was folded in under the audit: the landing step reshoots that head
                     head, ready = ghead, True
@@ -2377,6 +2410,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 new_head, note = fix(pr, rnd, a.fix_model, vp, head, None)
         else:
             new_head, note = fix(pr, rnd, a.fix_model, vp, head, None)
+        if new_head == "FETCH-FAILED":  # the fixer never ran at a head the clone lacks; retried at that head (#62)
+            set_state(pr, head=head)
+            return die(pr, "FETCH-FAILED", note)
         log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
         if new_head == "DISPUTE":
             extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
@@ -2404,6 +2440,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "RESTING", "conflict with main")
         g, gp, head = audit_current(pr, a, "land", first_head)
         ledger(pr=pr, stage="audit", n="land", verdict=g, head=head, model=a.gate_model)
+        if g == "FETCH-FAILED":  # the head is not in the clone: no landing audit ran; retried at that head (#62)
+            set_state(pr, head=head)
+            return die(pr, "FETCH-FAILED", f"the remote fetch of {head[:8]} failed before the landing audit")
         if g != "PASS":
             return die(pr, "RESTING" if g == "FAIL" else "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
                        f"audit verdict {g}; see {gp}")
@@ -2419,6 +2458,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             cur = branch_head(pr_info(pr))
             if cur != head:  # the head moved after the audit (main folded in, or a push): the audit does not cover it
                 g, gp, covered, how = cover_moved_head(pr, a, head, f"land{tries}", first_head)
+                if g == "FETCH-FAILED":  # the moved head is not in the clone: retried at that head (#62)
+                    set_state(pr, head=cur)
+                    return die(pr, "FETCH-FAILED", f"the remote fetch of {cur[:8]} failed before the addendum")
                 if g in ("BEHIND", "CONFLICT") and tries < DRIFT_TRIES:
                     continue  # main moved again before the reviewer could start: fold again; `head` stays the audited one
                 if g == "PASS":
@@ -2435,6 +2477,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                     new_head, note = fix(pr, f"land{tries}", a.fix_model, gp, cur, None)
                     log(f"#{pr} landing fix {nfix + 1} of {LAND_FIX_CAP}: {new_head or 'none'} ({note})")
                     ledger(pr=pr, stage="land-fix", n=nfix + 1, head=new_head, note=(note or "")[:160])
+                    if new_head == "FETCH-FAILED":  # the landing fixer never ran at a head the clone lacks; retried at that head (#62)
+                        set_state(pr, head=cur)
+                        return die(pr, "FETCH-FAILED", note)
                     if new_head is None or new_head == "DISPUTE":
                         return die(pr, "RESTING", f"{how} of the moved head: FAIL; the landing fixer "
                                    + (f"disputed the findings; see {gp}" if new_head else f"produced nothing usable: {note}"))
@@ -2466,6 +2511,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             if need_ui:  # `land` path, or the head moved: UI review at the final head
                 uv, uvp, uhead = ui_review(pr, "final", head, a)
                 ledger(pr=pr, stage="ui-review", n="final", verdict=uv, head=uhead, model=a.ui_model)
+                if uv == "FETCH-FAILED":  # no final UI review ran at a head the clone lacks; retried at that head (#62)
+                    set_state(pr, head=uhead or head)
+                    return die(pr, "FETCH-FAILED", f"the remote fetch of {(uhead or head)[:8]} failed before the final UI review")
                 if uv != "PASS":
                     if uv == "FAIL":  # the next run's fixer takes these UI findings before any review (#1012, 11-13)
                         set_state(pr, ui_seed=str(uvp), head=uhead or head)
@@ -2841,7 +2889,11 @@ def term_shots(pr, d, wt, main, head, shots):
 def ui_review(pr, rnd, head, a):
     """A vision-capable reviewer drives a scratch stack built from the head and assumes the UI is wrong. (verdict, path, head)."""
     info = pr_info(pr)
-    main = fetch(info)
+    try:
+        main = fetch(info)
+    except RuntimeError as e:  # the head is not in the clone: no UI review ran; retried at that head (#62)
+        ledger(pr=pr, stage="fetch-failed", round=rnd, head=head, why=str(e)[:200])
+        return "FETCH-FAILED", None, head
     d = WORK / "prs" / str(pr) / f"r{rnd}-ui"
     vp = d / "ui-verdict.md"
     if (vp.exists() and head in vp.read_text() and parse_verdict(vp)
