@@ -123,6 +123,24 @@ def check_malformed_ledger_stops_issue_stage_with_unknown_spend():
     assert stopped[0][1] == "NEEDS-PERSON"
 
 
+def check_missing_ledger_stops_issue_stage_with_unknown_spend():
+    work = SCRATCH / "missing-issue-budget-ledger-work"
+    issue_dir = work / "issues" / "73"
+    issue_dir.mkdir(parents=True)
+    (issue_dir / "STATE.json").write_text(json.dumps({"budget": {"usd": 10, "tokens": 1000}}))
+    pc.WORK = work
+    pc.CFG.budgets["enabled"] = True
+    stopped = []
+    pc.die = lambda pr, status, why: stopped.append((pr, status, why))
+    try:
+        pc.issue_budget_check("i73", "build")
+    except pc.IssueBudgetStop as exc:
+        assert "cannot verify" in str(exc)
+    else:
+        raise AssertionError("missing spend history must stop before the next budgeted stage")
+    assert stopped[0][1] == "NEEDS-PERSON"
+
+
 def check_unreadable_issue_state_stops_issue_stage():
     work = SCRATCH / "unreadable-issue-state-budget-work"
     issue_dir = work / "issues" / "73"
@@ -176,6 +194,7 @@ check_organization_effort_tags_are_configurable()
 check_chain_stops_at_next_agent_boundary_after_issue_overrun()
 check_issue_agent_id_stops_retry_after_issue_overrun()
 check_malformed_ledger_stops_issue_stage_with_unknown_spend()
+check_missing_ledger_stops_issue_stage_with_unknown_spend()
 check_unreadable_issue_state_stops_issue_stage()
 check_unknown_agent_usage_stops_issue_stage()
 print("issue budget tests: PASS")
