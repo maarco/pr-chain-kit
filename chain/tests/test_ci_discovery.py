@@ -1,0 +1,20 @@
+"""CI rejects unregistered pytest tests and propagates pytest failures."""
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_test_discovery as guard
+
+assert guard.missing_tests('def test_not_run(tmp_path):\n    pass\n') == {'test_not_run'}
+assert guard.missing_tests('def test_called():\n    pass\ntest_called()\n') == set()
+assert guard.missing_tests('import pytest\ndef test_run(tmp_path):\n    pass\nif __name__ == "__main__":\n    pytest.main([__file__])\n') == set()
+assert guard.missing_tests('class TestCases:\n    def test_case(self): pass\n') == {'TestCases'}
+with tempfile.TemporaryDirectory(prefix='ci-discovery-') as tmp:
+    test = Path(tmp) / 'test_unregistered.py'
+    test.write_text('def test_skipped(tmp_path):\n    assert False\n')
+    assert guard.check(Path(tmp)) == {'test_unregistered.py': ['test_skipped']}
+    result = subprocess.run([sys.executable, '-m', 'pytest', '-q', str(test)], capture_output=True, text=True, check=False)
+    assert result.returncode != 0 and 'test_skipped' in result.stdout
+print('CI discovery guard: PASS')
