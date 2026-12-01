@@ -125,13 +125,25 @@ def issue_budget_check(pr, role):
         costs, token_counts = [], []
         try:
             rows = (WORK / "ledger.jsonl").read_text(errors="replace").splitlines()
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError:
+            detail = f"cannot verify issue #{issue}'s budget because spend history is unreadable"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
         for line in rows:
+            if not line.strip():
+                continue
             try:
                 row = json.loads(line)
             except ValueError:
-                continue
+                detail = f"cannot verify issue #{issue}'s budget because spend history is malformed"
+                die(pr, "NEEDS-PERSON", detail)
+                raise IssueBudgetStop(detail)
+            if not isinstance(row, dict):
+                detail = f"cannot verify issue #{issue}'s budget because spend history is malformed"
+                die(pr, "NEEDS-PERSON", detail)
+                raise IssueBudgetStop(detail)
             if row.get("stage") != "agent":
                 continue
             row_pr = str(row.get("pr", ""))
