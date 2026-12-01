@@ -184,7 +184,7 @@ def command_available(command):
         return False
     # A successful --help response alone is not proof of an agent command: printf, for example,
     # treats --help as a format operand and exits successfully. Only check supported agent CLIs.
-    if name not in {"claude", "codex", "fake-agent"} or any(value in {"--help", "--version"} for value in args):
+    if name not in {"claude", "codex"} or any(value in {"--help", "--version"} for value in args):
         return False
     if name == "claude" and not any(value in {"-p", "--print"} for value in args):
         return False

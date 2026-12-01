@@ -28,7 +28,7 @@ bd.RATES_FILE = TMP / "rates.json"
 # The command is a local fake; checking its argument parser must not invoke its prompt path.
 fakebin = TMP / "bin"
 fakebin.mkdir()
-fake = fakebin / "fake-agent"
+fake = fakebin / "claude"
 fake.write_text("#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\ncase \"$*\" in *--help*) echo 'Usage: fake-agent [options]'; exit 0;; esac\nexit 99\n")
 fake.chmod(0o755)
 os.environ["PATH"] = str(fakebin) + os.pathsep + os.environ.get("PATH", "")
@@ -43,7 +43,7 @@ provider = {
 
 assert bd.validate_provider(provider) is None
 assert bd.validate_provider({**provider, "billing": "mystery"})
-assert bd.command_available("fake-agent -p 'provider request'") is True
+assert bd.command_available("claude -p 'provider request'") is True
 assert bd.command_available("missing-agent -p 'provider request'") is False
 ok, message = bd.apply_config({"save_provider": provider})
 assert ok, message
@@ -51,7 +51,7 @@ saved = json.loads(bd.PROVIDERS_FILE.read_text())
 assert saved["local-fake"]["billing"] == "subscription"
 assert bd.validate_provider({**provider, "name": "duplicate"}) == "provider command is already used by local-fake"
 # Stage selection checks the provider command before changing models.json.
-bd.COMMANDS_FILE.write_text(json.dumps({"local": "fake-agent <brief.md>"}))
+bd.COMMANDS_FILE.write_text(json.dumps({"local": "claude -p <brief.md>"}))
 ok, message = bd.apply_config({"set_stage_provider": {"role": "review", "provider": "local-fake"}})
 assert ok, message
 assert json.loads(bd.MODELS_FILE.read_text())["review"] == "cmd:local"
