@@ -5,6 +5,7 @@ CloudProvider contract below; stage environment values never include cloud crede
 """
 from __future__ import annotations
 
+import math
 import shlex
 import shutil
 import subprocess
@@ -225,8 +226,15 @@ class ManagedCloudRunner:
 
     def __init__(self, provider: CloudProvider, template: RunnerTemplate, *, max_instances, max_lifetime,
                  max_spend, hourly_rate, idle_timeout, tags):
-        if max_instances < 1 or min(max_lifetime, max_spend, hourly_rate, idle_timeout) < 0:
-            raise ValueError("cloud runner limits must be nonnegative and max_instances positive")
+        limits = (max_lifetime, max_spend, hourly_rate, idle_timeout)
+        if type(max_instances) is not int or max_instances < 1:
+            raise ValueError("cloud runner max_instances must be a positive integer")
+        try:
+            valid = all(type(value) in (int, float) and value >= 0 and math.isfinite(value) for value in limits)
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError("cloud runner limits must be finite nonnegative numbers")
         self.provider, self.template = provider, template
         self.max_instances, self.max_lifetime = int(max_instances), float(max_lifetime)
         self.max_spend, self.hourly_rate, self.idle_timeout = float(max_spend), float(hourly_rate), float(idle_timeout)
