@@ -824,7 +824,7 @@ class AgentRunLimit(Exception):
 
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
-    if not DRY and str(pr).isdigit():
+    if not DRY and str(pr).isdigit() and LIM["max_agent_runs_per_pr"] != math.inf:
         cap = LIM["max_agent_runs_per_pr"]
         runs = agent_run_count(pr)
         if runs >= cap:
