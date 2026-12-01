@@ -28,6 +28,47 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 `[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 
+## GitHub access for a shared organization instance
+
+Install one GitHub App in the organization and select only the repositories that the shared instance will serve. Give it
+these repository permissions:
+
+| Permission | Access | Used for |
+|---|---|---|
+| Contents | Read and write | Read branches and push reviewed changes |
+| Pull requests | Read and write | Read, create, comment on, review and merge pull requests |
+| Issues | Read and write | Read issues and file follow-up issues |
+| Checks | Read | Read required CI results |
+| Metadata | Read | Required by GitHub for repository access |
+
+`Commit statuses: read` and `Workflows: write` are optional. Add them only when the instance must read legacy commit
+statuses or push changes to workflow files. The doctor accepts these two known optional grants; remove either when the
+corresponding workflow does not use it. It reports all other grants beyond the required set as excessive.
+
+Put the App installation credential in the host's secret manager and expose it to the `pr-chain` process as `GH_TOKEN`
+or `GITHUB_TOKEN`. For the permissions doctor, also expose `PR_CHAIN_GITHUB_APP_ID` and
+`PR_CHAIN_GITHUB_APP_PRIVATE_KEY` from that secret manager. The doctor signs a short-lived App JWT in memory to read the
+installation permission map; it does not save the JWT or key. Never put a token or private key in `pr-chain.toml`, a
+repository, a command argument, or a log. Use short-lived installation tokens; renew them before their one-hour expiry.
+Store the App private key only in the secret manager, rotate it by adding a replacement key in GitHub, updating the
+secret, confirming the service can authenticate, then removing the old key. Limit the installation to selected
+repositories and revisit its permissions when the workflow changes.
+
+For setup, create a GitHub App owned by the organization, set the repository permissions above, install it on the
+selected repositories, and configure the host's secret manager to mint and refresh installation tokens. The kit does not
+create the App or manage the cloud secret manager. Run `pr-chain permissions` after configuring the service environment;
+it checks the App installation permissions for the configured `[repo].slug` and returns a nonzero status when grants are
+missing or excessive. For a classic token it checks the required `repo` and `workflow` scopes. Fine-grained token grants
+are not exposed by GitHub's user response, so the doctor reports them as unverifiable; use the token's GitHub settings to
+confirm repository selection, expiry, and permissions. The doctor never displays credential values.
+
+For a fine-grained token, set the shortest practical expiration, create and verify a replacement before expiry, update the
+host secret, then revoke the old token. Keep its repository selection limited to the repositories served by the instance.
+
+The minimum supported setup still uses one `[repo].slug` per chain process. A shared host can run separate configured
+processes for several repositories against the same App installation. Who may start or stop those processes, change
+budgets, or approve merges, and a cross-repository audit log, are future work.
+
 ## Stage order
 
 0. Carry before review. A new run first looks for an earlier audit or addendum PASS of this PR with no
@@ -69,6 +110,8 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
 - Agents run the local check commands from the project field guide and paste each result line into their
   report. The script checks only: clean tree, no changelog edit (the `[changelog] forbidden` list), lint
   on added lines, and for builders a `[changelog] fragment_dir` fragment plus a test file — then pushes.
+- Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
+  gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
   with a `priority/p<N>` label; `pick_issue()` sorts by that label first, so the harmful ones build first.
 - Config-derived placeholders `render()` fills from `pr-chain.toml`: `{{ENV}}` (the `[agent] env`
@@ -102,18 +145,32 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 ## Commands
 
 ```bash
-pr-chain init                 # write ~/.config/pr-chain/pr-chain.toml and check gh, git and an agent CLI
+pr-chain init                 # configure pr-chain and check setup requirements
+pr-chain init --dry-run       # preview setup without writing files
 pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows); requires an existing work folder
 pr-chain run 970 --land       # the loop: review/fix/audit/UI/CI/merge
 pr-chain land 970 --land      # skip review/fix: gate + land at the current head
 pr-chain resume               # PRs waiting on a person
 pr-chain status               # one line per PR the chain has touched
 pr-chain models               # effective model per stage and its source
+pr-chain report [--json]       # read-only effectiveness report from the ledger
+pr-chain report --export csv   # project spend, effort and outcome export
+pr-chain report --export markdown
 pr-chain clean 970            # remove leftover worktrees (never --force)
+pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
 pr-chain path                 # where the kit's own files live
 ```
 
+`compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
+USD spend cap separately; Codex commands are rejected because Codex cannot enforce a per-run spend cap. Each run starts
+from the current clean checkout on its own local branch. The command prints available
+cost and token usage, elapsed time and process outcome, then keeps the worktrees, logs and `results.json` for inspection.
+Test and review results say `not run` in this build slice. The command does not publish or merge branches; remove
+retained worktrees with `git worktree remove` and branches with `git branch -d` when finished.
+
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
+- The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
+- Project exports use only ledger data. Missing cost, size, and effort estimates are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate); the kollab setup (Codex) is `examples/kollab/models.json`.
@@ -130,12 +187,14 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
 
 - The board binds directly to its configured address without resolving a fully qualified hostname at startup.
+- While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
 - Each loop lap: `resume`, `pick`, `run <first FREE PR> --land`; no free PR → `auto` if a slot is free,
   else look again in 10 minutes. A PR is tried at most twice per 6 hours.
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
+  The Board page shows the repository's open issue and pull request totals in its title.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
 
@@ -165,8 +224,10 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
 ## Guards
 
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
-- One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one claim per PR.
-- A head someone else pushed is left alone for `limits.head_min_age_minutes` (45).
+- One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one file-locked claim per PR.
+- Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
+- Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
+- A head someone else pushed is left alone for `limits.head_min_age_minutes` from `flow.json` (45 by default); `pick` and the round-cap reason show that configured age.
 - The tripwire (when `[tripwire] settings_file` is set): every setting in that file is snapshotted before
   and after each agent as names and digests, never values. It stops every chain only on damage: the file
   gone or unreadable, a setting removed, or a credential/endpoint/repo setting changed. Any other edit is

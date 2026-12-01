@@ -73,8 +73,12 @@
    "what": "nodes one run may enter before it ends as ERROR (no flow can loop forever)"
   },
   "agent_timeout_minutes": {
+   "value": 60,
+   "what": "minutes one agent may run before its process group is killed; -1 = no timeout"
+  },
+  "daily_token_cap": {
    "value": -1,
-   "what": "minutes one agent may run before it is killed; -1 = no timeout"
+   "what": "tokens used by agents per local calendar day before new agent runs are refused; -1 = no cap"
   }
  },
  "agent_calls": {

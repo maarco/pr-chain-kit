@@ -8,6 +8,7 @@ Entry point: bin/pr-chain report [--json] [--since YYYY-MM-DD] [--no-git] [--mai
 """
 from __future__ import annotations
 
+import csv
 import json
 import math
 import re
@@ -35,7 +36,7 @@ def _pr(v):
     if isinstance(v, bool):
         return None
     if isinstance(v, int):
-        return v
+        return v if v >= 0 else None
     if isinstance(v, str) and v.isascii() and v.isdigit() and len(v) <= 18:  # "²" and 5000-digit strings make int() raise
         return int(v)
     return None
@@ -355,11 +356,111 @@ def render(rep):
     return "\n".join(L) + "\n"
 
 
-def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", use_git=True, out=None):
+PROJECT_COLUMNS = ("issue", "pr", "size", "model", "role", "effort_actual_seconds", "effort_estimate_seconds",
+                   "cost_actual_usd", "cost_estimate_usd", "cost_status", "outcome", "rework")
+
+
+def project_rows(rows):
+    """Agent-level project spend rows. Unrecorded estimates, sizes, and costs stay explicitly unknown."""
+    def valid_number(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    issues_by_pr = {}
+    outcomes = {}
+    review_fails = set()
+    fixes = set()
+    agents = []
+    for row in rows:
+        raw_pr = row.get("pr")
+        pr = _pr(raw_pr)
+        key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
+        issue = row.get("issue")
+        if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
+            if pr is not None:
+                issues_by_pr[pr] = issue
+            elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isdigit():
+                issues_by_pr[raw_pr] = issue
+        elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isdigit():
+            issues_by_pr[raw_pr] = int(raw_pr[1:])
+        if row.get("stage") == "end" and pr is not None:
+            outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
+        if row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
+            review_fails.add(key)
+        if row.get("stage") in ("fix", "ui-fix", "land-fix"):
+            fixes.add(key)
+        if row.get("stage") == "agent":
+            agents.append(row)
+    result = []
+    for row in agents:
+        raw_pr = row.get("pr")
+        pr = _pr(raw_pr)
+        key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
+        actual_cost = row.get("cost")
+        secs = row.get("secs")
+        result.append({
+            "issue": issues_by_pr.get(key, "unknown"), "pr": pr if pr is not None else "unknown",
+            "size": "unknown", "model": row.get("model") or "unknown", "role": row.get("role") or "unknown",
+            "effort_actual_seconds": secs if valid_number(secs) else "unknown",
+            "effort_estimate_seconds": "unknown", "cost_actual_usd": actual_cost if valid_number(actual_cost) else "unknown",
+            "cost_estimate_usd": "unknown", "cost_status": "known" if valid_number(actual_cost) else "unknown",
+            "outcome": outcomes.get(pr, "unknown"), "rework": "true" if key in review_fails or key in fixes else "false",
+        })
+    return result
+
+
+def render_project_markdown(rows):
+    outcomes = {row["pr"]: row["outcome"] for row in rows if row["pr"] != "unknown" and row["outcome"] != "unknown"}
+    success = sum(value == "MERGED" for value in outcomes.values())
+    rework = {row["pr"] for row in rows if row["pr"] in outcomes and row["rework"] == "true"}
+    total = len(outcomes)
+    def rate(count):
+        return f"{count} of {total} ({count / total:.0%})" if total else "n/a"
+    lines = ["# Project report", "", f"Success rate: {rate(success)}", f"Rework rate: {rate(len(rework))}",
+             f"Unknown actual costs: {sum(row['cost_status'] == 'unknown' for row in rows)} agent runs", ""]
+    by_issue = defaultdict(list)
+    for row in rows:
+        by_issue[row["issue"]].append(row)
+    lines.extend(["## By issue", ""])
+    for issue, items in sorted(by_issue.items(), key=lambda pair: str(pair[0])):
+        known_costs = [row["cost_actual_usd"] for row in items if isinstance(row["cost_actual_usd"], (int, float))]
+        cost = sum(known_costs)
+        actual_spend = f"${cost:.4f}" if known_costs else "unknown"
+        unknown = sum(row["cost_status"] == "unknown" for row in items)
+        effort = sum(row["effort_actual_seconds"] for row in items if isinstance(row["effort_actual_seconds"], (int, float)))
+        lines.append(f"- Issue #{issue}: {len(items)} agent runs; actual effort {effort}s; actual spend {actual_spend}; {unknown} unknown costs; estimates and size unknown")
+    by_model = defaultdict(list)
+    for row in rows:
+        by_model[row["model"]].append(row)
+    lines.extend(["", "## By model and role", ""])
+    for model, items in sorted(by_model.items()):
+        for role in sorted({row["role"] for row in items}):
+            group = [row for row in items if row["role"] == role]
+            known_costs = [row["cost_actual_usd"] for row in group if isinstance(row["cost_actual_usd"], (int, float))]
+            cost = sum(known_costs)
+            actual_spend = f"${cost:.4f}" if known_costs else "unknown"
+            effort = sum(row["effort_actual_seconds"] for row in group if isinstance(row["effort_actual_seconds"], (int, float)))
+            unknown = sum(row["cost_status"] == "unknown" for row in group)
+            lines.append(f"- {model} / {role}: {len(group)} runs; actual effort {effort}s; actual spend {actual_spend}; {unknown} unknown costs")
+    return "\n".join(lines) + "\n"
+
+
+def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", use_git=True, out=None, export=None):
     """What `bin/pr-chain report` runs. Returns the process exit code."""
     import sys
     out = out or sys.stdout
     rows, bad = load_ledger(Path(work, "ledger.jsonl"))
+    if export:
+        if since_days is not None:
+            since = time.time() - since_days * DAY
+            rows = [row for row in rows if (_epoch(row.get("ts")) or 0) >= since]
+        project = project_rows(rows)
+        if export == "csv":
+            writer = csv.DictWriter(out, fieldnames=PROJECT_COLUMNS, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(project)
+        else:
+            out.write(render_project_markdown(project))
+        return 0
     since = None
     if since_days is not None:
         since = time.time() - since_days * DAY

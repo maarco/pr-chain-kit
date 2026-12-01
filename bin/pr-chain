@@ -6,13 +6,17 @@ Usage:
   pr-chain run <pr> [options]                run the loop on one PR
   pr-chain auto [options]                    first eligible PR; none -> first free issue (build, open DRAFT PR, run it); none -> scout files issues
   pr-chain issue <n> [options]               build one issue into a DRAFT PR, then run the loop on it
+  pr-chain compare <n> --brief FILE --command NAME --command NAME [--spend-limit USD]
+                                             run an issue brief on isolated local branches for each named model/effort command
   pr-chain scout [options]                   a scout agent files new bug issues (status/ready-for-agent) and exits
   pr-chain resume [options]                  PRs waiting on a person: label human-approved -> CI + merge; comment -> fixer, loop restarts
   pr-chain land <pr> [options]               skip review/fix: gate + land the PR at its current head
   pr-chain models                            effective model per role (review/fix/gate/ui/build/scout) and its source
   pr-chain status                            one line per PR the chain has touched
   pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]
+  pr-chain report --export csv|markdown
                                              read-only effectiveness report: end states, review rounds, minutes, rests, reverts (chain/report.py)
+  pr-chain permissions                         inspect the configured GitHub credential's repository permissions
   pr-chain stop                              ask a running chain to stop after its current stage
   pr-chain clean <pr>                        remove the PR's leftover worktrees (never --force)
 
@@ -64,6 +68,7 @@ import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only
 import procs  # noqa: E402  process working folders (/proc or lsof)
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
+from ruff_gate import install_hook
 _hosted = config.CONFIGURED                        # a host (the kollab plugin) configured CFG before loading this file
 config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
 if not _hosted:
@@ -454,7 +459,7 @@ def owner_reason(p, ps_text):
         c = gh_json("api", f"repos/{REPO}/commits/{p['headRefOid']}")
         age = time.time() - calendar.timegm(time.strptime(c["commit"]["committer"]["date"], "%Y-%m-%dT%H:%M:%SZ"))
         if age < LIM["head_min_age_minutes"] * 60 and not chain_pushed(p["headRefOid"]):  # the chain's own fixer push never blocks the chain
-            return "head pushed less than 45 min ago"
+            return f"head pushed less than {LIM['head_min_age_minutes']:g} min ago"
     except Exception:
         pass
     return None
@@ -547,21 +552,31 @@ def issue_jumps_queue(pr_prio, issue_prio):
 
 def claim(pr):
     CLAIMS.mkdir(parents=True, exist_ok=True)
-    d = CLAIMS / str(pr)
-    if d.exists():
-        pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
-        if pid_alive(pid):
-            return False
-        shutil.rmtree(d)
-    d.mkdir()
-    (d / "pid").write_text(str(os.getpid()))
-    return True
+    import fcntl
+    locks = WORK / "claim-locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / str(pr), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = CLAIMS / str(pr)
+        if d.exists():
+            pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
+            if pid_alive(pid):
+                return False
+            shutil.rmtree(d)
+        d.mkdir()
+        (d / "pid").write_text(str(os.getpid()))
+        return True
 
 
 def release(pr):
-    d = CLAIMS / str(pr)
-    if d.exists():
-        shutil.rmtree(d, ignore_errors=True)
+    import fcntl
+    locks = WORK / "claim-locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / str(pr), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = CLAIMS / str(pr)
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- agents
@@ -709,10 +724,45 @@ def _tracked_symlink_targets(repo):
     return targets
 
 
-def readonly_agent_command(role, cmd, outdir):
+def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
-    if role not in READ_ONLY_AGENT_ROLES:
+    if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
+    if profile is not None:
+        backend = shutil.which("bwrap") if profile.get("backend") in (None, "auto", "bwrap") else None
+        if not backend:
+            raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: bubblewrap is unavailable or unsupported")
+        if role in READ_ONLY_AGENT_ROLES:
+            stage_wt = wt_for(outdir)
+            roots = {Path(CHECKOUT).resolve(), Path(WT_ROOT).resolve(), stage_wt.resolve()}
+            for repo in (Path(CHECKOUT).resolve(), stage_wt.resolve()):
+                roots.update(_tracked_symlink_targets(repo))
+            protected = []
+            for root in sorted(roots, key=lambda p: (len(p.parts), str(p))):
+                if not any(root == parent or parent in root.parents for parent in protected):
+                    protected.append(root)
+        else:
+            protected = []
+        writable = [Path(path).expanduser().resolve() for path in profile.get("writable", ())]
+        writable.extend(Path(path).resolve() for path in (outdir, home) if path is not None)
+        for path in writable:
+            if not path.exists() or not path.is_dir():
+                raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: writable directory {path} is missing")
+            if any(path == root or path in root.parents or root in path.parents for root in protected):
+                raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: writable directory overlaps read-only source {path}")
+        if profile.get("permission_mode", "read-only") == "read-write" and role not in READ_ONLY_AGENT_ROLES:
+            args = [backend, "--dev-bind", "/", "/"]
+        else:
+            args = [backend, "--ro-bind", "/", "/"]
+        args += ["--dev-bind", "/dev", "/dev", "--proc", "/proc"]
+        for root in protected:
+            if root.exists():
+                args += ["--ro-bind", str(root), str(root)]
+        for path in dict.fromkeys(writable):
+            args += ["--bind", str(path), str(path)]
+        if not profile.get("network", True):
+            args.append("--unshare-net")
+        return [*args, "--", *cmd]
     sandbox = shutil.which("sandbox-exec")
     bwrap = None if sandbox else shutil.which("bwrap")
     if not sandbox and not bwrap:
@@ -747,64 +797,147 @@ def readonly_agent_command(role, cmd, outdir):
 
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
-    home = config.make_stage_home()  # [agent] home = "per-stage": a fresh HOME, removed when the agent is done
-    try:
-        return _run_agent(role, model, brief, cwd, outdir, pr, home)
-    finally:
-        config.remove_stage_home(home)
+    def invoke():
+        profile = config.profile_for_stage(role)
+        home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
+        try:
+            return _run_agent(role, model, brief, cwd, outdir, pr, home, profile)
+        finally:
+            config.remove_stage_home(home)
+    if LIM["daily_token_cap"] == math.inf:
+        return invoke()
+    import fcntl
+    (WORK / "locks").mkdir(parents=True, exist_ok=True)
+    with open(WORK / "locks" / "daily-token-cap", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        check_daily_token_cap()
+        return invoke()
 
 
-def _run_agent(role, model, brief, cwd, outdir, pr, home):
+def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     kind, name = runner(model)
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
     nogh.mkdir(exist_ok=True)
     # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
-    env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home),
+    env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home,
+                                                  profile=profile),
                         fresh=True)
     prompt = f"Read {brief} and follow it exactly."
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
-    if read_only:
+    if read_only or profile is not None:
         try:
-            cmd = readonly_agent_command(role, cmd, outdir)
+            cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home)
         except Exception as e:
-            log(f"#{pr} {role} reviewer not started: {e}")
-            return dict(rc=125, secs=0, turns=None, cost=None, sandbox_error=str(e))
-        env["GIT_OPTIONAL_LOCKS"] = "0"
+            log(f"#{pr} {role} agent not started: {e}")
+            result = dict(rc=125, secs=0, turns=None, cost=None, sandbox_error=str(e))
+            ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
+                   sandbox_profile=profile["name"] if profile else None, **result)
+            return result
+        if read_only:
+            env["GIT_OPTIONAL_LOCKS"] = "0"
     t0 = time.time()
     via = f" via command {model.name}" if getattr(model, "name", None) else ""
     log(f"#{pr} {role} agent start: {kind}:{name}{via} cwd={cwd}" + (" sandbox=read-only" if read_only else ""))
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
-    with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-        try:
-            rc = subprocess.run(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                timeout=AGENT_TIMEOUT).returncode
-        except subprocess.TimeoutExpired:
-            rc = 124
-    turns = cost = None
     try:
-        for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
-            if '"type":"result"' in line.replace(" ", ""):
-                j = json.loads(line)
-                turns, cost = j.get("num_turns"), j.get("total_cost_usd")
-                break
-    except Exception:
-        pass
-    res = dict(rc=rc, secs=int(time.time() - t0), turns=turns, cost=cost)
-    ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir), **res)
-    damage, changed = cfg_damage(before, cfg_snapshot())
-    if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
-        ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
-    if damage:
-        ledger(stage="TRIPWIRE", pr=pr, role=role, why=f"{TRIPWIRE_CFG} damaged during an agent run", paths=damage[:12])
-        STOPFILE.write_text("config.json damaged during an agent run (" + ", ".join(damage[:6])
-                            + "); check it against the work folder's backup/ copy before anything else\n")
-        raise SystemExit(f"TRIPWIRE: {TRIPWIRE_CFG} damaged (" + ", ".join(damage[:6]) + "); chain stopped, STOP file written")
-    return res
+        with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
+            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                    start_new_session=True)
+            try:
+                proc.wait(timeout=AGENT_TIMEOUT)
+                rc = proc.returncode
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                rc = 124
+        turns = cost = tokens = None
+        try:
+            for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
+                if '"type":"result"' in line.replace(" ", ""):
+                    j = json.loads(line)
+                    turns, cost = j.get("num_turns"), j.get("total_cost_usd")
+                    tokens = result_tokens(j)
+                    break
+        except (OSError, ValueError, TypeError):
+            pass
+        res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
+               sandbox_profile=profile["name"] if profile else None, **res)
+        return res
+    finally:
+        damage, changed = cfg_damage(before, cfg_snapshot())
+        if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
+            ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
+        if damage:
+            ledger(stage="TRIPWIRE", pr=pr, role=role, why=f"{TRIPWIRE_CFG} damaged during an agent run", paths=damage[:12])
+            STOPFILE.write_text("config.json damaged during an agent run (" + ", ".join(damage[:6])
+                                + "); check it against the work folder's backup/ copy before anything else\n")
+            raise SystemExit(f"TRIPWIRE: {TRIPWIRE_CFG} damaged (" + ", ".join(damage[:6]) + "); chain stopped, STOP file written")
+
+
+def result_tokens(result):
+    """Read a total token count from the result records emitted by supported agent CLIs."""
+    for key in ("total_tokens", "tokens"):
+        value = result.get(key)
+        if type(value) is int and value >= 0:
+            return value
+    for key in ("total_token_usage", "usage"):
+        usage = result.get(key)
+        if isinstance(usage, dict):
+            total = usage.get("total_tokens")
+            if type(total) is int and total >= 0:
+                return total
+            counts = [usage.get(k) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                             "cache_read_input_tokens")]
+            if all(type(v) is int and v >= 0 for v in counts[:2]):
+                return sum(v for v in counts if type(v) is int and v >= 0)
+    return None
+
+
+def daily_token_usage():
+    """Total known agent tokens in today's local ledger; missing or malformed usage is not treated as zero."""
+    try:
+        rows = [json.loads(line) for line in LEDGER.read_text().splitlines() if line.strip()]
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"daily token cap cannot read usage ledger: {exc}") from exc
+    today = time.strftime("%Y-%m-%d")
+    total = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            raise SystemExit("daily token cap cannot read usage: an agent ledger row is malformed")
+        if row.get("stage") != "agent" or not str(row.get("ts", "")).startswith(today):
+            continue
+        tokens = row.get("tokens")
+        if type(tokens) is not int or tokens < 0:
+            raise SystemExit("daily token cap cannot read usage: an agent ledger row has no token count")
+        total += tokens
+    return total
+
+
+def check_daily_token_cap():
+    cap = LIM["daily_token_cap"]
+    if cap == math.inf:
+        return True
+    used = daily_token_usage()
+    if used >= cap:
+        raise SystemExit(f"daily token cap reached ({used} of {cap}); no new agent run started")
+    return True
 
 
 # ---------------------------------------------------------------- git helpers
@@ -866,6 +999,7 @@ def make_wt(path, ref, branch=None):
     mode = ["-b", branch] if branch else ["--detach"]
     sh("git", "-C", str(CHECKOUT), "worktree", "prune")  # a folder deleted by hand stays registered and blocks the add
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
+    install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
     nm = (CHECKOUT / CFG.ui_frontend_dir / "node_modules") if CFG.ui_frontend_dir else None
     if fe and nm and fe.exists() and not (nm / "vite").exists():  # 11-17: it was found empty and every UI review died STACK-DOWN
@@ -996,6 +1130,7 @@ def render(tpl, **kv):
     text = config.prompt_file(tpl).read_text()
     for k, v in {"{{ENV}}": "".join(f" {a}={b}" for a, b in CFG.agent_env.items()),   # extra env from pr-chain.toml [agent]
                  "{{RULES_DOC}}": CFG.rules_doc,                                      # the repo's own contributor rules
+                 "{{RUFF_GATE}}": str(ROOT / "chain/ruff_gate.py"),
                  "{{FE}}": CFG.ui_frontend_dir, "{{FRAG_DIR}}": CFG.fragment_dir,
                  "{{PW_CACHE}}": (f"PLAYWRIGHT_BROWSERS_PATH={CFG.playwright_browsers} " if CFG.playwright_browsers else "")}.items():
         text = text.replace(k, v)
@@ -1280,7 +1415,7 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         (d / "issues.md").write_text(issues_text(info))
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
     kv = dict(PR=pr, KIND=kind, HEAD=head, MAIN=main, WT=wt, DIR=d, EXTRA=extra, CALLS=caps, CALLS_SOFT=caps - 8,
-              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY)
+              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py")
     if kind == "addendum":
         kv.update(OLD=old, OLD_BASE=sh("git", "-C", str(CHECKOUT), "merge-base", old, main).stdout.strip())
     brief = d / "brief.md"
@@ -1370,6 +1505,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                                              "none: the script wrote this verdict itself (red CI, the merge gate, a conflict or the finding history)"),
                                 MERGE_STATE=state,
                                 WT=wt, DIR=d, BRANCH=info["headRefName"], SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY,
+                                RUFF_GATE=ROOT / "chain/ruff_gate.py",
                                 CALLS=CAPS["redesign" if prompt == "redesign.md" else "fix"], CALLS_SOFT=CAPS["redesign" if prompt == "redesign.md" else "fix"] - 10)
                          + pr_body_guidance(info, d))
         res = run_agent("fix", model, brief, wt, d, pr)
@@ -1398,10 +1534,13 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         # Blame the fixer only for a changelog file that is also in the PR's own delta (merge-base(main)..new).
         if any(c in CFG.changelog_forbidden for c in own_delta(wt, new, changed)):
             return None, "fixer edited a CHANGELOG file"
-        flagged = redfirst_flags(wt, head, new)
         bad = ruff_added(wt, head, new, changed)
         if bad:
-            return None, "ruff failed on lines the fix added: " + "; ".join(bad)[:200]
+            new, bad = autofix_ruff(wt, head, new, changed, pr)
+            if bad:
+                return None, "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
+            changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
+        flagged = redfirst_flags(wt, head, new)
         if branch_head(pr_info(pr)) != head:
             return None, "branch moved while the fixer worked"
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
@@ -1430,6 +1569,9 @@ def ruff_added(wt, base, head, changed):
         return []
     r = sh(str(PY), "-m", "ruff", "check", "--output-format", "json", *[str(wt / c) for c in py],
            cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
+    if r.returncode not in (0, 1) or (r.returncode == 1 and not r.stdout.strip()):
+        detail = (r.stderr or r.stdout).strip()[-120:] or f"exit status {r.returncode} without JSON output"
+        return ["ruff could not run: " + detail]
     try:
         found = json.loads(r.stdout or "[]")
     except ValueError:
@@ -1455,6 +1597,25 @@ def ruff_added(wt, base, head, changed):
         if any(a <= line <= b for a, b in spans):
             out.append(f"{Path(f['filename']).name}:{line} {f.get('code')} {f.get('message')}")
     return out
+
+
+def autofix_ruff(wt, base, head, changed, issue):
+    """Apply Ruff's safe fixes to touched Python files, then commit only if the added-line gate is clean."""
+    py = [c for c in changed if c.endswith(".py") and (wt / c).exists()]
+    if not py:
+        return head, ruff_added(wt, base, head, changed)
+    sh(str(PY), "-m", "ruff", "check", "--fix", *[str(wt / c) for c in py],
+       cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
+    bad = ruff_added(wt, base, head, changed)
+    if bad:
+        sh("git", "-C", str(wt), "restore", "--worktree", "--", *py)
+        return head, bad
+    modified = sh("git", "-C", str(wt), "diff", "--name-only").stdout.split()
+    if not modified:
+        return head, []
+    sh("git", "-C", str(wt), "add", "--", *modified, check=True)
+    sh("git", "-C", str(wt), "commit", "-m", f"fix(chain): auto-fix Ruff findings (#{issue})", "--", *modified, check=True)
+    return sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip(), []
 
 
 def redfirst_flags(wt, old, new):
@@ -2013,7 +2174,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         rnd += 1
         if rnd > a.max_rounds:
             return die(pr, "RESTING", f"round cap: no audited PASS after {a.max_rounds} rounds; the last fix is pushed and not reviewed yet; "
-                       "nothing to do by hand, the loop runs this PR again once its head is 45 min old")
+                       f"nothing to do by hand, the loop runs this PR again once its head is {LIM['head_min_age_minutes']:g} min old")
         if STOPFILE.exists():
             return die(pr, "STOPPED", "STOP file")
         fixed_in = None
@@ -2430,6 +2591,7 @@ def build_issue(n, a):
     (d / "issue.md").write_text(f"# #{n}: {info['title']}\n\n{info['body'] or ''}\n")
     brief = d / "brief.md"
     brief.write_text(render("build.md", ISSUE=n, DIR=d, WT=wt, BRANCH=branch, MAIN=main, SCRATCH_HOME=SCRATCH_HOME, PY=PY,
+                            RUFF_GATE=ROOT / "chain/ruff_gate.py",
                             SRC=src_path(wt), CALLS=CAPS["build"], CALLS_SOFT=CAPS["build"] - 10))
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
@@ -2456,7 +2618,11 @@ def build_issue(n, a):
         flagged = redfirst_flags(wt, main, head)
         bad = ruff_added(wt, main, head, changed)
         if bad:
-            return issue_end(n, "BUILD-FAILED", "ruff failed on lines the build added: " + "; ".join(bad)[:160])
+            head, bad = autofix_ruff(wt, main, head, changed, n)
+            if bad:
+                return issue_end(n, "BUILD-FAILED", "ruff failed on lines the build added after auto-fix: " + "; ".join(bad)[:160])
+            changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{main}..{head}").stdout.split()
+            flagged = redfirst_flags(wt, main, head)
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{branch}", timeout=300)
         if p.returncode:
             return issue_end(n, "BUILD-FAILED", "push refused: " + p.stderr[-160:])
@@ -3699,16 +3865,23 @@ def main():
     rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
+    rp.add_argument("--export", choices=("csv", "markdown"), help="export project spend, effort and outcome data")
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
+    sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
     cl = sub.add_parser("clean")
     cl.add_argument("pr", type=int)
+    cp = sub.add_parser("compare", help="run one issue brief against model/effort commands on local branches")
+    cp.add_argument("issue", type=int)
+    cp.add_argument("--brief", required=True, type=Path, help="file containing the issue to implement")
+    cp.add_argument("--command", action="append", required=True, help="command name from commands.json; repeat at least twice")
+    cp.add_argument("--spend-limit", type=float, default=5.0, help="maximum provider spend in USD for each run")
     a = ap.parse_args()
     DRY = getattr(a, "dry_run", False)
     if a.cmd in ("pick", "status", "report"):
         if not WORK.is_dir():
             raise SystemExit(f"pr-chain: work folder does not exist: {WORK}")
-    elif a.cmd != "models":
+    elif a.cmd not in ("models", "permissions"):
         WORK.mkdir(parents=True, exist_ok=True)
         SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
     for role in MODEL_ROLES:  # cmd:<name> -> Cmd, failing here (before any work) on a missing or bad command
@@ -3720,18 +3893,32 @@ def main():
             print(f"{role:7} {m:24} ({src})" + (f"\n        runs: {t}" if t else ""))
         print(f"config file: {MODELS_FILE}{'' if MODELS_FILE.exists() else ' (not created yet)'}")
         return
+    if a.cmd == "permissions":
+        if not CFG.configured:
+            raise SystemExit("pr-chain permissions: set [repo].slug to owner/name first")
+        import permissions
+        result = permissions.run_doctor(CFG.slug)
+        raise SystemExit(0 if result["ok"] else 1)
     if a.cmd == "pick":
         cmd_pick(a)
     elif a.cmd == "status":
         cmd_status(a)
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
-        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git))
+        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))
     elif a.cmd == "stop":
         STOPFILE.write_text(f"stop requested {now()}\n")
         print("STOP file written; the chain stops after its current stage. Remove it with: rm", STOPFILE)
     elif a.cmd == "clean":
         cmd_clean(a)
+    elif a.cmd == "compare":
+        import compare_runs
+        try:
+            raise SystemExit(compare_runs.run(repo=CHECKOUT, worktree_root=WT_ROOT, work=WORK, issue=a.issue,
+                                              brief=a.brief.expanduser().resolve(), commands=a.command,
+                                              spend_limit=a.spend_limit, command_file=COMMANDS_FILE))
+        except (TypeError, ValueError, RuntimeError) as e:
+            raise SystemExit(f"pr-chain compare: {e}") from e
     elif a.cmd == "doctor":
         for r in doctor():
             print(f"{('#' + str(r['pr'])) if r.get('pr') else '-':>6}  {r['kind']:<17} {r['what'][:90]}  [{r['action']}]")

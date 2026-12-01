@@ -65,6 +65,10 @@ check("merge rate: one merged of two final outcomes", merge_rate_rep.get("merge_
 check("merge rate: existing merged count remains one", merge_rate_rep["merged_summary"]["count"], 1)
 check("merge rate: final outcome total remains two", merge_rate_rep["prs_with_end"], 2)
 check("merge rate rendered with counts", "Merge rate: 50% (1 of 2)" in report.render(merge_rate_rep), True)
+negative_pr = report.build([{"pr": -7, "stage": "end", "status": "MERGED", "ts": ts(1)}])
+check("negative integer PR key is ignored",
+      (negative_pr["prs_seen"], negative_pr["prs_with_end"], negative_pr["end_mix"], negative_pr["merged"]),
+      (0, 0, {}, []))
 for odd_key in ("9" * 5000, "\u00b2", "\u0661"):
     odd_rep = report.build([{"pr": odd_key, "stage": "end", "status": "MERGED", "ts": ts(1)}])
     check(f"odd digit-string PR key is not a PR: {odd_key[:6]!r}", odd_rep["prs_seen"], 0)

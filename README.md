@@ -32,7 +32,9 @@ Nothing is copied anywhere else: `uvx` keeps the package in its own cache. To ke
 command on your PATH, use `uv tool install git+https://github.com/maarco/pr-chain-kit` (later `uv tool install pr-chain`).
 
 `pr-chain init` asks for the repo, its local checkout, your two accounts and the required checks,
-writes `~/.config/pr-chain/pr-chain.toml`, and checks that `gh`, `git` and an agent CLI are ready.
+checks Python, `git`, GitHub CLI login, an agent CLI and the checkout, and names fixes for missing requirements.
+Use `pr-chain init --dry-run` to preview the setup and checks without writing files. New configs cap daily
+agent usage at 500,000 tokens and keep agent sandboxing enabled.
 
 Stable release updates are off by default and require an explicit managed installation. See
 [the operator guide](docs/OPERATOR.md#stable-release-updates) for setup and recovery.
@@ -53,6 +55,7 @@ Stable release updates are off by default and require an explicit managed instal
 pr-chain pick                      # read-only: which PR would run next
 pr-chain run <pr> --dry-run        # walk one PR without launching agents
 pr-chain run <pr> --land           # run it for real
+pr-chain compare <n> --brief FILE --command claude-sonnet-low --command claude-sonnet-medium
 pr-chain board &                   # the board at http://127.0.0.1:8790
 nohup pr-chain loop &              # run continuously
 ```

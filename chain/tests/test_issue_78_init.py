@@ -1,0 +1,63 @@
+"""Issue #78: init explains prerequisites, supports a no-write preview, and seeds safe defaults."""
+import atexit
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def run_init(args=(), answers=(), path=""):
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue78-init-"))
+    atexit.register(shutil.rmtree, tmp, True)
+    home = tmp / "home"
+    home.mkdir()
+    if path == "stubs":
+        (home / "src" / "project").mkdir(parents=True)
+        tools = tmp / "tools"
+        tools.mkdir()
+        for name in ("git", "gh", "codex"):
+            tool = tools / name
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+        path = str(tools)
+    env = os.environ.copy()
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), PATH=path,
+               PYTHONPATH=str(ROOT))
+    result = subprocess.run([sys.executable, "-B", "-m", "pr_chain_kit.cli", "init", *args],
+                            check=False, input="\n".join(answers) + "\n", text=True, capture_output=True, env=env)
+    cfg_dir = home / ".config" / "pr-chain"
+    return result, cfg_dir
+
+
+# A dry run must be usable from a clean machine and name fixes for every missing prerequisite.
+answers = ("owner/project", "~/src/project", "alice", "review-bot", "ci/tests")
+result, cfg_dir = run_init(("--dry-run",), answers, path="")
+assert result.returncode == 0, result.stderr
+for requirement, remedy in (("git", "install Git"), ("gh", "install gh"),
+                            ("claude or codex", "install an agent CLI"),
+                            ("checkout", "git clone")):
+    assert requirement.lower() in result.stdout.lower(), result.stdout
+    assert remedy.lower() in result.stdout.lower(), result.stdout
+assert "dry run" in result.stdout.lower(), result.stdout
+assert "Python 3.11+" in result.stdout, result.stdout
+assert "git clone https://github.com/owner/project.git ~/src/project" in result.stdout, result.stdout
+assert not cfg_dir.exists(), "dry run wrote configuration files"
+
+# The normal path writes the interview answers and bounded defaults, with sandboxing enabled.
+result, cfg_dir = run_init((), answers, path="stubs")
+assert result.returncode == 0, result.stderr
+config = (cfg_dir / "pr-chain.toml").read_text()
+assert "daily_token_cap = 500000" in config, config
+assert "require_sandbox = true" in config, config
+assert 'slug = "owner/project"' in config, config
+
+# Missing prerequisites must be reported before normal setup writes configuration.
+result, cfg_dir = run_init((), answers, path="")
+assert result.returncode == 0, result.stderr
+assert "missing:" in result.stdout, result.stdout
+assert not cfg_dir.exists(), "init wrote configuration despite missing prerequisites"
+print("issue 78 init checks, dry run, and defaults: ok")
