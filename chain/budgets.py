@@ -7,13 +7,14 @@ DEFAULTS = {
         "medium": {"usd": 10.0, "tokens": 500_000},
         "large": {"usd": 25.0, "tokens": 1_250_000},
         "extra_large": {"usd": 50.0, "tokens": 2_500_000},
+        "extra_extra_large": {"usd": 100.0, "tokens": 5_000_000},
     },
     "tags": {"ui": {"steps": 1}, "tests:shallow": {"steps": -1}, "tests:normal": {"steps": 0},
              "tests:deep": {"steps": 2}, "tests:extra_deep": {"steps": 3}, "tests:extra_extra_large": {"steps": 4}},
     "overrides": {},
 }
 
-SIZE_ORDER = ("small", "medium", "large", "extra_large")
+SIZE_ORDER = ("small", "medium", "large", "extra_large", "extra_extra_large")
 ACCEPTANCE = re.compile(r"^\s*[-*+]\s+\S", re.MULTILINE)
 FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9_-]+(?=$|[\s,;:`])", re.MULTILINE)
 TAG_LINE = re.compile(r"(?im)^\s*(?:effort|tags?)\s*:\s*([^\n]+)")

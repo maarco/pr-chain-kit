@@ -20,7 +20,7 @@ The issue state records its estimated size, dollar and token budgets, and estima
 
 ## Contract
 
-`[budgets] enabled = false` is the safe default. Shipped sizes are small ($2, 100,000 tokens), medium ($10, 500,000), large ($25, 1,250,000), and extra large ($50, 2,500,000). These are initial defaults and should be tuned using recorded spend. Built-in effort tags are `ui` (+1 estimate step), `tests:shallow` (-1), `tests:normal` (no adjustment), `tests:deep` (+2), `tests:extra_deep` (+3), and `tests:extra_extra_large` (+4); tag step values are configurable. The selected size is capped at extra large. `[budgets.overrides]` maps quoted issue-number keys to a size name. An override changes the selected budget while preserving the original estimate and basis.
+`[budgets] enabled = false` is the safe default. Shipped sizes are small ($2, 100,000 tokens), medium ($10, 500,000), large ($25, 1,250,000), extra large ($50, 2,500,000), and extra extra large ($100, 5,000,000). These are initial defaults and should be tuned using recorded spend. Built-in effort tags are `ui` (+1 estimate step), `tests:shallow` (-1), `tests:normal` (no adjustment), `tests:deep` (+2), `tests:extra_deep` (+3), and `tests:extra_extra_large` (+4); tag step values are configurable. The selected size is capped at extra extra large. `[budgets.overrides]` maps quoted issue-number keys to a size name. An override changes the selected budget while preserving the original estimate and basis.
 
 ## Scenarios
 
