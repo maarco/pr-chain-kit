@@ -118,7 +118,9 @@ def issue_budget_check(pr, role):
         try:
             state_text = state_path.read_text()
         except FileNotFoundError:
-            continue
+            detail = f"cannot verify issue #{issue}'s budget because its state is missing"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
         except OSError as exc:
             detail = f"cannot verify issue #{issue}'s budget because its state is unreadable"
             die(pr, "NEEDS-PERSON", detail)
@@ -134,8 +136,6 @@ def issue_budget_check(pr, role):
             die(pr, "NEEDS-PERSON", detail)
             raise IssueBudgetStop(detail)
         issue_budget = state.get("budget")
-        if issue_budget is None:
-            continue
         if not isinstance(issue_budget, dict):
             detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
             die(pr, "NEEDS-PERSON", detail)
@@ -151,7 +151,9 @@ def issue_budget_check(pr, role):
             die(pr, "NEEDS-PERSON", detail)
             raise IssueBudgetStop(detail)
         if budget is None and token_budget is None:
-            continue
+            detail = f"cannot verify issue #{issue}'s budget because its state has no active budget"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
         costs, token_counts = [], []
         try:
             rows = (WORK / "ledger.jsonl").read_text(errors="replace").splitlines()
