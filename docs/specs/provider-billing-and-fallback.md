@@ -34,7 +34,7 @@ The board Config page shows provider billing mode, price entries, fallback order
 - Malformed provider JSON loads as an empty catalog; existing command settings continue to work.
 
 ## Decisions
-- Provider executables, including custom commands inside shell wrappers, receive only a local `--version` probe. The board does not run the saved prompt command or spend quota during a check.
+- The board checks supported Claude and Codex CLI invocations with local `--help` after validating their configured arguments. It does not run the saved prompt command or spend quota during a check.
 - A 30-day age threshold marks prices as stale.
 - Existing profiles and stage values remain valid; a provider selection stores its command reference in the existing models file.
 
