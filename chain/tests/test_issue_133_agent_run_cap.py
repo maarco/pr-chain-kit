@@ -76,6 +76,7 @@ pc = types.SimpleNamespace(
     branch_head=lambda _info: head,
     main_flake_rerun=lambda *_args: False,
     ci_findings=lambda *_args: called.append("fixer"),
+    ledger=lambda **_kwargs: None,
     log=lambda *_args: None,
     set_state=lambda *_args, **_kwargs: None,
     WORK=pathlib.Path("/tmp"),
