@@ -8,6 +8,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent_registry
 
+if sys.platform != 'linux' or not Path('/proc/self/stat').exists():
+    print('SKIP: process-generation checks require Linux /proc')
+    raise SystemExit(0)
+
 
 def rejected(fn):
     try:
