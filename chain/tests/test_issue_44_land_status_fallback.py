@@ -22,6 +22,11 @@ user = os.environ.get("GH_TOKEN", "")
 open(d + "/calls.jsonl", "a").write(json.dumps({"args": a, "user": user}) + "\n")
 if a[:2] == ["auth", "token"]:
     print(a[a.index("--user") + 1])
+elif a[0] == "api" and "/rules/branches/" in a[1]:
+    print(json.dumps([{"type": "required_status_checks", "parameters": {"required_status_checks":
+        [{"context": c} for c in ("ci/tests", "ci/standards-check")]}}]))
+elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
+    print(json.dumps({"contexts": [], "checks": []}))
 elif a[:2] == ["pr", "view"]:
     pr = dict(w["pr"])
     if os.path.exists(d + "/merged"):
@@ -59,7 +64,7 @@ def run_land(fail_status_for=None, status_code=404):
     (fake / "approved").unlink(missing_ok=True)
     (fake / "merged").unlink(missing_ok=True)
     pr = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": HEAD,
-          "baseRefOid": "b" * 40, "mergeStateStatus": "CLEAN", "reviewDecision": "", "mergedBy": None,
+          "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "", "mergedBy": None,
           "mergeCommit": None, "statusCheckRollup": [{"name": c, "conclusion": "SUCCESS"} for c in CHECKS]}
     (fake / "world.json").write_text(json.dumps({"pr": pr, "reviews": "", "fail_status_for": fail_status_for,
                                                   "status_code": status_code}))

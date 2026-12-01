@@ -48,6 +48,11 @@ open(d + "/calls.jsonl", "a").write(json.dumps(a) + "\n")
 approved = os.path.exists(d + "/approved")
 if a[:2] == ["auth", "token"]:
     print("tok")
+elif a[0] == "api" and "/rules/branches/" in a[1]:
+    print(json.dumps([{"type": "required_status_checks", "parameters": {"required_status_checks":
+        [{"context": c} for c in ("ci/tests", "ci/standards-check")]}}]))
+elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
+    print(json.dumps({"contexts": [], "checks": []}))
 elif a[:2] == ["pr", "view"]:
     pr = dict(w["pr"])
     if approved:
@@ -70,9 +75,10 @@ def land_when_the_bot_merges():
     (fake / "gh").write_text(FAKE_GH)
     (fake / "gh").chmod(0o755)
     head = "a" * 40
-    pr = dict(state="OPEN", isDraft=True, author={"login": "owner"}, headRefOid=head, baseRefOid="b" * 40,
-              mergeStateStatus="BLOCKED", reviewDecision="REVIEW_REQUIRED", mergedBy=None, mergeCommit=None,
-              statusCheckRollup=[{"name": c, "conclusion": "SUCCESS"} for c in CHECKS])
+    pr = {"state": "OPEN", "isDraft": True, "author": {"login": "owner"}, "headRefOid": head,
+          "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "BLOCKED",
+          "reviewDecision": "REVIEW_REQUIRED", "mergedBy": None, "mergeCommit": None,
+          "statusCheckRollup": [{"name": c, "conclusion": "SUCCESS"} for c in CHECKS]}
     (fake / "world.json").write_text(json.dumps(dict(pr=pr, reviews="")))
     work, clock_out = tmp / "work", tmp / "clock.json"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "LAND_"))}
