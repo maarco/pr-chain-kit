@@ -64,6 +64,12 @@ with tempfile.TemporaryDirectory(prefix='agent-mailbox-') as tmp:
     box.advance(stop, 'acknowledged')
     assert box.advance(stop, 'completed')['status'] == 'ready_to_stop'
     assert box.confirm_stopped(stop)['status'] == 'completed'
+    old = box.submit('message', 'pending')['id']
+    urgent = box.submit('stop')['id']
+    assert box.status(old)['status'] == 'superseded' and box.pending()['id'] == urgent
+    must_fail(lambda: box.advance(old, 'acknowledged'))
+    box.agent_exited()
+    assert box.status(urgent)['status'] == 'agent_exited' and box.pending() is None
     box.file.write_text(json.dumps({'run': 'wrong', 'requests': {}}))
     must_fail(box.pending)
 print('agent mailbox: PASS')

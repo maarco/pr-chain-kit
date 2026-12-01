@@ -59,7 +59,10 @@ class AgentMailbox:
             data = self._read()
             active = data.get('active')
             if active is not None:
-                raise MailboxError('another request is still pending')
+                previous = data['requests'].get(active)
+                if not previous or action != 'stop' or previous.get('action') == 'stop':
+                    raise MailboxError('another request is still pending')
+                previous.update(status='superseded', detail='stop requested; prior outcome may be unknown')
             request_id = uuid.uuid4().hex
             data['requests'][request_id] = {'id': request_id, 'action': action, 'message': message, 'status': 'queued'}
             data['active'] = request_id
@@ -119,3 +122,16 @@ class AgentMailbox:
             data['active'] = None
             write_json_atomic(self.file, data)
             return dict(request)
+
+    def agent_exited(self):
+        """Mark an unanswered request only after the supervisor verified scope cleanup."""
+        with self._locked():
+            data = self._read()
+            active = data.get('active')
+            if active is not None:
+                request = data['requests'].get(active)
+                if not request:
+                    raise MailboxError('mailbox active request is missing')
+                request.update(status='agent_exited', detail='agent exited before the request completed')
+                data['active'] = None
+                write_json_atomic(self.file, data)
