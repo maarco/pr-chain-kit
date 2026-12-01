@@ -78,4 +78,4 @@ def actual_cost(values):
     values = list(values)
     if any(value is None for value in values):
         return None
-    return round(sum(values), 4)
+    return sum(values)
