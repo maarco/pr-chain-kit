@@ -875,6 +875,9 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                         proc.wait(timeout=AGENT_TIMEOUT)
                         rc = recovery.recorded_rc(outdir, record)
                         if rc is None:
+                            # The supervisor may have died while its agent still runs in this session.
+                            procs.kill_group(proc.pid, signal.SIGTERM)
+                            procs.kill_group(proc.pid, signal.SIGKILL)
                             rc = proc.returncode or 1  # a missing or invalid outcome cannot prove success
                     except subprocess.TimeoutExpired:
                         procs.kill_group(proc.pid, signal.SIGTERM)
