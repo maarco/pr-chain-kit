@@ -888,6 +888,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                         procs.kill_group(proc.pid, signal.SIGKILL)
                         proc.wait()
                         rc = 124
+            if record is not None and rc == 0 and recovery.result_event_failed(outdir, record.get("output_start", 0)):
+                rc = 1
             if record is not None and action != "complete":
                 recovery.finished(outdir, record, rc)
         else:

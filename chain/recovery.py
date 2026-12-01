@@ -85,10 +85,15 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
     if prior.get("status") in ("starting", "running") and prior.get("template_version") == version:
         rc = recorded_rc(outdir, prior)
         if rc is not None:
+            if rc == 0 and result_event_failed(outdir, prior.get("output_start", 0)):
+                rc = 1
             prior.update(status="complete", rc=rc, updated=time.time())
             write_json_atomic(path, prior, indent=1)
             return "complete", prior
     if prior.get("status") == "complete" and prior.get("rc") == 0 and prior.get("template_version") == version:
+        if result_event_failed(outdir, prior.get("output_start", 0)):
+            prior.update(rc=1, updated=time.time())
+            write_json_atomic(path, prior, indent=1)
         return "complete", prior
     recreated = prior.get("status") in ("starting", "running")
     if recreated and prior.get("template_version") != version:
@@ -127,6 +132,27 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
 def started(outdir: Path, record: dict, pid: int) -> None:
     record.update(status="running", agent_session={"pid": pid, "start": process_start(pid)}, updated=time.time())
     write_json_atomic(outdir / "run.json", record, indent=1)
+
+
+def result_event_failed(outdir: Path, output_start: int = 0) -> bool:
+    """A CLI can report an error in its result event while exiting successfully."""
+    try:
+        if type(output_start) is not int or output_start < 0:
+            return False
+        with (outdir / "out.jsonl").open("rb") as output:
+            output.seek(output_start)
+            lines = output.read().decode("utf-8", errors="replace").splitlines()
+        for line in reversed(lines):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                subtype = event.get("subtype", "")
+                return event.get("is_error") is True or (isinstance(subtype, str) and subtype.startswith("error"))
+    except OSError:
+        pass
+    return False
 
 
 def recorded_rc(outdir: Path, record: dict) -> int | None:
