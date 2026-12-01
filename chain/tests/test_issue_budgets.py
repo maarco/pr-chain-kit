@@ -213,6 +213,16 @@ def check_extra_deep_testing_tag_exceeds_extra_large_ceiling():
     assert tagged["usd"] > plain["usd"] or tagged["tokens"] > plain["tokens"]
 
 
+def check_dry_run_issue_build_does_not_require_saved_budget_state():
+    work = SCRATCH / "dry-run-missing-budget-state-work"
+    pc.WORK = work
+    pc.DRY = True
+    pc.CFG.budgets["enabled"] = True
+    pc.die = lambda pr, status, why: None
+    result = pc.run_agent("build", "codex:test", work / "brief.md", work, work, "i73")
+    assert result.get("dry") is True
+
+
 check_plan_estimate_uses_acceptance_items_files_and_effort_tags()
 check_person_size_override_wins_and_is_optional()
 check_over_budget_stops_with_spend_budget_and_remaining_work()
@@ -228,4 +238,5 @@ check_unreadable_issue_state_stops_issue_stage()
 check_unknown_agent_usage_stops_issue_stage()
 check_missing_or_legacy_issue_budget_state_stops_stage()
 check_extra_deep_testing_tag_exceeds_extra_large_ceiling()
+check_dry_run_issue_build_does_not_require_saved_budget_state()
 print("issue budget tests: PASS")
