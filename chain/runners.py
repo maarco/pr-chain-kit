@@ -258,9 +258,9 @@ class ManagedCloudRunner:
         now = time.monotonic()
         with self._lock:
             for instance_id, item in list(self._instances.items()):
-                expired = now - item["started"] >= self.max_lifetime
+                expired = now >= item["started"] + self.max_lifetime
                 unhealthy = not self.provider.healthy(item["instance"])
-                idle = not item["busy"] and now - item["last_used"] >= self.idle_timeout
+                idle = not item["busy"] and now >= item["last_used"] + self.idle_timeout
                 if expired or unhealthy or idle:
                     if item["busy"]:
                         continue
@@ -322,8 +322,8 @@ class ManagedCloudRunner:
         now = time.monotonic() if now is None else now
         with self._lock:
             for instance_id, item in list(self._instances.items()):
-                expired = now - item["started"] >= self.max_lifetime
-                idle = not item["busy"] and now - item["last_used"] >= self.idle_timeout
+                expired = now >= item["started"] + self.max_lifetime
+                idle = not item["busy"] and now >= item["last_used"] + self.idle_timeout
                 if not item["busy"] and (expired or idle):
                     self._delete(instance_id, item)
             self._schedule_cleanup()
