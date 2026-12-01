@@ -47,7 +47,8 @@ assert pc.LIM["agent_timeout_minutes"] == 60, pc.LIM["agent_timeout_minutes"]
 pidfile = TMP / "child.pid"
 outdir = TMP / "agent"
 pc.runner = lambda model: ("stub", "stub")
-pc.AGENT_TIMEOUT = 0.5
+# Leave time for a slow child startup before timeout handling reads its PID.
+pc.AGENT_TIMEOUT = 5.0
 pc.agent_cmd = lambda model, prompt, brief=None: [sys.executable, "-c", (
     "import subprocess,sys,time; p=subprocess.Popen([sys.executable,'-c',"
     "'import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(60)']); "
@@ -55,10 +56,7 @@ pc.agent_cmd = lambda model, prompt, brief=None: [sys.executable, "-c", (
 )]
 result = pc.run_agent("fix", None, TMP / "brief.md", TMP, outdir, 70)
 assert result["rc"] == 124, result
-try:
-    child_pid = int(pidfile.read_text())
-except FileNotFoundError:
-    child_pid = None
+child_pid = int(pidfile.read_text())
 
 # If /proc disappears between exists() and read_text(), check whether the PID is still alive.
 stat_path = pathlib.Path("/proc/123/stat")
@@ -71,11 +69,10 @@ for error in (FileNotFoundError, ProcessLookupError):
         pid_check.assert_called_once_with(123, 0)
 
 
-if child_pid is not None:
-    deadline = time.monotonic() + 2
-    while child_running(child_pid) and time.monotonic() < deadline:
-        time.sleep(.02)
-    assert not child_running(child_pid), f"timed-out agent descendant {child_pid} survived"
+deadline = time.monotonic() + 2
+while child_running(child_pid) and time.monotonic() < deadline:
+    time.sleep(.02)
+assert not child_running(child_pid), f"timed-out agent descendant {child_pid} survived"
 
 # Exceptions from the agent call still take the settings tripwire path.
 pc.TRIPWIRE_CFG = TMP / "settings.json"
@@ -138,7 +135,8 @@ claim_code = (
     "m=importlib.util.module_from_spec(importlib.util.spec_from_loader('claimpc',l)); l.exec_module(m); "
     "ready.write_text('1'); "
     "exec(\"while not gate.exists(): time.sleep(.005)\"); "
-    "pathlib.Path(sys.argv[1] + '.result').write_text(str(int(m.claim(701)))); "
+    "claimed=int(m.claim(701)); pathlib.Path(sys.argv[1] + '.result').write_text(str(claimed)); "
+    "print(claimed,flush=True); "
     "exec(\"while not done.exists(): time.sleep(.005)\")"
 )
 child_home = TMP / "home"
@@ -156,9 +154,12 @@ results = [pathlib.Path(f"{p}.result") for p in ready]
 deadline = time.monotonic() + 10
 while not all(r.exists() and r.read_text() for r in results) and time.monotonic() < deadline:
     time.sleep(.01)
+finished = all(r.exists() and r.read_text() for r in results)
 done.write_text("done")
 outputs = [w.communicate(timeout=10) for w in workers]
+assert finished, outputs
 assert all(w.returncode == 0 for w in workers), outputs
+assert sorted(int(out.strip()) for out, _ in outputs) == [0, 1], outputs
 assert sorted(int(r.read_text()) for r in results) == [0, 1], outputs
 pc.release(701)
 
