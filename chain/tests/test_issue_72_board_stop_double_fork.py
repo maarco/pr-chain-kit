@@ -52,7 +52,7 @@ def test_stop_kills_double_forked_descendant(tmp_path, monkeypatch):
         board._stop_locked_run(1580, lock, "reviewer", "board-stop")
         owner.wait(timeout=2)
         state = subprocess.run(
-            ["/bin/ps", "-o", "stat=", "-p", str(daemon_pid)], capture_output=True, text=True
+            ["/bin/ps", "-o", "stat=", "-p", str(daemon_pid)], capture_output=True, text=True, check=False
         ).stdout.strip()
         assert not state or state.startswith("Z"), f"double-fork child {daemon_pid} survived in state {state}"
         assert not lock.exists(), "Stop did not remove the lock"
