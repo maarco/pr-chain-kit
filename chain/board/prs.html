@@ -164,8 +164,8 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.s
    `They look wrong: leave a comment on the pull request saying what to change. The fixer takes the comment on the next lap and the reviews start over.`]}
  else if(ch.status==='STUCK'){what='The chain stopped: this pull request came back 6 times with new findings in the same area and the redesign agent could not close it. It carries the chain/stuck label and a comment saying why.';
   steps=['Read the design issue the chain filed and decide the approach.',`Push a change that is more than a merge of main: the next lap starts the chain again. After 2 such restarts it waits for you as NEEDS-PERSON.`]}
- else if(ch.status==='NEEDS-PERSON'){what='The chain gave up: a new push lifted STUCK twice and it came back each time. It carries the chain/needs-person label and does not run again on its own.';
-  steps=['Decide what this pull request needs; the filed design issue has the history.',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)}. The next lap starts it again with every counter at zero.`]}
+ else if(ch.status==='NEEDS-PERSON'){what='The chain stopped and needs a person to review the recorded reason.';
+  steps=['Review the stop reason and latest verdict before deciding what to do.']}
  else if(ch.status==='HOLD-UI'){what='This changes UI and no vision review has run at this head.';steps=[`Run the chain so the vision review and the screenshot step happen: ${cp('pr-chain run '+n+' --land')}`,`Or, when you already looked at this head yourself: ${cp('pr-chain land '+n+' --vision-ok --land')}`]}
  else if(ch.status==='LAND-STOPPED'){what='Review and audit passed. The landing step refused to merge.';
   if(/d_issue|no 'Fixes/.test(why))steps.push(`The description links no issue. ${gh('Edit the description on GitHub',d.url)} and add a line such as <code>Fixes #123</code>.`);
