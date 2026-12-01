@@ -1,0 +1,20 @@
+{
+ "home-desktop-dark": false,
+ "home-desktop-light": false,
+ "home-tablet-dark": false,
+ "home-tablet-light": false,
+ "home-phone-dark": false,
+ "home-phone-light": false,
+ "wiki-desktop-dark": false,
+ "wiki-desktop-light": false,
+ "wiki-tablet-dark": false,
+ "wiki-tablet-light": false,
+ "wiki-phone-dark": false,
+ "wiki-phone-light": false,
+ "prs-desktop-dark": false,
+ "prs-desktop-light": false,
+ "prs-tablet-dark": false,
+ "prs-tablet-light": false,
+ "prs-phone-dark": false,
+ "prs-phone-light": false
+}
