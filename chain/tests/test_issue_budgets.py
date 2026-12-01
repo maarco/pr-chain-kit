@@ -104,6 +104,25 @@ def check_issue_agent_id_stops_retry_after_issue_overrun():
     assert stopped[0][1] == "NEEDS-PERSON"
 
 
+def check_malformed_ledger_stops_issue_stage_with_unknown_spend():
+    work = SCRATCH / "malformed-issue-budget-work"
+    issue_dir = work / "issues" / "73"
+    issue_dir.mkdir(parents=True)
+    (issue_dir / "STATE.json").write_text(json.dumps({"budget": {"usd": 10, "tokens": 1000}}))
+    (work / "ledger.jsonl").write_text("{ truncated ledger row\n")
+    pc.WORK = work
+    pc.CFG.budgets["enabled"] = True
+    stopped = []
+    pc.die = lambda pr, status, why: stopped.append((pr, status, why))
+    try:
+        pc.issue_budget_check("i73", "build")
+    except pc.IssueBudgetStop as exc:
+        assert "cannot verify" in str(exc)
+    else:
+        raise AssertionError("unknown ledger spend must not be treated as zero before a budgeted stage")
+    assert stopped[0][1] == "NEEDS-PERSON"
+
+
 check_plan_estimate_uses_acceptance_items_files_and_effort_tags()
 check_person_size_override_wins_and_is_optional()
 check_over_budget_stops_with_spend_budget_and_remaining_work()
@@ -113,4 +132,5 @@ check_unicode_acceptance_and_bare_named_file_are_counted()
 check_organization_effort_tags_are_configurable()
 check_chain_stops_at_next_agent_boundary_after_issue_overrun()
 check_issue_agent_id_stops_retry_after_issue_overrun()
+check_malformed_ledger_stops_issue_stage_with_unknown_spend()
 print("issue budget tests: PASS")
