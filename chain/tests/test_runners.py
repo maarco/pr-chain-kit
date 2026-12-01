@@ -30,6 +30,7 @@ class FakeProvider:
 
     def run_stage(self, instance, command, workspace, env, timeout, **kwargs):
         self.seen_env = dict(env)
+        self.seen_timeout = timeout
         return 7
 
     def delete(self, instance):
@@ -105,6 +106,17 @@ cloud3 = runners.ManagedCloudRunner(provider3, template, max_instances=1, max_li
 cloud3.run(["agent"], pathlib.Path("."), {}, 5)
 time.sleep(0.05)
 check("idle timer deletes instance", provider3.deleted, ["vm-1"])
+
+# An affordable VM is deleted when its lifetime expires, and a stage gets only its remaining lifetime.
+provider_lifetime = FakeProvider()
+cloud_lifetime = runners.ManagedCloudRunner(provider_lifetime, template, max_instances=1, max_lifetime=60,
+                                             max_spend=1, hourly_rate=0.01, idle_timeout=120,
+                                             tags={"project": "pr-chain"})
+cloud_lifetime.run(["agent"], pathlib.Path("."), {}, 120)
+check("stage timeout bounded by lifetime", provider_lifetime.seen_timeout <= 60, True)
+started = cloud_lifetime._instances["vm-1"]["started"]
+cloud_lifetime.cleanup_idle(now=started + 60)
+check("lifetime expiration deletes instance", provider_lifetime.deleted, ["vm-1"])
 
 # A lifetime/spend cap prevents creating another VM after the configured budget is exhausted.
 provider2 = FakeProvider()
