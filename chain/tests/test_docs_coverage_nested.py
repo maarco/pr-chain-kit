@@ -1,11 +1,11 @@
 """The docs gate must catch new keys read from nested sandbox profiles."""
+
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
-
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
