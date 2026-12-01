@@ -86,7 +86,7 @@ outcome = chain_steps.ci_red(ctx, {})
 assert outcome == "platform_hold", (outcome, ctx.why)
 assert "macOS tests" in ctx.why and "macOS" in ctx.why, ctx.why
 assert called == [], called
-flow = json.loads(module.FLOW.read_text())
+flow = module.FLOW
 assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
 """,
     )
