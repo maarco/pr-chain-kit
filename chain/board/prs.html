@@ -36,6 +36,7 @@ h2{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--fain
 h2 span{letter-spacing:.02em;text-transform:none;color:var(--muted);display:flex;gap:12px}
 dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:3px 26px;margin:14px 0 0}
 dl.one{grid-template-columns:minmax(0,1fr);margin-top:3px}dl div{display:flex;gap:10px;min-width:0}dt{color:var(--faint);width:86px;flex:none}dd{margin:0;color:var(--mid);min-width:0;overflow-wrap:anywhere}
+.chain-note,.chain-note-preview,.chain-note-full{display:block}.chain-note-preview{max-height:4.65em;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}.chain-note details{margin-top:3px}.chain-note summary{color:var(--muted);cursor:pointer;width:max-content}.chain-note-full{margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
 .md{color:var(--mid);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
 .md p{margin:0 0 7px;white-space:pre-wrap}.md>:last-child{margin-bottom:0}.md ul,.md ol{margin:2px 0 9px;padding-left:20px}.md li{margin:0 0 6px}.md li::marker{color:var(--faint)}
 .md .res{display:block;color:var(--muted)}.md .lb{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:11px 0 4px}
@@ -97,6 +98,11 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 <script src="/runs.js"></script>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function chainNote(why){
+ const lines=why.split(/\r?\n/),long=lines.length>3||why.length>240;
+ if(!long)return esc(why);
+ return `<div class="chain-note"><div class="chain-note-preview">${esc(lines.slice(0,3).join('\n'))}</div><details><summary>Show full note</summary><div class="chain-note-full">${esc(why)}</div></details></div>`
+}
 const P=Object.assign({which:'open',q:'',sort:'updated',flt:{},wrap:false,chg:false,shut:{}},JSON.parse(localStorage.getItem('prs.prefs')||'{}')),seen=JSON.parse(localStorage.getItem('prs.seen')||'{}');
 const save=()=>{localStorage.setItem('prs.prefs',JSON.stringify(P));localStorage.setItem('prs.seen',JSON.stringify(seen))};let cq='';
 let which=P.which,prs=[],sel=null,det=null,openC=new Set(),only=false,bodyOpen=false,openF=new Set(),diff=null,diffErr='',gallery=null,galleryScroll=0,galleryOverflow='',approvalMsg=null;
@@ -192,7 +198,7 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  ${kv('Labels',d.labels.map(esc).join(', '))}
  ${kv('Kind',d.ui===true?'UI, stops for a human review':d.ui===false?'no UI, merges after Audit and CI':'')}
  ${kv('Chain',ch?`<span class="${vcls(ch.status||'')}">${low(ch.status)}</span>${ch.last_verdict?` · last verdict <span class="${vcls(ch.last_verdict)}">${low(ch.last_verdict)}</span>`:''} · round ${ch.round??0}${ch.head&&ch.head!==d.head?' · <span class="warn">head moved since</span>':''}`:'never run')}
- </dl>${ch&&ch.why&&!attn(d)?`<dl class="one">${kv('Chain Note',esc(ch.why))}</dl>`:''}`;
+ </dl>${ch&&ch.why&&!attn(d)?`<dl class="one">${kv('Chain Note',chainNote(ch.why))}</dl>`:''}`;
  $('det').innerHTML=`${c.items.length?`<h2>Checks Needing Attention</h2><table>${c.items.map(i=>`<tr><td class="k ${i.k==='fail'?'bad':'warn'}">${esc(i.res)}</td><td>${i.url?`<a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.name)}</a>`:esc(i.name)}</td><td class="dim">${esc(i.flow)}</td></tr>`).join('')}</table>`:''}
  <h2>Description</h2>${d.body?`<div class="md${bodyOpen?'':' clip'}" id="body">${md(d.body)}</div>`:'<div class="dim">No description.</div>'}
  <h2>Conversation <span><input id="cq" placeholder="Search Comments" value="${esc(cq)}" autocomplete="off" spellcheck="false"><a class="link" id="lastv">Latest Verdict</a><a class="link" id="only">${only?'Show All '+d.thread.length:'Verdicts Only'}</a><a class="link" id="all">${openC.size?'Collapse All':'Expand All'}</a></span></h2>
