@@ -53,6 +53,11 @@ never look for a token, never call it a blocker. Everything you would want GitHu
 - No new abstraction, registry or framework, no drive-by cleanup. The smallest diff that closes the whole defect.
 - Public text (PR body, verdict, report) carries no local path, host name, user name or model name.
 
+### Lint before you commit (required)
+The stage worktree's pre-commit hook checks all Ruff rules on staged added lines. Run that same check yourself:
+    HOME={{SCRATCH_HOME}} {{PY}} -B {{RUFF_GATE}} --staged -- {{PY}} -m ruff
+Stage your changes first. It prints `ruff added lines: clean` when they pass.
+
 ### Severity (the same scale for every stage)
 - P0: data loss, a leaked secret, code execution, or the app cannot start.
 - P1: the issue's stated case is still broken; a caller that worked before now breaks; a crash or hang on a path a user reaches; a failing test.
