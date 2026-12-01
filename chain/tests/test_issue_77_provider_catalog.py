@@ -43,8 +43,8 @@ provider = {
 
 assert bd.validate_provider(provider) is None
 assert bd.validate_provider({**provider, "billing": "mystery"})
-assert bd.command_available("fake-agent --version") is True
-assert bd.command_available("missing-agent --version") is False
+assert bd.command_available("fake-agent -p 'provider request'") is True
+assert bd.command_available("missing-agent -p 'provider request'") is False
 ok, message = bd.apply_config({"save_provider": provider})
 assert ok, message
 saved = json.loads(bd.PROVIDERS_FILE.read_text())

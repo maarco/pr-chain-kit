@@ -1,4 +1,4 @@
-"""Provider command checks only invoke the supported CLI's local version probe."""
+"""Provider command checks parse local CLI help without running the prompt."""
 import atexit
 import importlib.machinery
 import importlib.util
