@@ -1,0 +1,51 @@
+"""Exercise scope containment with a disposable detached, SIGTERM-resistant child."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agent_scope import AgentScope, ScopeError
+
+if sys.platform != 'linux':
+    print('SKIP: user systemd scopes require Linux')
+    raise SystemExit(0)
+try:
+    probe = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, timeout=5, check=False)
+except (OSError, subprocess.TimeoutExpired):
+    probe = None
+if probe is None or probe.returncode:
+    print('SKIP: user systemd is unavailable')
+    raise SystemExit(0)
+
+with tempfile.TemporaryDirectory(prefix='agent-scope-') as tmp:
+    root = Path(tmp)
+    ready = root / 'ready'
+    child = ('import os,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+             'open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(60)')
+    parent = ('import subprocess,sys,time; '
+              'subprocess.Popen([sys.executable,"-c",sys.argv[2],sys.argv[1]],start_new_session=True); time.sleep(60)')
+    scope = AgentScope()
+    try:
+        scope.stop()
+        raise AssertionError('an unregistered scope must not be stopped')
+    except ScopeError:
+        pass
+    with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
+        try:
+            scope.start([sys.executable, '-c', parent, str(ready), child], cwd=root, env=os.environ.copy(), stdout=out, stderr=err)
+            deadline = time.monotonic() + 10
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            assert ready.exists(), (root / 'err').read_text()
+            pid = int(ready.read_text())
+            assert scope.unit in Path(f'/proc/{pid}/cgroup').read_text()
+            scope.stop()
+            status = Path(f'/proc/{pid}/status')
+            assert not status.exists() or '\nState:\tZ' in status.read_text()
+        finally:
+            if scope.registered and scope.process.poll() is None:
+                scope.stop()
+print('agent scope containment: PASS')
