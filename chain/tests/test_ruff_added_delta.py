@@ -56,6 +56,26 @@ D = g("rev-parse", "HEAD")
 changed = g("diff", "--name-only", f"{A}..{D}").split()
 assert "f_main.py" in changed and "a.py" in changed, changed
 
+fake_bin = tmp / "fake-bin"
+fake_bin.mkdir()
+fake_ruff = fake_bin / "ruff"
+fake_ruff.write_text(
+    f"#!{sys.executable}\n"
+    "import json, sys\n"
+    'print(json.dumps([{"filename": sys.argv[-1], "code": "F401", '
+    '"location": {"row": 1}, "message": "unused import"}]))\n'
+)
+fake_ruff.chmod(0o755)
+old_path, old_python = os.environ.get("PATH", ""), chain.PY
+try:
+    os.environ["PATH"] = str(fake_bin) + os.pathsep + old_path
+    chain.PY = str(tmp / "python-without-ruff")
+    cli_bad = chain.ruff_added(wt, A, D, ["a.py"])
+finally:
+    os.environ["PATH"] = old_path
+    chain.PY = old_python
+assert cli_bad == ["a.py:1 F401 unused import"], f"ruff executable should run with scratch HOME: {cli_bad}"
+
 bad = chain.ruff_added(wt, A, D, changed)
 codes = [b.split(" ")[1] for b in bad]
 files = [b.split(":")[0] for b in bad]
