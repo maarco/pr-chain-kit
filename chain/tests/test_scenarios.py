@@ -845,12 +845,19 @@ check("resume: a settled PR stays the threads' job (no second look, no inline ru
 g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review", ci_wait_at={"h1": time.time() - 2 * 3600})))
 runs.clear(); g9.ci_pending = lambda pr, h: True; g9.ci_runs_open = lambda h: False
 g9.resume_all(types.SimpleNamespace())
-check("resume: required checks never finished before the review -> a fixer gets it", bool(runs and runs[0].get("seed")), True)
+check("resume: missing checks past the limit keep waiting without a fixer", runs, [])
+check("resume: long CI wait tells an operator what to inspect", "inspect CI" in json.loads(g9.state_path(19).read_text()).get("why", ""), True)
+g9.FOCUS = tmp / "focus-long-ci.json"; g9.FOCUS.write_text("[19]"); g9.LIM["prs_at_once"] = 1
+long_owner = g9.owner_reason(p19, "")
+check("long CI wait releases the focus slot for another PR", g9.focus([{"number": 19, "owner": long_owner}, {"number": 20, "owner": None}]), [20])
 # a run GitHub has queued (or is still running) is CI on its way, not a PR fault (replay #1244 11-17: CI queued 40+ min)
 g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review", ci_wait_at={"h1": time.time() - 2 * 3600})))
 runs.clear(); g9.ci_runs_open = lambda h: True
 g9.resume_all(types.SimpleNamespace())
 check("resume: CI queued on GitHub past the limit -> keep waiting, no fixer", runs, [])
+g9.ci_pending = lambda pr, h: False
+g9.resume_all(types.SimpleNamespace())
+check("resume: CI later settles and becomes eligible for review", bool(json.loads(g9.state_path(19).read_text()).get("ci_settled")), True)
 
 # resume: landings go before a person's comments, which start a whole fixer chain (replay 11-14 21:02: #1057 behind #1050)
 g10 = importlib.machinery.SourceFileLoader("pc10", str(src)).load_module()
@@ -1143,6 +1150,15 @@ check("cancelled CI: a PR outside the focus is not rerun (it would refill the qu
 g17.FOCUS.write_text("[40]")
 check("cancelled CI: first look reruns it and waits", (g17.ci_pending(40, "h40"), reruns17), (True, ["77"]))
 check("cancelled CI: a second look at the same head does not rerun again", (g17.ci_pending(40, "h40"), reruns17), (False, ["77"]))
+roll = []
+check("missing required CI stays pending", g17.ci_pending(40, "h40"), True)
+roll = [{"name": name, "conclusion": "SUCCESS"} for name in g17.kit.CHECKS]
+roll[0]["conclusion"] = None
+check("unfinished required CI stays pending", g17.ci_pending(40, "h40"), True)
+roll[0]["conclusion"] = "FAILURE"
+check("a genuine required failure settles for normal failure routing", g17.ci_pending(40, "h40"), False)
+roll[0]["conclusion"] = "SUCCESS"
+check("green required CI settles for review", g17.ci_pending(40, "h40"), False)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall scenario checks passed")
 sys.exit(1 if fails else 0)

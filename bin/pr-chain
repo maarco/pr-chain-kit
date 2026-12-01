@@ -427,6 +427,8 @@ def owner_reason(p, ps_text):
         if st.get("status") == "AWAIT-HUMAN":  # at any head: `pr-chain resume` owns it and reruns the chain itself when the PR's own code moved
             return "waiting for the human gate (approve with the human-approved label, or comment)"
         if st.get("status") == "WAITING-CI" and not st.get("ci_settled"):  # settled: resume handed it to the next free thread
+            if st.get("ci_wait") == "review" and st.get("ci_wait_long"):
+                return "long CI wait; inspect checks while resume keeps watching"
             return ("waiting for CI before its review; resume starts the chain when the checks finish" if st.get("ci_wait") == "review"
                     else "waiting for CI; resume lands it when the checks finish")
         if st.get("status") == "RESTING" and st.get("head") == p["headRefOid"] and time.time() < (st.get("rest_until") or 0):
@@ -2236,8 +2238,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             ledger(pr=pr, stage="gates", round=rnd, head=head, items=gbad)
         elif not DRY and ci_pending(pr, branch_head(pr_info(pr))):
             # flow.json ci_pending_wait: no agent judges a head while its required checks still run; the slot is freed
-            h = branch_head(pr_info(pr))  # ci_wait_at: when this head started waiting; resume hands it to a fixer after the limit
-            set_state(pr, ci_wait="review", head=h, ci_wait_at={h: (st0.get("ci_wait_at") or {}).get(h) or time.time()},
+            h = branch_head(pr_info(pr))  # ci_wait_at: when this head started waiting; resume rechecks it without launching an agent
+            set_state(pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (st0.get("ci_wait_at") or {}).get(h) or time.time()},
                       ci_wait_round=rnd, ci_wait_key=prev_key)  # the next run goes on from this round
             return die(pr, "WAITING-CI", "required checks still running; the review starts once none is pending")
         elif not carried and not DRY and not extra and (old := carried_pass(pr, branch_head(pr_info(pr)))):
@@ -3239,15 +3241,11 @@ def resume_all(a):
                         set_state(pr, ci_settled=True)
                         log(f"#{pr} CI settled before the review; the next free chain thread runs it")
                         results.append((pr, "CI settled: free for the next thread"))
-                    elif waited > LIM["ci_wait_max_minutes"] * 60 and not ci_runs_open(cur):
-                        # past the limit and GitHub has no queued or running workflow for this head: the checks never started,
-                        # which a fixer can find (a path filter, a workflow that does not trigger). A queued run is CI on its way.
-                        vp = sp.parent / f"ci-wait-{int(time.time())}.md"
-                        vp.write_text(f"FAIL\nhead {cur}\nFindings:\n- P1 ci:0 - required checks at this head have not finished after "
-                                      f"{int(waited // 60)} minutes - find why (a check that never started, a path filter, a stuck job) "
-                                      "and fix it in this PR, or end BLOCKED with the evidence\n")
-                        log(f"#{pr} required checks still pending after {int(waited // 60)} min; a fixer takes it")
-                        results.append((pr, run_chain(pr, a, seed=vp)))
+                    elif waited > LIM["ci_wait_max_minutes"] * 60:
+                        why = "required checks are still missing or pending; inspect CI; the chain retries when they settle"
+                        if st.get("why") != why or not st.get("ci_wait_long"):
+                            set_state(pr, why=why, ci_wait_long=True)
+                            log(f"#{pr} {why}")
                     continue
                 if cur != st.get("gate_head"):
                     fetch(info)
