@@ -14,6 +14,7 @@ Usage:
   pr-chain models                            effective model per role (review/fix/gate/ui/build/scout) and its source
   pr-chain status                            one line per PR the chain has touched
   pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]
+  pr-chain report --export csv|markdown
                                              read-only effectiveness report: end states, review rounds, minutes, rests, reverts (chain/report.py)
   pr-chain permissions                         inspect the configured GitHub credential's repository permissions
   pr-chain stop                              ask a running chain to stop after its current stage
@@ -3887,6 +3888,7 @@ def main():
     rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
+    rp.add_argument("--export", choices=("csv", "markdown"), help="export project spend, effort and outcome data")
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
     sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
@@ -3926,7 +3928,7 @@ def main():
         cmd_status(a)
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
-        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git))
+        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))
     elif a.cmd == "stop":
         STOPFILE.write_text(f"stop requested {now()}\n")
         print("STOP file written; the chain stops after its current stage. Remove it with: rm", STOPFILE)
