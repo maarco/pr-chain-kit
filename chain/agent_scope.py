@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 
 
 class ScopeError(RuntimeError):
@@ -60,6 +61,15 @@ class AgentScope:
         if self.process is None:
             raise ScopeError("agent scope was not started")
         try:
+            group = subprocess.run(["systemctl", "--user", "show", self.unit, "--property=ControlGroup", "--value"],
+                                   capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ScopeError(f"cannot inspect agent cgroup: {exc}") from exc
+        group_path = group.stdout.strip()
+        if group.returncode or not group_path.startswith("/") or ".." in Path(group_path).parts:
+            raise ScopeError("agent cgroup could not be identified")
+        events = Path("/sys/fs/cgroup") / group_path.lstrip("/") / "cgroup.events"
+        try:
             result = subprocess.run(["systemctl", "--user", "stop", self.unit], capture_output=True, text=True,
                                     timeout=10, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -71,4 +81,14 @@ class AgentScope:
         except subprocess.TimeoutExpired as exc:
             raise ScopeError("agent scope stopped but its launcher is still running") from exc
         if self._state() not in ("inactive", "failed"):
-            raise ScopeError("agent scope is still active after stop")
+            raise ScopeError("agent scope termination could not be verified")
+        try:
+            populated = dict(line.split() for line in events.read_text().splitlines()).get("populated")
+        except FileNotFoundError as exc:
+            if events.parent.exists():
+                raise ScopeError("agent cgroup does not expose population state") from exc
+            populated = "0"  # systemd removed the empty cgroup
+        except (OSError, ValueError) as exc:
+            raise ScopeError(f"cannot verify agent cgroup: {exc}") from exc
+        if populated != "0":
+            raise ScopeError("agent cgroup is still populated or cannot be verified")
