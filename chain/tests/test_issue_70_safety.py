@@ -121,19 +121,23 @@ claim_dir = pc.CLAIMS / "701"
 claim_dir.mkdir(parents=True)
 (claim_dir / "pid").write_text("999999999")
 gate, ready = TMP / "go", [TMP / "ready-0", TMP / "ready-1"]
+done = TMP / "claim-done"
 claim_code = (
     "import importlib.machinery,importlib.util,os,pathlib,sys,time; "
     f"root=pathlib.Path({str(ROOT)!r}); work=pathlib.Path({str(pc.WORK)!r}); "
-    f"gate=pathlib.Path({str(gate)!r}); ready=pathlib.Path(sys.argv[1]); "
+    f"gate=pathlib.Path({str(gate)!r}); done=pathlib.Path({str(done)!r}); ready=pathlib.Path(sys.argv[1]); "
     "os.environ.update(PR_CHAIN_CONFIG=str(root/'chain/tests/test-config.toml'), KIT_WORK=str(work), "
     f"PR_CHAIN_WT_ROOT={str(pc.WT_ROOT)!r}); sys.path.insert(0,str(root/'chain')); "
     "l=importlib.machinery.SourceFileLoader('claimpc',str(root/'bin/pr-chain')); "
     "m=importlib.util.module_from_spec(importlib.util.spec_from_loader('claimpc',l)); l.exec_module(m); "
     "ready.write_text('1'); "
     "exec(\"while not gate.exists(): time.sleep(.005)\"); "
-    "print(int(m.claim(701)))"
+    "pathlib.Path(sys.argv[1] + '.result').write_text(str(int(m.claim(701)))); "
+    "exec(\"while not done.exists(): time.sleep(.005)\")"
 )
-child_env = dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home")
+child_home = TMP / "home"
+child_home.mkdir()
+child_env = dict(os.environ, HOME=str(child_home))
 workers = [subprocess.Popen([sys.executable, "-c", claim_code, str(p)], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, env=child_env) for p in ready]
 deadline = time.monotonic() + 5
@@ -141,9 +145,15 @@ while not all(p.exists() for p in ready) and time.monotonic() < deadline:
     time.sleep(.01)
 assert all(p.exists() for p in ready), "claimers did not reach barrier"
 gate.write_text("go")
+# The winner stays alive until both answered; a claim whose owner exited is rightly taken over.
+results = [pathlib.Path(f"{p}.result") for p in ready]
+deadline = time.monotonic() + 10
+while not all(r.exists() and r.read_text() for r in results) and time.monotonic() < deadline:
+    time.sleep(.01)
+done.write_text("done")
 outputs = [w.communicate(timeout=10) for w in workers]
 assert all(w.returncode == 0 for w in workers), outputs
-assert sorted(int(out.strip()) for out, _ in outputs) == [0, 1], outputs
+assert sorted(int(r.read_text()) for r in results) == [0, 1], outputs
 pc.release(701)
 
 print("PASS")
