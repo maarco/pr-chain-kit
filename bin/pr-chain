@@ -94,6 +94,15 @@ class IssueBudgetStop(Exception):
     """A stage boundary found that an enabled issue budget was exceeded."""
 
 
+def valid_budget_usd(value):
+    if type(value) not in (int, float) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def issue_budget_check(pr, role):
     if not CFG.budgets["enabled"]:
         return
@@ -143,9 +152,7 @@ def issue_budget_check(pr, role):
             raise IssueBudgetStop(detail)
         budget = issue_budget.get("usd")
         token_budget = issue_budget.get("tokens")
-        invalid_usd = budget is not None and (
-            not isinstance(budget, (int, float)) or isinstance(budget, bool) or not math.isfinite(budget) or budget < 0
-        )
+        invalid_usd = budget is not None and not valid_budget_usd(budget)
         invalid_tokens = token_budget is not None and (type(token_budget) is not int or token_budget < 0)
         if invalid_usd or invalid_tokens:
             detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
@@ -195,8 +202,7 @@ def issue_budget_check(pr, role):
                     die(pr, "NEEDS-PERSON", detail)
                     raise IssueBudgetStop(detail)
         unknown_usd = budget is not None and any(
-            not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0
-            for value in costs
+            not valid_budget_usd(value) for value in costs
         )
         unknown_tokens = token_budget is not None and any(type(value) is not int or value < 0 for value in token_counts)
         if unknown_usd or unknown_tokens:
