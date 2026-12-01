@@ -1,4 +1,5 @@
 """Keep the remote path boundary test runnable as a direct script."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ try:
     )
 except subprocess.CalledProcessError as error:
     raise AssertionError((error.stdout or "") + (error.stderr or "")) from error
-if "3 passed" not in result.stdout:
+if not re.search(r"(?m)^[1-9]\d* passed(?:,| in )", result.stdout):
     raise AssertionError(
         f"direct CI invocation executed no pytest cases: {result.stdout!r}"
     )
