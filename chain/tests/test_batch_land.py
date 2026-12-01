@@ -1145,6 +1145,11 @@ d = os.environ["FAKE_GH"]; a = sys.argv[1:]
 w = json.load(open(d + "/world.json"))
 open(d + "/calls.jsonl", "a").write(json.dumps(a) + "\\n")
 if a[:2] == ["auth", "token"]: print("tok")
+elif a[0] == "api" and "/rules/branches/" in a[1]:
+    print(json.dumps([{{"type": "required_status_checks", "parameters": {{"required_status_checks":
+        [{{"context": c}} for c in {REQUIRED!r}]}}}}]))
+elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
+    print(json.dumps({{"contexts": [], "checks": []}}))
 elif a[:2] == ["pr", "view"]:
     pr = dict(w["pr"])
     if w["moves"] and os.path.exists(d + "/approved"): pr["headRefOid"] = "d" * 40
@@ -1159,8 +1164,10 @@ elif a[0] == "api" and any(x.endswith("/reviews") for x in a):
     (fake / "gh").chmod(0o755)
     head = "a" * 40
     def land_pr(status="BEHIND", reviews="", flag=True, check_result="SUCCESS", moves=False, merges=False, batch=False):
-        pr = dict(state="OPEN", isDraft=True, author={"login": "owner"}, headRefOid=head, baseRefOid="b" * 40, mergeStateStatus=status,
-                  reviewDecision="", statusCheckRollup=[dict(name=c, conclusion=check_result) for c in REQUIRED], mergedBy=None, mergeCommit=None)
+        pr = {"state": "OPEN", "isDraft": True, "author": {"login": "owner"}, "headRefOid": head,
+              "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": status,
+              "reviewDecision": "", "statusCheckRollup": [{"name": c, "conclusion": check_result} for c in REQUIRED],
+              "mergedBy": None, "mergeCommit": None}
         (fake / "world.json").write_text(json.dumps(dict(pr=pr, reviews=reviews, moves=moves, merges=merges)))
         (fake / "approved").unlink(missing_ok=True)
         (fake / "calls.jsonl").write_text("")
@@ -1210,7 +1217,7 @@ elif a[0] == "api" and any(x.endswith("/reviews") for x in a):
             rc, did, out = land_pr("CLEAN", flag=False, merges=True, check_result=result, batch=True)
             check(f"M3: a batch land passes a required check that ended {result}", (rc, "review" in did), (0, True))
             rc, did, out = land_pr("CLEAN", flag=False, merges=True, check_result=result)
-            check(f"M3: a PR land still stops on {result}", (rc != 0, did), (True, []))
+            check(f"M3: a PR land treats required {result} as non-red", (rc, "review" in did), (0, True))
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall batch landing checks passed")
 sys.exit(1 if fails else 0)

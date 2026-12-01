@@ -43,6 +43,11 @@ user = {"approver-token": "reviewer", "merger-token": "owner"}.get(token, "unkno
 open(d + "/calls.jsonl", "a").write(json.dumps({"user": user, "args": a}) + "\n")
 if a[:3] == ["auth", "token", "--user"]:
     print({"reviewer": "approver-token", "owner": "merger-token"}.get(a[3], ""))
+elif a[0] == "api" and "/rules/branches/" in a[1]:
+    print(json.dumps([{"type": "required_status_checks", "parameters": {"required_status_checks":
+        [{"context": c} for c in ("ci/tests", "ci/standards-check")]}}]))
+elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
+    print(json.dumps({"contexts": [], "checks": []}))
 elif a[:2] == ["pr", "view"]:
     w = json.load(open(d + "/world.json")); pr = dict(w["pr"])
     if os.path.exists(d + "/merged"):
@@ -70,7 +75,7 @@ def land(status):
     (fake / "gh").write_text(FAKE_GH)
     (fake / "gh").chmod(0o755)
     pr = {"state": "OPEN", "isDraft": False, "author": {"login": "contributor"}, "headRefOid": HEAD,
-          "baseRefOid": "b" * 40, "mergeStateStatus": "CLEAN", "reviewDecision": "REVIEW_REQUIRED",
+          "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "REVIEW_REQUIRED",
           "mergedBy": None, "mergeCommit": None,
           "statusCheckRollup": [{"name": c, "conclusion": "SUCCESS"} for c in CHECKS]}
     (fake / "world.json").write_text(json.dumps({"pr": pr, "status": status}))
