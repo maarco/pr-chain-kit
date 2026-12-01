@@ -14,6 +14,7 @@ Usage:
   pr-chain models                            effective model per role (review/fix/gate/ui/build/scout) and its source
   pr-chain status                            one line per PR the chain has touched
   pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]
+  pr-chain report --export csv|markdown
                                              read-only effectiveness report: end states, review rounds, minutes, rests, reverts (chain/report.py)
   pr-chain permissions                         inspect the configured GitHub credential's repository permissions
   pr-chain stop                              ask a running chain to stop after its current stage
@@ -67,6 +68,7 @@ import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only
 import procs  # noqa: E402  process working folders (/proc or lsof)
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
+from ruff_gate import install_hook
 _hosted = config.CONFIGURED                        # a host (the kollab plugin) configured CFG before loading this file
 config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
 if not _hosted:
@@ -1016,6 +1018,7 @@ def make_wt(path, ref, branch=None):
     mode = ["-b", branch] if branch else ["--detach"]
     sh("git", "-C", str(CHECKOUT), "worktree", "prune")  # a folder deleted by hand stays registered and blocks the add
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
+    install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
     nm = (CHECKOUT / CFG.ui_frontend_dir / "node_modules") if CFG.ui_frontend_dir else None
     if fe and nm and fe.exists() and not (nm / "vite").exists():  # 11-17: it was found empty and every UI review died STACK-DOWN
@@ -1146,6 +1149,7 @@ def render(tpl, **kv):
     text = config.prompt_file(tpl).read_text()
     for k, v in {"{{ENV}}": "".join(f" {a}={b}" for a, b in CFG.agent_env.items()),   # extra env from pr-chain.toml [agent]
                  "{{RULES_DOC}}": CFG.rules_doc,                                      # the repo's own contributor rules
+                 "{{RUFF_GATE}}": str(ROOT / "chain/ruff_gate.py"),
                  "{{FE}}": CFG.ui_frontend_dir, "{{FRAG_DIR}}": CFG.fragment_dir,
                  "{{PW_CACHE}}": (f"PLAYWRIGHT_BROWSERS_PATH={CFG.playwright_browsers} " if CFG.playwright_browsers else "")}.items():
         text = text.replace(k, v)
@@ -1430,7 +1434,7 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         (d / "issues.md").write_text(issues_text(info))
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
     kv = dict(PR=pr, KIND=kind, HEAD=head, MAIN=main, WT=wt, DIR=d, EXTRA=extra, CALLS=caps, CALLS_SOFT=caps - 8,
-              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY)
+              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py")
     if kind == "addendum":
         kv.update(OLD=old, OLD_BASE=sh("git", "-C", str(CHECKOUT), "merge-base", old, main).stdout.strip())
     brief = d / "brief.md"
@@ -1520,6 +1524,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                                              "none: the script wrote this verdict itself (red CI, the merge gate, a conflict or the finding history)"),
                                 MERGE_STATE=state,
                                 WT=wt, DIR=d, BRANCH=info["headRefName"], SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY,
+                                RUFF_GATE=ROOT / "chain/ruff_gate.py",
                                 CALLS=CAPS["redesign" if prompt == "redesign.md" else "fix"], CALLS_SOFT=CAPS["redesign" if prompt == "redesign.md" else "fix"] - 10)
                          + pr_body_guidance(info, d))
         res = run_agent("fix", model, brief, wt, d, pr)
@@ -1548,10 +1553,13 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         # Blame the fixer only for a changelog file that is also in the PR's own delta (merge-base(main)..new).
         if any(c in CFG.changelog_forbidden for c in own_delta(wt, new, changed)):
             return None, "fixer edited a CHANGELOG file"
-        flagged = redfirst_flags(wt, head, new)
         bad = ruff_added(wt, head, new, changed)
         if bad:
-            return None, "ruff failed on lines the fix added: " + "; ".join(bad)[:200]
+            new, bad = autofix_ruff(wt, head, new, changed, pr)
+            if bad:
+                return None, "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
+            changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
+        flagged = redfirst_flags(wt, head, new)
         if branch_head(pr_info(pr)) != head:
             return None, "branch moved while the fixer worked"
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
@@ -1580,6 +1588,9 @@ def ruff_added(wt, base, head, changed):
         return []
     r = sh(str(PY), "-m", "ruff", "check", "--output-format", "json", *[str(wt / c) for c in py],
            cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
+    if r.returncode not in (0, 1) or (r.returncode == 1 and not r.stdout.strip()):
+        detail = (r.stderr or r.stdout).strip()[-120:] or f"exit status {r.returncode} without JSON output"
+        return ["ruff could not run: " + detail]
     try:
         found = json.loads(r.stdout or "[]")
     except ValueError:
@@ -1605,6 +1616,25 @@ def ruff_added(wt, base, head, changed):
         if any(a <= line <= b for a, b in spans):
             out.append(f"{Path(f['filename']).name}:{line} {f.get('code')} {f.get('message')}")
     return out
+
+
+def autofix_ruff(wt, base, head, changed, issue):
+    """Apply Ruff's safe fixes to touched Python files, then commit only if the added-line gate is clean."""
+    py = [c for c in changed if c.endswith(".py") and (wt / c).exists()]
+    if not py:
+        return head, ruff_added(wt, base, head, changed)
+    sh(str(PY), "-m", "ruff", "check", "--fix", *[str(wt / c) for c in py],
+       cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
+    bad = ruff_added(wt, base, head, changed)
+    if bad:
+        sh("git", "-C", str(wt), "restore", "--worktree", "--", *py)
+        return head, bad
+    modified = sh("git", "-C", str(wt), "diff", "--name-only").stdout.split()
+    if not modified:
+        return head, []
+    sh("git", "-C", str(wt), "add", "--", *modified, check=True)
+    sh("git", "-C", str(wt), "commit", "-m", f"fix(chain): auto-fix Ruff findings (#{issue})", "--", *modified, check=True)
+    return sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip(), []
 
 
 def redfirst_flags(wt, old, new):
@@ -2580,6 +2610,7 @@ def build_issue(n, a):
     (d / "issue.md").write_text(f"# #{n}: {info['title']}\n\n{info['body'] or ''}\n")
     brief = d / "brief.md"
     brief.write_text(render("build.md", ISSUE=n, DIR=d, WT=wt, BRANCH=branch, MAIN=main, SCRATCH_HOME=SCRATCH_HOME, PY=PY,
+                            RUFF_GATE=ROOT / "chain/ruff_gate.py",
                             SRC=src_path(wt), CALLS=CAPS["build"], CALLS_SOFT=CAPS["build"] - 10))
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
@@ -2606,7 +2637,11 @@ def build_issue(n, a):
         flagged = redfirst_flags(wt, main, head)
         bad = ruff_added(wt, main, head, changed)
         if bad:
-            return issue_end(n, "BUILD-FAILED", "ruff failed on lines the build added: " + "; ".join(bad)[:160])
+            head, bad = autofix_ruff(wt, main, head, changed, n)
+            if bad:
+                return issue_end(n, "BUILD-FAILED", "ruff failed on lines the build added after auto-fix: " + "; ".join(bad)[:160])
+            changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{main}..{head}").stdout.split()
+            flagged = redfirst_flags(wt, main, head)
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{branch}", timeout=300)
         if p.returncode:
             return issue_end(n, "BUILD-FAILED", "push refused: " + p.stderr[-160:])
@@ -3850,6 +3885,7 @@ def main():
     rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
+    rp.add_argument("--export", choices=("csv", "markdown"), help="export project spend, effort and outcome data")
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
     sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
@@ -3889,7 +3925,7 @@ def main():
         cmd_status(a)
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
-        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git))
+        raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))
     elif a.cmd == "stop":
         STOPFILE.write_text(f"stop requested {now()}\n")
         print("STOP file written; the chain stops after its current stage. Remove it with: rm", STOPFILE)
