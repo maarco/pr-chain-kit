@@ -6,7 +6,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 test = root / "chain" / "tests" / "test_remote_path_boundary.py"
 try:
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-B", str(test)],
         cwd=root,
         check=True,
@@ -15,4 +15,8 @@ try:
     )
 except subprocess.CalledProcessError as error:
     raise AssertionError((error.stdout or "") + (error.stderr or "")) from error
+if "2 passed" not in result.stdout:
+    raise AssertionError(
+        f"direct CI invocation executed no pytest cases: {result.stdout!r}"
+    )
 print("PASS: remote path boundary test runs directly")
