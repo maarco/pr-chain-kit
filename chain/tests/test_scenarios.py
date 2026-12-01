@@ -28,7 +28,7 @@ def check(name, got, want):
 
 # what `pick` does with a PR whose chain ended in this state, head unchanged
 POLICY = {
-    "retry":  ["ERROR", "NO-VERDICT", "UI-NO-VERDICT", "MAIN-MOVING", "CI-TIMEOUT", "BUILD-FAILED", "HOLD-UI", "CI-RED"],  # machinery failed
+    "retry":  ["ERROR", "FETCH-FAILED", "NO-VERDICT", "UI-NO-VERDICT", "MAIN-MOVING", "CI-TIMEOUT", "BUILD-FAILED", "HOLD-UI", "CI-RED"],  # machinery failed
     "free":   ["CLAIMED", "STOPPED"],                                   # always free again
     "rest":   ["RESTING"],                                              # models could not finish it: back after a timed rest
     "parked": ["POLICY-HOLD", "STUCK", "NEEDS-PERSON", "READY", "MERGED", "CLOSED", "NOT-OURS",  # a person or a new head
@@ -85,7 +85,7 @@ FIXKW = []  # keyword args of each fix() call: done_in = the reviewer already fi
 EXTRAS = []  # the `extra` text each review stage was handed, in order (last scenario only)
 def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(), uis=(), ci="GREEN", land="MERGED", ui=False,
              author="owner", prstate="OPEN", claim=True, stop=False, fold=True, cover=None, heads=None, red=(), rerun=(), **flags):
-    st = dict(head="h0", n=0)
+    st = dict(head=flags.pop("start_head", "h0"), n=0)
     info = dict(number=1, state=prstate, files=[{"path": "packages/kollabor-webui/frontend/src/App.tsx" if ui else "kollabor/x.py"}],
                 author={"login": author}, isCrossRepository=False, headRefName="pr", title="t", body="")
     shutil.rmtree(pc.WORK / "prs" / "1", ignore_errors=True)
@@ -118,6 +118,7 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     def fix(pr, rnd, model, vp, head, last, **kw):
         FIXKW.append(kw)
         r = fs.pop(0)
+        if r == "FETCH": return "FETCH-FAILED", "the remote fetch of the PR head failed; retried at this head"
         if r == "OK": st["n"] += 1; st["head"] = f"h{st['n']}"; return st["head"], "pushed"
         if r == "MAIN": st["n"] += 1; st["head"] = f"hm{st['n']}"; return st["head"], "pushed"  # the fixer's push only merged main (#1101, 11-16: the head was behind when it started)
         if r == "BODY": return head, "body-only fix posted"  # new-pr-body.md applied, no push: the head stands (kollab#1214)
@@ -183,6 +184,10 @@ scenario("reviewer wrote no verdict (replay, 9 times)", "NO-VERDICT", reviews=[(
 scenario("audit wrote no verdict", "NO-VERDICT", reviews=[R, ("gate", None)])
 scenario("main keeps moving before the review", "MAIN-MOVING", reviews=[("review", "BEHIND")] * 4)
 scenario("main keeps moving before the audit", "MAIN-MOVING", reviews=[R] + [("gate", "BEHIND")] * 6)
+# A new pushed head has no verdict yet: accumulated rests at the prior head must not park it before review.
+scenario("new head with rest_stop already reached gets a review before STUCK", "MERGED", reviews=[R, G],
+         start_head="h1", pre_state=dict(status="RESTING", head="h0", rest_total=7, redesigns=2,
+                                          rests={"h0": 7}, last_verdict="FAIL"))
 # a fixer that cannot fix a finding says why; the next reviewer weighs that evidence (replay #1012: an OS limit main shares)
 scenario("fixer blocked: the next reviewer weighs the fixer's evidence, then passes", "MERGED",
          reviews=[("review", "FAIL"), R, G], fixes=["fixer said BLOCKED P1 an OS limit main shares"])
@@ -215,11 +220,24 @@ scenario("UI PR: scratch stack would not start", "BUILD-FAILED", ui=True, uis=["
 scenario("UI PR: vision reviewer gave no verdict", "UI-NO-VERDICT", ui=True, uis=[None])
 scenario("UI PR: a NOT-SHOWN answer is no verdict (11-16): no human gate, retried like any missing verdict", "UI-NO-VERDICT", ui=True, uis=["NOT-SHOWN"])
 scenario("UI PR: vision review fails past --max-ui", "RESTING", ui=True, uis=["FAIL"] * 4, fixes=["OK"] * 3)
+# A PR head the clone does not have ends FETCH-FAILED (retried at that head), at every stage that needs it (#62)
+scenario("review: the PR head is not in the clone: FETCH-FAILED, not marked reviewed", "FETCH-FAILED",
+         reviews=[("review", "FETCH-FAILED"), ("review", "PASS"), ("gate", "PASS")], fixes=["OK"])
+check("review: a failed fetch leaves its head unreviewed", json.loads(pc.state_path(1).read_text()).get("reviewed_head"), None)
+scenario("fixer: the PR head is not in the clone: FETCH-FAILED", "FETCH-FAILED",
+         reviews=[("review", "FAIL"), ("review", "PASS"), ("gate", "PASS")], fixes=["FETCH"])
+scenario("audit: the PR head is not in the clone: FETCH-FAILED", "FETCH-FAILED", reviews=[("review", "PASS"), ("gate", "FETCH-FAILED")])
+scenario("UI review: the PR head is not in the clone: FETCH-FAILED", "FETCH-FAILED", ui=True, uis=["FETCH-FAILED"])
 scenario("UI PR: UI fixer blocked (replay #648, #549)", "RESTING", ui=True, uis=["FAIL"], fixes=["fixer said BLOCKED"])
 scenario("land: audit before landing fails", "RESTING", reviews=[("gate", "FAIL")], from_gate=True)
 scenario("land: audit passes, merge", "MERGED", reviews=[G], from_gate=True)
 scenario("head moved after the audit, addendum covers it", "MERGED", heads="h9", cover=("PASS", tmp, "h9", "addendum"))
 scenario("head moved after the audit, new audit fails", "RESTING", heads="h9", cover=("FAIL", tmp, "h9", "audit"))
+scenario("head moved after the audit, the moved head is not in the clone: FETCH-FAILED", "FETCH-FAILED", heads="h9",
+         cover=("FETCH-FAILED", None, "h9", "addendum"))
+scenario("landing audit: the PR head is not in the clone: FETCH-FAILED", "FETCH-FAILED", from_gate=True, reviews=[("gate", "FETCH-FAILED")])
+scenario("final UI review: the PR head is not in the clone: FETCH-FAILED", "FETCH-FAILED", from_gate=True, ui=True,
+         reviews=[("gate", "PASS")], uis=["FETCH-FAILED"])
 scenario("approved by a person: straight to CI and merge", "MERGED", reviews=[], ui=True, approved={"gate_head": "h0"})
 
 # kollab#1214: an approved PR whose landing audit fails had no fixer (it rested and replayed the same FAIL at the
@@ -281,12 +299,15 @@ scenario("rested twice and round 1 is a fixer job: the later review still gets t
 check("class history survives a fixer round (replay #1036 10:39)", bool(EXTRAS) and "git aliases run programs" in EXTRAS[0], True)
 # STUCK is not the end: a strong redesign agent takes the whole finding history first
 left = scenario("rested six times: a redesign agent fixes the class, then review, audit, merge", "MERGED",
-                pre_state=dict(status="RESTING", head="h0", rest_total=6), pre_files=old, fixes=["OK"])
+                pre_state=dict(status="RESTING", head="h0", reviewed_head="h0", last_verdict="FAIL", rest_total=6),
+                pre_files=old, fixes=["OK"])
 check("redesign: the first fix ran with the redesign brief", bool(FIXKW) and FIXKW[0].get("prompt") == "redesign.md", True)
 check("redesign: the rest count starts over after a pushed redesign", json.loads(pc.state_path(1).read_text()).get("rest_total"), 0)
-scenario("redesign tried twice already: STUCK, no more agent runs", "STUCK", pre_state=dict(status="RESTING", head="h0", rest_total=6, redesigns=2),
+scenario("redesign tried twice already: STUCK, no more agent runs", "STUCK",
+         pre_state=dict(status="RESTING", head="h0", reviewed_head="h0", last_verdict="FAIL", rest_total=6, redesigns=2),
          pre_files=old, reviews=[])
-scenario("the redesign agent is blocked: STUCK", "STUCK", pre_state=dict(status="RESTING", head="h0", rest_total=6), pre_files=old,
+scenario("the redesign agent is blocked: STUCK", "STUCK",
+         pre_state=dict(status="RESTING", head="h0", reviewed_head="h0", last_verdict="FAIL", rest_total=6), pre_files=old,
          reviews=[], fixes=["fixer said BLOCKED the class needs a product decision"])
 # STUCK means this head is unfixable as designed, not that the PR is cursed: a real new push lifts it
 scenario("STUCK at an old head: a real new push lifts it, then review, gate, merge", "MERGED",
@@ -301,7 +322,8 @@ left = scenario("a person removed chain/needs-person: every counter starts over,
 st1 = json.loads(pc.state_path(1).read_text())
 check("NEEDS-PERSON released: counters start over", (st1.get("rest_total"), st1.get("redesigns"), st1.get("stuck_lifts")), (0, 0, 0))
 GH_CALLS.clear()
-scenario("going STUCK labels the PR and says why once", "STUCK", pre_state=dict(status="RESTING", head="h0", rest_total=6, redesigns=2),
+scenario("going STUCK labels the PR and says why once", "STUCK",
+         pre_state=dict(status="RESTING", head="h0", reviewed_head="h0", last_verdict="FAIL", rest_total=6, redesigns=2),
          pre_files=old, reviews=[])
 check("STUCK: chain/stuck label added", [c[-1] for c in GH_CALLS if c[:3] == ("gh", "pr", "edit") and "--add-label" in c], ["chain/stuck"])
 check("STUCK: one comment on the PR", sum(1 for c in GH_CALLS if c[:3] == ("gh", "pr", "comment")), 1)
@@ -357,7 +379,8 @@ for run in range(60):
     pre = {k: v for k, v in st.items() if k not in ("rest_until", "status")} | {"status": st.get("status", "RESTING"), "head": "h0"}
     if st.get("status") == "STUCK":
         pre["stuck_head"] = "pushed-by-a-person"  # what a person's push looks like to the next run
-    redesign = st.get("status") != "STUCK" and (st.get("rest_total") or 0) >= pc.REST_STOP  # a lift resets the counts first and (st.get("redesigns") or 0) < pc.REDESIGN_TRIES
+    redesign = (st.get("status") != "STUCK" and (st.get("rest_total") or 0) >= pc.REST_STOP
+                and st.get("reviewed_head") == "h0" and st.get("last_verdict") == "FAIL")
     GH_CALLS.clear()
     scenario(f"treadmill run {run + 1}", None, pre_state=pre, max_rounds=1, reviews=[] if redesign else [F],
              fixes=["fixer said BLOCKED the class needs a product decision"] if redesign else ["OK"])
@@ -684,7 +707,45 @@ shutil.rmtree(real.WORK / "prs" / "9", ignore_errors=True)
 real.self_changed = lambda wt, head: False
 real.review(9, 1, "review", "m", False, fix_too=True)
 check("review: the agent starts inside the pinned worktree, not the brief folder", bool(cwds) and cwds[0] == real.wt_for(real.WORK / "prs" / "9" / "r1-review"), True)
+
+# The fixer must fetch its PR head before adding a worktree for the raw head SHA.
+fetch_wt_order = []
+real.pr_info = lambda pr: dict(state="OPEN", isCrossRepository=False, headRefName="pr", title="t", body="",
+                              author={"login": "owner"}, files=[], closingIssuesReferences=[])
+real.branch_head = lambda info: "h0"
+real.fetch = lambda info: (fetch_wt_order.append("fetch") or "m")
+real.make_wt = lambda wt, head: (fetch_wt_order.append("worktree"), wt.mkdir(parents=True, exist_ok=True))
+real.contains_main = lambda head, main: True
+real.run_agent = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("stop after worktree order"))
+(tmp / "verdict.md").write_text("FAIL\nhead h0\nFindings:\n- P1 x.py:1 - x - y\n")
+shutil.rmtree(real.WORK / "prs" / "9", ignore_errors=True)
+try:
+    real.fix(9, 1, "m", tmp / "verdict.md", "h0", None)
+except RuntimeError as e:
+    check("fix: fetch precedes worktree add for a PR head", fetch_wt_order, ["fetch", "worktree"])
+else:
+    check("fix: fetch precedes worktree add for a PR head", fetch_wt_order, ["fetch", "worktree"])
 real.run_agent = agent_pass
+# A PR head the clone does not have is a retryable end (FETCH-FAILED): no function that makes a PR-head worktree lets the error out (#62)
+def no_head(info):
+    raise RuntimeError("fatal: couldn't find remote ref refs/heads/pr")
+def first_or_raised(fn, *a, **kw):
+    try:
+        r = fn(*a, **kw)
+    except RuntimeError as e:
+        return f"raised: {e}"
+    return r[0] if isinstance(r, tuple) else r
+real.fetch = no_head
+real.pr_info = lambda pr: {"state": "OPEN", "isCrossRepository": False, "headRefName": "pr", "headRefOid": "h0", "title": "t", "body": "",
+                           "author": {"login": "owner"}, "files": [], "closingIssuesReferences": []}
+shutil.rmtree(real.WORK / "prs" / "9", ignore_errors=True)
+check("fix: a failed head fetch is FETCH-FAILED, not an error out of fix()", first_or_raised(real.fix, 9, 1, "m", tmp / "verdict.md", "h0", None), "FETCH-FAILED")
+check("review: a failed head fetch is FETCH-FAILED, not an error out of review()", first_or_raised(real.review, 9, 1, "review", "m", False, fix_too=True), "FETCH-FAILED")
+check("UI review: a failed head fetch is FETCH-FAILED, not an error out of ui_review()", first_or_raised(real.ui_review, 9, 1, "h0", types.SimpleNamespace(ui_model="ui")), "FETCH-FAILED")
+check("addendum: a failed head fetch is FETCH-FAILED, not an error out of cover_moved_head()",
+      first_or_raised(real.cover_moved_head, 9, types.SimpleNamespace(gate_model="gate", no_post=True), "old0", "c1", "h0"), "FETCH-FAILED")
+check("FETCH-FAILED is a retryable end state", "FETCH-FAILED" in real.RETRYABLE, True)
+real.fetch = lambda info: "m"
 for changed, want, kept in ((True, "FAIL", True), (False, "PASS", False)):
     shutil.rmtree(real.WORK / "prs" / "9", ignore_errors=True); drops.clear()
     real.self_changed = lambda wt, head, c=changed: c

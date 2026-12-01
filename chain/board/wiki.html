@@ -31,7 +31,7 @@ input:focus,select:focus,textarea:focus{background:var(--raise)}
 .node{background:var(--well);border-radius:6px;padding:5px 8px;cursor:pointer;min-width:0;text-align:left;color:var(--mid);font:inherit;border:0}
 .node b{display:block;font:500 12px var(--sans);color:var(--fg)}
 .node i{display:block;font:normal 10.5px var(--mono);color:var(--faint);white-space:nowrap}
-.node:hover{background:var(--raise)}.node.on{background:var(--raise);box-shadow:inset 2px 0 0 var(--hi)}
+.node:hover{background:var(--raise)}.node.on{background:var(--raise)}.node.on b{color:var(--hi)}
 .node.nomodel b{color:var(--mid)}
 .arr{color:var(--faint);padding:0 3px;font:12px var(--mono)}
 .back{font:10.5px var(--mono);color:var(--warn);padding:0 4px}
@@ -51,10 +51,10 @@ input:focus,select:focus,textarea:focus{background:var(--raise)}
 textarea.ed{width:100%;min-height:420px;resize:vertical;line-height:1.5}
 /* tables */
 table{width:100%;border-collapse:collapse}
-td{padding:6px 8px;vertical-align:top;border-top:1px solid oklch(0.21 0 0)}
+td{padding:6px 8px;vertical-align:top}
 td.k{font:500 11px var(--mono);white-space:nowrap;color:var(--mid)}td.w{color:var(--mid)}td.n{color:var(--muted)}
 tr.hit td{background:var(--raise)}
-@media(max-width:600px){#ends tr,#prog tr,#lims tr{display:grid;grid-template-columns:1fr;padding:6px 0;border-top:1px solid oklch(0.21 0 0)}#ends td,#prog td,#lims td{border:0;padding:1px 8px}}
+@media(max-width:600px){#ends tr,#prog tr,#lims tr{display:grid;grid-template-columns:1fr;padding:6px 0;margin-bottom:8px}#ends td,#prog td,#lims td{border:0;padding:1px 8px}}
 .setup{display:flex;gap:26px;align-items:flex-end;flex-wrap:wrap}
 .setup label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)}
 .setup input[type=number]{width:64px;font-size:15px}
@@ -93,7 +93,7 @@ const STEPS={
   r:['A PR that clashes with main, or whose base is older than max_base_age_hours, goes back through its chain to take main first.','A red batch splits in halves until one PR is left; that PR gets a fixer, and a second red at the same head rests it.','Main moved, a member pushed, was withdrawn (draft, changes requested, approval dismissed, a hold or block label) or excluded before the batch lands: the batch PR closes and a new batch is planned in the same lap (a batch PR someone else closed waits one lap). A member pushed while the batch lands stays BATCH-READY for the next batch.','A member whose own required check is not green blocks the land. Two closes at one head for a reason that would repeat (checks did not finish, land tries used up, verify problems, closed by someone else) rest that PR.','State: work/batch.json; ledger rows batch-plan, batch-open, batch-land, batch-close, batch-split; the Merge-Flow Batch panel on the Board page.']},
  pick:{t:'Pick',lane:'loop',sub:'pr-chain pick',role:null,prompts:[],
   d:'Lists open PRs and marks which are FREE. Order: priority label (or the best label of the issues it fixes), then clean before conflicted, then smallest.',
-  r:['A PR that ended at its current head (RESTING, STUCK, POLICY-HOLD, AWAIT-HUMAN, merged) is not free until a push or a person changes it.','Machinery failures (NO-VERDICT, ERROR, CI-TIMEOUT, BUILD-FAILED) are handed out again, 3 runs per head.']},
+  r:['A PR that ended at its current head (RESTING, STUCK, POLICY-HOLD, AWAIT-HUMAN, merged) is not free until a push or a person changes it.','Machinery failures (NO-VERDICT, ERROR, FETCH-FAILED, CI-TIMEOUT, BUILD-FAILED) are handed out again, 3 runs per head.']},
  run:{t:'Run Chains',lane:'loop',sub:'up to threads',role:null,prompts:[],
   d:'Starts pr-chain run <PR> --land for each free PR, up to threads. Pick marks only the PRs in focus free (flow.json prs_at_once), so with prs_at_once 1 one PR runs and the other threads sit idle: no other PR is free and no issue is built until the focus PR merges or parks (threads above 1 matter only when prs_at_once is raised or -1). Resume still lands approved PRs beside it. Every chain process alive counts against the thread count, including ones a person started.',
   r:['One slot is kept for Auto Build while no build runs, so an urgent issue can jump ahead of lower-priority PRs.','Each chain writes logs/run-<pr>.log.']},
