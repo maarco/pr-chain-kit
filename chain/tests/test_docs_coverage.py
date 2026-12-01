@@ -43,7 +43,7 @@ def changed_files():
     for ref in (f"origin/{base}", base):
         if subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", ref + "^{commit}"],
                           check=False, capture_output=True).returncode == 0:
-            out = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--diff-filter=AM", f"{ref}...HEAD"],
+            out = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--diff-filter=AMR", f"{ref}...HEAD"],
                                  check=False, capture_output=True, text=True)
             return out.stdout.split() if out.returncode == 0 else None
     return None
