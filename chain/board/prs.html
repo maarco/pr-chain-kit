@@ -82,6 +82,7 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 @media(max-width:520px){.c{grid-template-columns:34px 30px minmax(0,1fr)}.c .w,.c .g .dim{display:none}.c .b{grid-column:1/4}td{overflow-wrap:anywhere;padding-right:8px}table.led{table-layout:fixed}table.led td.k{white-space:normal}table.led td:nth-child(1){width:84px;white-space:nowrap}table.led td:nth-child(2){width:72px}table.led td:nth-child(3){display:none}}.runs{font-size:11px}.run{display:grid;grid-template-columns:84px minmax(0,1fr);column-gap:14px;padding:2px 0;align-items:baseline}.run .st{min-width:0;line-height:1.55}.run .sp:not(:last-child){white-space:nowrap}
 .at{margin:9px 0 2px;font-size:12px;line-height:1.5;color:var(--mid)}.at .ah{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;font-size:11px;margin-bottom:2px}.at .ah>:first-child{font-weight:700;letter-spacing:.02em}
 .at ol{margin:3px 0 4px;padding-left:20px}.at li{margin:1px 0}.at li::marker{color:var(--faint)}.at a{color:var(--fg);cursor:pointer;text-decoration:underline;text-decoration-color:var(--faint);text-underline-offset:2px}.at code{font:11px var(--mono);color:var(--fg)}.at .why{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}
+.ctl-btn{background:var(--raise);border:1px solid var(--faint);border-radius:4px;color:var(--fg);cursor:pointer;padding:3px 7px}.ctl-status{font-size:11px;color:var(--muted);white-space:pre-wrap}
 </style></head><body><main>
 <div class="top"><div class="brand"><a href="/">Board</a><a class="on" href="/prs">Pull Requests</a><a href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta"><span id="meta"></span> · <span title="j / k: next or previous pull request&#10;/: filter the list&#10;o: open on GitHub&#10;r: read GitHub again&#10;e: expand or collapse every file&#10;v: jump to the latest verdict&#10;Esc: back to the list" style="cursor:help">Keys</span></div></div>
 <div class="grid">
@@ -140,7 +141,7 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='size')rows.sort((a,b)=>b.add+b.rem-a.add-a.rem);
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${{updated:'Updated',number:'Number',size:'Size'}[P.sort]}</a>${[['human','Needs Human'],['fail','Failing'],['ui','UI']].map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===prs.length?'':rows.length+' of '+prs.length}</span>`;
  $('list').innerHTML=rows.length?rows.map(p=>`<div class="row${p.n===sel?' sel':''}" data-n="${p.n}"><span class="n">#${p.n}</span><span class="t">${esc(p.title)}</span><span class="a${seen[p.n]&&p.at>seen[p.n]&&p.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(p.at)}</span>
-  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}${p.lock?.locked?' · Locked':''}</span></div>`).join('')
+  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}${p.lock?.locked?' · Locked':''}${p.control?' · <button type="button" class="ctl-btn" title="Open agent controls">🔒</button>':''}</span></div>`).join('')
   :`<div class="empty">${prs.length?'No pull request matches the filter.':'Loading pull requests from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 async function loadList(fresh){try{const r=await (await fetch('/api/prs?state='+which+(fresh?'&fresh=1':''))).json();
@@ -189,6 +190,7 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  <div class="facts">${esc(d.author)} · <span class="mono">${esc(d.branch)}</span> into <span class="mono">${esc(d.base)}</span> · head <span class="mono">${d.head.slice(0,8)}</span> · opened ${since(d.created)} · updated ${since(d.updated)}</div>${attn(d)}
  <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a href="${esc(d.url)}/files" target="_blank" rel="noopener">Open Diff</a><a data-copy="${esc(d.branch)}">Copy Branch</a><a data-copy="${d.head}">Copy Head SHA</a><a data-copy="pr-chain run ${d.n} --land">Copy Chain Command</a>${d.screens?.files?.length?`<a id="screens">View Screens (${d.screens.files.length})</a>`:''}${ch?.status==='AWAIT-HUMAN'&&d.screens?.files?.length?'<a id="approve" class="ok">Approve Screens</a>':''}<a id="fresh">Refresh</a>${approvalMsg?`<span class="${approvalMsg.ok?'ok':'bad'}">${esc(approvalMsg.text)}</span>`:''}</div>
  ${d.lock?.locked?'<p style="color:var(--muted);font-size:11px">PR lock active</p>':''}
+ ${d.control?`<div class="act"><button class="ctl-btn" data-control="stop">Stop now</button><button class="ctl-btn" data-control="save">Save work and stop</button><button class="ctl-btn" data-control="message">Custom message</button></div><div class="ctl-status" role="status">${esc(controlMsg)}</div>`:''}
  <dl>${kv('State',`<span class="${vcls(st)}">${low(st)}</span>${d.merged?' '+ago(d.merged)+' ago':''}`)}
  ${kv('Review',d.review?`<span class="${vcls(d.review)}">${low(d.review)}</span>`:'none yet')}
  ${kv('Merge State',d.merge?`<span class="${vcls(d.merge)}">${low(d.merge)}</span>${d.mergeable==='CONFLICTING'?' <span class="bad">conflicts</span>':''}`:'')}
@@ -247,13 +249,29 @@ function diffHtml(path){if(diffErr)return`<div class="df dim">Could not read the
  return`<div class="df"><div class="dl" data-p="${esc(path)}"${dlH[path]?` style="max-height:${dlH[path]}px"`:''}>${rows}</div><div class="rz y" data-rz="dl" title="Drag To Resize, Double-Click To Reset"></div>${f.cut?`<div class="dim">${f.cut} more lines not shown. Use Open Diff for the rest.</div>`:''}</div>`}
 async function loadDiff(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+'/diff'+(fresh?'?fresh=1':''))).json();if(n!==sel)return;if(r.error){diffErr=r.error}else{diff=r;diffErr=''}}catch(e){diffErr='request failed'}if(n===sel&&openF.size)detHtml()}
 async function loadDet(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+(fresh?'?fresh=1':''))).json();if(n!==sel)return;det=r;detHtml();if(!r.error)Runs.load('pr',n,redraw)}catch(e){}}
-function pick(n,push){if(n===sel&&det)return;sel=n;det=null;approvalMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
+let controlMsg='';
+async function controlAction(action){
+ if(!det?.control||!sel)return;const n=sel,run=det.control.run;let message='';
+ if(action==='stop'&&!confirm('Stop this agent and its supervised processes now?'))return;
+ if(action==='save'&&!confirm('Ask the agent to save its work and stop?'))return;
+ if(action==='message'){message=prompt('Message for the agent:')??'';if(!message.trim())return;if(message.length>4000){controlMsg='Message is too long (maximum 4000 characters).';detHtml();return}}
+ controlMsg='Sending request…';detHtml();
+ try{const res=await fetch(`/api/pr/${n}/control`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run,action,message,confirmed:action==='stop'})});
+  const data=await res.json();if(!res.ok||data.error)throw Error(data.error||'Request failed');
+  if(n===sel){controlMsg='Queued; waiting for acknowledgement.'+(data.warning?' '+data.warning:'');detHtml()}
+  const end=Date.now()+30000;let last='queued';while(Date.now()<end){await new Promise(r=>setTimeout(r,500));const r=await fetch(`/api/pr/${n}/control/${run}/${data.id}`);const x=await r.json();if(x.error)throw Error(x.error);last=x.status;
+   if(n===sel){controlMsg=`${x.status.replaceAll('_',' ')}${x.detail?': '+x.detail:''}`;detHtml()}
+   if(['completed','failed','agent_exited','superseded'].includes(x.status)){loadList();return}}
+  if(n===sel){controlMsg=`Timed out waiting for confirmation (${last.replaceAll('_',' ')}); the outcome is unknown.`;detHtml()}
+ }catch(e){if(n===sel){controlMsg='Control request failed: '+e.message;detHtml()}}
+}
+function pick(n,push){if(n===sel&&det)return;sel=n;det=null;approvalMsg=null;controlMsg='';openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
 $('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();prs=[];listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
 $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'number',number:'size',size:'updated'}[P.sort];else if(t.dataset.f)P.flt[t.dataset.f]=!P.flt[t.dataset.f];else return;save();listHtml()};
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});
-$('detcol').onclick=e=>{const t=e.target;if(t.closest('a[href]'))return;
+$('detcol').onclick=e=>{const t=e.target;if(t.dataset.control){controlAction(t.dataset.control);return}if(t.closest('a[href]'))return;
  if(Runs.click(t,redraw))return;
  if(t.id==='screens'){galleryOpen();return}
  if(t.id==='approve'){approveScreens();return}

@@ -4,20 +4,26 @@ import time
 from agent_mailbox import MailboxError
 
 
-class CleanupUnverified(RuntimeError):
+class CleanupUnverified(BaseException):
     """The caller must retain the claim: the agent's scope might still be alive."""
     def __init__(self, scope, reason):
         super().__init__(reason)
         self.scope = scope
 
 
-def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_started=None, interval=.1):
+class RegistrationUnverified(BaseException):
+    """The caller must retain the claim: the registration could not be revoked."""
+
+
+def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_started=None, on_stopped=None, validate_save=None, interval=.1):
     """Return only after scope cleanup is verified; never release a chain claim here."""
     cleaned = False
+    published = False
     try:
         process = scope.start(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr)
         if on_started:
             on_started(scope)
+            published = True
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             request = mailbox.pending()
@@ -29,14 +35,18 @@ def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_s
                     continue  # another control operation changed the active request
                 request = mailbox.pending()
             if request and request['status'] == 'ready_to_stop':
+                if request['action'] == 'save':
+                    try:
+                        if validate_save is None or not validate_save():
+                            raise ValueError('save did not produce a nonempty handoff')
+                    except (OSError, ValueError) as exc:
+                        try:
+                            mailbox.fail_ready(request['id'], str(exc))
+                        except MailboxError:
+                            pass  # an urgent stop may have superseded this save
+                        continue
                 scope.stop()
                 cleaned = True
-                # An urgent stop may supersede a save while termination is in progress.
-                current = mailbox.pending()
-                if current and current['id'] != request['id'] and current['action'] == 'stop' and current['status'] == 'queued':
-                    mailbox.advance(current['id'], 'acknowledged')
-                    mailbox.advance(current['id'], 'completed')
-                    request = current
                 mailbox.confirm_stopped(request['id'])
                 return {'reason': 'stopped', 'rc': process.returncode}
             if process.poll() is not None or (deadline is not None and time.monotonic() >= deadline):
@@ -50,5 +60,27 @@ def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_s
         if not cleaned and scope.process is not None:
             try:
                 scope.stop()
+                cleaned = True
             except Exception as exc:
                 raise CleanupUnverified(scope, f'agent scope cleanup could not be verified: {exc}') from exc
+        if cleaned and published and on_stopped:
+            try:
+                on_stopped(scope)
+            except Exception as exc:
+                raise RegistrationUnverified(f'agent registration could not be revoked: {exc}') from exc
+
+
+def run_registered(scope, mailbox, registry, pr, command, *, cwd, env, stdout, stderr, timeout=None, validate_save=None, interval=.1):
+    """Publish the run only while its verified scope owns the caller's existing PR claim."""
+    registry.hold(pr, mailbox.run_id, scope.unit)
+    try:
+        return run(scope, mailbox, command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, timeout=timeout,
+                   interval=interval, validate_save=validate_save,
+                   on_started=lambda running: registry.publish(pr, mailbox.run_id, running.unit, mailbox.path.parent, running.group_path),
+                   on_stopped=lambda running: registry.finish(pr, mailbox.run_id, mailbox))
+    except (CleanupUnverified, RegistrationUnverified):
+        raise
+    except Exception as exc:
+        if (registry.work / 'claims' / str(pr) / 'control-hold.json').exists():
+            raise RegistrationUnverified(f'control hold requires inspection: {exc}') from exc
+        raise

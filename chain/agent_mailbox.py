@@ -79,6 +79,10 @@ class AgentMailbox:
                 raise MailboxError('mailbox active request is missing')
             return dict(data['requests'][active])
 
+    def records(self):
+        with self._locked():
+            return [dict(request) for request in self._read()['requests'].values()]
+
     def status(self, request_id):
         with self._locked():
             request = self._read()['requests'].get(request_id)
@@ -114,9 +118,13 @@ class AgentMailbox:
         """Called by the supervisor only after the owned scope is verified empty."""
         with self._locked():
             data = self._read()
-            request = data['requests'].get(request_id)
-            if (not request or data.get('active') != request_id or request.get('action') not in ('save', 'stop')
-                    or request.get('status') != 'ready_to_stop'):
+            active = data.get('active')
+            request = data['requests'].get(active)
+            if active != request_id:
+                # A queued urgent stop may supersede a save while the scope is stopping.
+                if not request or request.get('action') != 'stop' or request.get('status') != 'queued':
+                    raise MailboxError('request is not awaiting verified termination')
+            elif not request or request.get('action') not in ('save', 'stop') or request.get('status') != 'ready_to_stop':
                 raise MailboxError('request is not awaiting verified termination')
             request['status'] = 'completed'
             data['active'] = None
@@ -135,3 +143,16 @@ class AgentMailbox:
                 request.update(status='agent_exited', detail='agent exited before the request completed')
                 data['active'] = None
                 write_json_atomic(self.file, data)
+
+    def fail_ready(self, request_id, detail):
+        """Reject a save that did not produce a usable handoff; leave the agent running."""
+        with self._locked():
+            data = self._read()
+            request = data['requests'].get(request_id)
+            if (not request or data.get('active') != request_id or request.get('action') != 'save'
+                    or request.get('status') != 'ready_to_stop'):
+                raise MailboxError('save request is not awaiting validation')
+            request.update(status='failed', detail=str(detail)[:4000])
+            data['active'] = None
+            write_json_atomic(self.file, data)
+            return dict(request)

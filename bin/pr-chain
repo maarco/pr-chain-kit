@@ -60,11 +60,16 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
+import agent_mailbox  # noqa: E402
+import agent_registry  # noqa: E402
+import agent_scope  # noqa: E402
+import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
@@ -414,9 +419,13 @@ def owner_reason(p, ps_text):
         pid = (claim / "pid").read_text().strip() if (claim / "pid").exists() else ""
         if pid_alive(pid):
             return f"claimed by live chain pid {pid}"
+        if (claim / "control-hold.json").exists():
+            return "agent scope requires verified cleanup before this PR can run"
     sp = state_path(n)
     if sp.exists():
         st = json.loads(sp.read_text())
+        if st.get("status") == "STOPPED" and st.get("operator_stopped"):
+            return "stopped by operator; run the chain manually to resume"
         released = False  # chain/needs-person holds a PR (NEEDS-PERSON at any head, a retry cap at its head) until a person removes it
         if st.get("chain_label") == NEEDS_PERSON_LABEL and (st.get("status") == "NEEDS-PERSON" or st.get("head") == p["headRefOid"]):
             if "labels" not in p or NEEDS_PERSON_LABEL in {lb["name"] if isinstance(lb, dict) else lb for lb in p["labels"] or []}:
@@ -560,6 +569,8 @@ def claim(pr):
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = CLAIMS / str(pr)
         if d.exists():
+            if (d / "control-hold.json").exists():
+                return False  # a dead supervisor does not prove its controlled scope is empty
             pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
             if pid_alive(pid):
                 return False
@@ -576,7 +587,7 @@ def release(pr):
     with open(locks / str(pr), "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = CLAIMS / str(pr)
-        if d.exists():
+        if d.exists() and not (d / "control-hold.json").exists():
             shutil.rmtree(d, ignore_errors=True)
 
 
@@ -796,6 +807,10 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
+class AgentStopped(BaseException):
+    """A verified operator stop; preserve the active worktree."""
+
+
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     def invoke():
@@ -825,6 +840,20 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                                                   profile=profile),
                         fresh=True)
     prompt = f"Read {brief} and follow it exactly."
+    supervised = bool(getattr(CFG, "supervised_controls", False)) and type(pr) is int and not DRY
+    if supervised:
+        run_id = uuid.uuid4().hex
+        mailbox = agent_mailbox.AgentMailbox(outdir / "control", run_id)
+        helper = " ".join(shlex.quote(str(part)) for part in (sys.executable, ROOT / "chain/agent_control_cli.py",
+                                                                 "--root", outdir / "control", "--run", run_id))
+        guidance = (f"\nOperator controls: between work steps run `{helper} poll`. A non-null JSON request has an id and action. "
+                    f"For message: run `{helper} ack <id>`, follow the message, then `{helper} complete <id>`. "
+                    f"For save: acknowledge, preserve your work without bypassing sandbox restrictions, write a short handoff "
+                    f"to {outdir / 'control-handoff.md'}, then run `{helper} complete <id>` and wait for the supervisor to stop you. "
+                    f"If unable, run `{helper} fail <id> --detail <reason>`. A stop request is handled by the supervisor.\n")
+        # Named command templates receive the brief path instead of the prompt argument.
+        brief.write_text(brief.read_text() + guidance)
+        prompt += guidance
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
@@ -847,20 +876,44 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
     try:
         with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    start_new_session=True)
-            try:
-                proc.wait(timeout=AGENT_TIMEOUT)
-                rc = proc.returncode
-            except subprocess.TimeoutExpired:
-                procs.kill_group(proc.pid, signal.SIGTERM)
+            if supervised:
+                scope = agent_scope.AgentScope()
+                handoff = outdir / "control-handoff.md"
+                def valid_handoff():
+                    return (not handoff.is_symlink() and handoff.is_file() and handoff.stat().st_size <= 16000
+                            and bool(handoff.read_text().strip()))
+                result = controlled_agent.run_registered(scope, mailbox, agent_registry.AgentRegistry(WORK), pr, cmd,
+                                                         cwd=cwd, env=env, stdout=out, stderr=err, timeout=AGENT_TIMEOUT,
+                                                         validate_save=valid_handoff)
+                rc = result['rc']
+                audit_error = ""
                 try:
-                    proc.wait(timeout=2)
+                    for request in mailbox.records():
+                        ledger(pr=pr, stage="agent-control-result", actor="board", action=request['action'],
+                               request=request['id'], status=request['status'])
+                    if result['reason'] == 'stopped':
+                        ledger(pr=pr, stage="agent-control", action="stop", status="verified-stopped")
+                except (OSError, agent_mailbox.MailboxError) as exc:
+                    audit_error = f"; control audit could not be written: {exc}"
+                if result['reason'] == 'stopped':
+                    raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + audit_error)
+                if audit_error:
+                    log(audit_error)
+            else:
+                proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        start_new_session=True)
+                try:
+                    proc.wait(timeout=AGENT_TIMEOUT)
+                    rc = proc.returncode
                 except subprocess.TimeoutExpired:
-                    pass
-                procs.kill_group(proc.pid, signal.SIGKILL)
-                proc.wait()
-                rc = 124
+                    procs.kill_group(proc.pid, signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    procs.kill_group(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                    rc = 124
         turns = cost = tokens = None
         try:
             for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
@@ -1059,6 +1112,8 @@ def drop_wt(path, force=False, quiet=False):
     """Remove one stage worktree and its code index. `force` is for a PR that merged or closed: nothing in its worktrees is
     worth keeping, so a dirty one goes too, and a folder git no longer knows (a renamed `.old<ts>` round) is deleted.
     `quiet`: a worktree that cannot go yet is not logged (the doctor tries again every lap)."""
+    if isinstance(sys.exc_info()[1], (AgentStopped, controlled_agent.CleanupUnverified, controlled_agent.RegistrationUnverified)):
+        return  # preserve the stage worktree while operator control is unwinding
     drop_index(path)
     stop_procs_in(path)
     config.remove_stage_tmp(path, worktree_root=WT_ROOT)
@@ -2091,9 +2146,20 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     if why:  # no claim, no STATE: nothing of this PR is the chain's
         log(f"#{pr} {why}: the chain leaves it to resume")
         return "BATCH-PR"
-    if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
-        return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
-    return _run_chain_py(pr, a, from_gate, approved, seed)
+    try:
+        if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
+            return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
+        return _run_chain_py(pr, a, from_gate, approved, seed)
+    except AgentStopped as exc:
+        set_state(pr, status="STOPPED", operator_stopped=True, why=str(exc))
+        ledger(pr=pr, stage="end", status="STOPPED", why=str(exc))
+        release(pr)
+        return "STOPPED"
+    except (controlled_agent.CleanupUnverified, controlled_agent.RegistrationUnverified) as exc:
+        why = f"agent control needs verified cleanup: {str(exc)[:200]}"
+        set_state(pr, status="NEEDS-PERSON", why=why)
+        ledger(pr=pr, stage="agent-control-hold", why=why)
+        return "NEEDS-PERSON"  # the durable hold and claim remain for recovery
 
 
 def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
@@ -2107,7 +2173,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         return "CLAIMED"
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}  # how the last run ended
     if not DRY:
-        set_state(pr, status="running", started=now(), why="", last_verdict="", ci_wait="", ci_settled=False)
+        set_state(pr, status="running", started=now(), why="", last_verdict="", ci_wait="", ci_settled=False, operator_stopped=False)
         chain_label(pr, None)  # the parked state clears while a chain runs; die() labels it again if it parks
     info = pr_info(pr)
     if info["state"] != "OPEN":

@@ -10,6 +10,7 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
+from agent_mailbox import AgentMailbox
 from atomic import write_json_atomic
 
 
@@ -68,16 +69,22 @@ class AgentRegistry:
                     or not re.fullmatch(r'pr-chain-agent-[0-9a-f]{32}\.scope', record.get('unit', ''))
                     or type(record.get('start')) is not int or record.get('start') != process_start(pid)):
                 return None
+            hold = json.loads((claim / 'control-hold.json').read_text())
+            if hold != {key: record[key] for key in ('pid', 'start', 'run', 'unit', 'group')}:
+                return None
+            group = record.get('group')
+            if not isinstance(group, str) or not group.startswith('/') or '..' in Path(group).parts or Path(group).name != record['unit']:
+                return None
             self._mailbox(number, record.get('mailbox'))
             return record
-        except (OSError, ValueError, TypeError, RegistryError):
+        except (OSError, ValueError, TypeError, KeyError, RegistryError):
             return None
 
-    def publish(self, number, run_id, unit, mailbox_root):
+    def hold(self, number, run_id, unit):
+        """Persist ownership before a scope can launch, including across owner death."""
         if (not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id)
                 or not isinstance(unit, str) or not re.fullmatch(r'pr-chain-agent-[0-9a-f]{32}\.scope', unit)):
             raise RegistryError('invalid agent identity')
-        mailbox_root = self._mailbox(number, str(mailbox_root))
         with self._locked(number) as claim:
             try:
                 pid = int((claim / 'pid').read_text().strip())
@@ -86,9 +93,36 @@ class AgentRegistry:
             start = process_start(pid)
             if pid != os.getpid() or start is None:
                 raise RegistryError('this process does not own the live claim')
+            if (claim / 'control-hold.json').exists():
+                raise RegistryError('the claim already has a control hold')
+            write_json_atomic(claim / 'control-hold.json', {'pid': pid, 'start': start, 'run': run_id, 'unit': unit})
+
+    def publish(self, number, run_id, unit, mailbox_root, group):
+        if (not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id)
+                or not isinstance(unit, str) or not re.fullmatch(r'pr-chain-agent-[0-9a-f]{32}\.scope', unit)):
+            raise RegistryError('invalid agent identity')
+        mailbox_root = self._mailbox(number, str(mailbox_root))
+        if not isinstance(group, str) or not group.startswith('/') or '..' in Path(group).parts or Path(group).name != unit:
+            raise RegistryError('invalid agent cgroup identity')
+        with self._locked(number) as claim:
+            try:
+                pid = int((claim / 'pid').read_text().strip())
+            except (OSError, ValueError) as exc:
+                raise RegistryError('pull request claim is missing') from exc
+            start = process_start(pid)
+            if pid != os.getpid() or start is None:
+                raise RegistryError('this process does not own the live claim')
+            try:
+                hold = json.loads((claim / 'control-hold.json').read_text())
+            except (OSError, ValueError) as exc:
+                raise RegistryError('control hold is missing or unreadable') from exc
+            if hold != {'pid': pid, 'start': start, 'run': run_id, 'unit': unit}:
+                raise RegistryError('control hold belongs to another run')
             if (claim / 'control.json').exists():
                 raise RegistryError('the claim already has an agent registration')
-            record = {'pid': pid, 'start': start, 'run': run_id, 'unit': unit, 'mailbox': mailbox_root}
+            hold['group'] = group
+            write_json_atomic(claim / 'control-hold.json', hold)
+            record = {**hold, 'mailbox': mailbox_root}
             write_json_atomic(claim / 'control.json', record)
             return record
 
@@ -96,9 +130,21 @@ class AgentRegistry:
         with self._locked(number) as claim:
             return self._read(claim, number)
 
-    def revoke(self, number, run_id):
+    def submit(self, number, run_id, action, message=''):
+        """Queue only while this exact registration still owns the live claim."""
         with self._locked(number) as claim:
             record = self._read(claim, number)
-            if not record or record['run'] != run_id or record['pid'] != os.getpid():
+            if not record or record['run'] != run_id:
+                raise RegistryError('the agent run is no longer active')
+            return AgentMailbox(record['mailbox'], run_id, create=False).submit(action, message)
+
+    def finish(self, number, run_id, mailbox):
+        """Close pending requests and revoke the registration under the claim lock."""
+        with self._locked(number) as claim:
+            record = self._read(claim, number)
+            if (not record or record['run'] != run_id or record['pid'] != os.getpid()
+                    or mailbox.run_id != run_id or str(mailbox.path.parent.resolve()) != record['mailbox']):
                 raise RegistryError('the registration no longer belongs to this run')
+            mailbox.agent_exited()
             (claim / 'control.json').unlink()
+            (claim / 'control-hold.json').unlink()

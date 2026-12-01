@@ -14,7 +14,7 @@ def attempt(*, state='inactive', contents='populated 0\n', stop_rc=0, read_error
     scope.process = SimpleNamespace(wait=lambda **kwargs: 0, poll=lambda: None)
     def run(args, **kwargs):
         if 'show' in args:
-            return SimpleNamespace(returncode=0, stdout='/user.slice/scope', stderr='')
+            return SimpleNamespace(returncode=0, stdout='/user.slice/' + scope.unit, stderr='')
         return SimpleNamespace(returncode=stop_rc, stdout='', stderr='failed')
     with (patch.object(agent_scope.subprocess, 'run', side_effect=run),
           patch.object(scope, '_state', return_value=state),

@@ -44,7 +44,8 @@ class AgentScope:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ScopeError(f"cannot inspect agent cgroup: {exc}") from exc
         group_path = result.stdout.strip()
-        if result.returncode or not group_path.startswith("/") or ".." in Path(group_path).parts:
+        if (result.returncode or not group_path.startswith("/") or ".." in Path(group_path).parts
+                or Path(group_path).name != self.unit):
             raise ScopeError("agent cgroup could not be identified")
         return group_path
 
