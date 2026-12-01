@@ -1983,14 +1983,15 @@ def activity_view(now=None):
             return None
         return min(23, int((value - start) // 3600))
 
-    starts, builds = [], []
+    starts, builds = {}, []
     for row in _full_ledger():
         if not isinstance(row, dict):
             continue
         stamp = epoch(row.get('ts'))
         i = bucket(stamp)
         if row.get('stage') == 'issue-start':
-            starts.append((row.get('issue'), stamp))
+            if isinstance(row.get('issue'), int) and stamp is not None and start - 24 * 3600 <= stamp <= now:
+                starts.setdefault(row['issue'], []).append(stamp)
             if i is not None:
                 hours[i]['issues_started'] += 1
         elif i is not None and row.get('stage') == 'end' and isinstance(row.get('pr'), int):
@@ -1998,13 +1999,14 @@ def activity_view(now=None):
         elif row.get('stage') == 'agent' and row.get('role') == 'build' and stamp is not None:
             key, secs = str(row.get('pr') or ''), row.get('secs')
             if re.fullmatch(r'i\d+', key) and isinstance(secs, (int, float)) and not isinstance(secs, bool) and 0 <= secs <= 1_000_000_000 and not row.get('sandbox_error'):
-                builds.append((int(key[1:]), stamp - secs))
+                estimated = stamp - secs
+                if bucket(estimated) is not None:
+                    builds.append((int(key[1:]), estimated))
     # Older ledgers have no issue-start row. Estimate from completed builder duration,
     # matching each explicit start at most once to avoid counting the same attempt twice.
-    unmatched = [(n, t) for n, t in starts if isinstance(n, int) and t is not None]
     for number, stamp in sorted(builds, key=lambda x: x[1]):
-        matches = [(abs(t - stamp), j) for j, (n, t) in enumerate(unmatched)
-                   if n == number and t - 5 <= stamp <= t + 24 * 3600]
+        unmatched = starts.get(number, [])
+        matches = [(abs(t - stamp), j) for j, t in enumerate(unmatched) if t - 5 <= stamp <= t + 24 * 3600]
         if matches:
             unmatched.pop(min(matches)[1])
         elif (i := bucket(stamp)) is not None:
