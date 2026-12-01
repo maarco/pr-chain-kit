@@ -16,7 +16,7 @@ def test_recovery_lock_wait_times_out(tmp_path):
         [sys.executable, "-c", holder_code, str(lock_path)],
         stdout=subprocess.PIPE,
         text=True,
-        env=dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home"),
+        env=dict(os.environ, HOME=str(tmp_path)),
     )
     try:
         assert holder.stdout.readline().strip() == "ready"
@@ -42,7 +42,7 @@ def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
         [sys.executable, "-c", holder_code, str(lock_path)],
         stdout=subprocess.PIPE,
         text=True,
-        env=dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home"),
+        env=dict(os.environ, HOME=str(tmp_path)),
     )
     waiter = None
     try:
@@ -53,7 +53,7 @@ def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home"),
+            env=dict(os.environ, HOME=str(tmp_path)),
         )
         try:
             _, stderr = waiter.communicate(timeout=4)

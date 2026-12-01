@@ -26,7 +26,7 @@ if os.environ.get("PAUSE_AFTER_SPAWN"):
     pc.recovery.started = paused
 pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.environ["DIR"]), pathlib.Path(os.environ["DIR"]), "83")
 ''')
-    env = dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home", ROOT=str(ROOT),
+    env = dict(os.environ, HOME=str(root), ROOT=str(ROOT),
                DIR=str(root), AGENT=str(agent), STARTS=str(root / "starts"), READY=str(root / "ready"),
                PAUSE_AFTER_SPAWN="1", PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"),
                KIT_WORK=str(root / "work"), PR_CHAIN_WT_ROOT=str(root / "wt"))

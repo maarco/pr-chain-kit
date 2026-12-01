@@ -39,7 +39,7 @@ pc.CFG.recover_runs = True
 pc.agent_cmd = lambda *a, **k: [os.environ["ISSUE83_AGENT"]]
 pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.environ["ISSUE83_DIR"]), pathlib.Path(os.environ["ISSUE83_DIR"]), "83")
 ''')
-    env = dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home", ISSUE83_ROOT=str(ROOT),
+    env = dict(os.environ, HOME=str(root), ISSUE83_ROOT=str(ROOT),
                ISSUE83_DIR=str(root), ISSUE83_AGENT=str(agent), ISSUE83_MARKER=str(marker), ISSUE83_STARTS=str(starts),
                PR_CHAIN_CONFIG=str(TEST_CONFIG), KIT_WORK=str(root / "work"), PR_CHAIN_WT_ROOT=str(root / "wt"))
     (root / "work").mkdir()
