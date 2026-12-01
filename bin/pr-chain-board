@@ -19,7 +19,6 @@ import re
 import subprocess
 import sys
 import shutil
-import signal
 import threading
 import time
 from datetime import datetime, timezone
@@ -1434,218 +1433,14 @@ def _pid_alive(value):
         return False
 
 
-def _kill_process_group(pgid):
-    pgid = int(pgid)
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except PermissionError:
-        # macOS raises EPERM when the group holds only an exited leader nobody has reaped (#131); elsewhere it is real
-        if sys.platform != "darwin":
-            raise
-
-
-def _kill_pid(pid):
-    os.kill(int(pid), signal.SIGTERM)
-
-
-def _agent_descendants(pid):
-    """Return descendant PIDs while their parent links are still available."""
-    pid = int(pid)
-    rows = _procs()
-    parents = {process: parent for process, parent, _cmd in rows}
-    if pid not in parents and _pid_alive(pid):
-        raise RuntimeError("could not inspect the agent process tree")
-    children_by_parent = {}
-    for process, parent in parents.items():
-        children_by_parent.setdefault(parent, []).append(process)
-    found, pending = [], [pid]
-    while pending:
-        parent = pending.pop()
-        for child_pid in children_by_parent.get(parent, []):
-            found.append(child_pid)
-            pending.append(child_pid)
-    return found
-
-
-def _pid_stopped(pid):
-    try:
-        state = subprocess.run(
-            ["/bin/ps", "-o", "stat=", "-p", str(int(pid))],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError) as exc:
-        if not _pid_alive(pid):
-            return True
-        raise RuntimeError("could not inspect the agent process state") from exc
-    if not state:
-        if not _pid_alive(pid):
-            return True
-        raise RuntimeError("could not inspect the agent process state")
-    return state[0] in ("T", "t", "Z")
-
-
-def _kill_agent_processes(pgid, owner_pid=None):
-    """Freeze the agent tree before killing it, including escaped descendants."""
-    pgid = int(pgid)
-    root = int(owner_pid) if owner_pid else pgid
-    stopped = {root}
-    deadline = time.monotonic() + 2
-    try:
-        os.kill(root, signal.SIGSTOP)
-    except ProcessLookupError:
-        return
-    try:
-        while True:
-            descendants = set(_agent_descendants(root))
-            new = descendants - stopped
-            for pid in new:
-                try:
-                    os.kill(pid, signal.SIGSTOP)
-                    stopped.add(pid)
-                except ProcessLookupError:
-                    pass
-            if not new and all(_pid_stopped(pid) for pid in stopped):
-                if set(_agent_descendants(root)) <= stopped:
-                    break
-            if time.monotonic() >= deadline:
-                raise RuntimeError("could not freeze the complete agent process tree")
-            time.sleep(0.01)
-    except Exception:
-        for pid in stopped:
-            try:
-                os.kill(pid, signal.SIGCONT)
-            except ProcessLookupError:
-                pass
-        raise
-    for pid in stopped:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    _kill_process_group(pgid)
-
-
-def _stop_locked_run(n, path, actor, stage):
-    import fcntl
-
-    try:
-        registration = open(path / "registration.lock", "a")
-    except FileNotFoundError:
-        registration = None
-    if registration:
-        fcntl.flock(registration, fcntl.LOCK_EX)
-    try:
-        # Agents start a new session, so their PID is also their PGID. The shared
-        # registration lock prevents stopping before _run_agent publishes that PID.
-        agent_path = path / "agent-pgid" if (path / "agent-pgid").exists() else path / "agent-pid"
-        agent = agent_path.read_text().strip() if agent_path.exists() else ""
-        if agent:
-            try:
-                owner = (path / "pid").read_text().strip()
-                try:
-                    subreaper = (path / "subreaper").read_text().strip()
-                except OSError:
-                    subreaper = ""
-                if subreaper == owner:
-                    _kill_agent_processes(agent, owner_pid=owner)
-                elif _pid_alive(agent):
-                    _kill_agent_processes(agent)
-                else:
-                    raise RuntimeError("agent exited and detached processes cannot be verified")
-            except (ValueError, ProcessLookupError):
-                pass
-        try:
-            _kill_pid((path / "pid").read_text().strip())
-        except (ValueError, ProcessLookupError):
-            pass
-        shutil.rmtree(WORK / "claims" / str(n), ignore_errors=True)
-        shutil.rmtree(path, ignore_errors=True)
-    finally:
-        if registration:
-            fcntl.flock(registration, fcntl.LOCK_UN)
-            registration.close()
-    sp = WORK / "prs" / str(n) / "STATE.json"
-    if sp.exists():
-        try:
-            state = json.loads(sp.read_text())
-            state.update(status="STOPPED", why=f"stopped from board by {str(actor)[:100]}", updated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
-            sp.write_text(json.dumps(state, indent=2) + "\n")
-        except (OSError, ValueError):
-            pass
-    with (WORK / "ledger.jsonl").open("a") as fh:
-        fh.write(json.dumps({"pr": n, "stage": stage, "actor": str(actor)[:100], "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
-
-
 def lock_info(n):
-    """Return an active per-PR lock and agent status; discard dead owners safely."""
+    """Read lock-owner liveness without changing the owner's lock or claim."""
     path = WORK / "locks" / str(n)
     try:
         pid = (path / "pid").read_text().strip()
     except OSError:
-        return {"locked": False, "agent_running": False}
-    if not _pid_alive(pid):
-        shutil.rmtree(path, ignore_errors=True)
-        return {"locked": False, "agent_running": False}
-    try:
-        agent = (path / "agent-pid").read_text().strip()
-    except OSError:
-        agent = ""
-    return {"locked": True, "agent_running": _pid_alive(agent)}
-
-
-def lock_action(n, body, actor="board"):
-    """Stop the current run or atomically queue an agent request."""
-    action = body.get("action") if isinstance(body, dict) else None
-    info = lock_info(n)
-    if not info["locked"]:
-        return 409, {"error": "no active lock for this pull request"}
-    path = WORK / "locks" / str(n)
-    if action in ("message", "save"):
-        message = body.get("message", "")
-        if action == "save":
-            message = "Save or commit your current work, write a short handoff note, then stop."
-        if not isinstance(message, str) or not message.strip() or len(message) > 4000:
-            return 400, {"error": "message must contain 1 to 4000 characters"}
-        if not info["agent_running"]:
-            return 409, {"error": "agent has already exited; request timed out"}
-        request = {"id": f"{time.time_ns()}-{threading.get_ident()}", "action": action, "message": message,
-                   "actor": str(actor)[:100], "created": datetime.now(timezone.utc).isoformat()}
-        request_dir = path / "requests"
-        request_dir.mkdir(exist_ok=True)
-        ack_dir = path / "acknowledgements"
-        ack_dir.mkdir(exist_ok=True)
-        request_file = request_dir / f"{request['id']}.json"
-        tmp = path / f".request-{request['id']}.tmp"
-        tmp.write_text(json.dumps(request, ensure_ascii=False))
-        os.replace(tmp, request_file)
-        (path / "request.json").write_text(json.dumps(request, ensure_ascii=False))
-        deadline = time.monotonic() + float(os.environ.get("PR_CHAIN_REQUEST_TIMEOUT", "8"))
-        while time.monotonic() < deadline:
-            try:
-                ack = json.loads((ack_dir / f"{request['id']}.json").read_text())
-                if ack.get("id") == request["id"]:
-                    if action == "save":
-                        _stop_locked_run(n, path, actor, "board-save-stop")
-                    return 200, {"saved": "delivered", "request_id": request["id"]}
-            except (OSError, ValueError):
-                pass
-            try:
-                if not _pid_alive((path / "agent-pid").read_text().strip()):
-                    break
-            except OSError:
-                break
-            time.sleep(.1)
-        return 504, {"error": f"timed out waiting for the agent to acknowledge the {action} request"}
-    if action == "stop":
-        if body.get("confirmed") is not True:
-            return 400, {"error": "confirmation required"}
-        _stop_locked_run(n, path, actor, "board-stop")
-        return 200, {"saved": "stopped"}
-    return 400, {"error": "action must be stop, save, or message"}
+        return {"locked": False}
+    return {"locked": _pid_alive(pid)}
 
 
 def pr_list(which, fresh=False):
@@ -2250,8 +2045,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         route = self.path.split("?")[0].rstrip("/")
         approve_match = re.fullmatch(r"/api/pr/(\d+)/approve", route)
-        lock_match = re.fullmatch(r"/api/pr/(\d+)/lock", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not lock_match:
+        if route not in ("/api/config", "/api/loop") and not approve_match:
             self.send_error(404)
             return
         origin = self.headers.get("Origin")
@@ -2266,16 +2060,13 @@ class H(BaseHTTPRequestHandler):
                 raise ValueError("body must be a JSON object")
             if approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
-            elif lock_match:
-                status, data = lock_action(int(lock_match.group(1)), body, "board user")
-                ok, msg = status < 400, data.get("saved", data.get("error", ""))
             elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not lock_match:
+            if not approve_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:

@@ -1,54 +1,60 @@
-# Board controls for locked pull requests
+# Lock visibility for pull requests
 
 Issue: #72
-Status: Implemented
+Status: Lock visibility implemented; agent controls deferred
 Owner: pr-chain maintainers
 
 ## Problem
-A running PR chain holds `locks/<pr>`, but the board did not expose that state or offer a way to stop or redirect its agent.
+A running PR chain holds `locks/<pr>`, but the board did not expose that state.
+The attempted controls relied on PID files and process-tree snapshots to terminate
+an agent, and on agent cooperation to deliver request files. Neither mechanism
+provides the resource ownership and delivery guarantees the controls require.
 
-## Goal and non-goals
-Show active PR locks and let the local board user stop a run, request a save-and-stop handoff, or queue a message. This slice does not add cloud calls, paid services, or controls for issue-building runs.
+## Scope
+The Pull Requests list shows “Locked” for a live lock owner. Its details show
+“PR lock active”. No process IDs are exposed. This snapshot does not establish
+that an agent is running or that a PID still identifies the original process.
 
-## What people see
-On `/prs`, an active PR row shows “Locked · Actions”. Opening it exposes “Stop now”, “Save work and stop”, and “Custom message”. Stop asks for confirmation. Responses show delivered, stopped, or a failure reason.
+Stop now, save-and-stop, and custom messages are cut from this PR. Portable
+process-tree scans cannot prove that detached or reparented descendants are gone,
+especially during startup and exit. A request file and an agent instruction cannot
+guarantee delivery or completion. More signal handlers, scans, or acknowledgement
+files would leave the same class of defect reachable.
 
 ## Contract
-- `GET /api/prs` and `GET /api/pr/<n>` include `lock: {locked, agent_running}`.
-- Same-origin JSON `POST /api/pr/<n>/lock` accepts `{action: "stop", confirmed: true}`, `{action: "save"}`, or `{action: "message", message: "…"}`.
-- Each request is atomically queued as `locks/<n>/requests/<id>.json`; the running agent checks that directory and acknowledges handled requests in `acknowledgements/<id>.json`. `request.json` remains a snapshot of the latest request for inspection. The board reports delivery only after that request's acknowledgement arrives.
-- Stop actions end the agent process group and chain owner, release `claims/<n>` and `locks/<n>`, set state to STOPPED, and append an actor/action row to `ledger.jsonl`.
+- `GET /api/prs` and `GET /api/pr/<n>` include `lock: {locked: boolean}`.
+- A missing or dead lock owner reports `locked: false`; a live owner reports true.
+- Permission denied when probing owner liveness conservatively reports true.
+- Status reads never remove or rewrite a lock, claim, state, or ledger entry.
+- `POST /api/pr/<n>/lock` is unavailable and returns 404, including requests from
+  older browser tabs. It cannot signal processes, queue messages, or release claims.
+- Agent startup and its prompt retain their pre-feature behavior. This PR adds no
+  process registration, subreaper, request queue, or acknowledgement protocol.
 
-## Scenarios
-- If a PR has a live lock and a user opens its row, then the page offers all three actions.
-- If the user confirms Stop now, then the chain stops and the PR can be claimed again.
-- If a user sends free text while the agent remains active, then the request file carries the exact UTF-8 text and the board reports delivered only after acknowledgement.
-- If the user requests save-and-stop and the agent acknowledges, then the run is stopped and recorded.
-- If the owner or agent has exited, then the board reports the stale lock or timeout and does not claim delivery.
+## Failure behavior
+The board does not clean up stale locks: their chain remains responsible for
+ownership and cleanup. A dead owner does not prove that every descendant exited.
+Repeated requests to removed controls fail explicitly and preserve any existing
+request files; no request can be reported delivered or overwrite another request.
 
-## Failure modes
-- Dead lock owner: remove the stale lock and report unlocked.
-- Dead agent under a live owner: reject delivery and explain that the agent exited.
-- Message or save request without acknowledgement: return a timeout result and leave the run available for inspection.
-- Invalid action or empty/oversized text: return a validation error.
-- Missing Stop confirmation: reject without signaling or releasing anything.
-- Malformed state JSON while stopping: still release the process lock and claim and record the stop.
+## Verification
+`chain/tests/test_issue_72_board_read_only.py` exercises the real POST dispatcher
+without starting the app. It covers SIGTERM resistance, incomplete PID/PGID
+registration, unregistered children, detached descendants, children spawned on
+SIGTERM, double forks, and exited agents with adopted descendants. Every removed
+control must return 404 and preserve lock and claim contents. Consecutive message
+and save requests must leave existing pending requests untouched. Stale status
+reads must preserve the lock. The page must offer no agent controls.
 
-## Decisions
-- Requests use files because the agent CLI starts with closed stdin and the issue selected request-file delivery for this slice.
-- The board records `board user` as the actor because this local board has no user authentication layer.
-- Stop waits for process registration to finish, then sends SIGTERM and SIGKILL as needed to the agent process group and signals the chain owner so the run cannot continue after its lock is released.
+`chain/tests/test_issue_72_board_locks.py` checks lock visibility, missing and
+invalid owner data, conservative permission handling, and absence of process IDs
+in the response. Tests restore environment changes and use scratch data only.
 
-## Test plan
-- `chain/tests/test_issue_72_board_locks.py` covers dead locks, live status, acknowledged message delivery, exited agents, confirmation, stop cleanup, ledger recording, and save timeout.
-- `chain/tests/test_issue_72_board_registration_lock.py` covers Stop waiting until the agent process group is registered.
-- `chain/tests/test_issue_72_board_message_ack.py` covers custom-message timeout when the agent does not acknowledge it.
-- Run the board-lock regression test and existing board-screen/server tests with fake GitHub data; no real model or cloud calls.
-- The board's locked state is conditional on the per-PR lock; no live reply is needed to show the controls.
+`tests/issue-72-lock-actions.mjs` uses fake API data to verify visible lock status,
+absence of action buttons, and capture the board screenshot. It makes no real
+agent or GitHub calls.
 
-## Docs and changelog fragment
-- `docs/OPERATOR.md`
-- `changes/72.added.md`
-
-## Open questions
-None.
+## Deferred work
+A future control feature needs process containment owned by a supervisor and an
+agent transport with explicit delivery and completion semantics. This PR makes
+no promise to stop, save, message, or release a running chain.

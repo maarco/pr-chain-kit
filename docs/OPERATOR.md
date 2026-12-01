@@ -207,11 +207,12 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
-- On `/prs`, a locked pull request has an Actions button. Stop now confirms before ending the run;
-  Save work and stop waits for the agent's request acknowledgement before stopping; Custom message queues
-  text for the running agent. The result appears beside the actions, and stop actions are recorded in `ledger.jsonl`.
+- On `/prs`, a pull request whose lock owner is alive shows “Locked” in the list and “PR lock active”
+  in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
+  Stop, save-and-stop, and custom messages are deferred until process containment and agent delivery
+  have a reliable control protocol.
 
-![Pull Requests board with the actions for a locked pull request](images/pr-lock-actions.png)
+![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
 
 ## Stable release updates
 

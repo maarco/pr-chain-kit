@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const root = resolve(import.meta.dirname, '..');
 const page = await readFile(resolve(root, 'chain/board/prs.html'));
-const lock = { locked: true, agent_running: true };
+const lock = { locked: true };
 const pr = { n: 1580, title: 'Locked pull request', author: 'Example', branch: 'feature/locked', base: 'main', head: 'a'.repeat(40),
   url: 'https://example.invalid/pull/1580', state: 'OPEN', draft: false, created: new Date().toISOString(), updated: new Date().toISOString(),
   checks: { ok: 1, fail: 0, wait: 0, skip: 0, items: [] }, merge: 'CLEAN', mergeable: 'MERGEABLE', review: '', labels: [], add: 12, rem: 3,
@@ -24,7 +24,6 @@ const server = createServer(async (req, res) => {
   if (path === '/api/prs') return send(200, 'application/json', JSON.stringify({ state: 'open', prs: [row], age: 0 }));
   if (path === `/api/pr/${pr.n}`) return send(200, 'application/json', JSON.stringify(pr));
   if (path === `/api/pr/${pr.n}/runs`) return send(200, 'application/json', JSON.stringify({ runs: [] }));
-  if (path === `/api/pr/${pr.n}/lock`) return send(200, 'application/json', JSON.stringify({ saved: 'delivered' }));
   if (path === '/api/repo') return send(200, 'application/json', JSON.stringify({}));
   return send(404, 'text/plain', 'not found');
 });
@@ -34,8 +33,12 @@ try {
   const pg = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   pg.on('pageerror', error => console.log('page error:', error.message));
   await pg.goto(`http://127.0.0.1:${server.address().port}/prs`);
+  await pg.locator('.row .s').filter({ hasText: 'Locked' }).waitFor();
   await pg.locator('.row').click();
-  await pg.getByRole('button', { name: 'Stop now' }).waitFor();
+  await pg.getByText('PR lock active', { exact: true }).waitFor();
+  for (const name of ['Stop now', 'Save work and stop', 'Custom message']) {
+    if (await pg.getByRole('button', { name, exact: true }).count()) throw new Error(`unexpected control: ${name}`);
+  }
   await pg.waitForTimeout(1000);
   await pg.locator('#det').getByText('Description').waitFor();
   await pg.screenshot({ path: process.argv[2] || resolve(root, 'docs/images/pr-lock-actions.png') });
