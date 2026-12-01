@@ -79,7 +79,8 @@ pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.e
     if (recreated / "agent.pid").exists():
         os.kill(first.pid, signal.SIGKILL)
         first.wait()
-        os.killpg(int((recreated / "agent.pid").read_text()), signal.SIGKILL)
+        # The recorded session leader owns the process group, even when it supervises the agent.
+        os.killpg(json.loads((recreated / "run.json").read_text())["agent_session"]["pid"], signal.SIGKILL)
         replacement = subprocess.run([sys.executable, "-B", str(controller)], env=env, capture_output=True,
                                      text=True, timeout=10, check=False)
         check("lost agent is recreated successfully", replacement.returncode, 0)
