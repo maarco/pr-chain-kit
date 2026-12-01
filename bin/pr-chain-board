@@ -1475,6 +1475,7 @@ def pr_list(which, fresh=False):
     rows = gh_json("list:" + which, 60, ["pr", "list", "--state", which, "--limit", "40", "--json", LIST_FIELDS], fresh)
     pick = {q["pr"]: q for q in pick_cache["rows"]}
     ptok = tok_maps()[0]
+    pusd = usd_maps()[0]
     out = []
     for r in rows:
         n = r["number"]
@@ -1485,7 +1486,7 @@ def pr_list(which, fresh=False):
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
                         chain=st.get("status", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
-                        usd=usd_maps()[0].get(n, 0)))
+                        usd=pusd.get(n, 0)))
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
 
