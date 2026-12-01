@@ -35,6 +35,8 @@ for codex_template in (
         assert "Codex" in str(exc) and "spend limit" in str(exc)
 assert compare_runs._result('{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":4}}') == {
     "cost": None, "tokens": 12}
+for non_object_json in ("[1]", '"result"', "42", "null"):
+    assert compare_runs._result(non_object_json) == {"cost": None, "tokens": None}
 try:
     compare_runs.run(repo=pathlib.Path("."), worktree_root=pathlib.Path("."), work=pathlib.Path("."),
                      issue=74, brief=pathlib.Path("missing"), commands=["one-low", "two-high"], spend_limit=float("nan"))

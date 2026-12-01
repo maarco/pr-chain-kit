@@ -51,6 +51,8 @@ def _result(output: str) -> dict:
             record = json.loads(line)
         except (json.JSONDecodeError, TypeError):
             continue
+        if not isinstance(record, dict):
+            continue
         if record.get("type") in ("result", "turn.completed"):
             usage = record.get("usage") or record.get("total_token_usage") or {}
             tokens = record.get("total_tokens") or usage.get("total_tokens")
