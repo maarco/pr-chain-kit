@@ -1,4 +1,4 @@
-"""Working folder of every process: /proc on Linux, lsof elsewhere (macOS). Used to find processes standing in a worktree."""
+"""Process helpers: the working folder of every process (/proc on Linux, lsof elsewhere) and process-group signals."""
 import os
 import shutil
 import subprocess
@@ -36,3 +36,20 @@ def proc_cwds(own_only=False):
         elif ln.startswith("n") and pid:
             out[pid] = ln[1:]
     return out
+
+
+def kill_group(pgid, sig):
+    """Send sig to process group pgid. True when it was sent, False when the group is already gone.
+
+    macOS raises PermissionError (EPERM) when the group's only member is an exited leader nobody has reaped yet;
+    Linux succeeds there. So on macOS EPERM counts as gone. On Linux EPERM is a real permission problem and is raised."""
+    import sys  # read at call time, so a test can stand in another platform
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        if sys.platform == "darwin":
+            return False
+        raise
