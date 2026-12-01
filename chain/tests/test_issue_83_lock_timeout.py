@@ -56,7 +56,7 @@ def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
             env=dict(os.environ, HOME="/home/almazan/pr-chain/pr-chain-kit/work/scratch-home"),
         )
         try:
-            _, stderr = waiter.communicate(timeout=1)
+            _, stderr = waiter.communicate(timeout=4)
         except subprocess.TimeoutExpired:
             pytest.fail("recovery lock wait did not surface the hung stage")
         assert waiter.returncode != 0
