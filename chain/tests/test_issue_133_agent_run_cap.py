@@ -165,3 +165,20 @@ module.gh_json = lambda *_args: {{"jobs": [{{
 assert module.foreign_platform_ci_failures(bad) == []
 """,
     )
+
+
+def test_foreign_platform_detection_matches_rest_job_id(tmp_path):
+    run_probe(
+        tmp_path,
+        """
+module.sys.platform = "linux"
+module.gh_json = lambda *_args: {"jobs": [{
+    "id": 34,
+    "name": "required tests",
+    "labels": ["macos-15"],
+    "conclusion": "failure",
+}]}
+bad = [{"name": "ci/tests", "detailsUrl": "https://github.com/example-org/example-repo/actions/runs/12/job/34"}]
+assert module.foreign_platform_ci_failures(bad) == ["required tests (macOS)"]
+""",
+    )
