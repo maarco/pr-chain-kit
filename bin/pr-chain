@@ -886,18 +886,12 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                         proc.wait(timeout=AGENT_TIMEOUT)
                         rc = proc.returncode
                     except subprocess.TimeoutExpired:
-                        try:
-                            os.killpg(proc.pid, signal.SIGTERM)
-                        except ProcessLookupError:
-                            pass
+                        procs.kill_group(proc.pid, signal.SIGTERM)
                         try:
                             proc.wait(timeout=2)
                         except subprocess.TimeoutExpired:
                             pass
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                        procs.kill_group(proc.pid, signal.SIGKILL)
                         proc.wait()
                         rc = 124
                 else:
