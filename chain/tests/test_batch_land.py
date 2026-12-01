@@ -215,6 +215,8 @@ with section("config"):
 # ---------------------------------------------------------------- needs_main, fold, review
 with section("behind but clean"):
     w = World(); head = w.pr(1, {"f1.py": "1\n"}); main = w.move_main({"m.py": "m\n"})
+    hooks = (w.up / "hooks", w.dev / ".git" / "hooks", w.repo / ".git" / "hooks")
+    check("World repositories omit copied Git hook templates", [p.name for d in hooks for p in d.glob("*")], [])
     check("needs_main: batch, behind and clean -> False", pc.needs_main(head, main), False)
     check("fold: batch leaves a behind-but-clean PR unfolded", (pc.fold(1, pc.pr_info(1)), [c for c in w.calls if c == ("fold.py",)]), (head, []))
     pc.DRY = True
