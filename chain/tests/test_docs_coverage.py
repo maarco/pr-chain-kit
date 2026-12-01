@@ -17,7 +17,8 @@ fails = []
 def check(name, got, want):
     ok = got == want
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": got {got!r}, want {want!r}"))
-    if not ok: fails.append(name)
+    if not ok:
+        fails.append(name)
 
 # ---- rule 1: the reference covers what the code offers
 cli = (root / "bin/pr-chain").read_text()
