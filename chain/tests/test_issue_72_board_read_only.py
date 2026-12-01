@@ -110,6 +110,10 @@ def test_status_reads_preserve_stale_locks_and_claims(board):
     (claim / "pid").write_text("10001")
     before = snapshot(board.WORK)
 
+    assert board.lock_info(1580)["locked"] is True
+    assert snapshot(board.WORK) == before
+    (claim / "pid").write_text("999999999")
+    before = snapshot(board.WORK)
     assert board.lock_info(1580)["locked"] is False
     assert snapshot(board.WORK) == before
 

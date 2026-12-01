@@ -5,7 +5,7 @@ Status: Lock visibility implemented; agent controls deferred
 Owner: pr-chain maintainers
 
 ## Problem
-A running PR chain holds `locks/<pr>`, but the board did not expose that state.
+A PR can be held by `locks/<pr>` or by `claims/<pr>` when an `auto` or `resume` command is working on it. The board did not expose that state.
 The attempted controls relied on PID files and process-tree snapshots to terminate
 an agent, and on agent cooperation to deliver request files. Neither mechanism
 provides the resource ownership and delivery guarantees the controls require.
@@ -23,7 +23,7 @@ files would leave the same class of defect reachable.
 
 ## Contract
 - `GET /api/prs` and `GET /api/pr/<n>` include `lock: {locked: boolean}`.
-- A missing or dead lock owner reports `locked: false`; a live owner reports true.
+- A live PR lock or claim owner reports `locked: true`; missing, invalid, or dead owners report false.
 - Permission denied when probing owner liveness conservatively reports true.
 - Status reads never remove or rewrite a lock, claim, state, or ledger entry.
 - `POST /api/pr/<n>/lock` is unavailable and returns 404, including requests from

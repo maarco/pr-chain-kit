@@ -1425,22 +1425,27 @@ def chain_state(n):
 
 def _pid_alive(value):
     try:
-        os.kill(int(value), 0)
+        pid = int(value)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
         return True
     except PermissionError:
         return True
-    except (ValueError, TypeError, ProcessLookupError):
+    except (ValueError, TypeError, OverflowError, ProcessLookupError):
         return False
 
 
 def lock_info(n):
-    """Read lock-owner liveness without changing the owner's lock or claim."""
-    path = WORK / "locks" / str(n)
-    try:
-        pid = (path / "pid").read_text().strip()
-    except OSError:
-        return {"locked": False}
-    return {"locked": _pid_alive(pid)}
+    """Report live PR locks and claims without changing either."""
+    for kind in ("locks", "claims"):
+        try:
+            pid = (WORK / kind / str(n) / "pid").read_text().strip()
+        except OSError:
+            continue
+        if _pid_alive(pid):
+            return {"locked": True}
+    return {"locked": False}
 
 
 def pr_list(which, fresh=False):

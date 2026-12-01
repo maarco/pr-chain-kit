@@ -30,6 +30,19 @@ def test_lock_status():
         assert board.lock_info(1580) == {"locked": False}
         assert (lock / "pid").read_text() == "invalid"
 
+        # auto and resume hold the PR claim even though their command lock has a different key.
+        claim = board.WORK / "claims/1580"
+        claim.mkdir(parents=True)
+        (claim / "pid").write_text(str(os.getpid()))
+        assert board.lock_info(1580) == {"locked": True}
+        (claim / "pid").write_text("0")
+        assert board.lock_info(1580) == {"locked": False}
+        (claim / "pid").write_text("-1")
+        assert board.lock_info(1580) == {"locked": False}
+        (claim / "pid").write_text("invalid")
+        (lock / "pid").write_text(str(os.getpid()))
+        assert board.lock_info(1580) == {"locked": True}
+
         with mock.patch.object(board.os, "kill", side_effect=PermissionError):
             (lock / "pid").write_text(str(os.getpid()))
             assert board.lock_info(1580) == {"locked": True}
