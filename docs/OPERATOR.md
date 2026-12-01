@@ -270,3 +270,11 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
 - Never push to a branch the chain owns while its status is `running`.
 - Never move a chain PR forward by hand: no skip flags over a UI FAIL, no editing STATE.json or verdict
   files. A PR that stalls is a chain bug: fix the brief or the script, then rerun.
+
+### Board actions and activity
+
+The Issues and Pull Requests lists cache previously viewed details in the browser tab and refresh them in the background. They also prefetch listed items with limited concurrency. The board's 24-hour activity shows merged PRs from GitHub and locally recorded issue starts and completed PR runs; older issue starts are estimated from completed builder durations when available.
+
+The board's pick button reads the next eligible PRs. Per-item buttons can start an issue build, run a PR chain, or invoke the landing path; landing can approve and merge, and prompts for confirmation. The action result and exit code appear in the board, with logs under `work/logs/board-actions/`. Built-in actions require a standalone configuration file; a host-configured board cannot safely pass its in-memory settings to a separate chain process.
+
+To add a custom button, add an `[[board.actions]]` table to `pr-chain.toml` with a unique `id`, human-readable `label`, `scope` (`global`, `pr`, or `issue`), and an `argv` array. Commands run in the target checkout when a person clicks and confirms the button. Arguments are passed directly, without shell expansion; a whole argument can be `{pr}` or `{issue}` for the matching scope. For example, `argv = ["./scripts/prepare-release.sh"]` runs an operator-provided release preparation script. Restart the board after changing configuration.
