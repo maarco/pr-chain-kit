@@ -807,6 +807,24 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
+def preserve_control_ref(pr, cwd, outdir, run_id):
+    """Keep a stopped stage's detached commit reachable even if its worktree is later removed."""
+    try:
+        wt = wt_for(outdir)
+        if Path(cwd).resolve() != wt.resolve() or not (wt / ".git").exists():
+            return ""
+        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, timeout=30, check=False)
+        if head.returncode:
+            return "; could not preserve the stage commit as a Git ref"
+        ref = f"refs/pr-chain/agent-stops/{pr}/{run_id}"
+        saved = subprocess.run(["git", "-C", str(wt), "update-ref", ref, head.stdout.strip()],
+                               capture_output=True, text=True, timeout=30, check=False)
+        return f"; saved commit ref {ref}" if saved.returncode == 0 else "; could not preserve the stage commit as a Git ref"
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return "; could not preserve the stage commit as a Git ref"
+
+
 class AgentStopped(BaseException):
     """A verified operator stop; preserve the active worktree."""
 
@@ -896,7 +914,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                 except (OSError, agent_mailbox.MailboxError) as exc:
                     audit_error = f"; control audit could not be written: {exc}"
                 if result['reason'] == 'stopped':
-                    raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + audit_error)
+                    saved_ref = preserve_control_ref(pr, cwd, outdir, run_id)
+                    raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + saved_ref + audit_error)
                 if audit_error:
                     log(audit_error)
             else:

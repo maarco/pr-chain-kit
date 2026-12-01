@@ -38,4 +38,11 @@ with tempfile.TemporaryDirectory(prefix='control-worktree-') as tmp:
         pass
     assert wt.is_dir() and git('rev-parse', 'HEAD', cwd=wt) == saved
     assert (wt / 'file').read_text() == 'saved work\n'
+    pc.wt_for = lambda outdir: wt
+    result = pc.preserve_control_ref(42, wt, base / 'stage', 'a' * 32)
+    assert 'saved commit ref' in result
+    ref = 'refs/pr-chain/agent-stops/42/' + 'a' * 32
+    assert git('rev-parse', ref) == saved
+    git('worktree', 'remove', str(wt))
+    assert git('rev-parse', ref) == saved
 print('stopped worktree preservation: PASS')

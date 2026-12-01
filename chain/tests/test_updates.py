@@ -17,7 +17,7 @@ import config as chain_config
 assert chain_config.Cfg().updates_enabled is False, "automatic updates must default off"
 
 
-def archive(version="0.2.0", *, complete=True):
+def archive(version="0.2.0", *, complete=True, missing=None):
     files = {
         "pr_chain_kit/__init__.py": f'__version__ = "{version}"\n',
         "pr_chain_kit/cli.py": 'from pathlib import Path\nimport sys\nprint(Path(__file__).resolve().parent.parent)\n',
@@ -41,7 +41,11 @@ def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
+        **{f"chain/{name}": (ROOT / "chain" / name).read_text()
+           for name in ("atomic.py", "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "controlled_agent.py", "agent_control_cli.py")},
     }
+    if missing:
+        del files[missing]
     if not complete:
         del files["bin/pr-chain-board"]
     buf = io.BytesIO()
@@ -177,6 +181,12 @@ def main():
     failed = updates.update(root)
     assert failed["status"] == "error" and "offline fixture" in failed["error"]
     assert updates.status(root)["installed_version"] == old
+
+    # Missing control modules must not replace a working installation.
+    for module in updates.CONTROL_MODULES:
+        updates.latest_release = lambda module=module: ("v0.2.0", archive(missing=f"chain/{module}"))
+        assert updates.update(root)["status"] == "error"
+        assert updates.status(root)["installed_version"] == old
 
     updates.latest_release = lambda: ("v0.2.0", archive(complete=False))
     failed_verify = updates.update(root)
