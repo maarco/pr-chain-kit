@@ -154,7 +154,7 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
 let listStarted=0,listApplied=0;
 async function loadList(fresh){const request=++listStarted;$('meta').textContent=items.length?'Showing cached list while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/issues?state='+which+(fresh?'&fresh=1':''))).json();
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
-  if(r.state!==which||request<listApplied)return;listApplied=request;items=r.issues;BoardCache.write('issues:list:'+which,r);BoardCache.prefetch('issue',items.map(i=>i.n));markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
+  if(r.state!==which||request<listApplied)return;listApplied=request;items=r.issues;BoardCache.write('issues:list:'+which,r);BoardCache.prefetch('issue',items.map(i=>i.n));markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.warning?' · '+r.warning:''}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select an issue to see its properties and conversation.'}</div>`;return}

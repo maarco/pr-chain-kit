@@ -1334,6 +1334,7 @@ ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
 GH = config.gh_bin()  # [tools] gh, else gh on PATH, else the old fixed paths
 gh_cache = {}
+gh_errors = set()
 # gh paginates until the list ends; this limit exceeds GitHub repository item counts.
 ALL_ITEMS = str(2**31 - 1)
 LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
@@ -1375,6 +1376,7 @@ def gh_fetch(key, args):
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     data = json.loads(p.stdout or "null")
     gh_cache[key] = (time.time(), data)
+    gh_errors.discard(key)
     gh_save()
     return data
 
@@ -1397,7 +1399,7 @@ def gh_refresh(key, args):
     try:
         gh_fetch(key, args)
     except Exception:
-        pass
+        gh_errors.add(key)
     finally:
         gh_busy.discard(key)
 
@@ -1417,6 +1419,7 @@ def gh_json(key, ttl, args, fresh=False):
     try:
         return gh_fetch(key, args)
     except Exception:
+        gh_errors.add(key)
         if hit:
             return hit[1]
         raise
@@ -1498,7 +1501,8 @@ def pr_list(which, fresh=False):
                         chain=st.get("status", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
                         usd=pusd.get(n, 0)))
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
+    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]),
+                warning="GitHub refresh failed; showing cached pull requests" if "list:" + which in gh_errors else "")
 
 
 # --- merge-flow batch: <work>/batch.json (the open batch PR), the BATCH-READY statuses, and the batch-* ledger rows (they carry no pr) ---
@@ -1733,7 +1737,9 @@ def issue_list(which, fresh=False):
     refs = issue_pr_references(fresh)
     out = [dict(issue_row(r, refs.get(r["number"], ())), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]))
+    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]),
+                warning="GitHub refresh failed; issue data may be incomplete"
+                if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else "")
 
 
 def issue_detail(n, fresh=False):
