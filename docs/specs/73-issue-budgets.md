@@ -16,7 +16,7 @@ This slice does not add a live editor for estimates, organization-level learned 
 
 ## What people see
 
-The issue state records its estimated size, dollar and token budgets, and estimate basis (acceptance item count, named file count, and effort tags). `[budgets.overrides]` can choose a size for an issue number. At a stage boundary, an exceeded budget parks the PR as `NEEDS-PERSON` and says the issue's spend, budget, and remaining stage. The Spend page estimates all fetched open issues before work starts, then shows actual/budget dollars and tokens; missing actual dollars display as unknown.
+The issue state records its estimated size, dollar and token budgets, and estimate basis (acceptance item count, named file count, and effort tags). `[budgets.overrides]` can choose a size for an issue number. At a stage boundary, an exceeded budget or usage that cannot be verified against an active limit parks the PR as `NEEDS-PERSON`. The Spend page estimates all fetched open issues before work starts, then shows actual/budget dollars and tokens; missing actual dollars display as unknown.
 
 ## Contract
 
@@ -28,14 +28,14 @@ The issue state records its estimated size, dollar and token budgets, and estima
 - If budgets are enabled, the Spend page shows estimates for fetched open issues; before a builder starts, the chain saves that issue's estimate and basis.
 - If a size override exists, the selected size controls both USD and token budgets.
 - If either known issue spend total exceeds its budget, the next agent stage does not start and the chain parks for a person.
-- If actual dollar usage is missing for any included run, the issue actual stays unknown; the dollar limit is not treated as zero.
+- If actual usage is missing for any included run, the actual stays unknown and is not treated as zero; if an active limit cannot be checked, the next agent stage parks for a person.
 
 ## Failure modes
 
 - Missing issue state: skip budget enforcement until a planned budget exists.
 - Missing or unreadable PR links: do not charge an unrelated issue.
-- Unknown actual dollar cost: keep the displayed actual unknown and do not apply the dollar stop.
-- Unknown token usage: keep the token total unknown and do not apply the token stop.
+- Unknown actual dollar cost: keep the displayed actual unknown; if a dollar budget is active, park at the next stage boundary because the limit cannot be checked.
+- Unknown token usage: keep the token total unknown; if a token budget is active, park at the next stage boundary because the limit cannot be checked.
 - Unknown size override: reject it during budget resolution instead of silently selecting another size.
 - Missing usage log: ledger usage stays unknown; it is not recorded as zero.
 

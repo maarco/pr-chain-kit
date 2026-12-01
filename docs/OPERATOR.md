@@ -207,7 +207,8 @@ before enabling the feature.
 
 At each agent stage boundary, the chain compares accumulated issue spend with both configured limits. If either known
 total exceeds its budget, the PR ends `NEEDS-PERSON` with the spend, budget, and remaining stage in its reason. Unknown
-actual cost stays unknown and cannot trigger the dollar limit. The `/spend` page shows issue actuals against budgets;
+actual cost stays unknown and cannot trigger the dollar limit. If an active limit cannot be checked because a run's
+usage is unknown, the stage parks as `NEEDS-PERSON` for review. The `/spend` page shows issue actuals against budgets;
 the open-issue summary estimates fetched open issues before work begins.
 
 ## Stable release updates

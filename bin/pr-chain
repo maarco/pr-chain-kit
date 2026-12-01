@@ -159,8 +159,17 @@ def issue_budget_check(pr, role):
                     detail = f"cannot verify whether PR #{row_pr} spent against issue #{issue}'s budget"
                     die(pr, "NEEDS-PERSON", detail)
                     raise IssueBudgetStop(detail)
+        unknown_usd = budget is not None and any(
+            not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0
+            for value in costs
+        )
+        unknown_tokens = token_budget is not None and any(type(value) is not int or value < 0 for value in token_counts)
+        if unknown_usd or unknown_tokens:
+            detail = f"cannot verify issue #{issue}'s budget because an agent run has unknown spend"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
         spent = budgets.actual_cost(costs)
-        spent_tokens = sum(token_counts) if token_counts and all(isinstance(value, int) for value in token_counts) else None
+        spent_tokens = sum(token_counts) if token_counts else None
         over_usd = budgets.at_boundary(spent, budget, role)
         over_tokens = budgets.at_boundary(spent_tokens, token_budget, role)
         if over_usd or over_tokens:
