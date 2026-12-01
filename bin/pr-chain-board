@@ -1351,6 +1351,13 @@ try:
 except (OSError, ValueError):
     pass
 
+# Older persisted list snapshots were capped; do not mistake them for complete lists.
+if gh_cache.get("board-list-version", (0, None))[1] != 2:
+    for cache_key in list(gh_cache):
+        if cache_key.startswith(("list:", "ilist:")) or cache_key == "issue-pr-references":
+            gh_cache.pop(cache_key, None)
+    gh_cache["board-list-version"] = (time.time(), 2)
+
 
 def gh_save():
     try:
