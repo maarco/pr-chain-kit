@@ -153,7 +153,7 @@ def validate_provider(provider):
 
 
 def command_available(command):
-    """Return whether the command's executable passes a local, non-network version probe."""
+    """Return whether the effective command passes a local, non-network version probe."""
     try:
         words = shlex.split(command.replace("<brief.md>", "brief.md"))
     except (TypeError, ValueError):
@@ -162,32 +162,48 @@ def command_available(command):
         return False
     names = {"claude", "codex"}
     shells = {"sh", "bash", "zsh", "fish"}
-    tool = words[0]
     probe_words = words
-    if Path(tool).name in shells:
-        nested_words = []
-        for word in words[1:]:
-            try:
-                nested = shlex.split(word)
-            except ValueError:
-                continue
-            nested_words.extend(nested)
-        probe_words = nested_words
-        tool = next((value for value in nested_words if Path(value).name in names), "")
-        if not tool:
-            shell_builtins = {
-                ".", "[", ":", "alias", "break", "builtin", "cd", "command", "continue",
-                "echo", "eval", "exec", "exit", "export", "false", "read", "return", "set",
-                "shift", "source", "test", "true", "type", "umask", "unalias", "unset", "wait",
-            }
-            operators = {"&&", "||", ";", "|", "&"}
-            for value in nested_words:
-                if value in operators or value in shell_builtins or value.startswith("-"):
-                    continue
-                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", value):
-                    continue
-                tool = value
+    if Path(words[0]).name in shells:
+        command_index = next((i + 1 for i, value in enumerate(words[1:], 1)
+                              if value.startswith("-") and "c" in value[1:]), None)
+        if command_index is None or command_index >= len(words):
+            return False
+        try:
+            probe_words = shlex.split(words[command_index])
+        except ValueError:
+            return False
+        if not probe_words or any(value in {"&&", "||", ";", "|", "&", ">", "<"}
+                                  for value in probe_words):
+            return False
+    tool = probe_words[0]
+    probe_env = os.environ.copy()
+    if Path(tool).name == "env":
+        index = 1
+        while index < len(probe_words):
+            value = probe_words[index]
+            if value in {"-i", "--ignore-environment"}:
+                probe_env = {}
+                index += 1
+            elif value in {"-u", "--unset"}:
+                if index + 1 < len(probe_words):
+                    probe_env.pop(probe_words[index + 1], None)
+                index += 2
+            elif value.startswith("--unset="):
+                probe_env.pop(value.split("=", 1)[1], None)
+                index += 1
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", value):
+                key, setting = value.split("=", 1)
+                probe_env[key] = setting
+                index += 1
+            else:
                 break
+        if index >= len(probe_words):
+            return False
+        probe_words = probe_words[index:]
+        tool = probe_words[0]
+    wrappers = {"timeout", "nice", "nohup", "sudo", "doas", "xargs", "command", "exec"}
+    if Path(tool).name in wrappers:
+        return False
     probe_command = [shutil.which(tool) or tool, "--version"]
     if Path(tool).name in {"python", "python2", "python3", "node", "ruby", "perl"}:
         script_index = next((index for index, value in enumerate(probe_words[1:], 1)
@@ -205,7 +221,7 @@ def command_available(command):
     try:
         probe_command[0] = executable
         probe = subprocess.run(probe_command, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=8)
+                                capture_output=True, text=True, timeout=8, env=probe_env)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return probe.returncode == 0
