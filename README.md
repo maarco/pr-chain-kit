@@ -55,6 +55,7 @@ Stable release updates are off by default and require an explicit managed instal
 pr-chain pick                      # read-only: which PR would run next
 pr-chain run <pr> --dry-run        # walk one PR without launching agents
 pr-chain run <pr> --land           # run it for real
+pr-chain compare <n> --brief FILE --command claude-sonnet-low --command claude-sonnet-medium
 pr-chain board &                   # the board at http://127.0.0.1:8790
 nohup pr-chain loop &              # run continuously
 ```
