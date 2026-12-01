@@ -19,7 +19,7 @@ fakebin = TMP / "bin"
 fakebin.mkdir()
 called = TMP / "prompt-was-run"
 cli = fakebin / "claude"
-cli.write_text(f"#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n[ \"$1\" = --help ] && exit 0\ntouch {called}\nexit 2\n")
+cli.write_text(f"#!/bin/sh\n[ \"$1\" = --version ] && exit 0\ncase \"$*\" in *--bogus*) exit 2;; esac\ncase \"$*\" in *--help*) exit 0;; esac\ntouch {called}\nexit 2\n")
 cli.chmod(0o755)
 os.environ["PATH"] = str(fakebin) + os.pathsep + os.environ.get("PATH", "")
 assert not bd.command_available("claude --bogus-option -p 'prompt'"), "unknown CLI option passed validation"
