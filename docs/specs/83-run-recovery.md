@@ -41,8 +41,9 @@ Set `[agent] recover_runs = true` in `pr-chain.toml`. After a surviving agent re
 - A different host/container identity makes the prior process unavailable and triggers recreation.
 - A changed runner template fails visibly rather than running a different environment.
 - If no agent timeout is configured, recovery waits up to 60 seconds for the inherited stage lock, then reports a timeout.
-- An agent that exits without a result record after controller loss is reported as failed because its exit code cannot be recovered.
-- A controller crash between spawning the agent and writing its pid record can leave an untracked process; the next retry may start a replacement.
+- An attempt-scoped supervisor records the actual process exit status in `exit.json`; log result events are not treated as proof of success.
+- A missing, malformed or mismatched exit record cannot prove success. An in-flight attempt without a verifiable exit record may be recreated only after its inherited lock is released.
+- Legacy in-flight records have no attempt ID, so their exit cannot be verified and they may be recreated once their lock is released.
 
 ## Decisions
 

@@ -257,7 +257,10 @@ the same environment, it waits for the agent's inherited stage lock and reuses i
 it starts a replacement using the same configured runner template and logs that recreation. Stage work remains in the
 stage worktree under the configured worktree root, outside the agent process. The current runner executes on the local
 host; remote container lifecycle management requires a runner that exposes those operations. If no agent timeout is
-configured, recovery waits up to 60 seconds for the inherited lock before reporting a timeout.
+configured, recovery waits up to 60 seconds for the inherited lock before reporting a timeout. An attempt-scoped
+`exit.json` records the actual process exit status; a result event in the agent log alone does not prove success.
+When an exit record is missing or belongs to another attempt, recovery does not reuse it. Older in-flight records
+without an attempt ID cannot prove an exit status and may be recreated after their lock is released.
 
 ## Editing the code
 
