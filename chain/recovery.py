@@ -82,7 +82,7 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
     if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
         return "attach", prior
     if (prior.get("status") in ("starting", "running") and owner_waited
-            and prior.get("template_version") == version and result_rc(outdir, prior.get("output_start", 0)) == 0):
+            and prior.get("template_version") == version and result_rc(outdir, prior.get("output_start")) == 0):
         prior.update(status="complete", rc=0, updated=time.time())
         write_json_atomic(path, prior, indent=1)
         return "complete", prior

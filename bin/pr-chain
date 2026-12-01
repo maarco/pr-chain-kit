@@ -859,7 +859,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
             elif action == "attach":
                 log(f"#{pr} {role} reattached to agent session {record['agent_session']['pid']} in the recorded environment")
                 recovery.wait_for_agent(record)
-                rc = recovery.result_rc(outdir, record.get("output_start", 0))
+                rc = recovery.result_rc(outdir, record.get("output_start"))
             else:
                 if record["recreated"]:
                     log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
