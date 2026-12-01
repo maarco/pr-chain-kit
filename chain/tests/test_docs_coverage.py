@@ -5,6 +5,7 @@
 2. A change that adds a feature (a changes/<issue>.added.md fragment) also changes a doc: README.md, docs/ or the board
    wiki. The diff is taken against the PR's base (GITHUB_BASE_REF in CI, else origin/main); with no base it is skipped.
 """
+import ast
 import os
 import pathlib
 import re
@@ -23,6 +24,10 @@ def check(name, got, want):
 # ---- rule 1: the reference covers what the code offers
 cli = (root / "bin/pr-chain").read_text()
 cmds = set(re.findall(r'add_parser\("([a-z-]+)"', cli))
+wrapper = ast.parse((root / "pr_chain_kit/cli.py").read_text())
+usage = next(ast.literal_eval(node.value) for node in wrapper.body if isinstance(node, ast.Assign)
+             and any(isinstance(target, ast.Name) and target.id == "USAGE" for target in node.targets))
+cmds |= set(re.findall(r"^  ([a-z][a-z-]+)\b", usage, re.MULTILINE))
 for group in re.findall(r'for name in \(([^)]*)\)', cli):
     cmds |= set(re.findall(r'"([a-z-]+)"', group))
 check("found the pr-chain subcommands", len(cmds) >= 10, True)
