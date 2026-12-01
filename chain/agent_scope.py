@@ -85,9 +85,14 @@ class AgentScope:
         try:
             populated = dict(line.split() for line in events.read_text().splitlines()).get("populated")
         except FileNotFoundError as exc:
-            if events.parent.exists():
+            try:
+                events.parent.stat()
+            except FileNotFoundError:
+                populated = "0"  # systemd removed the empty cgroup
+            except OSError as stat_error:
+                raise ScopeError(f"cannot verify agent cgroup: {stat_error}") from stat_error
+            else:
                 raise ScopeError("agent cgroup does not expose population state") from exc
-            populated = "0"  # systemd removed the empty cgroup
         except (OSError, ValueError) as exc:
             raise ScopeError(f"cannot verify agent cgroup: {exc}") from exc
         if populated != "0":
