@@ -458,7 +458,7 @@ def owner_reason(p, ps_text):
         c = gh_json("api", f"repos/{REPO}/commits/{p['headRefOid']}")
         age = time.time() - calendar.timegm(time.strptime(c["commit"]["committer"]["date"], "%Y-%m-%dT%H:%M:%SZ"))
         if age < LIM["head_min_age_minutes"] * 60 and not chain_pushed(p["headRefOid"]):  # the chain's own fixer push never blocks the chain
-            return "head pushed less than 45 min ago"
+            return f"head pushed less than {LIM['head_min_age_minutes']:g} min ago"
     except Exception:
         pass
     return None
@@ -2189,7 +2189,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         rnd += 1
         if rnd > a.max_rounds:
             return die(pr, "RESTING", f"round cap: no audited PASS after {a.max_rounds} rounds; the last fix is pushed and not reviewed yet; "
-                       "nothing to do by hand, the loop runs this PR again once its head is 45 min old")
+                       f"nothing to do by hand, the loop runs this PR again once its head is {LIM['head_min_age_minutes']:g} min old")
         if STOPFILE.exists():
             return die(pr, "STOPPED", "STOP file")
         fixed_in = None
