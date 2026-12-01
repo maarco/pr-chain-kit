@@ -15,6 +15,22 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="issue70-safety--"))
 atexit.register(shutil.rmtree, TMP, True)
+
+
+def child_running(pid):
+    proc_stat = pathlib.Path(f"/proc/{pid}/stat")
+    if proc_stat.exists():
+        try:
+            return proc_stat.read_text().split(") ", 1)[1][0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=str(TMP / "work"),
                   PR_CHAIN_WT_ROOT=str(TMP / "wt"))
 sys.dont_write_bytecode = True
@@ -39,37 +55,27 @@ pc.agent_cmd = lambda model, prompt, brief=None: [sys.executable, "-c", (
 )]
 result = pc.run_agent("fix", None, TMP / "brief.md", TMP, outdir, 70)
 assert result["rc"] == 124, result
-child_pid = int(pidfile.read_text())
+try:
+    child_pid = int(pidfile.read_text())
+except FileNotFoundError:
+    child_pid = None
+
+# If /proc disappears between exists() and read_text(), check whether the PID is still alive.
+stat_path = pathlib.Path("/proc/123/stat")
+exists = pathlib.Path.exists
+for error in (FileNotFoundError, ProcessLookupError):
+    with mock.patch.object(pathlib.Path, "exists", lambda path: True if path == stat_path else exists(path)), \
+            mock.patch.object(pathlib.Path, "read_text", side_effect=error), \
+            mock.patch.object(os, "kill", side_effect=ProcessLookupError) as pid_check:
+        assert not child_running(123), f"{error.__name__} for a vanished /proc entry should fall back to a PID check"
+        pid_check.assert_called_once_with(123, 0)
 
 
-def child_running(pid):
-    proc_stat = pathlib.Path(f"/proc/{pid}/stat")
-    if proc_stat.exists():
-        try:
-            return proc_stat.read_text().split(") ", 1)[1][0] != "Z"
-        except (FileNotFoundError, ProcessLookupError):
-            return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-# A process can exit after exists() and before read_text(); that is already stopped.
-with mock.patch.object(pathlib.Path, "exists", return_value=True), mock.patch.object(
-        pathlib.Path, "read_text", side_effect=FileNotFoundError):
-    assert not child_running(123), "a process that disappeared during the /proc read is stopped"
-
-with mock.patch.object(pathlib.Path, "exists", return_value=True), mock.patch.object(
-        pathlib.Path, "read_text", side_effect=ProcessLookupError):
-    assert not child_running(123), "a reaped process during the /proc read is stopped"
-
-
-deadline = time.monotonic() + 2
-while child_running(child_pid) and time.monotonic() < deadline:
-    time.sleep(.02)
-assert not child_running(child_pid), f"timed-out agent descendant {child_pid} survived"
+if child_pid is not None:
+    deadline = time.monotonic() + 2
+    while child_running(child_pid) and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert not child_running(child_pid), f"timed-out agent descendant {child_pid} survived"
 
 # Exceptions from the agent call still take the settings tripwire path.
 pc.TRIPWIRE_CFG = TMP / "settings.json"

@@ -162,7 +162,8 @@
    },
    "next": {
     "landed": "ui_seed",
-    "failed": "stuck_report"
+    "failed": "stuck_report",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "stuck_report": {
@@ -259,7 +260,8 @@
     "pass": "after_pass",
     "fail": "same_findings",
     "behind": "drift",
-    "no_verdict": "NO-VERDICT"
+    "no_verdict": "NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "carry_review": {
@@ -280,6 +282,7 @@
     "fail": "same_findings",
     "behind": "drift",
     "no_verdict": "NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED",
     "dry": "DRY"
    }
   },
@@ -315,7 +318,8 @@
     "fail": "same_findings",
     "conflict": "audit_conflict",
     "behind": "MAIN-MOVING",
-    "no_verdict": "NO-VERDICT"
+    "no_verdict": "NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "audit_conflict": {
@@ -342,7 +346,8 @@
     "pass": "ui_pass",
     "fail": "ui_fix",
     "stack_down": "BUILD-FAILED",
-    "no_verdict": "UI-NO-VERDICT"
+    "no_verdict": "UI-NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "ui_fix": {
@@ -357,7 +362,8 @@
    "why": "the UI review failed {count} times",
    "next": {
     "fixed": "ui_review",
-    "nothing": "RESTING"
+    "nothing": "RESTING",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "ui_pass": {
@@ -377,7 +383,8 @@
     "pass": "ready",
     "fail": "same_findings",
     "behind": "MAIN-MOVING",
-    "no_verdict": "NO-VERDICT"
+    "no_verdict": "NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "same_findings": {
@@ -399,7 +406,8 @@
     "evidence": "round",
     "flaky_rerun": "round_stop",
     "blocked_policy": "POLICY-HOLD",
-    "nothing": "RESTING"
+    "nothing": "RESTING",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "ready": {
@@ -420,7 +428,8 @@
     "fold_conflict": "RESTING",
     "fail": "RESTING",
     "behind": "MAIN-MOVING",
-    "no_verdict": "NO-VERDICT"
+    "no_verdict": "NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "land_try": {
@@ -445,7 +454,8 @@
     "fail_approved": "land_fix",
     "fail": "RESTING",
     "behind": "MAIN-MOVING",
-    "no_verdict": "NO-VERDICT"
+    "no_verdict": "NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "land_fix": {
@@ -458,7 +468,8 @@
     "again": "land_try",
     "cap": "RESTING",
     "nothing": "RESTING",
-    "pushed_code": "RESTING"
+    "pushed_code": "RESTING",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "ui_carry": {
@@ -483,7 +494,8 @@
    "next": {
     "pass": "mark_ready",
     "fail": "RESTING",
-    "no_verdict": "UI-NO-VERDICT"
+    "no_verdict": "UI-NO-VERDICT",
+    "fetch_failed": "FETCH-FAILED"
    }
   },
   "mark_ready": {
@@ -603,6 +615,12 @@
    "group": "parked",
    "retryable": true,
    "means": "script exception",
+   "then": "retried at the same head"
+  },
+  "FETCH-FAILED": {
+   "group": "parked",
+   "retryable": true,
+   "means": "the remote fetch of the PR head failed before its worktree was made",
    "then": "retried at the same head"
   },
   "CI-RED": {
