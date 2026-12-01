@@ -1123,17 +1123,17 @@ def src_path(wt):
 
 def render(tpl, **kv):
     text = config.prompt_file(tpl).read_text()
+    if "{{GUIDE}}" in text:  # the shared field guide every stage gets; it uses the same placeholders as the briefs
+        guide = config.prompt_file("field-guide.md").read_text().strip()
+        if CFG.field_guide and CFG.field_guide.exists():  # the per-project section: repo map, local check commands
+            guide += "\n\n" + CFG.field_guide.read_text().strip()
+        text = text.replace("{{GUIDE}}", guide)
     for k, v in {"{{ENV}}": "".join(f" {a}={b}" for a, b in CFG.agent_env.items()),   # extra env from pr-chain.toml [agent]
                  "{{RULES_DOC}}": CFG.rules_doc,                                      # the repo's own contributor rules
                  "{{RUFF_GATE}}": str(ROOT / "chain/ruff_gate.py"),
                  "{{FE}}": CFG.ui_frontend_dir, "{{FRAG_DIR}}": CFG.fragment_dir,
                  "{{PW_CACHE}}": (f"PLAYWRIGHT_BROWSERS_PATH={CFG.playwright_browsers} " if CFG.playwright_browsers else "")}.items():
         text = text.replace(k, v)
-    if "{{GUIDE}}" in text:  # the shared field guide every stage gets; it uses the same placeholders as the briefs
-        guide = config.prompt_file("field-guide.md").read_text().strip()
-        if CFG.field_guide and CFG.field_guide.exists():  # the per-project section: repo map, local check commands
-            guide += "\n\n" + CFG.field_guide.read_text().strip()
-        text = text.replace("{{GUIDE}}", guide)
     if "CALLS" in kv:  # one sentence for the call budget; flow.json agent_calls -1 = no limit, never "inf tool calls"
         kv["CALLS_RULE"] = ("No tool-call limit: take the calls the job needs, then write your file." if kv["CALLS"] == math.inf
                             else f"You have {kv['CALLS']} tool calls. At {kv.get('CALLS_SOFT', kv['CALLS'])} stop exploring and write your file.")
