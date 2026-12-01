@@ -184,6 +184,35 @@ def check_unknown_agent_usage_stops_issue_stage():
         assert stopped[0][1] == "NEEDS-PERSON"
 
 
+def check_missing_or_legacy_issue_budget_state_stops_stage():
+    for index, state in enumerate((None, {})):
+        work = SCRATCH / f"missing-budget-state-work-{index}"
+        issue_dir = work / "issues" / "73"
+        issue_dir.mkdir(parents=True)
+        if state is not None:
+            (issue_dir / "STATE.json").write_text(json.dumps(state))
+        (work / "ledger.jsonl").write_text(json.dumps(
+            {"stage": "agent", "pr": "i73", "cost": 12, "tokens": 1200}
+        ) + "\n")
+        pc.WORK = work
+        stopped = []
+        pc.die = lambda pr, status, why, records=stopped: records.append((pr, status, why))
+        try:
+            pc.issue_budget_check("i73", "build")
+        except pc.IssueBudgetStop as exc:
+            assert "cannot verify" in str(exc)
+        else:
+            raise AssertionError("missing or legacy budget state must stop before the next agent stage")
+        assert stopped[0][1] == "NEEDS-PERSON"
+
+
+def check_extra_deep_testing_tag_exceeds_extra_large_ceiling():
+    body = "## Acceptance criteria\n" + "".join(f"- Item {i}\n" for i in range(12))
+    plain = budgets.estimate(body)
+    tagged = budgets.estimate(body + "Effort: tests:extra_extra_large")
+    assert tagged["usd"] > plain["usd"] or tagged["tokens"] > plain["tokens"]
+
+
 check_plan_estimate_uses_acceptance_items_files_and_effort_tags()
 check_person_size_override_wins_and_is_optional()
 check_over_budget_stops_with_spend_budget_and_remaining_work()
@@ -197,4 +226,6 @@ check_malformed_ledger_stops_issue_stage_with_unknown_spend()
 check_missing_ledger_stops_issue_stage_with_unknown_spend()
 check_unreadable_issue_state_stops_issue_stage()
 check_unknown_agent_usage_stops_issue_stage()
+check_missing_or_legacy_issue_budget_state_stops_stage()
+check_extra_deep_testing_tag_exceeds_extra_large_ceiling()
 print("issue budget tests: PASS")
