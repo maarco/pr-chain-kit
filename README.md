@@ -11,30 +11,115 @@ pushes, posts comments and merges.
 
 1. **Update branch.** Merge the base branch in if the PR is behind. A red required check sends the failing log lines to a fixer.
 2. **Review.** A read-only agent checks out the exact head, runs probes and writes `PASS` or `FAIL` with findings.
-3. **Fix.** On `FAIL`, the reviewer fixes its own findings (red test first). A *new* reviewer judges the fix. Capped at 4 rounds.
+3. **Fix.** On `FAIL`, a fixer addresses the findings (red test first). A *new* reviewer judges the fix. Capped at 4 rounds.
 4. **Audit.** On `PASS`, a stronger model audits the head once more.
 5. **UI review** (UI PRs only). A scratch copy of the app starts, a vision model reviews screenshots, and the shots are posted on the PR for a person.
-6. **CI and merge.** The script waits for the required checks, approves with a second account and merges through the merge queue.
+6. **CI and merge.** The script waits for the required checks, approves with a second account and lands it individually or through a merge-flow batch, according to your configuration.
 
 Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, ...) and a one-line reason.
 
 ![One pull request: chain state, linked issue, review conversation and every step it took](https://raw.githubusercontent.com/maarco/pr-chain-kit/main/docs/images/pull-requests.png)
 
-## Install
+## Setup
 
-You need Python 3.11+, `git`, the `gh` CLI logged in, and the `claude` or `codex` CLI.
+### 1. Prepare the target repository and accounts
+
+Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.11+, Git,
+[`uv`](https://docs.astral.sh/uv/), the GitHub CLI (`gh`), and the Claude Code or Codex CLI. Authenticate the agent
+CLI and check that the models you choose are available to your account. The kit can manage one target repo per config.
+
+Log both GitHub accounts into `gh` and check `gh auth status`. PR authors cannot approve their own PRs: each PR needs
+an eligible non-author approver, and the configured merger needs write access. The chain obtains credentials for named
+accounts through `gh auth token --user`; confirm both accounts are accessible in the environment running the chain.
+The default `gh` account opens batch PRs and must differ from the batch approver. Confirm its Git credentials can push
+batch branches too. See [GitHub access in the operator guide](docs/OPERATOR.md#github-access-for-a-shared-organization-instance)
+for shared-organization credentials and the scope of the permissions check.
+
+Inventory the target's default branch, required check names, review rules, permitted merge methods, and any existing
+merge automation. The chain uses merge commits and calls `gh pr merge` at a pinned head; an existing bot may merge
+first. If you require GitHub's merge queue, configure its rules and CI separately and verify the end-to-end landing
+behavior for your repository. The starter pack's `auto-merge.yml` is a gate and merge workflow, not GitHub's merge
+queue. The kit's **merge-flow batch landing** is another feature again: it creates a PR containing multiple approved
+heads; it does not configure GitHub's queue.
+
+The [starter pack](starter-pack/README.md) provides example CI, review gates, changelog rules, and a protection
+script. Adapt and review them before use: the script has account placeholders and required governance files, creates
+a ruleset rather than configuring a merge queue, and its check names must be reconciled with your actual workflows
+and `[accounts] checks`. Its `--check` mode is read-only; applying protection changes GitHub settings and requires
+administrative access. You do not need to replace an existing working setup blindly.
+
+### 2. Install and initialize
+
+Install the command from Git, then preview initialization:
 
 ```bash
-uvx --from git+https://github.com/maarco/pr-chain-kit pr-chain init   # once published to PyPI: uvx pr-chain init
+uv tool install git+https://github.com/maarco/pr-chain-kit
+pr-chain init --dry-run
+pr-chain init
 ```
 
-Nothing is copied anywhere else: `uvx` keeps the package in its own cache. To keep a `pr-chain`
-command on your PATH, use `uv tool install git+https://github.com/maarco/pr-chain-kit` (later `uv tool install pr-chain`).
+Alternatively, run each command with `uvx --from git+https://github.com/maarco/pr-chain-kit pr-chain` in place of
+`pr-chain`. `init` asks for the target's `owner/name`, local checkout, author and merger accounts, and required CI
+checks. It writes `~/.config/pr-chain/pr-chain.toml` and copies editable model files beside it. An existing config is
+not replaced unless you use `init --force`; back it up or edit it instead. `PR_CHAIN_CONFIG` selects another config.
+The initializer splits checks on commas: if a check name contains a comma, correct the TOML list by hand afterward.
 
-`pr-chain init` asks for the repo, its local checkout, your two accounts and the required checks,
-checks Python, `git`, GitHub CLI login, an agent CLI and the checkout, and names fixes for missing requirements.
-Use `pr-chain init --dry-run` to preview the setup and checks without writing files. New configs cap daily
-agent usage at 500,000 tokens and keep agent sandboxing enabled.
+The checks in `init` only verify Python, tool availability, a `gh` login, and that the checkout directory exists.
+They do not verify the clone's remote, both accounts' access, agent authentication, GitHub rules, or the complete
+landing path. New configs set a 500,000 daily token cap and enable reviewer sandboxing.
+
+### 3. Configure the project
+
+Edit your config using [the commented template](pr-chain.toml) as a reference:
+
+- Verify `[repo] slug`, `default_branch` and `checkout` point at the intended repository. Set its Python interpreter,
+  `run_prefix`, source paths and `[[merge_checks]]` as appropriate for its actual local tests.
+- Set `[accounts] authors`, `trusted`, `merger`, `approver_of`, and `checks` for your workflow. Only PRs from listed
+  authors are picked. Check names must match GitHub exactly. Each author needs a non-author approver with access.
+- Write a project field guide with the repo map, local test commands, and paths agents must not touch; use
+  [the example](examples/kollab/field-guide-project.md) as a starting point and set `[project] field_guide` to its path.
+- The shipped `models.json` selects Claude commands for every stage. To use Codex, edit the stage entries in the
+  copied `models.json` to `cmd:` names from the adjacent `commands.json`, or use the board. Check the command, model,
+  shell and CLI login work in your environment. See [model settings](docs/OPERATOR.md#commands).
+- On Linux, the legacy reviewer guard requires `[agent] require_sandbox = false` without macOS `sandbox-exec`.
+  This relies on a post-run clean-worktree check; it does not prevent writes. Optional Linux sandbox profiles are
+  described in the config template. On macOS the default requires `sandbox-exec`.
+- Set `[ui] enabled = false` if you do not want UI review. Otherwise configure a project-specific stack script,
+  frontend and screenshot settings; the template's example stack serves the kit's board, not your application.
+- Review `[changelog]`, `[labels]`, and `[limits]` for your repo. Agents run unattended with permission prompts off;
+  use a machine and accounts appropriate for that access.
+
+Choose your landing mode explicitly:
+
+```toml
+[land]
+mode = "batch"  # use "pr" for the default, individual PR landing
+```
+
+Batch mode enables the bundled merge-flow planner; no separate merge-flow installation is needed. It creates a batch
+branch and PR and requires CI and repository rules that can run and pass on that PR, a merge-commit path, and a
+non-author approver. The chain still checks the individual PRs' required checks. See [Batch landing](#batch-landing)
+for how it behaves and how to roll it back. Start with `mode = "pr"` if you do not want batching.
+
+### 4. Verify and run
+
+```bash
+pr-chain permissions                 # inspect configured credential permissions; see operator guide for limits
+pr-chain pick                        # read-only: which PR would run next
+pr-chain run <pr> --dry-run          # preview through the review launch; no agent or remote writes
+pr-chain board &                     # http://127.0.0.1:8790
+```
+
+The dry run does not exercise agent execution or the full CI and landing path. Verify those with a suitable test PR
+and inspect its results before starting the unattended loop. `pr-chain run <pr> --land` runs the chain for real and can
+push, comment, approve and merge. In batch mode it can instead leave an approved PR `BATCH-READY`; `pr-chain resume`
+advances waiting PRs and batches and can write to GitHub. Each `pr-chain loop` lap calls `resume` and picks work:
+
+```bash
+pr-chain run <pr> --land             # real run
+pr-chain resume                      # advance waiting work, including batches
+nohup pr-chain loop &                # run continuously
+```
 
 Stable release updates are off by default and require an explicit managed installation. See
 [the operator guide](docs/OPERATOR.md#stable-release-updates) for setup and recovery.
@@ -43,36 +128,15 @@ Stable release updates are off by default and require an explicit managed instal
 |---|---|
 | Your config | `~/.config/pr-chain/pr-chain.toml` (`PR_CHAIN_CONFIG` overrides it) |
 | Model choice per stage | `~/.config/pr-chain/models.json`, `commands.json`, `profiles.json` |
-| Prompts you edit on the board | `~/.config/pr-chain/prompts/<name>.md`; prompts you never edited keep updating with the kit |
-| Limits (PRs at once, rounds...) | `[limits]` in your `pr-chain.toml` |
+| Prompts edited on the board | `~/.config/pr-chain/prompts/<name>.md` |
 | Run history, per-PR state, agent logs | `~/.local/state/pr-chain/work` |
-| One checkout of your repo per stage | `~/.local/state/pr-chain/wt`, removed when a chain ends |
+| Stage worktrees | `~/.local/state/pr-chain/wt`, removed when a chain ends |
 | The kit's own files | `pr-chain path` prints it |
 
-## Use it
-
-```bash
-pr-chain pick                      # read-only: which PR would run next
-pr-chain run <pr> --dry-run        # walk one PR without launching agents
-pr-chain run <pr> --land           # run it for real
-pr-chain compare <n> --brief FILE --command claude-sonnet-low --command claude-sonnet-medium
-pr-chain board &                   # the board at http://127.0.0.1:8790
-nohup pr-chain loop &              # run continuously
-```
-
-(With `uvx`, put `uvx pr-chain` where these say `pr-chain`.)
-
-Working from a clone instead: run `python3 -B bin/pr-chain ...` and put your config in
-`pr-chain.local.toml` at the repo root. It is gitignored and wins over `~/.config/pr-chain/`. From a clone, board
-prompt edits go straight into `chain/prompts/`.
-
-## What your repo needs
-
-- **Two GitHub accounts.** One opens PRs, the other approves and merges (GitHub blocks self-approval).
-- **Branch protection with required checks and a merge queue.** `starter-pack/` has the workflows,
-  a definition-of-done gate and a one-command branch-protection script. See `starter-pack/README.md`.
-- **A field guide** for the agents: your repo map, local check commands and paths they must not
-  touch. Start from `examples/kollab/field-guide-project.md` and point `[project] field_guide` at it.
+Working from a clone: invoke the wrapper with `python3 -m pr_chain_kit.cli ...` from the clone root for
+`init`, `board`, `loop`, and other commands. Chain
+operations also work with `python3 -B bin/pr-chain ...`. A clone's gitignored `pr-chain.local.toml` wins over the
+user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits go straight into `chain/prompts/`.
 
 ## Settings worth knowing
 
@@ -92,6 +156,9 @@ and accounts you are fine handing to an agent.
 ![The loop page: every stage, its model and its prompt, editable in place](https://raw.githubusercontent.com/maarco/pr-chain-kit/main/docs/images/loop-wiki.png)
 
 ## Batch landing
+
+Merge-flow is included in the kit and is enabled by `[land] mode = "batch"` as described above. It plans batches;
+GitHub repository rules and CI still govern the resulting batch PR.
 
 For repos that require "branch up to date" and dismiss approvals on push: landing PRs one by one makes the chain merge
 main into every waiting PR each time main moves, which drops its approval and reruns its CI. With `[land] mode = "batch"`
