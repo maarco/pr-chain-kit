@@ -2003,7 +2003,8 @@ def activity_view(now=None):
     # matching each explicit start at most once to avoid counting the same attempt twice.
     unmatched = [(n, t) for n, t in starts if isinstance(n, int) and t is not None]
     for number, stamp in sorted(builds, key=lambda x: x[1]):
-        matches = [(abs(t - stamp), j) for j, (n, t) in enumerate(unmatched) if n == number and abs(t - stamp) <= 600]
+        matches = [(abs(t - stamp), j) for j, (n, t) in enumerate(unmatched)
+                   if n == number and t - 5 <= stamp <= t + 24 * 3600]
         if matches:
             unmatched.pop(min(matches)[1])
         elif (i := bucket(stamp)) is not None:

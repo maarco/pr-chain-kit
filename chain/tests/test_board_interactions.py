@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
     now = datetime(2026, 12, 1, 12, tzinfo=UTC).timestamp()
     def stamp(seconds):
         return datetime.fromtimestamp(now - seconds, UTC).isoformat()
-    board._full_ledger = lambda: [None, {'stage': 'issue-start', 'issue': 3, 'ts': stamp(1200)},
+    board._full_ledger = lambda: [None, {'stage': 'issue-start', 'issue': 3, 'ts': stamp(1900)},
                                   {'stage': 'agent', 'role': 'build', 'pr': 'i3', 'secs': 200, 'ts': stamp(1000)},
                                   {'stage': 'agent', 'role': 'build', 'pr': 'i4', 'secs': 600, 'ts': stamp(4000)},
                                   {'stage': 'end', 'pr': 7, 'ts': stamp(4800)},
