@@ -27,6 +27,8 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 
 `[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
+At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
+protection and rulesets. Optional red checks do not stop a land; a required check that is failing or still pending does.
 
 ## GitHub access for a shared organization instance
 
@@ -155,6 +157,8 @@ pr-chain resume               # PRs waiting on a person
 pr-chain status               # one line per PR the chain has touched
 pr-chain models               # effective model per stage and its source
 pr-chain report [--json]       # read-only effectiveness report from the ledger
+pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix-model sonnet --gate-model opus \
+  --effort medium --parallelism 2 --review-rounds 2
 pr-chain report --export csv   # project spend, effort and outcome export
 pr-chain report --export markdown
 pr-chain clean 970            # remove leftover worktrees (never --force)
@@ -178,6 +182,12 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 - Project exports use only ledger data. Missing cost, size, and effort estimates are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
+- `simulate-spend` estimates a batch from local recorded agent runs. Model flags match exact ledger model names;
+  without a flag, runs from any model are pooled. Each issue is modeled as one build, the chosen review rounds,
+  one fix for each earlier review, and one gate. Low/high use the smallest/largest matching runs, and a metric
+  needs at least three usable samples per stage or the total is shown as unknown. Effort scales recorded tokens,
+  dollars and time by 0.75 (low), 1.0 (medium) or 1.5 (high). Parallelism changes elapsed time only. It is a
+  planning estimate, not a charge or a live query of issue state.
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate); the kollab setup (Codex) is `examples/kollab/models.json`.
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.

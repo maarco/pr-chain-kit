@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="ruff-invocation-error-")).resolve()
@@ -59,7 +60,8 @@ fake_command = TMP / "ruff-command"
 fake_command.write_text("#!/bin/sh\nprintf 'No module named ruff\\n' >&2\nexit 1\n")
 fake_command.chmod(0o755)
 chain.PY = fake_command
-added_findings = chain.ruff_added(added_repo, base, head, ["sample.py"])
+with patch.object(chain.shutil, "which", return_value=None):
+    added_findings = chain.ruff_added(added_repo, base, head, ["sample.py"])
 assert added_findings and added_findings[0].startswith("ruff could not run:"), added_findings
 
 print("test_ruff_invocation_errors: PASS (both Ruff runners surface startup errors)")
