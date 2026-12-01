@@ -67,3 +67,8 @@ def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
             waiter.wait(timeout=2)
         holder.terminate()
         holder.wait(timeout=2)
+
+
+if __name__ == '__main__':  # CI executes test files directly.
+    import pytest
+    raise SystemExit(pytest.main([__file__, '-q', '-p', 'no:cacheprovider']))

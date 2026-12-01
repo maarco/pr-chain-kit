@@ -23,3 +23,8 @@ def test_non_object_json_output_is_not_a_successful_result(tmp_path):
     (tmp_path / "out.jsonl").write_text("[]\n")
 
     assert recovery.result_rc(tmp_path) == 1
+
+
+if __name__ == '__main__':  # CI executes test files directly.
+    import pytest
+    raise SystemExit(pytest.main([__file__, '-q', '-p', 'no:cacheprovider']))
