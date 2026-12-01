@@ -45,6 +45,32 @@ def test_ssh_restores_results_and_drops_controller_temp_paths(monkeypatch, tmp_p
     assert all(key not in stage_command for key in ("TMPDIR=", "TMP=", "TEMP="))
 
 
+def test_ssh_drops_controller_readonly_binds(monkeypatch, tmp_path):
+    workspace = tmp_path / "worktree"
+    workspace.mkdir()
+    commands = []
+
+    def fake_run(args, **kwargs):
+        command = args[-1]
+        commands.append(command)
+        if "tar -czf -" in command:
+            with tarfile.open(fileobj=kwargs["stdout"], mode="w:gz"):
+                pass
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    controller_checkout = str(tmp_path / "controller-checkout")
+    command = ["/usr/bin/bwrap", "--ro-bind", "/", "/",
+               "--ro-bind", controller_checkout, controller_checkout,
+               "--ro-bind", str(workspace), str(workspace), "--", "agent"]
+    runners.SSHTransport().run("test-host", command, workspace, {}, 10)
+
+    stage_command = next(command for command in commands if "cd " in command)
+    assert controller_checkout not in stage_command, stage_command
+    assert "--ro-bind / /" in stage_command, stage_command
+    assert str(workspace) not in stage_command, stage_command
+
+
 def test_container_does_not_mount_controller_gh_config(tmp_path):
     gh_config = tmp_path / "controller-gh"
     gh_config.mkdir()
