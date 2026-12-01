@@ -34,3 +34,10 @@ def test_changed_files_keeps_renamed_docs(tmp_path):
     files = git(repo, "diff", "--name-only", filter_arg, "main...HEAD").stdout.split()
 
     assert "docs/reference.md" in files, f"renamed documentation omitted from changed files: {files!r}"
+
+
+if __name__ == '__main__':  # CI executes each test file directly.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='docs-rename-') as tmp:
+        test_changed_files_keeps_renamed_docs(pathlib.Path(tmp))
+    print('renamed documentation coverage: PASS')
