@@ -54,7 +54,7 @@ finally:
 # ---- bin/pr-chain's agent timeout path goes through the helper, never a bare os.killpg
 src = (root / "bin/pr-chain").read_text()
 check("bin/pr-chain has no bare os.killpg", src.count("os.killpg("), 0)
-check("both bin/pr-chain timeout paths use procs.kill_group", src.count("procs.kill_group(proc.pid"), 4)
+check("all agent cleanup paths use procs.kill_group", src.count("procs.kill_group(proc.pid"), 6)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall kill_group checks passed")
 sys.exit(1 if fails else 0)
