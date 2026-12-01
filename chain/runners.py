@@ -154,6 +154,18 @@ class ContainerRunner:
         mapped = [part.replace(str(workspace), "/workspace") for part in command]
         if local_brief and not local_brief.is_relative_to(workspace):
             mapped = [part.replace(str(local_brief), "/pr-chain-brief") for part in mapped]
+        if mapped and Path(mapped[0]).name == "bwrap":
+            isolated = []
+            index = 0
+            while index < len(mapped):
+                if mapped[index] == "--ro-bind" and index + 2 < len(mapped):
+                    source = Path(mapped[index + 1])
+                    if source.is_absolute() and str(source) != "/workspace":
+                        index += 3
+                        continue
+                isolated.append(mapped[index])
+                index += 1
+            mapped = isolated
         if self.template.tools:
             checks = "; ".join(f"command -v {shlex.quote(tool)} >/dev/null || exit 127" for tool in self.template.tools)
             mapped = ["sh", "-lc", f"{checks}; exec \"$@\"", "pr-chain-tools", *mapped]
