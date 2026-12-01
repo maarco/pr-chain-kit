@@ -69,4 +69,37 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-startup-') as tmp:
         finally:
             if scope.process is not None and scope.process.poll() is None:
                 scope.stop()
+# The agent can exit while a detached child remains; its original cgroup is still owned.
+with tempfile.TemporaryDirectory(prefix='agent-scope-exit-') as tmp:
+    root = Path(tmp)
+    ready = root / 'ready'
+    child = ('import os,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+             'open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(60)')
+    parent = ('import subprocess,sys,time; '
+              'subprocess.Popen([sys.executable,"-c",sys.argv[2],sys.argv[1]],start_new_session=True); '
+              'time.sleep(1)')
+    scope = AgentScope()
+    with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
+        try:
+            scope.start([sys.executable, '-c', parent, str(ready), child], cwd=root, env=os.environ.copy(), stdout=out, stderr=err)
+            scope.process.wait(timeout=10)
+            assert ready.exists() and scope.group_path
+            pid = int(ready.read_text())
+            assert scope.unit in Path(f'/proc/{pid}/cgroup').read_text()
+            scope.stop()
+            status = Path(f'/proc/{pid}/status')
+            assert not status.exists() or '\nState:\tZ' in status.read_text()
+        finally:
+            if scope.process is not None:
+                try:
+                    scope.stop()
+                except ScopeError:
+                    pass
+# An already-finished, empty scope can be verified even after systemd unloads it.
+with tempfile.TemporaryDirectory(prefix='agent-scope-empty-') as tmp:
+    scope = AgentScope()
+    with (Path(tmp) / 'out').open('w') as out:
+        scope.start([sys.executable, '-c', 'import time; time.sleep(1)'], cwd=tmp, env=os.environ.copy(), stdout=out, stderr=out)
+        scope.process.wait(timeout=10)
+        scope.stop()
 print('agent scope containment: PASS')

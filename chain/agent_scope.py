@@ -25,6 +25,7 @@ class AgentScope:
         self.unit = f"pr-chain-agent-{uuid.uuid4().hex}.scope"
         self.process = None
         self.registered = False
+        self.group_path = None
 
     def _state(self):
         try:
@@ -35,6 +36,17 @@ class AgentScope:
         if result.returncode != 0:
             raise ScopeError("cannot inspect agent scope: " + result.stderr.strip()[:200])
         return result.stdout.strip()
+
+    def _group(self):
+        try:
+            result = subprocess.run(["systemctl", "--user", "show", self.unit, "--property=ControlGroup", "--value"],
+                                    capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ScopeError(f"cannot inspect agent cgroup: {exc}") from exc
+        group_path = result.stdout.strip()
+        if result.returncode or not group_path.startswith("/") or ".." in Path(group_path).parts:
+            raise ScopeError("agent cgroup could not be identified")
+        return group_path
 
     def start(self, command, *, cwd, env, stdout, stderr, startup_timeout=10):
         if self.process is not None:
@@ -51,6 +63,7 @@ class AgentScope:
             if self.process.poll() is not None:
                 raise ScopeError("agent exited before its scope was registered")
             if self._state() == "active":
+                self.group_path = self._group()
                 self.registered = True
                 return self.process
             time.sleep(.05)
@@ -60,21 +73,14 @@ class AgentScope:
         """Stop this unique scope, including after an uncertain startup, and verify termination."""
         if self.process is None:
             raise ScopeError("agent scope was not started")
-        try:
-            group = subprocess.run(["systemctl", "--user", "show", self.unit, "--property=ControlGroup", "--value"],
-                                   capture_output=True, text=True, timeout=5, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ScopeError(f"cannot inspect agent cgroup: {exc}") from exc
-        group_path = group.stdout.strip()
-        if group.returncode or not group_path.startswith("/") or ".." in Path(group_path).parts:
-            raise ScopeError("agent cgroup could not be identified")
+        group_path = self.group_path or self._group()
         events = Path("/sys/fs/cgroup") / group_path.lstrip("/") / "cgroup.events"
         try:
             result = subprocess.run(["systemctl", "--user", "stop", self.unit], capture_output=True, text=True,
                                     timeout=10, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ScopeError(f"cannot stop agent scope: {exc}") from exc
-        if result.returncode:
+        if result.returncode and (self.process.poll() is None or self._state() not in ("inactive", "failed")):
             raise ScopeError("cannot stop agent scope: " + result.stderr.strip()[:200])
         try:
             self.process.wait(timeout=5)

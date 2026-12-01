@@ -11,7 +11,7 @@ import agent_scope
 def attempt(*, state='inactive', contents='populated 0\n', stop_rc=0, read_error=None):
     with patch.object(agent_scope.sys, 'platform', 'linux'), patch.object(agent_scope.shutil, 'which', return_value='/bin/tool'):
         scope = agent_scope.AgentScope()
-    scope.process = SimpleNamespace(wait=lambda **kwargs: 0)
+    scope.process = SimpleNamespace(wait=lambda **kwargs: 0, poll=lambda: None)
     def run(args, **kwargs):
         if 'show' in args:
             return SimpleNamespace(returncode=0, stdout='/user.slice/scope', stderr='')
