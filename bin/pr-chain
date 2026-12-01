@@ -926,7 +926,8 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
 
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
-    issue_budget_check(pr, role)
+    if not DRY:
+        issue_budget_check(pr, role)
     def invoke():
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
