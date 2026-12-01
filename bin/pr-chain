@@ -1162,21 +1162,24 @@ def scrub(text):
 
 
 # ---------------------------------------------------------------- stages
-FOLD_LOCK = WORK / "fold.lock"
+FOLD_LOCKS = WORK / "fold-locks"
 
 
-def heal_train():
-    """The shared fold worktree must be clean before each fold. A crash mid-merge (the full disk, 11-14 12:29) left a merge open
-    there and every later fold stopped with "train worktree is dirty". Called under FOLD_LOCK, so no fold is using it; the
-    worktree is the chain's own scratch, rebuilt from origin/main."""
-    if kit.TRAIN.exists() and sh("git", "-C", str(kit.TRAIN), "status", "--porcelain").stdout.strip():
-        sh("git", "-C", str(kit.TRAIN), "merge", "--abort")
-        if sh("git", "-C", str(kit.TRAIN), "status", "--porcelain").stdout.strip():
-            shutil.rmtree(kit.TRAIN, ignore_errors=True)
-        ledger(stage="train-heal", path=str(kit.TRAIN))
-    if not kit.TRAIN.exists():  # fold.py merges main in this one long-lived worktree
+def fold_worktree(pr):
+    """A fold worktree dedicated to one PR, kept beside the configured train worktree."""
+    return kit.TRAIN.with_name(f"{kit.TRAIN.name}-pr-{pr}")
+
+
+def heal_train(train):
+    """Rebuild this PR's fold worktree after a crash left a merge or other dirty state behind."""
+    if train.exists() and sh("git", "-C", str(train), "status", "--porcelain").stdout.strip():
+        sh("git", "-C", str(train), "merge", "--abort")
+        if sh("git", "-C", str(train), "status", "--porcelain").stdout.strip():
+            shutil.rmtree(train, ignore_errors=True)
+        ledger(stage="train-heal", path=str(train))
+    if not train.exists():
         sh("git", "-C", str(CHECKOUT), "worktree", "prune")
-        sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", "--detach", str(kit.TRAIN), "origin/main", check=True)
+        sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", "--detach", str(train), "origin/main", check=True)
 
 
 class FoldRed(RuntimeError):
@@ -1208,19 +1211,24 @@ def fold(pr, info):
         log("[dry] would run fold.py --push")
         return head
     import fcntl
-    with open(FOLD_LOCK, "a") as lk:  # fold.py works in ONE shared worktree: one fold at a time (#954 + #790 collided, 11-14)
+    train = fold_worktree(pr)
+    lock = FOLD_LOCKS / f"{pr}.lock"
+    FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        heal_train()
-        p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push", timeout=900)
+        heal_train(train)
+        env = dict(os.environ, KIT_TRAIN=str(train))
+        p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
+               timeout=900, env=env)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
         return branch_head(info2)
     if p.returncode == 2:
-        sh("git", "-C", str(kit.TRAIN), "merge", "--abort")
+        sh("git", "-C", str(train), "merge", "--abort")
         return None
     if p.returncode == 3:
-        sh("git", "-C", str(kit.TRAIN), "merge", "--abort")
+        sh("git", "-C", str(train), "merge", "--abort")
         raise FoldRed((p.stdout + p.stderr)[-3000:])
     raise RuntimeError(f"fold.py failed rc={p.returncode}: {(p.stdout + p.stderr)[-300:]}")
 
