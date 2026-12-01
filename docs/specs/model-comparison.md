@@ -16,6 +16,8 @@ The first slice runs one issue brief through two or more configured commands on 
 ## Contract
 Commands come from the configured `commands.json` beside the configured models file. Names end in `-low`, `-medium`, `-high`, or `-max` and must contain a `<brief.md>` slot. Claude command lines receive `--max-budget-usd`; Codex commands are rejected because its CLI has no supported per-run spend-cap option. The default cap is $5 per run. Runs start from the clean local checkout's `HEAD`; branches use `compare/issue-<issue>-...`. Logs and `results.json` live under the configured work directory's `comparisons/` folder. No GitHub operation is part of this command.
 
+The result parser skips valid JSON lines whose top-level value is not an object. If no result object is found, reported cost and token metrics are unknown.
+
 ## Scenarios
 - If fewer than two distinct commands are supplied, the command exits with an input error and starts no worktrees.
 - If the source checkout is dirty, the command refuses to start, so comparison runs share a known base.
