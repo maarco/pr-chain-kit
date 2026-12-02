@@ -49,6 +49,25 @@ def _protects_workspace(command, workspace):
     )
 
 
+def _readonly_root(command):
+    return any(command[index:index + 3] == ["--ro-bind", "/", "/"]
+               for index in range(len(command) - 2))
+
+
+def _bind_writable_home(command, home):
+    """Expose the runner's own writable home through a read-only bwrap root."""
+    if not command or Path(command[0]).name != "bwrap" or not _readonly_root(command):
+        return command
+    if any(command[index:index + 3] == ["--bind", home, home]
+           for index in range(len(command) - 2)):
+        return command
+    try:
+        boundary = command.index("--")
+    except ValueError:
+        return command
+    return [*command[:boundary], "--bind", home, home, *command[boundary:]]
+
+
 def _translate_bwrap_binds(command, remote_workspace, protect_workspace, writable_paths=()):
     """Keep only binds that refer to the runner filesystem or its mapped worktree."""
     if not command or Path(command[0]).name != "bwrap":
@@ -123,7 +142,6 @@ class SSHTransport:
                     remote_env.pop(key, None)  # use the remote account's own home and CLI setup
                 if env.get("GH_CONFIG_DIR"):
                     remote_env["GH_CONFIG_DIR"] = remote + "/no-gh"
-                assignments = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in remote_env.items())
                 # The legacy reviewer protects the worktree by binding a controller-side parent
                 # read-only. Recreate that protection at the remote workspace before dropping it.
                 protect_workspace = _protects_workspace(command, workspace)
@@ -136,6 +154,17 @@ class SSHTransport:
                     remote_command, remote_cwd, protect_workspace,
                     writable_paths=(remote_output,) if output_dir else (),
                 )
+                if _readonly_root(remote_command):
+                    home_result = subprocess.run(
+                        ["ssh", host, 'printf %s "$HOME"'], capture_output=True, text=True,
+                        check=True, timeout=timeout,
+                    )
+                    remote_home = (getattr(home_result, "stdout", "") or "").strip()
+                    if not remote_home.startswith("/"):
+                        remote_home = "/tmp/pr-chain-home"
+                    remote_env["HOME"] = remote_home
+                    remote_command = _bind_writable_home(remote_command, remote_home)
+                assignments = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in remote_env.items())
                 run = f"cd {shlex.quote(remote_cwd)} && env {assignments} {shlex.join(remote_command)}"
                 result = subprocess.run(["ssh", host, run], timeout=timeout, check=False,
                                         stdout=stdout, stderr=stderr)
@@ -233,6 +262,7 @@ class ContainerRunner:
                     "--volume", f"{workspace}:/workspace", "--workdir", "/workspace"]
             if output_dir:
                 args.extend(["--volume", f"{output_dir}:/pr-chain-output"])
+            args.extend(["--tmpfs", "/tmp/pr-chain-home"])
             brief_container_path = None
             if local_brief and not local_brief.is_relative_to(workspace):
                 brief_copy = Path(temp_dir) / "brief.md"
@@ -261,6 +291,7 @@ class ContainerRunner:
                     mapped, "/workspace", protect_workspace,
                     writable_paths=("/pr-chain-output",) if output_dir else (),
                 )
+                mapped = _bind_writable_home(mapped, "/tmp/pr-chain-home")
             if self.template.tools:
                 checks = "; ".join(f"command -v {shlex.quote(tool)} >/dev/null || exit 127" for tool in self.template.tools)
                 mapped = ["sh", "-lc", f"{checks}; exec \"$@\"", "pr-chain-tools", *mapped]
