@@ -4260,6 +4260,17 @@ def cmd_clean(a):
     cleanup_pr(a.pr, force=pr_state(a.pr) in ("MERGED", "CLOSED"))
 
 
+def nonnegative_days(value):
+    """Parse a nonnegative day count for report lookbacks."""
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if days < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return days
+
+
 def main():
     global DRY
     ap = argparse.ArgumentParser(prog="pr-chain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -4293,7 +4304,7 @@ def main():
     sub.add_parser("status")
     rp = sub.add_parser("report", help="read-only: end states, review rounds, minutes, rests, reverts and fix follow-ups")
     rp.add_argument("--json", action="store_true", help="machine-readable output")
-    rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
+    rp.add_argument("--since", type=nonnegative_days, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
     sim = sub.add_parser("simulate-spend", help="estimate issue batch tokens, dollars, and time from recorded runs")

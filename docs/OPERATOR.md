@@ -162,7 +162,7 @@ pr-chain land 970 --land      # skip review/fix: gate + land at the current head
 pr-chain resume               # PRs waiting on a person
 pr-chain status               # one line per PR the chain has touched
 pr-chain models               # effective model per stage and its source
-pr-chain report [--json]       # read-only effectiveness report from the ledger
+pr-chain report [--json] [--since DAYS]  # DAYS must be zero or greater
 pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix-model sonnet --gate-model opus \
   --effort medium --parallelism 2 --review-rounds 2
 pr-chain report --export csv   # project spend, effort and outcome export
