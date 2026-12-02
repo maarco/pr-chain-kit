@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
+import procs  # noqa: E402
 config.ensure_standalone()
 
 WORK = CONF.work
@@ -404,11 +405,7 @@ def start_loop():
 
 
 def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except Exception:
-        return False
+    return _pid_alive(pid)
 
 
 def tail(path, size=8000):
@@ -1425,14 +1422,10 @@ def chain_state(n):
 
 def _pid_alive(value):
     try:
-        pid = int(value)
-        if pid <= 0:
-            return False
-        os.kill(pid, 0)
-        return True
+        return procs.pid_alive(value)
     except PermissionError:
         return True
-    except (ValueError, TypeError, OverflowError, ProcessLookupError):
+    except (OSError, ValueError, TypeError, OverflowError):
         return False
 
 
