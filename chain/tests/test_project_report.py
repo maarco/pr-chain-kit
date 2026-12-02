@@ -71,3 +71,15 @@ def test_digit_string_pr_ids_keep_issue_outcome_and_rework_associations():
         "effort_actual_seconds": 9, "effort_estimate_seconds": "unknown", "cost_actual_usd": 0.5,
         "cost_estimate_usd": "unknown", "cost_status": "known", "outcome": "MERGED", "rework": "true",
     }]
+
+
+def test_csv_export_marks_huge_integer_cost_unknown(tmp_path):
+    work = tmp_path
+    (work / "ledger.jsonl").write_text(json.dumps({
+        "stage": "agent", "role": "build", "cost": 10**1000,
+    }) + "\n")
+    output = io.StringIO()
+
+    assert report.run(work, use_git=False, export="csv", out=output) == 0
+
+    assert "unknown,unknown,unknown,unknown,build,unknown,unknown,unknown,unknown,unknown,unknown,false" in output.getvalue()
