@@ -135,6 +135,7 @@ class Cfg:
         notify = data.get("notify", {})
         updates = data.get("updates", {})
         tools = data.get("tools", {})
+        self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
 
@@ -212,6 +213,7 @@ class Cfg:
         self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
+        self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
