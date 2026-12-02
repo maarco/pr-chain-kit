@@ -83,3 +83,15 @@ def test_csv_export_marks_huge_integer_cost_unknown(tmp_path):
     assert report.run(work, use_git=False, export="csv", out=output) == 0
 
     assert "unknown,unknown,unknown,unknown,build,unknown,unknown,unknown,unknown,unknown,unknown,false" in output.getvalue()
+
+
+def test_csv_export_marks_huge_integer_effort_unknown(tmp_path):
+    work = tmp_path
+    (work / "ledger.jsonl").write_text(json.dumps({
+        "stage": "agent", "role": "build", "secs": 10**1000, "cost": 0.25,
+    }) + "\n")
+    output = io.StringIO()
+
+    assert report.run(work, use_git=False, export="csv", out=output) == 0
+
+    assert "unknown,unknown,unknown,unknown,build,unknown,unknown,0.25,unknown,known,unknown,false" in output.getvalue()
