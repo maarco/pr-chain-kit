@@ -72,6 +72,10 @@
    "value": 400,
    "what": "nodes one run may enter before it ends as ERROR (no flow can loop forever)"
   },
+  "max_agent_runs_per_pr": {
+   "value": 12,
+   "what": "agent runs across every run and head of one PR before NEEDS-PERSON"
+  },
   "agent_timeout_minutes": {
    "value": 60,
    "what": "minutes one agent may run before its process group is killed; -1 = no timeout"
@@ -219,6 +223,7 @@
    "do": "ci_red",
    "next": {
     "red": "same_findings",
+    "platform_hold": "NEEDS-PERSON",
     "not_red": "merge_gates",
     "dry": "DRY"
    }
@@ -660,8 +665,8 @@
   "NEEDS-PERSON": {
    "group": "stopped",
    "label": "chain/needs-person",
-   "means": "STUCK was lifted stuck_lifts_max times and came back each time",
-   "then": "waits until a person removes the label"
+   "means": "the PR-wide agent-run cap was reached, CI failed only on an unsupported host platform, or STUCK was lifted stuck_lifts_max times and came back each time",
+   "then": "waits until a person removes the label; the end reason records the cap or CI platform evidence"
   },
   "POLICY-HOLD": {
    "group": "stopped",

@@ -3,6 +3,8 @@ import atexit, contextlib, importlib.machinery, importlib.util, json, os, pathli
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="batch--prc"))
 atexit.register(shutil.rmtree, tmp, True)
+GIT_TEMPLATE = tmp / "git-template"
+GIT_TEMPLATE.mkdir()
 root = pathlib.Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
 os.environ["KIT_WORK"] = str(tmp / "work")
@@ -49,12 +51,22 @@ class World:
         World.count += 1
         d = tmp / f"world{World.count}"
         self.up, self.dev, self.repo = d / "up.git", d / "dev", d / "checkout"
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.up)], check=True)
-        subprocess.run(["git", "clone", "-q", str(self.up), str(self.dev)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "init", "-q", "--bare", f"--template={GIT_TEMPLATE}", "-b", "main", str(self.up)], check=True
+        )
+        subprocess.run(
+            ["git", "clone", "-q", f"--template={GIT_TEMPLATE}", str(self.up), str(self.dev)],
+            check=True,
+            capture_output=True,
+        )
         self.g("checkout", "-q", "-b", "main")
         self.base = self.commit({"a.py": "1\n", "b.py": "2\n"}, "base", age=base_age_hours)
         self.g("push", "-q", "origin", "main")
-        subprocess.run(["git", "clone", "-q", str(self.up), str(self.repo)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "clone", "-q", f"--template={GIT_TEMPLATE}", str(self.up), str(self.repo)],
+            check=True,
+            capture_output=True,
+        )
         self.prs, self.calls, self.lands, self.chains, self.next_batch = {}, [], [], [], 900
         shutil.rmtree(pc.WORK, ignore_errors=True)
         pc.WORK.mkdir(parents=True)
@@ -219,6 +231,8 @@ with section("config"):
 # ---------------------------------------------------------------- needs_main, fold, review
 with section("behind but clean"):
     w = World(); head = w.pr(1, {"f1.py": "1\n"}); main = w.move_main({"m.py": "m\n"})
+    hooks = (w.up / "hooks", w.dev / ".git" / "hooks", w.repo / ".git" / "hooks")
+    check("World repositories omit copied Git hook templates", [p.name for d in hooks for p in d.glob("*")], [])
     check("needs_main: batch, behind and clean -> False", pc.needs_main(head, main), False)
     check("fold: batch leaves a behind-but-clean PR unfolded", (pc.fold(1, pc.pr_info(1)), [c for c in w.calls if c == ("fold.py",)]), (head, []))
     pc.DRY = True
