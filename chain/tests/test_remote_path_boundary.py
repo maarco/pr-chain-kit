@@ -95,6 +95,18 @@ def test_container_remaps_controller_readonly_bind_sources(tmp_path):
     assert "/controller/repo" not in args and "/controller/worktrees" not in args, args
 
 
+def test_container_preserves_readonly_worktree_when_parent_bind_is_removed(tmp_path):
+    workspace = tmp_path / "worktrees" / "review"
+    workspace.mkdir(parents=True)
+    parent = str(workspace.parent)
+    command = ["/usr/bin/bwrap", "--dev-bind", "/", "/", "--ro-bind", parent, parent,
+               "--", "agent"]
+    with mock.patch.object(runners.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+        runners.ContainerRunner(runners.RunnerTemplate(image="agent:latest")).run(command, workspace, {}, 10)
+    args = run.call_args.args[0]
+    assert any(args[i:i + 3] == ["--ro-bind", "/workspace", "/workspace"] for i in range(len(args) - 2)), args
+
+
 if __name__ == "__main__":  # CI runs every test file as a script
     import pytest
 
