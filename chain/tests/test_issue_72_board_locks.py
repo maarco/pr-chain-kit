@@ -60,6 +60,18 @@ def test_lock_status():
             os.waitpid(pid, 0)
 
 
+def test_lock_status_without_waitid():
+    waitid = getattr(os, "waitid", None)
+    try:
+        if waitid is not None:
+            del os.waitid
+        test_lock_status()
+    finally:
+        if waitid is not None:
+            os.waitid = waitid
+
+
 if __name__ == "__main__":
     test_lock_status()
+    test_lock_status_without_waitid()
     print("board lock status: PASS")
