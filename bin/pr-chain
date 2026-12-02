@@ -334,18 +334,99 @@ def die(pr, status, why):
     return status
 
 
+def _handoff_next_step(status, why, tried):
+    if status == "POLICY-HOLD":
+        return (f"Resolve the policy hold (for example, rewrite history manually or lift the declared hold), "
+                f"push if needed, then remove `{NEEDS_PERSON_LABEL}` to let the chain retry.")
+    if tried >= RETRY_CAP and status in RETRYABLE:
+        return (f"Check the failure above (hit retry cap {tried}/{RETRY_CAP} at this head). Fix the underlying issue "
+                f"or push a new commit, then remove `{NEEDS_PERSON_LABEL}` to retry.")
+    if "disputed synthetic findings" in (why or ""):
+        return f"Inspect the CI/fold failure and fixer dispute above, push a fix or rerun CI, then remove `{NEEDS_PERSON_LABEL}`."
+    if "platform" in (why or "").lower():
+        return f"Reproduce and fix the platform-specific CI failure locally, push, then remove `{NEEDS_PERSON_LABEL}`."
+    return f"Review the stop reason above and take action, then remove `{NEEDS_PERSON_LABEL}` to let the chain retry with fresh counters."
+
+
+def post_needs_person_comment(pr, prev_label, label, st):
+    """Post one scrubbed, deduplicated explanation comment on GitHub when chain/needs-person is applied."""
+    if DRY or label != NEEDS_PERSON_LABEL:
+        return
+    status = str(st.get("status") or "NEEDS-PERSON")
+    head = str(st.get("head") or "")
+    rnd = st.get("round") or 0
+    retries_map = st.get("retries") or {}
+    tried = retries_map.get(head, max(retries_map.values(), default=0)) if isinstance(retries_map, dict) else 0
+    clean_why = scrub(str(st.get("why") or "no stop reason recorded")).strip()
+    why_sig = hashlib.sha1(clean_why.encode("utf-8", errors="replace")).hexdigest()[:10]
+    key = f"needs-person@{head}@{status}@{why_sig}"
+    posted = list(st.get("posted") or [])
+    if key in posted:
+        return
+    transition = f"`{prev_label}` -> `{label}`" if prev_label and prev_label != label else (
+        f"`{label}` (unchanged)" if prev_label == label else f"`none` -> `{label}`"
+    )
+    head_bits = [f"`{head[:12]}`" if head else "unknown"]
+    if rnd:
+        head_bits.append(f"round {rnd}")
+    if tried >= RETRY_CAP and status in RETRYABLE:
+        head_bits.append(f"retries {tried}/{RETRY_CAP}")
+    next_step = _handoff_next_step(status, clean_why, tried)
+    body = scrub(
+        f"<!-- pr-chain:needs-person -->\n"
+        f"**`pr-chain` applied `{label}`**\n\n"
+        f"- **Added by:** `pr-chain` (`{status}`)\n"
+        f"- **Label change:** {transition}\n"
+        f"- **Head:** {' · '.join(head_bits)}\n"
+        f"- **Why:** {clean_why}\n"
+        f"- **Next step:** {next_step}\n"
+    )
+    res = sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body)
+    if res.returncode == 0:
+        posted.append(key)
+        set_state(pr, posted=posted)
+    ledger(pr=pr, stage="handoff-comment", ok=res.returncode == 0, status=status, label=label)
+
+
 def chain_label(pr, want):
     """Keep at most one chain/* label on the PR (written by the merger gh account); None removes it."""
     sp = state_path(pr)
-    cur = (json.loads(sp.read_text()) if sp.exists() else {}).get("chain_label") or None
-    if DRY or cur == want:
+    st = json.loads(sp.read_text()) if sp.exists() else {}
+    cur = st.get("chain_label") or None
+    if DRY:
         return
-    if cur:
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
-    if want:
-        sh("gh", "label", "create", want, "-R", REPO, "--force", "--color", "fbca04", "--description", FLOW["labels"][want][:100])
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--add-label", want)
-    set_state(pr, chain_label=want or "")
+    changed = cur != want
+    if changed:
+        if cur:
+            sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
+        if want:
+            sh("gh", "label", "create", want, "-R", REPO, "--force", "--color", "fbca04", "--description", FLOW["labels"][want][:100])
+            add = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--add-label", want)
+            if add.returncode != 0:
+                log(f"#{pr} add label {want} failed: {(add.stderr or add.stdout)[:120]}")
+                return
+        head = str(st.get("head") or "")
+        retries_map = st.get("retries") or {}
+        tried = retries_map.get(head, max(retries_map.values(), default=0)) if isinstance(retries_map, dict) else 0
+        event = {
+            "by": "pr-chain",
+            "from": cur or "",
+            "to": want or "",
+            "status": str(st.get("status") or ""),
+            "head": head,
+            "round": st.get("round") or 0,
+            "retries": tried,
+            "retry_cap": RETRY_CAP,
+            "why": scrub(str(st.get("why") or "")).strip()[:500],
+            "at": now(),
+        }
+        history = [*(st.get("label_history") or [])[-9:], event]
+        st = set_state(pr, chain_label=want or "", label_event=event, label_history=history)
+    if want == NEEDS_PERSON_LABEL:
+        try:
+            post_needs_person_comment(pr, cur, want, st)
+        except Exception as e:  # noqa: BLE001 - a comment must never break label handling
+            log(f"#{pr} handoff comment failed: {str(e)[:120]}")
 
 
 # ---------------------------------------------------------------- ownership / pick
@@ -1312,7 +1393,12 @@ def render(tpl, **kv):
 
 def scrub(text):
     """Public text: no local paths, no model names (audit 11-14: 37 of 110 comments carried paths, 7 named the model)."""
-    text = re.sub(r"(?:/Users/[^/\s]+|~)/[^\s`'\")\]]*", "<local path>", text)
+    for root_dir in (WORK, WT_ROOT, CHECKOUT):
+        prefix = str(root_dir)
+        if prefix and prefix != os.devnull:
+            text = re.sub(re.escape(prefix) + r"[^\s`'\")\]]*", "<local path>", text)
+    text = re.sub(r"(?:/Users/[^/\s]+|/home/[^/\s]+|/private/var/folders/[^/\s]+|/var/folders/[^/\s]+|~)/[^\s`'\")\]]*",
+                  "<local path>", text)
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
     text = re.sub(r"(?im)^(\W*)(?:haiku|opus|sonnet|luna|fable|codex|gpt[-\w.]*|claude)\s+(audit|review|reviewer|verdict)\b",
                   lambda m: m.group(1) + m.group(2).capitalize(), text)
@@ -2901,9 +2987,60 @@ def issue_set(n, **kw):
     write_json_atomic(p, cur, indent=1)
 
 
+def post_issue_handoff_comment(n, prev_status, status, why, st):
+    """Post one scrubbed, deduplicated explanation comment on GitHub when the issue builder stops."""
+    if DRY or status not in ("BUILD-FAILED", "BLOCKED"):
+        return
+    clean_why = scrub(str(why or "no stop reason recorded")).strip()
+    why_sig = hashlib.sha1(clean_why.encode("utf-8", errors="replace")).hexdigest()[:10]
+    key = f"issue-handoff@{status}@{why_sig}"
+    posted = list(st.get("posted") or [])
+    if key in posted:
+        return
+    branch = str(st.get("branch") or "")
+    base = str(st.get("base") or "")
+    transition = f"`{prev_status or 'none'}` -> `{status}`"
+    lines = [
+        "<!-- pr-chain:issue-handoff -->",
+        f"**`pr-chain` stopped on this issue (`{status}`)**",
+        "",
+        f"- **Actor:** `pr-chain` issue builder (`{status}`)",
+        f"- **Status change:** {transition}",
+    ]
+    if branch:
+        lines.append(f"- **Branch:** `{branch}`" + (f" (base `{base[:12]}`)" if base else ""))
+    lines.append(f"- **Why:** {clean_why}")
+    lines.append(f"- **Next step:** Address the blocker above (or clarify the issue), then clear the stopped state or run `pr-chain issue {n}` to retry.")
+    res = sh("gh", "issue", "comment", str(n), "-R", REPO, "--body", scrub("\n".join(lines) + "\n"))
+    if res.returncode == 0:
+        posted.append(key)
+        issue_set(n, posted=posted)
+    ledger(issue=n, stage="issue-handoff-comment", ok=res.returncode == 0, status=status)
+
+
 def issue_end(n, status, why, **kw):
     log(f"issue #{n} {status}: {why}")
-    issue_set(n, status=status, why=why, **kw)
+    sp = issue_dir(n) / "STATE.json"
+    prev = json.loads(sp.read_text()) if sp.exists() else {}
+    prev_status = str(prev.get("status") or "")
+    extra = dict(kw)
+    if status in ("BUILD-FAILED", "BLOCKED"):
+        extra["handoff_event"] = {
+            "by": "pr-chain",
+            "from": prev_status,
+            "to": status,
+            "branch": str(kw.get("branch") or prev.get("branch") or ""),
+            "base": str(kw.get("base") or prev.get("base") or ""),
+            "why": scrub(str(why or "")).strip()[:500],
+            "at": now(),
+        }
+    issue_set(n, status=status, why=why, **extra)
+    if status in ("BUILD-FAILED", "BLOCKED"):
+        try:
+            cur = json.loads(sp.read_text()) if sp.exists() else {}
+            post_issue_handoff_comment(n, prev_status, status, why, cur)
+        except Exception as e:  # noqa: BLE001 - a comment must never change how issue_end finishes
+            log(f"issue #{n} handoff comment failed: {str(e)[:120]}")
     ledger(issue=n, stage="issue-end", status=status, why=why)
     release(f"i{n}")
     return status
