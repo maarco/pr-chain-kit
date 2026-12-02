@@ -56,14 +56,20 @@ finally:
 src = (root / "bin/pr-chain").read_text()
 check("bin/pr-chain has no bare os.killpg", src.count("os.killpg("), 0)
 tree = ast.parse(src)
-agent = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_agent")
-timeouts = [n for n in ast.walk(agent) if isinstance(n, ast.ExceptHandler)
-            and isinstance(n.type, ast.Attribute) and n.type.attr == "TimeoutExpired"]
-signals = [{call.args[1].attr for call in ast.walk(n) if isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
-            and call.func.value.id == "procs" and call.func.attr == "kill_group"
-            and len(call.args) > 1 and isinstance(call.args[1], ast.Attribute)} for n in timeouts]
-check("agent timeout uses group termination and kill", any({"SIGTERM", "SIGKILL"} <= s for s in signals), True)
+run_agent = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_agent")
+timeouts = []
+for node in ast.walk(run_agent):
+    if not (isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Attribute)
+            and node.type.attr == "TimeoutExpired"):
+        continue
+    signals = sorted(call.args[1].attr for call in ast.walk(node) if isinstance(call, ast.Call)
+                     and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+                     and call.func.value.id == "procs" and call.func.attr == "kill_group"
+                     and len(call.args) > 1 and isinstance(call.args[1], ast.Attribute))
+    if signals:
+        timeouts.append(signals)
+check("both bin/pr-chain timeout paths use procs.kill_group", timeouts,
+      [["SIGKILL", "SIGTERM"], ["SIGKILL", "SIGTERM"]])
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall kill_group checks passed")
 sys.exit(1 if fails else 0)

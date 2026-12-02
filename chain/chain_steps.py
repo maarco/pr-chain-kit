@@ -242,6 +242,10 @@ def seed(ctx, args):
 def fold_main(ctx, args):
     pc, pr, rnd = ctx.pc, ctx.pr, _rnd(ctx)
     folded = pc.fold_or_red(pr)
+    if isinstance(folded, pc.FoldResource):
+        ctx.why = ("merge checks stopped by host filesystem exhaustion; free space or quota and retry: "
+                   + str(folded)[-250:])
+        return "resource_hold"
     if isinstance(folded, pc.FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
         ctx.head = _head(ctx)
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"

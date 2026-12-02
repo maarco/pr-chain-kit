@@ -363,7 +363,12 @@ PROJECT_COLUMNS = ("issue", "pr", "size", "model", "role", "effort_actual_second
 def project_rows(rows):
     """Agent-level project spend rows. Unrecorded estimates, sizes, and costs stay explicitly unknown."""
     def valid_number(value):
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return False
+        try:
+            return math.isfinite(value)
+        except OverflowError:
+            return False
 
     issues_by_pr = {}
     outcomes = {}
