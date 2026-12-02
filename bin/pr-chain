@@ -811,8 +811,10 @@ def preserve_control_ref(pr, cwd, outdir, run_id):
     """Keep a stopped stage's detached commit reachable even if its worktree is later removed."""
     try:
         wt = wt_for(outdir)
-        if Path(cwd).resolve() != wt.resolve() or not (wt / ".git").exists():
+        if Path(cwd).resolve() != wt.resolve():
             return ""
+        if not (wt / ".git").exists():
+            return "; could not preserve the stage commit as a Git ref"
         head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--verify", "HEAD"],
                               capture_output=True, text=True, timeout=30, check=False)
         if head.returncode:

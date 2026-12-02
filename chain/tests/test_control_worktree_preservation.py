@@ -45,4 +45,6 @@ with tempfile.TemporaryDirectory(prefix='control-worktree-') as tmp:
     assert git('rev-parse', ref) == saved
     git('worktree', 'remove', str(wt))
     assert git('rev-parse', ref) == saved
+    wt.mkdir()
+    assert 'could not preserve' in pc.preserve_control_ref(42, wt, base / 'stage', 'b' * 32)
 print('stopped worktree preservation: PASS')
