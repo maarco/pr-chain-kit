@@ -40,6 +40,7 @@ def gh_bin(): return 'gh'
 def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
+        "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
     }
     if not complete:
