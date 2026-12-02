@@ -18,6 +18,7 @@ The existing `report` command accepts `--export csv|markdown`; without it, exist
 
 ## Scenarios
 - If agent cost is absent, the row is retained and `cost_status` says `unknown`.
+- If an integer cost or duration is too large to convert safely for numeric validation, the row is retained and that value is `unknown`.
 - If PR size or an estimate is absent, the export labels it `unknown` rather than using zero.
 - If a PR has a failed review or fix stage, its report row marks rework true.
 - If a PR finishes merged, it counts as a success; other final states count in the denominator.
@@ -28,6 +29,7 @@ The existing `report` command accepts `--export csv|markdown`; without it, exist
 - Torn JSON lines: the ledger reader skips them as in the existing report.
 - Missing issue association: issue is `unknown`; spend is still included by PR.
 - Missing actual cost: counts as unknown, never as zero.
+- Numeric values too large for safe finite-number validation: labeled unknown rather than aborting the export.
 - Malformed duration or cost: is labeled unknown in the export.
 
 ## Decisions

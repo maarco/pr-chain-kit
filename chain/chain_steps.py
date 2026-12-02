@@ -230,7 +230,7 @@ def round_setup(ctx, args):
 
 # ---------------------------------------------------------------- one round: what replaces the review, then the review
 def seed(ctx, args):
-    ctx.fixed_in = None
+    ctx.fixed_in = ctx.red_bad = None
     if ctx.seed is None:
         return "none"
     ctx.verdict, ctx.vp, ctx.head = "FAIL", ctx.seed, _head(ctx)  # a person asked for changes: the fixer takes them first
@@ -242,6 +242,10 @@ def seed(ctx, args):
 def fold_main(ctx, args):
     pc, pr, rnd = ctx.pc, ctx.pr, _rnd(ctx)
     folded = pc.fold_or_red(pr)
+    if isinstance(folded, pc.FoldResource):
+        ctx.why = ("merge checks stopped by host filesystem exhaustion; free space or quota and retry: "
+                   + str(folded)[-250:])
+        return "resource_hold"
     if isinstance(folded, pc.FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
         ctx.head = _head(ctx)
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
@@ -262,6 +266,12 @@ def fold_main(ctx, args):
 def ci_red(ctx, args):
     pc = ctx.pc
     bad = pc.ci_red(ctx.pr, _head(ctx))
+    required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
+    if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):
+        ctx.head = _head(ctx)
+        ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
+        pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
+        return "platform_hold"
     if bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), bad):  # a test main also fails is rerun once instead
         ctx.head = _head(ctx)
         ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, bad), "review replaced by red CI"
@@ -438,7 +448,7 @@ def agent_audit_after_ui(ctx, args):
     if g != "FAIL":
         ctx.why = f"audit after the UI fixes gave {g}; see {gp}"
         return "behind" if g in ("BEHIND", "CONFLICT") else "no_verdict"
-    ctx.vp, ctx.verdict, ctx.head = gp, "FAIL", ghead  # a UI fix broke code: findings go to the fixer, then a full lap
+    ctx.vp, ctx.verdict, ctx.head, ctx.fixed_in = gp, "FAIL", ghead, None  # a UI fix broke code: findings go to the fixer, then a full lap
     return "fail"
 
 
@@ -446,7 +456,9 @@ def agent_audit_after_ui(ctx, args):
 def same_findings(ctx, args):
     key = ctx.pc.finding_key(ctx.vp.read_text())
     if key == ctx.prev_key:
-        ctx.why = "the same findings came back two rounds in a row"
+        pushed, _ = ctx.pc.push_ready_review_fix(ctx.pr, _rnd(ctx), ctx.a.fix_model, ctx.vp, ctx.head, ctx.fixed_in)
+        ctx.why = ("the same findings came back two rounds in a row; pushed ready review-fix " + pushed[:8]
+                   if pushed else "the same findings came back two rounds in a row")
         return "same"
     ctx.prev_key = key
     return "new"
@@ -465,6 +477,13 @@ def agent_fix(ctx, args):
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head == "DISPUTE":
+        if ctx.src.startswith("review replaced"):
+            if ctx.src == "review replaced by red CI" and pc.main_flake_rerun(pr, ctx.head, ctx.red_bad):
+                ctx.prev_key = None
+                ctx.counts["rounds"] -= 1
+                return "flaky_rerun"
+            ctx.why = "a fixer disputed synthetic findings; see " + str(ctx.vp)
+            return "synthetic_dispute"
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
     ctx.extra = ""
