@@ -21,9 +21,10 @@ with tempfile.TemporaryDirectory() as tmp:
     def issue(n, links=()):
         return {'number': n, 'title': f'Issue {n}', 'state': 'OPEN', 'updatedAt': '2026-01-01', 'createdAt': '2026-01-01',
                 'closedByPullRequestsReferences': [{'number': p} for p in links]}
-    rows = [issue(1, [11]), issue(2, [22]), issue(3), issue(4)]
+    rows = [issue(1, [11]), issue(2, [22]), issue(3), issue(4), issue(5)]
     prs = [{'number': 11, 'body': 'Fixes #1'}, {'number': 33, 'body': 'Refs #3\n\nDetails'},
-           {'number': 44, 'body': 'Discussion mentions #4 but does not link it.'}]
+           {'number': 44, 'body': 'Discussion mentions #4 but does not link it.'},
+           {'number': 55, 'body': 'Close #5'}]
     def fake(key, ttl, args, fresh=False):
         board.gh_cache[key] = (time.time(), [])
         if key == 'repocounts':
@@ -41,6 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [p['n'] for p in result[2]['prs']] == [22]
     assert [p['n'] for p in result[3]['prs']] == [33]
     assert result[4]['prs'] == []
+    assert [p['n'] for p in result[5]['prs']] == [55]
     # A PR beyond the old 300-item window can still reference an issue in the board.
     rows.append(issue(42))
     prs[:] = [{'number': n, 'body': 'Unrelated'} for n in range(1, 301)] + [{'number': 301, 'body': 'Refs #42'}]
