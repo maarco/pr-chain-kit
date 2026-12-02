@@ -33,7 +33,10 @@ def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_s
                     mailbox.advance(request['id'], 'acknowledged')
                     mailbox.advance(request['id'], 'completed')  # waits for scope verification
                 except MailboxError:
-                    continue  # another control operation changed the active request
+                    current = mailbox.pending()
+                    if current is None or current.get('id') != request['id']:
+                        continue  # another control operation changed the active request
+                    raise
                 request = mailbox.pending()
             if request and request['status'] == 'ready_to_stop':
                 if request['action'] == 'save':
@@ -44,7 +47,9 @@ def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_s
                         try:
                             mailbox.fail_ready(request['id'], str(exc))
                         except MailboxError:
-                            pass  # an urgent stop may have superseded this save
+                            current = mailbox.pending()
+                            if current is not None and current.get('id') == request['id']:
+                                raise
                         continue
                 scope.stop()
                 cleaned = True
