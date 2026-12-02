@@ -22,8 +22,10 @@ def test_container_mounts_stage_output_and_maps_writable_bind(tmp_path):
         )
     args = run.call_args.args[0]
     assert "/pr-chain-output" in args
-    assert any(args[index:index + 3] == ["--volume", f"{output}:/pr-chain-output", "--workdir"]
-               for index in range(len(args) - 3))
+    assert any(args[index:index + 2] == ["--volume", f"{output}:/pr-chain-output"]
+               for index in range(len(args) - 1))
+    assert any(args[index:index + 3] == ["--bind", "/pr-chain-output", "/pr-chain-output"]
+               for index in range(len(args) - 2))
 
 
 def test_ssh_stages_and_restores_output_files(tmp_path, monkeypatch):
