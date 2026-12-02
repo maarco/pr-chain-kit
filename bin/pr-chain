@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+import errno
 import hashlib
 import json
 import math
@@ -1286,6 +1287,18 @@ class FoldRed(RuntimeError):
     """fold.py merged main in but tests failed (rc 3): the fixer gets the output (#937 ended ERROR before)."""
 
 
+class FoldResource(FoldRed):
+    """A merge check failed because the host filesystem ran out of space or quota."""
+
+
+def fold_resource_error(output):
+    """Recognize OS/Git diagnostics, not arbitrary mentions in a failed assertion."""
+    return bool(re.search(
+        r"(?im)^[ \t]*(?:(?:[A-Za-z0-9_.-]+:[ \t]*)|(?:git\b[^\n]*?:[ \t]*))?(?:"
+        r"(?:fatal|error):[^\n]*(?:disk quota exceeded|no space left on device)"
+        r"|(?:E[ \t]+)?(?:OSError|IOError):[ \t]*\[Errno (?:28|122)\][^\n]*)$", output))
+
+
 def fold(pr, info):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
@@ -1313,8 +1326,10 @@ def fold(pr, info):
     import fcntl
     train = fold_worktree(pr)
     lock = FOLD_LOCKS / f"{pr}.lock"
+    resource_lock = FOLD_LOCKS / "resource.lock"
     FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
-    with open(lock, "a") as lk:
+    with open(resource_lock, "a") as resource_lk, open(lock, "a") as lk:
+        fcntl.flock(resource_lk, fcntl.LOCK_EX)
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
@@ -1324,6 +1339,12 @@ def fold(pr, info):
     if p.returncode == 0:
         info2 = pr_info(pr)
         return branch_head(info2)
+    if fold_resource_error(p.stdout + p.stderr):
+        try:
+            sh("git", "-C", str(train), "merge", "--abort")
+        except OSError:
+            pass  # the resource exhaustion can also prevent the cleanup command from starting
+        raise FoldResource((p.stdout + p.stderr)[-3000:])
     if p.returncode == 2:
         sh("git", "-C", str(train), "merge", "--abort")
         return None
@@ -1337,7 +1358,15 @@ def fold_or_red(pr):
     try:
         return fold(pr, pr_info(pr))
     except FoldRed as e:
-        return e
+        return FoldResource(str(e)) if fold_resource_error(str(e)) else e
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            return FoldResource(str(e))
+        raise
+    except RuntimeError as e:
+        if fold_resource_error(str(e)):
+            return FoldResource(str(e))
+        raise
 
 
 def issues_text(info):
@@ -2385,7 +2414,10 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
             seed, src = None, "review replaced by a person's comments"
             log(f"#{pr} human feedback goes to the fixer first ({vp.name})")
-        elif isinstance(folded := fold_or_red(pr), FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
+        elif isinstance(folded := fold_or_red(pr), FoldResource):
+            return die(pr, "NEEDS-PERSON", "merge checks stopped by host filesystem exhaustion; free space or quota "
+                       "and retry: " + str(folded)[-250:])
+        elif isinstance(folded, FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
             head = branch_head(pr_info(pr))
             vp = WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
             vp.write_text(f"FAIL\nhead {head}\nFindings:\n- P1 fold:0 - tests fail once origin/main is merged into this branch - "
