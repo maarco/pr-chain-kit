@@ -47,6 +47,18 @@ def test_lock_status():
             (lock / "pid").write_text(str(os.getpid()))
             assert board.lock_info(1580) == {"locked": True}
 
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            (lock / "pid").write_text(str(pid))
+            assert board.lock_info(1580) == {"locked": False}
+            assert board.alive(pid) is False
+            assert board.procs.pid_alive(pid) is False
+        finally:
+            os.waitpid(pid, 0)
+
 
 if __name__ == "__main__":
     test_lock_status()
