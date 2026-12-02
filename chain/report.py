@@ -452,6 +452,8 @@ def render_project_markdown(rows):
 def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", use_git=True, out=None, export=None):
     """What `bin/pr-chain report` runs. Returns the process exit code."""
     import sys
+    if since_days is not None and since_days < 0:
+        raise ValueError("since_days must be zero or greater")
     out = out or sys.stdout
     rows, bad = load_ledger(Path(work, "ledger.jsonl"))
     if export:
