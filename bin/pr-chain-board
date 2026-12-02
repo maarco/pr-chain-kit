@@ -17,6 +17,7 @@ import shlex
 import urllib.request
 import os
 import re
+import secrets
 import subprocess
 import sys
 import shutil
@@ -198,7 +199,8 @@ def command_available(command):
     try:
         probe = subprocess.run([executable, *probe_words[1:], "--help"], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=8)
-        invalid = subprocess.run([executable, "--pr-chain-invalid-validation-option", *probe_words[1:], "--help"],
+        invalid_option = f"--pr-chain-validation-{secrets.token_hex(8)}-invalid-option"
+        invalid = subprocess.run([executable, invalid_option, *probe_words[1:], "--help"],
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
         return False
