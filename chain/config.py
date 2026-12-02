@@ -135,6 +135,7 @@ class Cfg:
         notify = data.get("notify", {})
         updates = data.get("updates", {})
         tools = data.get("tools", {})
+        self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
 

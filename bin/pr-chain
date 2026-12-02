@@ -69,6 +69,7 @@ import config  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import recovery  # noqa: E402  opted-in stage agent recovery
+import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
@@ -876,6 +877,35 @@ def run_agent(role, model, brief, cwd, outdir, pr):
         return invoke()
 
 
+_STAGE_RUNNER = None
+_STAGE_RUNNER_KIND = None
+
+
+def stage_runner():
+    """Build the explicitly configured stage runner once; the default stays on the controller."""
+    global _STAGE_RUNNER, _STAGE_RUNNER_KIND
+    cfg = config.CFG.runner
+    kind = str(cfg.get("type", "local"))
+    if kind in ("", "local"):
+        return None
+    if _STAGE_RUNNER is not None:
+        if kind != _STAGE_RUNNER_KIND:
+            raise RuntimeError("runner configuration changed while the chain was running")
+        return _STAGE_RUNNER
+    if kind == "ssh":
+        _STAGE_RUNNER = runners.SSHRunner(cfg.get("hosts", []), cfg.get("per_host_limit", 1))
+    elif kind == "container":
+        template = runners.RunnerTemplate(str(cfg.get("image", "")), str(cfg.get("size", "default")),
+                                          tuple(cfg.get("tools", [])), str(cfg.get("network", "default")))
+        if not template.image:
+            raise ValueError("[runner] image is required when type = 'container'")
+        _STAGE_RUNNER = runners.ContainerRunner(template, str(cfg.get("runtime", "docker")))
+    else:
+        raise ValueError(f"unknown [runner] type {kind!r}; expected local, ssh, or container")
+    _STAGE_RUNNER_KIND = kind
+    return _STAGE_RUNNER
+
+
 def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     kind, name = runner(model)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -907,67 +937,88 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
     recovery_lock = None
+    runner_error = None
     try:
         record = None
         action = "launch"
-        if CFG.recover_runs:
-            recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
-            action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
-            if action == "complete":
-                log(f"#{pr} {role} reused the completed agent result from the recovered stage")
-                rc = record.get("rc", 1)
-            elif action == "attach":
-                log(f"#{pr} {role} reattached to agent session {record['agent_session']['pid']} in the recorded environment")
-                recovery.wait_for_agent(record)
-                rc = recovery.recorded_rc(outdir, record)
-                if rc is None:
-                    rc = 1  # no verified exit status: do not claim success
-            else:
-                if record["recreated"]:
-                    log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
-                with open(outdir / "out.jsonl", "a" if record["recreated"] else "w") as out, open(outdir / "err.txt", "a" if record["recreated"] else "w") as err:
-                    worker = [sys.executable, "-B", str(ROOT / "chain/recovery_worker.py"), str(outdir),
-                              record["attempt_id"], str(recovery_lock.fileno()), *cmd]
-                    proc = subprocess.Popen(worker, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                            start_new_session=True, pass_fds=(recovery_lock.fileno(),))
-                    recovery.started(outdir, record, proc.pid)
-                    try:
-                        proc.wait(timeout=AGENT_TIMEOUT)
-                        rc = recovery.recorded_rc(outdir, record)
-                        if rc is None:
-                            # The supervisor may have died while its agent still runs in this session.
-                            procs.kill_group(proc.pid, signal.SIGTERM)
-                            procs.kill_group(proc.pid, signal.SIGKILL)
-                            rc = proc.returncode or 1  # a missing or invalid outcome cannot prove success
-                    except subprocess.TimeoutExpired:
-                        procs.kill_group(proc.pid, signal.SIGTERM)
-                        try:
-                            proc.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            pass
-                        procs.kill_group(proc.pid, signal.SIGKILL)
-                        proc.wait()
-                        rc = 124
-            if record is not None and rc == 0 and recovery.result_event_failed(outdir, record.get("output_start", 0)):
-                rc = 1
-            if record is not None and action != "complete":
-                recovery.finished(outdir, record, rc)
+        try:
+            selected_runner = stage_runner()
+        except Exception as e:
+            runner_error = str(e)
+            with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
+                err.write(f"runner failed: {runner_error}\n")
+            rc = 125
         else:
-            with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-                proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                        start_new_session=True)
-                try:
-                    proc.wait(timeout=AGENT_TIMEOUT)
-                    rc = proc.returncode
-                except subprocess.TimeoutExpired:
-                    procs.kill_group(proc.pid, signal.SIGTERM)
+            if CFG.recover_runs and selected_runner is None:
+                recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
+                action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
+                if action == "complete":
+                    log(f"#{pr} {role} reused the completed agent result from the recovered stage")
+                    rc = record.get("rc", 1)
+                elif action == "attach":
+                    log(f"#{pr} {role} reattached to agent session {record['agent_session']['pid']} in the recorded environment")
+                    recovery.wait_for_agent(record)
+                    rc = recovery.recorded_rc(outdir, record)
+                    if rc is None:
+                        rc = 1  # no verified exit status: do not claim success
+                else:
+                    if record["recreated"]:
+                        log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
+                    with open(outdir / "out.jsonl", "a" if record["recreated"] else "w") as out, open(outdir / "err.txt", "a" if record["recreated"] else "w") as err:
+                        worker = [sys.executable, "-B", str(ROOT / "chain/recovery_worker.py"), str(outdir),
+                                  record["attempt_id"], str(recovery_lock.fileno()), *cmd]
+                        proc = subprocess.Popen(worker, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                                start_new_session=True, pass_fds=(recovery_lock.fileno(),))
+                        recovery.started(outdir, record, proc.pid)
+                        try:
+                            proc.wait(timeout=AGENT_TIMEOUT)
+                            rc = recovery.recorded_rc(outdir, record)
+                            if rc is None:
+                                # The supervisor may have died while its agent still runs in this session.
+                                procs.kill_group(proc.pid, signal.SIGTERM)
+                                procs.kill_group(proc.pid, signal.SIGKILL)
+                                rc = proc.returncode or 1  # a missing or invalid outcome cannot prove success
+                        except subprocess.TimeoutExpired:
+                            procs.kill_group(proc.pid, signal.SIGTERM)
+                            try:
+                                proc.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                pass
+                            procs.kill_group(proc.pid, signal.SIGKILL)
+                            proc.wait()
+                            rc = 124
+                if record is not None and rc == 0 and recovery.result_event_failed(outdir, record.get("output_start", 0)):
+                    rc = 1
+                if record is not None and action != "complete":
+                    recovery.finished(outdir, record, rc)
+            else:
+                with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
                     try:
-                        proc.wait(timeout=2)
+                        if selected_runner is None:
+                            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                                    stderr=err, start_new_session=True)
+                            try:
+                                proc.wait(timeout=AGENT_TIMEOUT)
+                                rc = proc.returncode
+                            except subprocess.TimeoutExpired:
+                                procs.kill_group(proc.pid, signal.SIGTERM)
+                                try:
+                                    proc.wait(timeout=2)
+                                except subprocess.TimeoutExpired:
+                                    pass
+                                procs.kill_group(proc.pid, signal.SIGKILL)
+                                proc.wait()
+                                rc = 124
+                        else:
+                            env["PR_CHAIN_RUNNER_BRIEF"] = str(Path(brief).resolve())
+                            env["PR_CHAIN_RUNNER_OUTPUT_DIR"] = str(Path(outdir).resolve())
+                            rc = selected_runner.run(cmd, cwd, env, AGENT_TIMEOUT, stdout=out, stderr=err)
                     except subprocess.TimeoutExpired:
-                        pass
-                    procs.kill_group(proc.pid, signal.SIGKILL)
-                    proc.wait()
-                    rc = 124
+                        rc = 124
+                    except Exception as e:
+                        runner_error = str(e)
+                        err.write(f"runner failed: {runner_error}\n")
+                        rc = 125
         turns = cost = tokens = None
         try:
             with (outdir / "out.jsonl").open("rb") as output:
@@ -982,6 +1033,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        if runner_error:
+            res["runner_error"] = runner_error
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
                sandbox_profile=profile["name"] if profile else None, **res)
         return res
