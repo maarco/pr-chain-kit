@@ -1356,6 +1356,14 @@ def fold_resource_error(output):
         r"|(?:E[ \t]+)?(?:OSError|IOError):[ \t]*\[Errno (?:28|122)\][^\n]*)$", output))
 
 
+def fold_timeout():
+    """Outer timeout for fold.py: never cut short configured [[merge_checks]] timeouts plus git overhead."""
+    checks = getattr(CFG, "merge_checks", None) or []
+    if not checks:
+        return 900
+    return max(900, sum(max(0, int(c.get("timeout", 900))) for c in checks) + 120)
+
+
 def fold(pr, info):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
@@ -1390,9 +1398,8 @@ def fold(pr, info):
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
-        fold_timeout = max(900, sum(c["timeout"] for c in CFG.merge_checks))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
-               timeout=fold_timeout, env=env)
+               timeout=fold_timeout(), env=env)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
@@ -1461,12 +1468,43 @@ def clean_stack(stack):
             shutil.rmtree(target, ignore_errors=True)
 
 
+def _normalize_finding_text(text):
+    """Normalize volatile details (temp paths, SHAs, line numbers, digits) while keeping defect identity."""
+    s = re.sub(r"/tmp/\S+|/var/folders/\S+", " ", text)
+    s = re.sub(r":\d+(?:-\d+)?", "", s)
+    s = re.sub(r"\b(?:(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{40})\b", " ", s, flags=re.IGNORECASE)
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
 def finding_key(text):
-    """Match the findings themselves across rounds, ignoring unstable line numbers and temp paths."""
+    """Same blocking findings two rounds running means the fix did not land (or the finding is wrong).
+    Ignores Follow-up items (review.md rule 5) and optional P3 notes when P0-P2 findings exist."""
     body = text.split("Findings:", 1)[-1].split("Follow-up:", 1)[0]
-    body = re.sub(r"/tmp/[^\s:`]+", "<tmp>", body)
-    body = re.sub(r"([\w./-]+):\d+", r"\1", body)
-    return hashlib.sha1((body.strip() or text[-400:]).encode()).hexdigest()[:10]
+    blocking, minor = [], []
+    for line in body.splitlines():
+        if not line.startswith("- "):
+            continue
+        content = line[2:].strip()
+        m = re.match(r"P([0-3])\b\s*(.*)", content)
+        level, rest = (int(m.group(1)), m.group(2)) if m else (None, content)
+        parts = re.split(r"\s+[-—–]\s+", rest, maxsplit=2)
+        if len(parts) >= 2:
+            loc = re.sub(r":\d+(?:-\d+)?", "", parts[0].strip().strip("`")).lower()
+            loc = re.sub(r"\s+", " ", loc).strip()
+            desc = _normalize_finding_text(parts[1])
+            token = f"{loc}|{desc}" if desc else loc
+        else:
+            token = _normalize_finding_text(rest)
+        if not token:
+            continue
+        (minor if level == 3 else blocking).append(token)
+    selected = blocking or minor
+    if not selected:
+        paths = sorted(set(re.findall(r"([\w./-]*[A-Za-z_][\w./-]*):\d+", body)))
+        raw = "|".join(paths) or _normalize_finding_text(body[-400:] or text[-400:])
+    else:
+        raw = "|".join(sorted(set(selected)))
+    return hashlib.sha1(raw.encode()).hexdigest()[:10]
 
 
 FOLLOWUP_PRIO = {"0": "priority/p1", "1": "priority/p1", "2": "priority/p2", "3": "priority/p3"}
@@ -1507,12 +1545,15 @@ def file_followups(pr, vp, area=None):
 
 
 def post_verdict(pr, kind, head, main, vp):
-    """Post each distinct verdict for a stage kind and head, while suppressing exact repeats."""
-    sp = state_path(pr)
-    posted = (json.loads(sp.read_text()).get("posted") if sp.exists() else None) or []
+    """One public verdict comment per stage kind, head, and verdict; a rerun with the same verdict does not post again,
+    while a verdict flip at the same head posts visibly."""
     if not vp.exists():
         return
     verdict = parse_verdict(vp)
+    if not verdict:
+        return
+    sp = state_path(pr)
+    posted = (json.loads(sp.read_text()).get("posted") if sp.exists() else None) or []
     key = f"{kind}@{head}@{verdict}"
     if key in posted:
         return
@@ -1757,6 +1798,30 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         drop_wt(wt)
 
 
+def has_ready_review_fix(fixed_in):
+    """True when a review-fix stage wrote a completed FIXED report ready to validate and push."""
+    if not fixed_in:
+        return False
+    rep = Path(fixed_in) / "fix-report.md"
+    if not rep.is_file():
+        return False
+    lines = [ln.strip() for ln in rep.read_text().splitlines() if ln.strip()]
+    return bool(lines) and lines[-1] == "FIXED"
+
+
+def push_ready_review_fix(pr, rnd, model, vp, head, fixed_in):
+    """Validate and push an already-committed review-fix worktree without launching a new fixer agent."""
+    if not has_ready_review_fix(fixed_in):
+        return None, ""
+    new_head, note = fix(pr, rnd, model, vp, head, None, done_in=fixed_in)
+    if new_head and new_head not in ("DISPUTE", "FETCH-FAILED"):
+        set_state(pr, head=new_head)
+        log(f"#{pr} round {rnd} same-findings pushed ready review-fix: {new_head} ({note})")
+        return new_head, note
+    log(f"#{pr} round {rnd} same-findings skipped ready review-fix ({note})")
+    return None, note or ""
+
+
 def own_delta(wt, new, changed):
     """The PR's own files among `changed`: what a merge of main brought in does not count as the agent's work.
     merge-base(origin/main, new)..new is the PR delta; a release commit's CHANGELOG.md on main is not in it."""
@@ -1931,23 +1996,35 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     return True
 
 
-FAILED_RE = re.compile(r"(?m)(?:\bFAILED\s+(\S+::\S+)|\bFAILED:\s*(\S+)|\bFAIL\s+(\S+\.py)(?:\s|$))")
+FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
+SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
+FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
+CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b")
 
 
-def failed_ids(text):
-    return {next(value for value in match if value).rstrip(":,;") for match in FAILED_RE.findall(text)}
+def extract_failed_test_ids(text):
+    """Extract failing test ids from pytest (`FAILED path::node`) and direct-script (`FAIL path/test_x.py`) CI logs."""
+    ids = set()
+    for line in text.splitlines():
+        msg = re.sub(r"^.*?Z ", "", line)
+        ids.update(FAILED_RE.findall(msg))
+        ids.update(SCRIPT_FAILED_RE.findall(msg))
+        ids.update(FAILED_SCRIPT_RE.findall(msg))
+    return ids
 
 
 def failed_test_ids(bad):
-    """Test ids (`tests/x.py::name`) that failed in these checks' Actions jobs; None when a check has no job log."""
+    """Test ids (`tests/x.py::name` or `path/test_x.py`) that failed in these checks' Actions jobs; None when any check lacks them."""
     ids = set()
     for c in bad:
         m = re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         if not m:
             return None
-        found = failed_ids(sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout)
+        found = extract_failed_test_ids(
+            sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
+        )
         if not found:
-            return None  # every failed job must identify its failing tests before a main flake can excuse the PR
+            return None
         ids |= found
     return ids
 
@@ -1957,7 +2034,9 @@ def main_failed_tests(n=6):
     out = set()
     for r in gh_json("run", "list", "-R", REPO, "--branch", "main", "--workflow", "ci.yml", "--limit", str(n), "--json", "databaseId,conclusion"):
         if r.get("conclusion") == "failure":
-            out |= failed_ids(sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout)
+            out |= extract_failed_test_ids(
+                sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout
+            )
     return out
 
 
@@ -1984,8 +2063,7 @@ def ci_findings(pr, rnd, head, bad):
         lines = []
         if m:
             log_ = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-            lines = [re.sub(r"^.*?Z ", "", ln)[:300] for ln in log_.splitlines()
-                     if re.search(r"FAILED(?:\s|:)|FAIL\s+\S+\.py(?:\s|$)|ERROR |Error:|\d+ failed", ln)][-25:]
+            lines = [msg[:300] for ln in log_.splitlines() if CI_FAILURE_LINE_RE.search(msg := re.sub(r"^.*?Z ", "", ln))][-25:]
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
@@ -2477,7 +2555,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                        f"nothing to do by hand, the loop runs this PR again once its head is {LIM['head_min_age_minutes']:g} min old")
         if STOPFILE.exists():
             return die(pr, "STOPPED", "STOP file")
-        fixed_in = None
+        fixed_in = red_bad = None
         if seed is not None:  # a person asked for changes: the fixer takes their comments before any new review
             verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
             seed, src = None, "review replaced by a person's comments"
@@ -2645,12 +2723,13 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 if g != "FAIL":
                     return die(pr, "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
                                f"audit after the UI fixes gave {g}; see {gp}")
-                vp, verdict, head = gp, "FAIL", ghead  # a UI fix broke code: findings go to the fixer, then a full lap
+                vp, verdict, head, fixed_in = gp, "FAIL", ghead, None  # a UI fix broke code: findings go to the fixer, then a full lap
         key = finding_key(vp.read_text())
-        fix_report = fixed_in / "fix-report.md" if fixed_in else None
-        review_fix_ready = bool(fix_report and fix_report.exists() and fix_report.read_text().strip().endswith("FIXED"))
-        if key == prev_key and not review_fix_ready:
-            return die(pr, "RESTING", "the same findings came back two rounds in a row")
+        if key == prev_key:
+            pushed, _ = push_ready_review_fix(pr, rnd, a.fix_model, vp, head, fixed_in)
+            why = ("the same findings came back two rounds in a row; pushed ready review-fix " + pushed[:8]
+                   if pushed else "the same findings came back two rounds in a row")
+            return die(pr, "RESTING", why)
         prev_key = key
         if fixed_in:
             new_head, note = fix(pr, rnd, a.fix_model, vp, head, None, done_in=fixed_in)

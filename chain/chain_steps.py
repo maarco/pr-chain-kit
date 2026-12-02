@@ -230,7 +230,7 @@ def round_setup(ctx, args):
 
 # ---------------------------------------------------------------- one round: what replaces the review, then the review
 def seed(ctx, args):
-    ctx.fixed_in = None
+    ctx.fixed_in = ctx.red_bad = None
     if ctx.seed is None:
         return "none"
     ctx.verdict, ctx.vp, ctx.head = "FAIL", ctx.seed, _head(ctx)  # a person asked for changes: the fixer takes them first
@@ -448,17 +448,17 @@ def agent_audit_after_ui(ctx, args):
     if g != "FAIL":
         ctx.why = f"audit after the UI fixes gave {g}; see {gp}"
         return "behind" if g in ("BEHIND", "CONFLICT") else "no_verdict"
-    ctx.vp, ctx.verdict, ctx.head = gp, "FAIL", ghead  # a UI fix broke code: findings go to the fixer, then a full lap
+    ctx.vp, ctx.verdict, ctx.head, ctx.fixed_in = gp, "FAIL", ghead, None  # a UI fix broke code: findings go to the fixer, then a full lap
     return "fail"
 
 
 # ---------------------------------------------------------------- the fixer
 def same_findings(ctx, args):
     key = ctx.pc.finding_key(ctx.vp.read_text())
-    fix_report = ctx.fixed_in / "fix-report.md" if ctx.fixed_in else None
-    review_fix_ready = bool(fix_report and fix_report.exists() and fix_report.read_text().strip().endswith("FIXED"))
-    if key == ctx.prev_key and not review_fix_ready:
-        ctx.why = "the same findings came back two rounds in a row"
+    if key == ctx.prev_key:
+        pushed, _ = ctx.pc.push_ready_review_fix(ctx.pr, _rnd(ctx), ctx.a.fix_model, ctx.vp, ctx.head, ctx.fixed_in)
+        ctx.why = ("the same findings came back two rounds in a row; pushed ready review-fix " + pushed[:8]
+                   if pushed else "the same findings came back two rounds in a row")
         return "same"
     ctx.prev_key = key
     return "new"
