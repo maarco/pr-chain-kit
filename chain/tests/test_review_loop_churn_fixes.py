@@ -111,6 +111,11 @@ check("finding_key: extensionless path matches across shifted line numbers",
 check("finding_key: distinct defects in extensionless file do not collide",
       pc1.finding_key(v_ext_1) != pc1.finding_key(v_ext_2), True)
 
+v_http_404 = "FAIL\nFindings:\n- P1 chain/api.py:10 - expected HTTP 404 response - GET /missing - probe\n"
+v_http_200 = "FAIL\nFindings:\n- P1 chain/api.py:20 - expected HTTP 200 response - GET /missing - probe\n"
+check("finding_key: numeric details in distinct summaries do not collide",
+      pc1.finding_key(v_http_404) != pc1.finding_key(v_http_200), True)
+
 v_fold_1 = (
     "FAIL\nhead 1111111\nFindings:\n"
     "- P1 fold:0 - tests fail once origin/main is merged into this branch - merge origin/main, reproduce, fix\n"
