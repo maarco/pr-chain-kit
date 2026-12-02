@@ -900,9 +900,14 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                 def valid_handoff():
                     return (not handoff.is_symlink() and handoff.is_file() and handoff.stat().st_size <= 16000
                             and bool(handoff.read_text().strip()))
+                saved_ref = [""]
+                def preserve_before_confirm():
+                    saved_ref[0] = preserve_control_ref(pr, cwd, outdir, run_id)
+                    if "could not preserve" in saved_ref[0]:
+                        raise RuntimeError(saved_ref[0])
                 result = controlled_agent.run_registered(scope, mailbox, agent_registry.AgentRegistry(WORK), pr, cmd,
                                                          cwd=cwd, env=env, stdout=out, stderr=err, timeout=AGENT_TIMEOUT,
-                                                         validate_save=valid_handoff)
+                                                         validate_save=valid_handoff, before_confirm=preserve_before_confirm)
                 rc = result['rc']
                 audit_error = ""
                 try:
@@ -914,8 +919,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                 except (OSError, agent_mailbox.MailboxError) as exc:
                     audit_error = f"; control audit could not be written: {exc}"
                 if result['reason'] == 'stopped':
-                    saved_ref = preserve_control_ref(pr, cwd, outdir, run_id)
-                    raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + saved_ref + audit_error)
+                    raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + saved_ref[0] + audit_error)
                 if audit_error:
                     log(audit_error)
             else:
