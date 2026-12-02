@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from chain import runners  # noqa: E402
+from chain import runners
 
 
 def test_remote_runners_drop_controller_profile_binds(monkeypatch, tmp_path):
