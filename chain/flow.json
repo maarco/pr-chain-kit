@@ -214,6 +214,7 @@
    "next": {
     "clean": "ci_red",
     "tests_red": "same_findings",
+    "resource_hold": "NEEDS-PERSON",
     "conflict": "same_findings",
     "dry": "DRY"
    }
