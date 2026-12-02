@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import os
 import pathlib
+import signal
 import tempfile
 from unittest import mock
 
@@ -47,21 +48,21 @@ def test_lock_status():
             (lock / "pid").write_text(str(os.getpid()))
             assert board.lock_info(1580) == {"locked": True}
 
-        read_fd, write_fd = os.pipe()
-        pid = os.fork()
-        if pid == 0:
-            os.close(read_fd)
-            os._exit(0)
-        os.close(write_fd)
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+        pid = None
         try:
-            assert os.read(read_fd, 1) == b""
+            pid = os.fork()
+            if pid == 0:
+                os._exit(0)
+            signal.sigwait({signal.SIGCHLD})
             (lock / "pid").write_text(str(pid))
             assert board.lock_info(1580) == {"locked": False}
             assert board.alive(pid) is False
             assert board.procs.pid_alive(pid) is False
         finally:
-            os.close(read_fd)
-            os.waitpid(pid, 0)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            if pid is not None and pid > 0:
+                os.waitpid(pid, 0)
 
 
 def test_lock_status_without_waitid():
