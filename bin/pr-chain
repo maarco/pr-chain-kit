@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+import errno
 import hashlib
 import json
 import math
@@ -67,6 +68,8 @@ sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
+import recovery  # noqa: E402  opted-in stage agent recovery
+import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
@@ -86,6 +89,7 @@ if not _hosted:
 sys.path.insert(0, str(ROOT / "agent-kit"))
 import kit  # noqa: E402
 kit.configure(CFG)
+CHECKS = kit.CHECKS  # the flow engine and handwritten path share the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
 
 CHAIN = ROOT / "chain"                          # the engine folder: flow.json, prompts/, models.json, ...
@@ -197,11 +201,36 @@ def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
         cmd = (config.gh_bin(), *cmd[1:])  # one resolver: [tools] gh, then PATH, then the old paths
     env = stage_tmp_env(cwd, env)
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, timeout=timeout)
-    except subprocess.TimeoutExpired:  # a hung git/gh/fold call ends the chain through die(), not with STATE left at running
-        raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out after {timeout} s") from None
+        proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env, start_new_session=True)
     except FileNotFoundError:  # a missing tool (gh, git, uv) is a failed call, not a crash
-        p = subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: command not found")
+        if check:
+            raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: {cmd[0]}: command not found") from None
+        return subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: command not found")
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Own a separate session so a timed-out fold cannot leave its checks running.
+        try:
+            procs.kill_group(proc.pid, signal.SIGKILL)
+        except OSError as exc:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=2)
+            proc.stdout.close()
+            proc.stderr.close()
+            raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out; process-group cleanup failed: {exc}") from exc
+        try:
+            proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            # An escaped process may still hold inherited pipes. Do not wait forever.
+            proc.stdout.close()
+            proc.stderr.close()
+            proc.wait(timeout=2)
+        raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out after {timeout} s") from None
+    p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     if check and p.returncode:
         raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: {(p.stderr or p.stdout)[-300:]}")
     return p
@@ -227,6 +256,27 @@ def ledger(**kw):
     kw["ts"] = now()
     with open(LEDGER, "a") as fh:
         fh.write(json.dumps(kw) + "\n")
+
+
+def agent_run_count(pr):
+    """Agent runs recorded for one PR across every chain run and head."""
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise SystemExit(f"agent-run cap cannot read ledger: {exc}") from exc
+    count = 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError as exc:
+            raise SystemExit("agent-run cap cannot read ledger: malformed row") from exc
+        if not isinstance(row, dict):
+            raise SystemExit("agent-run cap cannot read ledger: malformed row")
+        if row.get("stage") == "agent" and str(row.get("pr")) == str(pr):
+            count += 1
+    return count
 
 
 def state_path(pr):
@@ -795,8 +845,20 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
+class AgentRunLimit(Exception):
+    """An agent launch would exceed the PR-wide run limit."""
+
+
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
+    if not DRY and str(pr).isdigit() and LIM["max_agent_runs_per_pr"] != math.inf:
+        cap = LIM["max_agent_runs_per_pr"]
+        runs = agent_run_count(pr)
+        if runs >= cap:
+            findings = repeated_findings(pr)
+            repeated = "; ".join(findings) if findings else "none recorded"
+            raise AgentRunLimit(f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+                                f"repeated findings: {repeated}")
     def invoke():
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
@@ -812,6 +874,35 @@ def run_agent(role, model, brief, cwd, outdir, pr):
         fcntl.flock(lk, fcntl.LOCK_EX)
         check_daily_token_cap()
         return invoke()
+
+
+_STAGE_RUNNER = None
+_STAGE_RUNNER_KIND = None
+
+
+def stage_runner():
+    """Build the explicitly configured stage runner once; the default stays on the controller."""
+    global _STAGE_RUNNER, _STAGE_RUNNER_KIND
+    cfg = config.CFG.runner
+    kind = str(cfg.get("type", "local"))
+    if kind in ("", "local"):
+        return None
+    if _STAGE_RUNNER is not None:
+        if kind != _STAGE_RUNNER_KIND:
+            raise RuntimeError("runner configuration changed while the chain was running")
+        return _STAGE_RUNNER
+    if kind == "ssh":
+        _STAGE_RUNNER = runners.SSHRunner(cfg.get("hosts", []), cfg.get("per_host_limit", 1))
+    elif kind == "container":
+        template = runners.RunnerTemplate(str(cfg.get("image", "")), str(cfg.get("size", "default")),
+                                          tuple(cfg.get("tools", [])), str(cfg.get("network", "default")))
+        if not template.image:
+            raise ValueError("[runner] image is required when type = 'container'")
+        _STAGE_RUNNER = runners.ContainerRunner(template, str(cfg.get("runtime", "docker")))
+    else:
+        raise ValueError(f"unknown [runner] type {kind!r}; expected local, ssh, or container")
+    _STAGE_RUNNER_KIND = kind
+    return _STAGE_RUNNER
 
 
 def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
@@ -844,37 +935,111 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
+    recovery_lock = None
+    runner_error = None
     try:
-        with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    start_new_session=True)
-            try:
-                proc.wait(timeout=AGENT_TIMEOUT)
-                rc = proc.returncode
-            except subprocess.TimeoutExpired:
-                procs.kill_group(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-                procs.kill_group(proc.pid, signal.SIGKILL)
-                proc.wait()
-                rc = 124
+        record = None
+        action = "launch"
+        try:
+            selected_runner = stage_runner()
+        except Exception as e:
+            runner_error = str(e)
+            with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
+                err.write(f"runner failed: {runner_error}\n")
+            rc = 125
+        else:
+            if CFG.recover_runs and selected_runner is None:
+                recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
+                action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
+                if action == "complete":
+                    log(f"#{pr} {role} reused the completed agent result from the recovered stage")
+                    rc = record.get("rc", 1)
+                elif action == "attach":
+                    log(f"#{pr} {role} reattached to agent session {record['agent_session']['pid']} in the recorded environment")
+                    recovery.wait_for_agent(record)
+                    rc = recovery.recorded_rc(outdir, record)
+                    if rc is None:
+                        rc = 1  # no verified exit status: do not claim success
+                else:
+                    if record["recreated"]:
+                        log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
+                    with open(outdir / "out.jsonl", "a" if record["recreated"] else "w") as out, open(outdir / "err.txt", "a" if record["recreated"] else "w") as err:
+                        worker = [sys.executable, "-B", str(ROOT / "chain/recovery_worker.py"), str(outdir),
+                                  record["attempt_id"], str(recovery_lock.fileno()), *cmd]
+                        proc = subprocess.Popen(worker, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                                start_new_session=True, pass_fds=(recovery_lock.fileno(),))
+                        recovery.started(outdir, record, proc.pid)
+                        try:
+                            proc.wait(timeout=AGENT_TIMEOUT)
+                            rc = recovery.recorded_rc(outdir, record)
+                            if rc is None:
+                                # The supervisor may have died while its agent still runs in this session.
+                                procs.kill_group(proc.pid, signal.SIGTERM)
+                                procs.kill_group(proc.pid, signal.SIGKILL)
+                                rc = proc.returncode or 1  # a missing or invalid outcome cannot prove success
+                        except subprocess.TimeoutExpired:
+                            procs.kill_group(proc.pid, signal.SIGTERM)
+                            try:
+                                proc.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                pass
+                            procs.kill_group(proc.pid, signal.SIGKILL)
+                            proc.wait()
+                            rc = 124
+                if record is not None and rc == 0 and recovery.result_event_failed(outdir, record.get("output_start", 0)):
+                    rc = 1
+                if record is not None and action != "complete":
+                    recovery.finished(outdir, record, rc)
+            else:
+                with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
+                    try:
+                        if selected_runner is None:
+                            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                                    stderr=err, start_new_session=True)
+                            try:
+                                proc.wait(timeout=AGENT_TIMEOUT)
+                                rc = proc.returncode
+                            except subprocess.TimeoutExpired:
+                                procs.kill_group(proc.pid, signal.SIGTERM)
+                                try:
+                                    proc.wait(timeout=2)
+                                except subprocess.TimeoutExpired:
+                                    pass
+                                procs.kill_group(proc.pid, signal.SIGKILL)
+                                proc.wait()
+                                rc = 124
+                        else:
+                            env["PR_CHAIN_RUNNER_BRIEF"] = str(Path(brief).resolve())
+                            env["PR_CHAIN_RUNNER_OUTPUT_DIR"] = str(Path(outdir).resolve())
+                            rc = selected_runner.run(cmd, cwd, env, AGENT_TIMEOUT, stdout=out, stderr=err)
+                    except subprocess.TimeoutExpired:
+                        rc = 124
+                    except Exception as e:
+                        runner_error = str(e)
+                        err.write(f"runner failed: {runner_error}\n")
+                        rc = 125
         turns = cost = tokens = None
         try:
-            for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
+            with (outdir / "out.jsonl").open("rb") as output:
+                output.seek(record.get("output_start", 0) if record is not None else 0)
+                lines = output.read().decode("utf-8", errors="replace").splitlines()
+            for line in reversed(lines):
                 if '"type":"result"' in line.replace(" ", ""):
                     j = json.loads(line)
                     turns, cost = j.get("num_turns"), j.get("total_cost_usd")
                     tokens = result_tokens(j)
                     break
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
         res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        if runner_error:
+            res["runner_error"] = runner_error
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
                sandbox_profile=profile["name"] if profile else None, **res)
         return res
     finally:
+        if recovery_lock is not None:
+            recovery_lock.close()
         damage, changed = cfg_damage(before, cfg_snapshot())
         if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
             ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
@@ -1179,6 +1344,18 @@ class FoldRed(RuntimeError):
     """fold.py merged main in but tests failed (rc 3): the fixer gets the output (#937 ended ERROR before)."""
 
 
+class FoldResource(FoldRed):
+    """A merge check failed because the host filesystem ran out of space or quota."""
+
+
+def fold_resource_error(output):
+    """Recognize OS/Git diagnostics, not arbitrary mentions in a failed assertion."""
+    return bool(re.search(
+        r"(?im)^[ \t]*(?:(?:[A-Za-z0-9_.-]+:[ \t]*)|(?:git\b[^\n]*?:[ \t]*))?(?:"
+        r"(?:fatal|error):[^\n]*(?:disk quota exceeded|no space left on device)"
+        r"|(?:E[ \t]+)?(?:OSError|IOError):[ \t]*\[Errno (?:28|122)\][^\n]*)$", output))
+
+
 def fold(pr, info):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
@@ -1206,8 +1383,10 @@ def fold(pr, info):
     import fcntl
     train = fold_worktree(pr)
     lock = FOLD_LOCKS / f"{pr}.lock"
+    resource_lock = FOLD_LOCKS / "resource.lock"
     FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
-    with open(lock, "a") as lk:
+    with open(resource_lock, "a") as resource_lk, open(lock, "a") as lk:
+        fcntl.flock(resource_lk, fcntl.LOCK_EX)
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
@@ -1217,6 +1396,12 @@ def fold(pr, info):
     if p.returncode == 0:
         info2 = pr_info(pr)
         return branch_head(info2)
+    if fold_resource_error(p.stdout + p.stderr):
+        try:
+            sh("git", "-C", str(train), "merge", "--abort")
+        except OSError:
+            pass  # the resource exhaustion can also prevent the cleanup command from starting
+        raise FoldResource((p.stdout + p.stderr)[-3000:])
     if p.returncode == 2:
         sh("git", "-C", str(train), "merge", "--abort")
         return None
@@ -1230,7 +1415,15 @@ def fold_or_red(pr):
     try:
         return fold(pr, pr_info(pr))
     except FoldRed as e:
-        return e
+        return FoldResource(str(e)) if fold_resource_error(str(e)) else e
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            return FoldResource(str(e))
+        raise
+    except RuntimeError as e:
+        if fold_resource_error(str(e)):
+            return FoldResource(str(e))
+        raise
 
 
 def issues_text(info):
@@ -1664,6 +1857,58 @@ def ci_red(pr, head):
     return [c for c in bad if not (c.get("name") or c.get("context") or "").startswith("ci/tests (")]
 
 
+def _runner_platform(job):
+    """Recognize the runner OS from the labels GitHub reports for an Actions job."""
+    text = " ".join(str(value) for value in (job.get("labels") or [])).lower()
+    text += " " + str(job.get("name") or "").lower()
+    if re.search(r"\b(?:macos|osx|mac)\b", text):
+        return "macOS"
+    if re.search(r"\b(?:ubuntu|linux)\b", text):
+        return "Linux"
+    if re.search(r"\b(?:windows|win)\b", text):
+        return "Windows"
+    return None
+
+
+def foreign_platform_ci_failures(bad):
+    """Names of failed jobs on foreign platforms; run-level URLs may include unrelated host jobs."""
+    host = "Linux" if sys.platform.startswith("linux") else "macOS" if sys.platform == "darwin" else (
+        "Windows" if sys.platform.startswith("win") else None)
+    if not host:
+        return []
+    runs = {}
+    jobs_found = []
+    for check in bad:
+        match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or "")
+        if not match:
+            return []
+        run_id, job_id = match.groups()
+        if run_id not in runs:
+            try:
+                runs[run_id] = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100")
+            except RuntimeError:
+                return []
+        payload = runs[run_id]
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            return []
+        jobs = payload["jobs"]
+        if job_id:
+            jobs = [job for job in jobs if str(job.get("id", job.get("databaseId"))) == job_id]
+        else:
+            jobs = [job for job in jobs if (job.get("conclusion") or "").lower() in
+                    ("failure", "timed_out", "cancelled", "action_required", "startup_failure")]
+        if not jobs:
+            return []
+        for job in jobs:
+            platform = _runner_platform(job)
+            if not platform:
+                return []
+            jobs_found.append((job.get("name") or check.get("name") or "CI job", platform))
+    if not jobs_found:
+        return []
+    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found if platform != host))
+
+
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     """The fixer said a red check is flaky (does not reproduce, not in the PR's diff): rerun the failed jobs once per head and
     wait for the result. False when this head was already rerun or nothing could be rerun, so the chain ends NEEDS-HUMAN."""
@@ -2039,6 +2284,24 @@ def finding_history(pr, limit=15):
     return out[-limit:]
 
 
+def repeated_findings(pr, limit=5):
+    """Distinct finding lines that recur across separate FAIL verdicts for this PR."""
+    counts, display = {}, {}
+    for verdict in sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"), key=lambda f: f.stat().st_mtime):
+        text = verdict.read_text()
+        if not text.startswith("FAIL"):
+            continue
+        findings = text.split("Findings:", 1)[-1].split("Follow-up:", 1)[0].splitlines()
+        for line in findings:
+            if not line.startswith("- "):
+                continue
+            key = re.sub(r":\d+", "", line.strip())
+            counts[key] = counts.get(key, 0) + 1
+            display[key] = line.strip()[:300]
+    repeated = [f"{display[key]} (seen {count} times)" for key, count in counts.items() if count > 1]
+    return repeated[-limit:]
+
+
 def standing_approval(pr, info, st, cur):
     """A person's approval of the screenshots at gate_head still covers `cur` when cur is that head or moved from it only by
     merging main, and nothing a trusted person wrote after the approval asks for changes. So every end state keeps it:
@@ -2089,9 +2352,12 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     if why:  # no claim, no STATE: nothing of this PR is the chain's
         log(f"#{pr} {why}: the chain leaves it to resume")
         return "BATCH-PR"
-    if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
-        return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
-    return _run_chain_py(pr, a, from_gate, approved, seed)
+    try:
+        if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
+            return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
+        return _run_chain_py(pr, a, from_gate, approved, seed)
+    except AgentRunLimit as exc:
+        return die(pr, "NEEDS-PERSON", str(exc))
 
 
 def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
@@ -2205,7 +2471,10 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
             seed, src = None, "review replaced by a person's comments"
             log(f"#{pr} human feedback goes to the fixer first ({vp.name})")
-        elif isinstance(folded := fold_or_red(pr), FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
+        elif isinstance(folded := fold_or_red(pr), FoldResource):
+            return die(pr, "NEEDS-PERSON", "merge checks stopped by host filesystem exhaustion; free space or quota "
+                       "and retry: " + str(folded)[-250:])
+        elif isinstance(folded, FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
             head = branch_head(pr_info(pr))
             vp = WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
             vp.write_text(f"FAIL\nhead {head}\nFindings:\n- P1 fold:0 - tests fail once origin/main is merged into this branch - "
@@ -2217,7 +2486,13 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
                           "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
             verdict, head, src = "FAIL", branch_head(pr_info(pr)), "review replaced by a merge conflict"
-        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
+        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and (foreign := foreign_platform_ci_failures(
+                [check for check in bad if (check.get("name") or check.get("context")) in CHECKS])):
+            head = branch_head(pr_info(pr))
+            ledger(pr=pr, stage="ci-platform-hold", head=head, jobs=foreign)
+            return die(pr, "NEEDS-PERSON", "required CI failed only on a platform this chain host does not run: "
+                       + ", ".join(foreign))
+        elif bad and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
             # red tests go to the fixer before any model reviews the head (a test main also fails is rerun once instead)
             head = branch_head(pr_info(pr))
             verdict, vp, src = "FAIL", ci_findings(pr, rnd, head, bad), "review replaced by red CI"

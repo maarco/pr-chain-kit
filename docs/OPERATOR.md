@@ -77,7 +77,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    FAIL after it. Same head: review and audit are skipped. Head moved only by merging the base branch:
    one merge-only addendum (~3 minutes) covers the new head. No earlier PASS: the full review runs.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
-   required check sends the failing log lines to the fixer and no reviewer runs on that head. When every
+   required check sends the failing log lines to the fixer and no reviewer runs on that head. If all red
+   checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
+   job and platform instead. When every
    failing test also failed in the base's recent CI runs, the script reruns the failed jobs once instead
    of calling a fixer (`main_flake_rerun`).
 2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
@@ -98,6 +100,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    A push that changes no UI file (`[ui] paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
+
+If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
+`NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
+resources, then remove the `chain/needs-person` label to allow a retry. The reason includes the diagnostic.
 
 ## What each agent is told
 
@@ -128,7 +134,7 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
 | `AWAIT-HUMAN` | UI screenshots are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens opens the screenshots and Approve Screens adds the label for the screenshotted head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. Retried after 1, 2, 4, then 8 hours; a new head frees it at once |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A new head gets a review before this limit applies | read `why` and the filed issue |
-| `NEEDS-PERSON` | a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh counters |
+| `NEEDS-PERSON` | the PR-wide agent-run cap was reached, red CI only ran on a platform this host does not run, or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. To permit another agent run after the cap, first raise `[limits] max_agent_runs_per_pr`; the ledger count is retained |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry |
 | `BATCH-READY` | `[land] mode = "batch"`: approved at the audited head | nothing: `resume` lands it in a batch PR |
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
@@ -175,7 +181,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
-- Project exports use only ledger data. Missing cost, size, and effort estimates are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. Missing or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
 - `simulate-spend` estimates a batch from local recorded agent runs. Model flags match exact ledger model names;
@@ -244,6 +250,7 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
 - One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one file-locked claim per PR.
 - Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
+- A PR can use at most `limits.max_agent_runs_per_pr` agent runs across all chain runs and heads (12 by default). The chain stops at `NEEDS-PERSON` before starting another agent when the cap is reached; the end reason includes the total and repeated findings. Override it in `pr-chain.toml` under `[limits]`.
 - The `agent_calls` budgets in `flow.json` are instructions in agent prompts, not enforced call counters. For these budgets and the agent timeout, use `-1` for unlimited or a nonnegative number; other negative and non-finite values are rejected. `CHAIN_AGENT_TIMEOUT` overrides the timeout in seconds and follows the same rule.
 - Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
 - A head someone else pushed is left alone for `limits.head_min_age_minutes` from `flow.json` (45 by default); `pick` and the round-cap reason show that configured age.
@@ -257,6 +264,19 @@ spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platf
   the temp folder too; `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs `pick` must skip, one per line as `<pr> <reason>`.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
+
+### Recovering a stage after a controller crash
+
+Recovery is off by default. Set `[agent] recover_runs = true` to save a `run.json` beside each stage's output. It records
+the host/container identity, runner-template digest, checkout and agent process session. When the controller restarts on
+the same environment, it waits for the agent's inherited stage lock and reuses its result instead of launching the stage again. If the old process is gone,
+it starts a replacement using the same configured runner template and logs that recreation. Stage work remains in the
+stage worktree under the configured worktree root, outside the agent process. The current runner executes on the local
+host; remote container lifecycle management requires a runner that exposes those operations. If no agent timeout is
+configured, recovery waits up to 60 seconds for the inherited lock before reporting a timeout. An attempt-scoped
+`exit.json` records the actual process exit status; a result event in the agent log alone does not prove success.
+When an exit record is missing or belongs to another attempt, recovery does not reuse it. Older in-flight records
+without an attempt ID cannot prove an exit status and may be recreated after their lock is released.
 
 ## Editing the code
 

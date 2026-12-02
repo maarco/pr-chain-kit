@@ -242,6 +242,10 @@ def seed(ctx, args):
 def fold_main(ctx, args):
     pc, pr, rnd = ctx.pc, ctx.pr, _rnd(ctx)
     folded = pc.fold_or_red(pr)
+    if isinstance(folded, pc.FoldResource):
+        ctx.why = ("merge checks stopped by host filesystem exhaustion; free space or quota and retry: "
+                   + str(folded)[-250:])
+        return "resource_hold"
     if isinstance(folded, pc.FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
         ctx.head = _head(ctx)
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
@@ -262,6 +266,12 @@ def fold_main(ctx, args):
 def ci_red(ctx, args):
     pc = ctx.pc
     bad = pc.ci_red(ctx.pr, _head(ctx))
+    required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
+    if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):
+        ctx.head = _head(ctx)
+        ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
+        pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
+        return "platform_hold"
     if bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), bad):  # a test main also fails is rerun once instead
         ctx.head = _head(ctx)
         ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, bad), "review replaced by red CI"
