@@ -477,14 +477,13 @@ def agent_fix(ctx, args):
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head == "DISPUTE":
-        if ctx.src == "review replaced by red CI":
-            non_codeql = [c for c in (ctx.red_bad or []) if (c.get("name") or c.get("context")) != "CodeQL"]
-            if non_codeql and pc.ci_rerun(pr, ctx.head, non_codeql):
-                ctx.prev_key, ctx.extra = None, ""
-                return "flaky_rerun"
         if ctx.src.startswith("review replaced"):
-            ctx.why = f"fixer disputed {ctx.src}; see fix-report.md"
-            return "nothing"
+            if ctx.src == "review replaced by red CI" and pc.main_flake_rerun(pr, ctx.head, ctx.red_bad):
+                ctx.prev_key = None
+                ctx.counts["rounds"] -= 1
+                return "flaky_rerun"
+            ctx.why = "a fixer disputed synthetic findings; see " + str(ctx.vp)
+            return "synthetic_dispute"
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
     ctx.extra = ""

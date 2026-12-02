@@ -1999,7 +1999,8 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
 
 
 FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
-SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]*(?:test_[\w.-]+|[\w.-]+_test)\.py)(?:\s|$)")
+SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
+FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
 CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b")
 
 
@@ -2010,6 +2011,7 @@ def extract_failed_test_ids(text):
         msg = re.sub(r"^.*?Z ", "", line)
         ids.update(FAILED_RE.findall(msg))
         ids.update(SCRIPT_FAILED_RE.findall(msg))
+        ids.update(FAILED_SCRIPT_RE.findall(msg))
     return ids
 
 
@@ -2743,13 +2745,11 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "FETCH-FAILED", note)
         log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
         if new_head == "DISPUTE":
-            if src == "review replaced by red CI":
-                non_codeql = [c for c in (red_bad or []) if (c.get("name") or c.get("context")) != "CodeQL"]
-                if non_codeql and ci_rerun(pr, head, non_codeql):
+            if src.startswith("review replaced"):
+                if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
                     prev_key, extra, rnd = None, "", rnd - 1
                     continue
-            if src.startswith("review replaced"):
-                return die(pr, "RESTING", f"fixer disputed {src}; see fix-report.md")
+                return die(pr, "NEEDS-PERSON", "a fixer disputed synthetic findings; see " + str(vp))
             extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
             continue
         extra = ""

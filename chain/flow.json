@@ -404,6 +404,7 @@
    "next": {
     "fixed": "round",
     "disputed": "round",
+    "synthetic_dispute": "NEEDS-PERSON",
     "evidence": "round",
     "flaky_rerun": "round_stop",
     "blocked_policy": "POLICY-HOLD",

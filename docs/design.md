@@ -18,8 +18,9 @@ never the agents — pushes, posts and merges.
 4. FAIL: a NEW fixer gets the findings, works red-first (failing test first, fix second) in its own
    worktree, commits locally. The script checks (clean tree, no changelog edit, lint on added lines,
    branch not moved) and pushes with an ordinary push.
-5. A NEW reviewer reviews the new head. Loop to 3, cap `max_rounds` (4). Same files flagged twice
-   running = the chain rests instead of thrashing.
+5. A NEW reviewer reviews the new head. Loop to 3, cap `max_rounds` (4). The same finding text and
+   severity recurring across rounds rests the chain; line-number and temporary-path changes do not
+   disguise a repeat, and separate findings in one file remain distinct.
 6. PASS: a stronger AUDIT runs (cap `max_audits`, 2) — reads the verdicts and fix reports, checks each
    finding is fixed and each fix was red-first, then does its own review. Audit FAIL goes to a fixer.
 7. UI PRs (diff matches `[ui] paths_regex`): a scratch app stack, a vision review with real screenshots,

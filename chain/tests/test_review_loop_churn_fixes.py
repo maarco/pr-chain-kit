@@ -5,7 +5,7 @@ Covers:
    extensionless paths, and normalizing volatile line numbers / SHAs / /tmp paths.
 2. same_findings: validating and pushing a ready review-fix worktree before ending RESTING.
 3. fold(): sizing the outer fold.py timeout from configured [[merge_checks]] timeouts.
-4. DISPUTE on synthetic findings: single CI rerun or immediate RESTING instead of fixer loops.
+4. DISPUTE on synthetic findings: rerun a known main flake once or stop at the human gate.
 5. Direct-script CI logs in ci_findings(), failed_test_ids(), and main_flake_rerun().
 6. post_verdict(): allowing verdict flips (FAIL <-> PASS) at the same head while suppressing duplicates.
 """
@@ -136,7 +136,8 @@ check("finding_key: Follow-up section still ignored",
 
 # ---------------------------------------------------------------- scenario helper for engine parity tests
 def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, red_seq=(), rerun_seq=(),
-                        red_clears_on_rerun=False, ready_review_fix_rounds=(), blocked_review_fix_rounds=(),
+                        red_clears_on_rerun=False, main_flake_after_fix=False,
+                        ready_review_fix_rounds=(), blocked_review_fix_rounds=(),
                         unique_keys=False):
     pc = load_pc(f"{engine}_{tag}")
     pr = 103
@@ -230,6 +231,13 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
     pc.fix = fake_fix
     pc.ci_red = fake_ci_red
     pc.ci_rerun = fake_ci_rerun
+
+    def fake_main_flake(_pr, head, bad):
+        if main_flake_after_fix and fix_calls:
+            return fake_ci_rerun(_pr, head, bad, why="test also failed on main")
+        return False
+
+    pc.main_flake_rerun = fake_main_flake
     pc.ci_findings = fake_ci_findings
     if unique_keys:
         seq = [0]
@@ -347,9 +355,10 @@ for eng in ("py", "flow"):
         red_seq=[CI_TESTS],
         rerun_seq=[True],
         red_clears_on_rerun=True,
+        main_flake_after_fix=True,
         unique_keys=True,
     )
-    check(f"[{eng}] DISPUTE on red CI reruns failed jobs once and continues when green",
+    check(f"[{eng}] DISPUTE on a known main flake reruns failed jobs once and continues when green",
           (status, len(fcalls), len(rcalls)), ("MERGED", 1, 1))
 
     status, _st, fcalls, rcalls, _ex, _pc = run_engine_scenario(
@@ -359,8 +368,8 @@ for eng in ("py", "flow"):
         rerun_seq=[False],
         unique_keys=True,
     )
-    check(f"[{eng}] DISPUTE on red CI ends RESTING without spawning a second fixer when rerun unavailable",
-          (status, len(fcalls), len(rcalls)), ("RESTING", 1, 1))
+    check(f"[{eng}] DISPUTE on unknown red CI stops at NEEDS-PERSON without rerunning or spawning another fixer",
+          (status, len(fcalls), len(rcalls)), ("NEEDS-PERSON", 1, 0))
 
     status, _st, fcalls, rcalls, _ex, _pc = run_engine_scenario(
         eng, "dispute_codeql",
@@ -369,8 +378,8 @@ for eng in ("py", "flow"):
         rerun_seq=[True],
         unique_keys=True,
     )
-    check(f"[{eng}] DISPUTE on CodeQL ends RESTING without calling ci_rerun or a second fixer",
-          (status, len(fcalls), len(rcalls)), ("RESTING", 1, 0))
+    check(f"[{eng}] DISPUTE on CodeQL stops at NEEDS-PERSON without rerunning or spawning another fixer",
+          (status, len(fcalls), len(rcalls)), ("NEEDS-PERSON", 1, 0))
 
     status, _st, fcalls, rcalls, _ex, _pc = run_engine_scenario(
         eng, "dispute_fold_red",
@@ -378,8 +387,8 @@ for eng in ("py", "flow"):
         fold_red=True,
         unique_keys=True,
     )
-    check(f"[{eng}] DISPUTE on fold-red ends RESTING without spawning a second fixer",
-          (status, len(fcalls)), ("RESTING", 1))
+    check(f"[{eng}] DISPUTE on fold-red stops at NEEDS-PERSON without spawning a second fixer",
+          (status, len(fcalls)), ("NEEDS-PERSON", 1))
 
     status, _st, fcalls, _rc, extras, _pc = run_engine_scenario(
         eng, "dispute_model_review",
@@ -429,7 +438,6 @@ check("ci_findings: skips shell echo FAIL $t line and ok lines",
 
 check("failed_test_ids: extracts direct-script failing test file",
       pc5.failed_test_ids(bad_script), {"chain/tests/test_kill_group.py"})
-
 pc5.gh_json = lambda *a: [{"databaseId": 201, "conclusion": "failure"}]
 reruns5 = []
 pc5.ci_rerun = lambda pr, head, bad, why="": (reruns5.append(why), True)[1]
