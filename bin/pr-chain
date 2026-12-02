@@ -1392,8 +1392,9 @@ def fold(pr, info):
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
+        fold_timeout = max(900, sum(c["timeout"] for c in CFG.merge_checks))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
-               timeout=900, env=env)
+               timeout=fold_timeout, env=env)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
@@ -1463,11 +1464,11 @@ def clean_stack(stack):
 
 
 def finding_key(text):
-    """Same files named in the findings two rounds running means the fix did not land (or the finding is wrong).
-    Follow-up items (review.md rule 5) are not findings."""
+    """Match the findings themselves across rounds, ignoring unstable line numbers and temp paths."""
     body = text.split("Findings:", 1)[-1].split("Follow-up:", 1)[0]
-    files = sorted(set(re.findall(r"([\w./-]+\.[A-Za-z]{1,4}):\d+", body)))
-    return hashlib.sha1(("|".join(files) or body[-400:] or text[-400:]).encode()).hexdigest()[:10]
+    body = re.sub(r"/tmp/[^\s:`]+", "<tmp>", body)
+    body = re.sub(r"([\w./-]+):\d+", r"\1", body)
+    return hashlib.sha1((body.strip() or text[-400:]).encode()).hexdigest()[:10]
 
 
 FOLLOWUP_PRIO = {"0": "priority/p1", "1": "priority/p1", "2": "priority/p2", "3": "priority/p3"}
@@ -1508,13 +1509,15 @@ def file_followups(pr, vp, area=None):
 
 
 def post_verdict(pr, kind, head, main, vp):
-    """One public verdict comment per stage kind and head; a rerun at the same head does not post again."""
+    """Post each distinct verdict for a stage kind and head, while suppressing exact repeats."""
     sp = state_path(pr)
     posted = (json.loads(sp.read_text()).get("posted") if sp.exists() else None) or []
-    key = f"{kind}@{head}"
-    if key in posted or not vp.exists():
+    if not vp.exists():
         return
     verdict = parse_verdict(vp)
+    key = f"{kind}@{head}@{verdict}"
+    if key in posted:
+        return
     body = f"{MARK}verdict -->\nIndependent review, pinned head {head[:12]}, base {main[:12]}: {verdict}\n\n{scrub(vp.read_text())}"
     if sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body).returncode == 0:
         set_state(pr, posted=(posted + [key])[-40:])
@@ -1930,7 +1933,11 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     return True
 
 
-FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
+FAILED_RE = re.compile(r"(?m)(?:\bFAILED\s+(\S+::\S+)|\bFAILED:\s*(\S+)|\bFAIL\s+(\S+\.py)(?:\s|$))")
+
+
+def failed_ids(text):
+    return {next(value for value in match if value).rstrip(":,;") for match in FAILED_RE.findall(text)}
 
 
 def failed_test_ids(bad):
@@ -1940,7 +1947,10 @@ def failed_test_ids(bad):
         m = re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         if not m:
             return None
-        ids |= set(FAILED_RE.findall(sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout))
+        found = failed_ids(sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout)
+        if not found:
+            return None  # every failed job must identify its failing tests before a main flake can excuse the PR
+        ids |= found
     return ids
 
 
@@ -1949,7 +1959,7 @@ def main_failed_tests(n=6):
     out = set()
     for r in gh_json("run", "list", "-R", REPO, "--branch", "main", "--workflow", "ci.yml", "--limit", str(n), "--json", "databaseId,conclusion"):
         if r.get("conclusion") == "failure":
-            out |= set(FAILED_RE.findall(sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout))
+            out |= failed_ids(sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout)
     return out
 
 
@@ -1976,7 +1986,8 @@ def ci_findings(pr, rnd, head, bad):
         lines = []
         if m:
             log_ = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-            lines = [re.sub(r"^.*?Z ", "", ln)[:300] for ln in log_.splitlines() if re.search(r"FAILED |ERROR |Error:|\d+ failed", ln)][-25:]
+            lines = [re.sub(r"^.*?Z ", "", ln)[:300] for ln in log_.splitlines()
+                     if re.search(r"FAILED(?:\s|:)|FAIL\s+\S+\.py(?:\s|$)|ERROR |Error:|\d+ failed", ln)][-25:]
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
@@ -2638,7 +2649,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                                f"audit after the UI fixes gave {g}; see {gp}")
                 vp, verdict, head = gp, "FAIL", ghead  # a UI fix broke code: findings go to the fixer, then a full lap
         key = finding_key(vp.read_text())
-        if key == prev_key:
+        fix_report = fixed_in / "fix-report.md" if fixed_in else None
+        review_fix_ready = bool(fix_report and fix_report.exists() and fix_report.read_text().strip().endswith("FIXED"))
+        if key == prev_key and not review_fix_ready:
             return die(pr, "RESTING", "the same findings came back two rounds in a row")
         prev_key = key
         if fixed_in:
@@ -2653,6 +2666,11 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "FETCH-FAILED", note)
         log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
         if new_head == "DISPUTE":
+            if src.startswith("review replaced"):
+                if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
+                    prev_key, extra, rnd = None, "", rnd - 1
+                    continue
+                return die(pr, "NEEDS-PERSON", "a fixer disputed synthetic findings; see " + str(vp))
             extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
             continue
         extra = ""
