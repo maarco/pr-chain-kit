@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="issue83-fast-exit-") as raw:
     record = json.loads((tmp / "run.json").read_text())
     assert first["rc"] == 0, first
     assert record["status"] == "complete", record
-    assert record["agent_session"]["start"] is None, record
+    assert record["agent_session"]["start"] == "unavailable", record
     pc.run_agent("build", "codex:test", tmp, tmp, tmp, "83")
     launches = starts.read_text().splitlines()
     assert launches == ["run"], f"completed stage relaunched: {launches}"
