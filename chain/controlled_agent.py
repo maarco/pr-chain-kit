@@ -15,9 +15,10 @@ class RegistrationUnverified(BaseException):
     """The caller must retain the claim: the registration could not be revoked."""
 
 
-def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_started=None, on_stopped=None, validate_save=None, interval=.1):
+def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_started=None, on_stopped=None, validate_save=None, before_confirm=None, interval=.1):
     """Return only after scope cleanup is verified; never release a chain claim here."""
     cleaned = False
+    safe_to_unregister = False
     published = False
     try:
         process = scope.start(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr)
@@ -47,13 +48,17 @@ def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_s
                         continue
                 scope.stop()
                 cleaned = True
+                if before_confirm:
+                    before_confirm()
                 mailbox.confirm_stopped(request['id'])
+                safe_to_unregister = True
                 return {'reason': 'stopped', 'rc': process.returncode}
             if process.poll() is not None or (deadline is not None and time.monotonic() >= deadline):
                 timed_out = process.poll() is None
                 scope.stop()
                 cleaned = True
                 mailbox.agent_exited()
+                safe_to_unregister = True
                 return {'reason': 'timed_out' if timed_out else 'exited', 'rc': 124 if timed_out else process.returncode}
             time.sleep(interval)
     finally:
@@ -63,6 +68,8 @@ def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_s
                 cleaned = True
             except Exception as exc:
                 raise CleanupUnverified(scope, f'agent scope cleanup could not be verified: {exc}') from exc
+        if cleaned and published and not safe_to_unregister:
+            raise RegistrationUnverified('scope stopped but control finalization requires inspection')
         if cleaned and published and on_stopped:
             try:
                 on_stopped(scope)
@@ -70,12 +77,13 @@ def run(scope, mailbox, command, *, cwd, env, stdout, stderr, timeout=None, on_s
                 raise RegistrationUnverified(f'agent registration could not be revoked: {exc}') from exc
 
 
-def run_registered(scope, mailbox, registry, pr, command, *, cwd, env, stdout, stderr, timeout=None, validate_save=None, interval=.1):
+def run_registered(scope, mailbox, registry, pr, command, *, cwd, env, stdout, stderr, timeout=None, validate_save=None,
+                   before_confirm=None, interval=.1):
     """Publish the run only while its verified scope owns the caller's existing PR claim."""
     registry.hold(pr, mailbox.run_id, scope.unit)
     try:
         return run(scope, mailbox, command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, timeout=timeout,
-                   interval=interval, validate_save=validate_save,
+                   interval=interval, validate_save=validate_save, before_confirm=before_confirm,
                    on_started=lambda running: registry.publish(pr, mailbox.run_id, running.unit, mailbox.path.parent, running.group_path),
                    on_stopped=lambda running: registry.finish(pr, mailbox.run_id, mailbox))
     except (CleanupUnverified, RegistrationUnverified):

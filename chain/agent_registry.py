@@ -127,6 +127,9 @@ class AgentRegistry:
             return record
 
     def current(self, number):
+        number_text = self._pr(number)
+        if not (self.work / 'claims' / number_text / 'control.json').is_file():
+            return None  # a board read of an unregistered PR must not create lock files
         with self._locked(number) as claim:
             return self._read(claim, number)
 

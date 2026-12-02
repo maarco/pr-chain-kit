@@ -24,7 +24,7 @@ After a verified stop, the runner records `STOPPED`, releases the claim, and pre
 
 Inspect `<work>/claims/<pr>/control-hold.json` for the run's unit and, after registration, cgroup identity. Do not remove the hold merely because its owner PID has exited. Verify the named scope and all its processes have stopped, including detached descendants, before clearing a hold. If systemd is unavailable or the cgroup identity was never established, investigate the host state first; the chain cannot automatically prove cleanup in that case. A process deliberately moved into a different systemd unit is outside this scope's containment.
 
-Read-only roles and restricted sandbox profiles retain their existing filesystem restrictions. An agent that cannot write a handoff must report failure; the board does not bypass the sandbox. The feature does not provide a portable control path on macOS.
+The scope launcher receives the user-systemd bus environment; the agent receives only its configured filtered environment, restored through an anonymous descriptor before execution. Read-only roles and restricted sandbox profiles retain their existing filesystem restrictions. An agent that cannot write a handoff must report failure; the board does not bypass the sandbox. The feature does not provide a portable control path on macOS.
 
 ## Verification
 

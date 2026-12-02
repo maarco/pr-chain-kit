@@ -1,4 +1,5 @@
 """Exercise scope containment with a disposable detached, SIGTERM-resistant child."""
+import json
 import os
 import subprocess
 import sys
@@ -102,4 +103,25 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-empty-') as tmp:
         scope.start([sys.executable, '-c', 'import time; time.sleep(1)'], cwd=tmp, env=os.environ.copy(), stdout=out, stderr=out)
         scope.process.wait(timeout=10)
         scope.stop()
+# The scope launcher may use the host bus, but the agent receives only its filtered environment.
+with tempfile.TemporaryDirectory(prefix='agent-scope-env-') as tmp:
+    root = Path(tmp)
+    result = root / 'environment.json'
+    program = ('import json,os,sys,time; open(sys.argv[1],"w").write(json.dumps(dict(os.environ))); time.sleep(60)')
+    scope = AgentScope()
+    with (root / 'out').open('w') as out:
+        try:
+            scope.start([sys.executable, '-c', program, str(result)], cwd=root,
+                        env={'PATH': os.defpath, 'CONTROL_TEST': 'present'}, stdout=out, stderr=out)
+            deadline = time.monotonic() + 10
+            while not result.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            assert result.exists()
+            received = json.loads(result.read_text())
+            assert received.get('CONTROL_TEST') == 'present'
+            assert 'DBUS_SESSION_BUS_ADDRESS' not in received and 'XDG_RUNTIME_DIR' not in received
+            scope.stop()
+        finally:
+            if scope.process is not None and scope.process.poll() is None:
+                scope.stop()
 print('agent scope containment: PASS')

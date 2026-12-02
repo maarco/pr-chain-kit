@@ -42,7 +42,7 @@ def prompt_file(name): return Path('/tmp') / name
 """,
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
         **{f"chain/{name}": (ROOT / "chain" / name).read_text()
-           for name in ("atomic.py", "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "controlled_agent.py", "agent_control_cli.py")},
+           for name in ("atomic.py", "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py")},
     }
     if missing:
         del files[missing]

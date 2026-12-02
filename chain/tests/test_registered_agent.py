@@ -8,7 +8,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent_mailbox import AgentMailbox
 from agent_registry import AgentRegistry
-from controlled_agent import CleanupUnverified, run_registered
+from controlled_agent import CleanupUnverified, RegistrationUnverified, run_registered
 
 if sys.platform != 'linux' or not Path('/proc/self/stat').exists():
     print('SKIP: process-generation checks require Linux /proc')
@@ -50,4 +50,24 @@ for fail in (False, True):
         current = registry.current(42)
         assert (current is not None) == fail
         assert mailbox.status(request['id'])['status'] == ('ready_to_stop' if fail else 'completed')
+# A failed preservation step must not acknowledge stop or remove the durable hold.
+with tempfile.TemporaryDirectory(prefix='registered-agent-preserve-') as tmp:
+    work = Path(tmp)
+    claim = work / 'claims/42'
+    claim.mkdir(parents=True)
+    (claim / 'pid').write_text(str(os.getpid()))
+    mailbox = AgentMailbox(work / 'prs/42/r1-fix/control', 'a' * 32)
+    request = mailbox.submit('stop')
+    registry = AgentRegistry(work)
+    def cannot_preserve():
+        raise RuntimeError('Git ref could not be saved')
+    try:
+        run_registered(Scope(False), mailbox, registry, 42, ['fake'], cwd=tmp, env={}, stdout=None, stderr=None,
+                       before_confirm=cannot_preserve)
+    except RegistrationUnverified:
+        pass
+    else:
+        raise AssertionError('failed preservation released the hold')
+    assert (claim / 'control-hold.json').exists() and registry.current(42) is not None
+    assert mailbox.status(request['id'])['status'] == 'ready_to_stop'
 print('registered agent lifecycle: PASS')

@@ -5,13 +5,27 @@ ownership of the instance for the entire run and handle unavailable user systemd
 explicitly. A startup error does not prove the process has stopped: callers must
 retain ownership until they independently verify cleanup.
 """
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
+
+
+def _environment_buffer(stdout):
+    """Keep the filtered environment off argv and prefer memory over system temp."""
+    if hasattr(os, "memfd_create"):
+        try:
+            return os.fdopen(os.memfd_create("pr-chain-agent-env"), "w+b")
+        except OSError:
+            pass
+    name = getattr(stdout, "name", None)
+    directory = str(Path(name).parent) if isinstance(name, str) else None
+    return tempfile.TemporaryFile(mode="w+b", dir=directory)
 
 
 class ScopeError(RuntimeError):
@@ -52,12 +66,26 @@ class AgentScope:
     def start(self, command, *, cwd, env, stdout, stderr, startup_timeout=10):
         if self.process is not None:
             raise ScopeError("agent scope has already been started")
-        argv = ["systemd-run", "--user", "--scope", "--quiet", "--unit", self.unit,
-                "--property=TimeoutStopSec=2s", *command]
+        # The scope launcher needs the user's bus even when the agent allowlist omits it.
+        # Pass the filtered environment through an anonymous file descriptor and restore it
+        # immediately before exec, so bus variables and secrets do not enter argv or leak
+        # into the agent environment.
+        launch_env = dict(env)
+        for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+            if key in os.environ:
+                launch_env[key] = os.environ[key]
         try:
-            self.process = subprocess.Popen(argv, cwd=os.fspath(cwd), env=env, stdin=subprocess.DEVNULL,
-                                            stdout=stdout, stderr=stderr, start_new_session=True)
-        except OSError as exc:
+            with _environment_buffer(stdout) as environment:
+                environment.write(json.dumps(env).encode("utf-8"))
+                environment.flush()
+                environment.seek(0)
+                argv = [shutil.which("systemd-run"), "--user", "--scope", "--quiet", "--unit", self.unit,
+                        "--property=TimeoutStopSec=2s", sys.executable, str(Path(__file__).with_name("agent_scope_exec.py")),
+                        str(environment.fileno()), *command]
+                self.process = subprocess.Popen(argv, cwd=os.fspath(cwd), env=launch_env, stdin=subprocess.DEVNULL,
+                                                stdout=stdout, stderr=stderr, start_new_session=True,
+                                                pass_fds=(environment.fileno(),))
+        except (OSError, TypeError, ValueError) as exc:
             raise ScopeError(f"cannot start agent scope: {exc}") from exc
         deadline = time.monotonic() + startup_timeout
         while time.monotonic() < deadline:

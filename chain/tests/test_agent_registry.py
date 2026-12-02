@@ -24,6 +24,7 @@ def rejected(fn):
 
 with tempfile.TemporaryDirectory(prefix='agent-registry-') as tmp:
     work = Path(tmp)
+    assert agent_registry.AgentRegistry(work).current(1) is None and not list(work.iterdir())
     claim = work / 'claims/42'
     claim.mkdir(parents=True)
     (claim / 'pid').write_text(str(os.getpid()))
