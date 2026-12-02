@@ -32,6 +32,49 @@ class RunnerTemplate:
     network: str = "default"
 
 
+_BIND_OPTIONS = {"--bind", "--ro-bind", "--dev-bind", "--bind-try", "--ro-bind-try", "--dev-bind-try"}
+_REMOTE_SYSTEM_BINDS = {Path("/"), Path("/dev"), Path("/proc"), Path("/sys")}
+
+
+def _protects_workspace(command, workspace):
+    """Whether a controller-side read-only bind protects the stage worktree."""
+    workspace = Path(workspace).resolve()
+    return any(
+        command[index] in ("--ro-bind", "--ro-bind-try")
+        and command[index + 1] == command[index + 2]
+        and Path(command[index + 1]).is_absolute()
+        and Path(command[index + 1]) != Path("/")
+        and workspace.is_relative_to(Path(command[index + 1]).resolve())
+        for index in range(len(command) - 2)
+    )
+
+
+def _translate_bwrap_binds(command, remote_workspace, protect_workspace):
+    """Keep only binds that refer to the runner filesystem or its mapped worktree."""
+    if not command or Path(command[0]).name != "bwrap":
+        return command
+    workspace = Path(remote_workspace)
+    translated = []
+    index = 0
+    while index < len(command):
+        if command[index] == "--":
+            if protect_workspace:
+                translated.extend(["--ro-bind", str(workspace), str(workspace)])
+            translated.extend(command[index:])
+            break
+        if command[index] in _BIND_OPTIONS and index + 2 < len(command):
+            source, target = Path(command[index + 1]), Path(command[index + 2])
+            in_workspace = (source.is_absolute() and target.is_absolute()
+                            and source.is_relative_to(workspace) and target.is_relative_to(workspace))
+            safe_system = source == target and source in _REMOTE_SYSTEM_BINDS
+            if not in_workspace and not safe_system:
+                index += 3
+                continue
+        translated.append(command[index])
+        index += 1
+    return translated
+
+
 def stage_environment(env):
     """Strip provider credentials before handing an agent environment to any remote machine."""
     blocked = ("AWS_", "AZURE_", "ARM_", "LINODE_", "LKE_", "CLOUD_")
@@ -71,34 +114,11 @@ class SSHTransport:
                 assignments = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in remote_env.items())
                 # The legacy reviewer protects the worktree by binding a controller-side parent
                 # read-only. Recreate that protection at the remote workspace before dropping it.
-                protect_workspace = any(
-                    command[i] == "--ro-bind" and command[i + 1] == command[i + 2]
-                    and Path(command[i + 1]).is_absolute() and command[i + 1] != "/"
-                    and workspace.is_relative_to(Path(command[i + 1]).resolve())
-                    for i in range(len(command) - 2)
-                )
+                protect_workspace = _protects_workspace(command, workspace)
                 remote_command = [part.replace(str(workspace), remote_cwd) for part in command]
                 if local_brief and not local_brief.is_relative_to(workspace):
                     remote_command = [part.replace(str(local_brief), remote_cwd + "/" + brief_name) for part in remote_command]
-                if remote_command and Path(remote_command[0]).name == "bwrap":
-                    remote_workspace = Path(remote_cwd)
-                    isolated = []
-                    index = 0
-                    while index < len(remote_command):
-                        if remote_command[index] == "--":
-                            if protect_workspace:
-                                isolated.extend(["--ro-bind", remote_cwd, remote_cwd])
-                            isolated.extend(remote_command[index:])
-                            break
-                        if remote_command[index] == "--ro-bind" and index + 2 < len(remote_command):
-                            paths = (Path(remote_command[index + 1]), Path(remote_command[index + 2]))
-                            if any(path.is_absolute() and path != Path("/")
-                                   and not path.is_relative_to(remote_workspace) for path in paths):
-                                index += 3
-                                continue
-                        isolated.append(remote_command[index])
-                        index += 1
-                    remote_command = isolated
+                remote_command = _translate_bwrap_binds(remote_command, remote_cwd, protect_workspace)
                 run = f"cd {shlex.quote(remote_cwd)} && env {assignments} {shlex.join(remote_command)}"
                 result = subprocess.run(["ssh", host, run], timeout=timeout, check=False,
                                         stdout=stdout, stderr=stderr)
@@ -182,31 +202,9 @@ class ContainerRunner:
         mapped = [part.replace(str(workspace), "/workspace") for part in command]
         if local_brief and not local_brief.is_relative_to(workspace):
             mapped = [part.replace(str(local_brief), "/pr-chain-brief") for part in mapped]
-        protect_workspace = any(
-            command[i] == "--ro-bind" and command[i + 1] == command[i + 2]
-            and Path(command[i + 1]).is_absolute() and command[i + 1] != "/"
-            and workspace.is_relative_to(Path(command[i + 1]).resolve())
-            for i in range(len(command) - 2)
-        )
+        protect_workspace = _protects_workspace(command, workspace)
         if mapped and Path(mapped[0]).name == "bwrap":
-            isolated = []
-            index = 0
-            while index < len(mapped):
-                if mapped[index] == "--":
-                    if protect_workspace:
-                        isolated.extend(["--ro-bind", "/workspace", "/workspace"])
-                    isolated.extend(mapped[index:])
-                    break
-                if mapped[index] == "--ro-bind" and index + 2 < len(mapped):
-                    source = Path(mapped[index + 1])
-                    target = Path(mapped[index + 2])
-                    root_bind = source == Path("/") and target == Path("/")
-                    if source.is_absolute() and str(source) != "/workspace" and not root_bind:
-                        index += 3
-                        continue
-                isolated.append(mapped[index])
-                index += 1
-            mapped = isolated
+            mapped = _translate_bwrap_binds(mapped, "/workspace", protect_workspace)
         if self.template.tools:
             checks = "; ".join(f"command -v {shlex.quote(tool)} >/dev/null || exit 127" for tool in self.template.tools)
             mapped = ["sh", "-lc", f"{checks}; exec \"$@\"", "pr-chain-tools", *mapped]
