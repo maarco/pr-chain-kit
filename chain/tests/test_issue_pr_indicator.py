@@ -61,6 +61,13 @@ with tempfile.TemporaryDirectory() as tmp:
     board.gh_json = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('offline'))
     assert board.issue_pr_references() == {}
     assert [p['n'] for p in board.issue_row(rows[1])['prs']] == [22]
+    board.repo_view = lambda: {'prs': None}
+    all_open_prs = [{'number': n, 'body': 'Refs #42' if n == 301 else 'Unrelated'} for n in range(1, 302)]
+    def paginated(key, ttl, args, fresh=False):
+        assert args[:3] == ['api', '--paginate', '--slurp']
+        return [all_open_prs]
+    board.gh_json = paginated
+    assert [301] == sorted(board.issue_pr_references().get(42, set()))
     page = (root / 'chain/board/issues.html').read_text(encoding='utf-8')
     assert 'const badge=i.prs.length?' in page
     assert "'PR #'+i.prs[0].n:i.prs.length+' PRs'" in page
