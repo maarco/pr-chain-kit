@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory(prefix='issue151-error-zero-') as raw:
     assert result['rc'] != 0, result
     record = json.loads((tmp / 'run.json').read_text())
     record['status'] = 'running'
+    record.pop('rc')
     (tmp / 'run.json').write_text(json.dumps(record))
     action, recovered = pc.recovery.prepare(tmp, [str(agent)], tmp, tmp, owner_waited=False)
     assert action == 'complete' and recovered['rc'] != 0, (action, recovered)
