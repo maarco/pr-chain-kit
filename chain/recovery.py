@@ -43,6 +43,8 @@ def process_start(pid: int) -> str | None:
 
 def process_alive(record: dict) -> bool:
     session = record.get("agent_session") or {}
+    if not isinstance(session, dict):
+        return False
     pid = session.get("pid")
     if not isinstance(pid, int) or pid <= 1 or record.get("instance_id") != instance_id():
         return False
