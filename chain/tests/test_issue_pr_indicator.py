@@ -39,6 +39,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [p['n'] for p in result[2]['prs']] == [22]
     assert [p['n'] for p in result[3]['prs']] == [33]
     assert result[4]['prs'] == []
+    # A PR beyond the old 300-item window can still reference an issue in the board.
+    rows.append(issue(42))
+    prs[:] = [{'number': n, 'body': 'Unrelated'} for n in range(1, 301)] + [{'number': 301, 'body': 'Refs #42'}]
+    def limited(key, ttl, args, fresh=False):
+        board.gh_cache[key] = (time.time(), [])
+        if key == 'ilist:open':
+            return rows
+        if key == 'issue-pr-references':
+            return prs[:int(args[args.index('--limit') + 1])]
+        raise AssertionError(key)
+    board.gh_json = limited
+    expanded = {row['n']: row for row in board.issue_list('open')['issues']}
+    assert [p['n'] for p in expanded[42]['prs']] == [301]
     board.gh_json = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('offline'))
     assert board.issue_pr_references() == {}
     assert [p['n'] for p in board.issue_row(rows[1])['prs']] == [22]
