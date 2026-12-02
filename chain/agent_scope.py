@@ -34,8 +34,9 @@ class ScopeError(RuntimeError):
 
 class AgentScope:
     def __init__(self):
-        if sys.platform != "linux" or not shutil.which("systemd-run") or not shutil.which("systemctl"):
-            raise ScopeError("user systemd scope containment is unavailable")
+        if (sys.platform != "linux" or not shutil.which("systemd-run") or not shutil.which("systemctl")
+                or not Path("/sys/fs/cgroup/cgroup.controllers").is_file()):
+            raise ScopeError("user systemd scope containment requires Linux and cgroup v2")
         self.unit = f"pr-chain-agent-{uuid.uuid4().hex}.scope"
         self.process = None
         self.registered = False

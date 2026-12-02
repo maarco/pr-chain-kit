@@ -10,8 +10,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent_scope import AgentScope, ScopeError
 
-if sys.platform != 'linux':
-    print('SKIP: user systemd scopes require Linux')
+if sys.platform != 'linux' or not Path('/sys/fs/cgroup/cgroup.controllers').is_file():
+    print('SKIP: user systemd scopes require Linux and cgroup v2')
     raise SystemExit(0)
 try:
     probe = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, timeout=5, check=False)

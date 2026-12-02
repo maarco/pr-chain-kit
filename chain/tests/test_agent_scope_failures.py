@@ -9,7 +9,8 @@ import agent_scope
 
 
 def attempt(*, state='inactive', contents='populated 0\n', stop_rc=0, read_error=None):
-    with patch.object(agent_scope.sys, 'platform', 'linux'), patch.object(agent_scope.shutil, 'which', return_value='/bin/tool'):
+    with (patch.object(agent_scope.sys, 'platform', 'linux'), patch.object(agent_scope.shutil, 'which', return_value='/bin/tool'),
+          patch.object(Path, 'is_file', return_value=True)):
         scope = agent_scope.AgentScope()
     scope.process = SimpleNamespace(wait=lambda **kwargs: 0, poll=lambda: None)
     def run(args, **kwargs):
@@ -29,6 +30,15 @@ def rejected(**kwargs):
         return
     raise AssertionError(f'unverified stop was accepted: {kwargs}')
 
+
+with (patch.object(agent_scope.sys, 'platform', 'linux'), patch.object(agent_scope.shutil, 'which', return_value='/bin/tool'),
+      patch.object(Path, 'is_file', return_value=False)):
+    try:
+        agent_scope.AgentScope()
+    except agent_scope.ScopeError:
+        pass
+    else:
+        raise AssertionError('cgroup v1 or unavailable cgroup v2 was accepted')
 
 attempt()
 rejected(state='active')
