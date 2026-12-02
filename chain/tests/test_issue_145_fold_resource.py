@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='issue145-fold-') as tmp:
     pc.fold = lambda *a: (_ for _ in ()).throw(pc.FoldRed(
         "python-suite: fatal: cannot copy git template to /tmp/test: Disk quota exceeded"))
     problem = pc.fold_or_red(1)
-    assert isinstance(problem, pc.FoldResource), problem
+    assert type(problem).__name__ == "FoldResource", problem
     ctx = types.SimpleNamespace(pc=pc, pr=1, counts={'rounds': 1}, why='')
     assert chain_steps.fold_main(ctx, {}) == 'resource_hold'
     assert 'quota' in ctx.why.lower()
