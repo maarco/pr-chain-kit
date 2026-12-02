@@ -1,3 +1,4 @@
+import hashlib
 import json
 import pathlib
 import sys
@@ -17,6 +18,20 @@ def test_non_object_run_record_is_replaced_as_malformed(tmp_path):
     assert record["status"] == "starting"
     assert record["recreated"] is False
     assert json.loads((outdir / "run.json").read_text()) == record
+
+
+def test_malformed_agent_session_is_recreated_as_unavailable(tmp_path):
+    command = ["agent", "--run"]
+    version = hashlib.sha256("\0".join(command).encode()).hexdigest()
+    (tmp_path / "run.json").write_text(json.dumps({
+        "status": "running", "template_version": version, "agent_session": ["bad"]
+    }))
+
+    action, record = recovery.prepare(tmp_path, command, tmp_path, tmp_path)
+
+    assert action == "launch"
+    assert record["status"] == "starting"
+    assert record["recreated"] is True
 
 
 def test_non_object_json_output_is_not_a_successful_result(tmp_path):
