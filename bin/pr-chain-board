@@ -1650,7 +1650,7 @@ def issue_pr_references(fresh=False):
         return {}
     refs = {}
     for pr in prs:
-        for issue in re.findall(r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es)?|clos(?:es|ed)|resolv(?:es|ed))\s+#(\d+)\b", pr.get("body") or ""):
+        for issue in re.findall(r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+#(\d+)\b", pr.get("body") or ""):
             refs.setdefault(int(issue), set()).add(pr["number"])
     return refs
 
