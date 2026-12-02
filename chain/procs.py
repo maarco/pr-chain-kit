@@ -52,7 +52,7 @@ def pid_alive(pid):
     if fields:
         return fields[0] != "Z"
     try:
-        result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+        result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return True
     return not result.stdout.strip().startswith("Z")
