@@ -18,7 +18,7 @@ Each opted-in PR agent runs in a uniquely named user systemd scope. Before launc
 
 The prompt asks the agent to poll its mailbox between steps. This is cooperative, not an interrupt or a guarantee of delivery: an agent can be busy, fail to poll, or exit. A board timeout means the outcome is unknown; it does not prove the request was not received. A stop can supersede a pending message or save request, whose outcome remains unknown. The board records `board` as the actor; it does not authenticate individual humans.
 
-After a verified stop, the runner records `STOPPED`, releases the claim, and preserves the stage worktree and handoff. If startup, termination, or registration cleanup cannot be verified, the hold and claim remain and the PR needs operator attention. Stale or exited runs reject new control requests. A hold is deliberately not removed by normal stale-claim cleanup.
+After a verified stop, the runner records `STOPPED`, releases the claim, and preserves the stage worktree and handoff. If startup, termination, or registration cleanup cannot be verified, the hold and claim remain. Once the supervisor exits, the board shows “Cleanup required” for that PR. Stale or exited runs reject new control requests. A hold is deliberately not removed by normal stale-claim cleanup.
 
 ## Recovery and limits
 

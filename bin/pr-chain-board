@@ -1439,7 +1439,19 @@ def _pid_alive(value):
 
 
 def lock_info(n):
-    """Report live PR locks and claims without changing either."""
+    """Report live locks and durable cleanup holds without changing either."""
+    claim = WORK / "claims" / str(n)
+    hold = claim / "control-hold.json"
+    if hold.exists():
+        try:
+            record = json.loads(hold.read_text())
+            pid = int((claim / "pid").read_text().strip())
+            if (pid > 0 and record.get("pid") == pid and type(record.get("start")) is int
+                    and record["start"] == agent_registry.process_start(pid)):
+                return {"locked": True}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return {"locked": True, "cleanup_required": True}
     for kind in ("locks", "claims"):
         try:
             pid = (WORK / kind / str(n) / "pid").read_text().strip()
