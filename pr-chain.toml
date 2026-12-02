@@ -83,6 +83,8 @@ env = {}
 # Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec with writes to the checkout denied.
 # Without sandbox-exec (Linux) they refuse to start unless this is false; then only the post-run clean-worktree check guards.
 require_sandbox = true
+# Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
+# recover_runs = true
 # Optional named profiles; selected stage profiles require Linux bubblewrap. Unselected stages keep legacy behavior.
 # [agent.sandbox_profiles.restricted]
 # writable = ["/tmp/pr-chain-output"]
