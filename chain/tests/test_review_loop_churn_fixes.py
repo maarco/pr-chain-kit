@@ -438,6 +438,7 @@ check("ci_findings: skips shell echo FAIL $t line and ok lines",
 
 check("failed_test_ids: extracts direct-script failing test file",
       pc5.failed_test_ids(bad_script), {"chain/tests/test_kill_group.py"})
+
 pc5.gh_json = lambda *a: [{"databaseId": 201, "conclusion": "failure"}]
 reruns5 = []
 pc5.ci_rerun = lambda pr, head, bad, why="": (reruns5.append(why), True)[1]
