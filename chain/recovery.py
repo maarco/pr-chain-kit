@@ -115,8 +115,12 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
             prior = {}
         if not isinstance(prior, dict):
             prior = {}
-    if prior.get("status") in {"starting", "running", "complete"} and not valid_record(prior):
-        if prior.get("status") in {"starting", "running"}:
+    status = prior.get("status")
+    if not isinstance(status, str) and status is not None:
+        prior = {}
+        status = None
+    if status in {"starting", "running", "complete"} and not valid_record(prior):
+        if status in {"starting", "running"}:
             prior = {"status": "malformed", "template_version": prior.get("template_version")}
         else:
             prior = {}
@@ -131,13 +135,16 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
             prior.update(status="complete", rc=rc, updated=time.time())
             write_json_atomic(path, prior, indent=1)
             return "complete", prior
-    if (prior.get("status") == "complete" and type(prior.get("rc")) is int and prior["rc"] == 0
+    if (prior.get("status") == "complete" and type(prior.get("rc")) is int
             and prior.get("template_version") == version
             and isinstance(prior.get("attempt_id"), str) and prior["attempt_id"]
             and type(prior.get("output_start")) is int and prior["output_start"] >= 0):
+        outcome_rc = recorded_rc(outdir, prior)
+        if outcome_rc is None or outcome_rc != prior["rc"]:
+            prior.update(rc=outcome_rc if outcome_rc is not None else 1, updated=time.time())
         if result_event_failed(outdir, prior["output_start"]):
             prior.update(rc=1, updated=time.time())
-            write_json_atomic(path, prior, indent=1)
+        write_json_atomic(path, prior, indent=1)
         return "complete", prior
     recreated = prior.get("status") in ("starting", "running", "malformed")
     if recreated and prior.get("template_version") != version:
