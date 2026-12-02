@@ -9,7 +9,7 @@ Two PRs never write the same file, so their entries cannot conflict. See ``chang
         Validate the entry files. With --diff-base, also refuse a direct edit of either changelog copy
         between REV and HEAD, unless the branch starts with release/ or changelog/.
     python scripts/changelog.py build
-        Put every entry first under its heading in ``## [Unreleased]`` of both copies (one heading per
+        Put every entry first under its heading in ``## [Unreleased]`` of each configured copy (one heading per
         section, Keep a Changelog order), keep the copies byte-identical, and delete the entry files.
 """
 
@@ -109,10 +109,11 @@ def natural(name: str) -> list:
 
 
 def build(root: Path) -> int:
-    """Fold every entry file into both changelog copies, then delete the files. Returns how many were folded."""
+    """Fold every entry file into each configured changelog copy, then delete the files. Returns how many were folded."""
     texts = [(root / copy).read_text(encoding="utf-8") for copy in COPIES]
-    if texts[0] != texts[1]:
-        raise SystemExit(f"{COPIES[0]} and {COPIES[1]} differ; make them byte-identical first")
+    different = next((copy for copy, text in zip(COPIES[1:], texts[1:]) if text != texts[0]), None)
+    if different is not None:
+        raise SystemExit(f"{COPIES[0]} and {different} differ; make them byte-identical first")
     found = problems(root)
     if found:
         raise SystemExit("\n".join(found))
