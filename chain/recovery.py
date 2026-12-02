@@ -92,8 +92,11 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
             prior.update(status="complete", rc=rc, updated=time.time())
             write_json_atomic(path, prior, indent=1)
             return "complete", prior
-    if prior.get("status") == "complete" and prior.get("rc") == 0 and prior.get("template_version") == version:
-        if result_event_failed(outdir, prior.get("output_start", 0)):
+    if (prior.get("status") == "complete" and type(prior.get("rc")) is int and prior["rc"] == 0
+            and prior.get("template_version") == version
+            and isinstance(prior.get("attempt_id"), str) and prior["attempt_id"]
+            and type(prior.get("output_start")) is int and prior["output_start"] >= 0):
+        if result_event_failed(outdir, prior["output_start"]):
             prior.update(rc=1, updated=time.time())
             write_json_atomic(path, prior, indent=1)
         return "complete", prior
