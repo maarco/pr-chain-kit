@@ -1144,5 +1144,81 @@ g17.FOCUS.write_text("[40]")
 check("cancelled CI: first look reruns it and waits", (g17.ci_pending(40, "h40"), reruns17), (True, ["77"]))
 check("cancelled CI: a second look at the same head does not rerun again", (g17.ci_pending(40, "h40"), reruns17), (False, ["77"]))
 
+# issue #178: finding identity includes severity and finding text, while volatile temp paths do not.
+g18 = importlib.machinery.SourceFileLoader("pc18", str(src)).load_module()
+check("finding_key: separate same-file findings remain distinct",
+      g18.finding_key("FAIL\nFindings:\n- P3 a.py:1 - style note\n") !=
+      g18.finding_key("FAIL\nFindings:\n- P1 a.py:1 - broken behavior\n"), True)
+check("finding_key: extensionless synthetic findings match despite temp paths",
+      g18.finding_key("FAIL\nFindings:\n- P1 ci:0 - failed /tmp/one/output\n") ==
+      g18.finding_key("FAIL\nFindings:\n- P1 ci:0 - failed /tmp/two/output\n"), True)
+
+# Direct-script test logs contribute failed test ids and useful CI findings.
+g18.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="FAIL chain/tests/test_direct.py\nFAILED: chain/tests/test_other.py::test_case\n", stderr="")
+bad18 = [{"name": "ci/one", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/1"},
+         {"name": "ci/two", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/2"}]
+check("failed_test_ids: parses direct-script and pytest failure formats",
+      g18.failed_test_ids(bad18), {"chain/tests/test_direct.py", "chain/tests/test_other.py::test_case"})
+vp18 = g18.ci_findings(18, 1, "head", bad18)
+check("ci_findings: direct-script failures reach the fixer", "FAIL chain/tests/test_direct.py" in vp18.read_text(), True)
+
+# A later verdict kind at the same head is a new public result.
+g18.DRY = False
+g18.state_path = lambda pr: tmp / "state18.json"
+(tmp / "state18.json").write_text(json.dumps({"posted": ["review@head@FAIL"]}))
+posted18 = []
+g18.sh = lambda *c, **k: (posted18.append(c), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+(tmp / "verdict18.md").write_text("PASS\nhead head\n")
+g18.post_verdict(18, "review", "head", "main", tmp / "verdict18.md")
+check("post_verdict: a verdict flip at one head is posted", len(posted18), 1)
+
+# A reviewer fix that is already committed must proceed to validation and push on a repeated finding.
+steps18 = importlib.machinery.SourceFileLoader("steps18", str(src.parents[1] / "chain" / "chain_steps.py")).load_module()
+fixdir18 = tmp / "review-fix18"
+fixdir18.mkdir()
+(fixdir18 / "fix-report.md").write_text("completed cleanly\nFIXED\n")
+ctx18 = types.SimpleNamespace(pc=types.SimpleNamespace(finding_key=g18.finding_key),
+                              vp=tmp / "verdict18.md", prev_key=g18.finding_key("PASS\nhead head\n"),
+                              fixed_in=fixdir18, why="")
+check("same_findings: a completed review-fix is handed to the validator",
+      steps18.same_findings(ctx18, {}), "new")
+
+# Synthetic disputes stop at the human gate instead of launching another fixer lap.
+class PC18:
+    def fix(self, *args, **kwargs):
+        return "DISPUTE", "synthetic evidence"
+
+    def main_flake_rerun(self, *args):
+        return False
+
+    def log(self, *args):
+        pass
+
+dispute18 = types.SimpleNamespace(pc=PC18(), pr=18, a=types.SimpleNamespace(fix_model="model"),
+                                  src="review replaced by merge gates", vp=tmp / "verdict18.md",
+                                  head="head", red_bad=None, fixed_in=None, extra="", why="", counts={"rounds": 1})
+check("agent_fix: synthetic disputes stop instead of retrying a fixer",
+      steps18.agent_fix(dispute18, {"role": "fix"}), "synthetic_dispute")
+
+# The outer fold timeout must cover every configured merge check.
+g18.CFG = types.SimpleNamespace(merge_checks=[{"timeout": 1800}])
+g18.DRY = False
+g18.fetch, g18.needs_main, g18.branch_head = lambda info: "main", lambda *args: True, lambda info: "head"
+g18.fold_worktree, g18.heal_train = lambda pr: tmp, lambda train: None
+g18.FOLD_LOCKS = tmp / "fold-locks18"
+g18.pr_info = lambda pr: {}
+fold_timeouts18 = []
+g18.sh = lambda *c, **k: (fold_timeouts18.append(k.get("timeout")), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+g18.fold(18, {"isCrossRepository": False, "headRefOid": "head"})
+check("fold: outer timeout covers configured merge checks", fold_timeouts18, [1800])
+
+# A failure without parsed test ids cannot be excused by another job's known flake.
+g18.sh = lambda *c, **k: types.SimpleNamespace(returncode=0,
+    stdout="FAILED chain/tests/test_direct.py::test_case\n" if c[5] == "1" else "lint failed without test ids\n", stderr="")
+bad_no_ids18 = [{"name": "ci/one", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/1"},
+                {"name": "ci/two", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/2"}]
+check("failed_test_ids: unidentified failed jobs prevent flake classification",
+      g18.failed_test_ids(bad_no_ids18), None)
+
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall scenario checks passed")
 sys.exit(1 if fails else 0)
