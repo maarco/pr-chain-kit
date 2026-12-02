@@ -211,8 +211,12 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   from a clone it edits `chain/prompts/` directly.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
   in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
-  Stop, save-and-stop, and custom messages are deferred until process containment and agent delivery
-  have a reliable control protocol.
+  To enable supervised stop, save-and-stop, and custom-message controls on Linux, set
+  `[agent] supervised_controls = true` after restarting every chain process sharing the work directory
+  on this version. This requires user systemd and cgroup v2; other hosts leave it disabled. Agent messages
+  are cooperative and can time out with an unknown outcome. Verified stops retain the stage worktree;
+  failed cleanup leaves a durable claim hold. See [the control design](specs/72-board-locked-pr-actions.md)
+  before enabling or recovering a held run.
 
 ![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
 

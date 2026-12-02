@@ -211,6 +211,10 @@ class Cfg:
         # [agent] env_allowlist: when set (even empty) a stage agent sees only these names plus [agent] env. None = off.
         self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
+        controls = agent.get("supervised_controls", False)
+        if not isinstance(controls, bool):
+            raise SystemExit("pr-chain.toml [agent].supervised_controls must be a boolean")
+        self.supervised_controls = controls
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))
         self.stage_profiles = dict(agent.get("stage_profiles", {}))

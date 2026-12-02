@@ -72,6 +72,8 @@ playwright_browsers_path = ""        # browser cache for agents with a scratch H
 # gh = "/usr/local/bin/gh"
 
 [agent]
+# Linux user-systemd only; opt in after all chain processes use this version.
+supervised_controls = false
 # Extra env every agent command runs with (the app's "don't touch my real config" switches).
 env = {}
 # Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_/KOLLAB_ are
