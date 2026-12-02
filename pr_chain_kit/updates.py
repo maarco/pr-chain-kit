@@ -27,6 +27,7 @@ from . import migrations
 REPO = "maarco/pr-chain-kit"
 API = f"https://api.github.com/repos/{REPO}"
 TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+LOOP_HEARTBEAT_TTL = 180  # seconds before an unrefreshed loop heartbeat is pruned as stale
 
 
 def _request(url: str, timeout: float = 8) -> bytes:
@@ -233,7 +234,7 @@ def _read_json(path: Path) -> dict | None:
 
 
 def _pid_alive(pid: int) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
@@ -244,6 +245,35 @@ def _pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def _process_identity(pid: int) -> str | None:
+    """Return an OS start-time token for pid to detect PID reuse, or None when unavailable."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    proc_stat = Path(f"/proc/{pid}/stat")
+    if proc_stat.is_file():
+        try:
+            tail = proc_stat.read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()
+            if len(tail) > 19:
+                return f"proc:{tail[19]}"
+        except OSError:
+            return None
+    try:
+        proc = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "lstart="],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if proc.returncode == 0:
+            token = proc.stdout.strip()
+            if token:
+                return f"ps:{token}"
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
 
 
 def default_config_path() -> Path:
@@ -261,6 +291,7 @@ def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chain
         "active_chains": max(0, int(active_chains)),
         "draining": bool(draining),
         "updated_at": int(time.time()),
+        "process_start_time": _process_identity(int(pid)),
     }
     _write_json_atomic(_loops_dir(root) / f"{int(pid)}.json", record)
 
@@ -274,17 +305,31 @@ def unregister_loop(root: Path, pid: int) -> None:
         pass
 
 
-def active_loops(root: Path) -> list[dict]:
-    """Return live loop records sharing this managed root, pruning stale dead-PID entries."""
+def active_loops(root: Path, *, stale_after: int = LOOP_HEARTBEAT_TTL, now: float | None = None) -> list[dict]:
+    """Return live, fresh loop records sharing this managed root, pruning dead, stale, or reused-PID entries."""
     root = _managed_root(root)
     ldir = _loops_dir(root)
     if not ldir.is_dir():
         return []
+    current_time = time.time() if now is None else float(now)
     live: list[dict] = []
     for path in sorted(ldir.glob("*.json")):
         rec = _read_json(path)
         pid = rec.get("pid") if rec else None
-        if not isinstance(pid, int) or not _pid_alive(pid):
+        updated_at = rec.get("updated_at") if rec else None
+        stale = (
+            isinstance(updated_at, bool)
+            or not isinstance(updated_at, (int, float))
+            or (current_time - float(updated_at)) > stale_after
+        )
+        reused = False
+        if not stale and _pid_alive(pid):
+            recorded_start = rec.get("process_start_time")
+            if isinstance(recorded_start, str) and recorded_start:
+                live_start = _process_identity(pid)
+                if live_start and live_start != recorded_start:
+                    reused = True
+        if stale or reused or not _pid_alive(pid):
             try:
                 path.unlink()
             except OSError:
