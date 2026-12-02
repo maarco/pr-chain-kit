@@ -1714,7 +1714,7 @@ def _runner_platform(job):
 
 
 def foreign_platform_ci_failures(bad):
-    """Names of red CI jobs that all ran on platforms different from this chain host; [] when evidence is incomplete."""
+    """Names of failed jobs on foreign platforms; run-level URLs may include unrelated host jobs."""
     host = "Linux" if sys.platform.startswith("linux") else "macOS" if sys.platform == "darwin" else (
         "Windows" if sys.platform.startswith("win") else None)
     if not host:
@@ -1747,9 +1747,9 @@ def foreign_platform_ci_failures(bad):
             if not platform:
                 return []
             jobs_found.append((job.get("name") or check.get("name") or "CI job", platform))
-    if not jobs_found or any(platform == host for _, platform in jobs_found):
+    if not jobs_found:
         return []
-    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found))
+    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found if platform != host))
 
 
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
