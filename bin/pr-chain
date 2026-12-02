@@ -141,8 +141,8 @@ HUMAN_LABEL = CFG.human_label
 FLOW = config.load_flow()  # the step graph: every node, outcome and end state; limits come from here
 LIM = {k: math.inf if v["value"] < 0 else v["value"] for k, v in FLOW["limits"].items()}  # -1 = no limit; test_flow.py keeps them in sync
 CAPS = {k: math.inf if v < 0 else v for k, v in FLOW["agent_calls"].items()}  # tool calls per stage, told to the agent in its brief
-_t = float(os.environ.get("CHAIN_AGENT_TIMEOUT") or LIM["agent_timeout_minutes"] * 60)
-AGENT_TIMEOUT = None if _t < 0 or math.isinf(_t) else _t  # seconds one agent may run; None = no timeout
+_timeout_minutes = LIM["agent_timeout_minutes"]
+AGENT_TIMEOUT = config.agent_timeout(-1 if math.isinf(_timeout_minutes) else _timeout_minutes, os.environ.get("CHAIN_AGENT_TIMEOUT"))
 CHAIN_LABELS = {k: v["label"] for k, v in FLOW["end_states"].items() if v.get("label")}  # a parked PR shows why on GitHub
 NEEDS_PERSON_LABEL = FLOW["needs_person_label"]
 TRUSTED = CFG.trusted          # only these accounts can approve or give feedback at the human gate
