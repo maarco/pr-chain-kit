@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory() as tmp:
            {'number': 44, 'body': 'Discussion mentions #4 but does not link it.'}]
     def fake(key, ttl, args, fresh=False):
         board.gh_cache[key] = (time.time(), [])
+        if key == 'repocounts':
+            return {'data': {'repository': {'issues': {'totalCount': len(rows)}, 'pullRequests': {'totalCount': len(prs)}}}}
         if key == 'ilist:open':
             return rows
         if key == 'issue-pr-references':
@@ -44,6 +46,8 @@ with tempfile.TemporaryDirectory() as tmp:
     prs[:] = [{'number': n, 'body': 'Unrelated'} for n in range(1, 301)] + [{'number': 301, 'body': 'Refs #42'}]
     def limited(key, ttl, args, fresh=False):
         board.gh_cache[key] = (time.time(), [])
+        if key == 'repocounts':
+            return {'data': {'repository': {'issues': {'totalCount': len(rows)}, 'pullRequests': {'totalCount': len(prs)}}}}
         if key == 'ilist:open':
             return rows
         if key == 'issue-pr-references':
