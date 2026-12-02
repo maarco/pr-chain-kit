@@ -22,6 +22,5 @@ Two PRs never write the same file, so their entries cannot conflict.
 anywhere else and checks every file here (`python scripts/changelog.py check`).
 
 The release PR runs `python scripts/changelog.py build`. It puts each entry first under its heading in
-`## [Unreleased]` of both copies, with one heading per section and the newest issue on top. It keeps the two
-copies byte-identical and deletes the entry files. The release then moves `[Unreleased]` into the version
+`## [Unreleased]` of each configured copy, with one heading per section and the newest issue on top. It keeps the configured copies byte-identical and deletes the entry files. The release then moves `[Unreleased]` into the version
 heading as before (`docs/release-process.md`).
