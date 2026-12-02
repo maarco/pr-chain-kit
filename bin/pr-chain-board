@@ -1641,7 +1641,10 @@ def issue_chain(n):
 def issue_pr_references(fresh=False):
     """Open PRs explicitly referencing issues in their bodies, including non-closing Refs lines."""
     try:
-        prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", "300",
+        limit = repo_view().get("prs")
+        if not isinstance(limit, int) or limit < 1:
+            limit = 300
+        prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", str(limit),
                                                     "--json", "number,body"], fresh)
     except Exception:
         return {}
