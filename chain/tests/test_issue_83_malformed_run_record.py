@@ -43,3 +43,12 @@ def test_non_object_json_output_is_not_a_successful_result(tmp_path):
 if __name__ == '__main__':  # CI executes test files directly.
     import pytest
     raise SystemExit(pytest.main([__file__, '-q', '-p', 'no:cacheprovider']))
+
+
+def test_unhashable_status_is_replaced_as_malformed(tmp_path):
+    (tmp_path / "run.json").write_text(json.dumps({"status": []}))
+
+    action, record = recovery.prepare(tmp_path, ["agent", "--run"], tmp_path, tmp_path)
+
+    assert action == "launch"
+    assert record["status"] == "starting"
