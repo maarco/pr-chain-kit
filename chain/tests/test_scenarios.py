@@ -1177,11 +1177,15 @@ steps18 = importlib.machinery.SourceFileLoader("steps18", str(src.parents[1] / "
 fixdir18 = tmp / "review-fix18"
 fixdir18.mkdir()
 (fixdir18 / "fix-report.md").write_text("completed cleanly\nFIXED\n")
-ctx18 = types.SimpleNamespace(pc=types.SimpleNamespace(finding_key=g18.finding_key),
-                              vp=tmp / "verdict18.md", prev_key=g18.finding_key("PASS\nhead head\n"),
-                              fixed_in=fixdir18, why="")
-check("same_findings: a completed review-fix is handed to the validator",
-      steps18.same_findings(ctx18, {}), "new")
+pushes18 = []
+pc18 = types.SimpleNamespace(finding_key=g18.finding_key,
+                              push_ready_review_fix=lambda *args: (pushes18.append(args), ("h2", "pushed"))[1])
+ctx18 = types.SimpleNamespace(pc=pc18, pr=18, a=types.SimpleNamespace(fix_model="model"),
+                              counts={"rounds": 2}, vp=tmp / "verdict18.md",
+                              prev_key=g18.finding_key("PASS\nhead head\n"), head="head", fixed_in=fixdir18, why="")
+check("same_findings: a completed review-fix is validated and ends the repeated-finding lap",
+      (steps18.same_findings(ctx18, {}), pushes18, ctx18.why.startswith("the same findings came back")),
+      ("same", [(18, 2, "model", ctx18.vp, "head", fixdir18)], True))
 
 # Synthetic disputes stop at the human gate instead of launching another fixer lap.
 class PC18:
@@ -1210,7 +1214,7 @@ g18.pr_info = lambda pr: {}
 fold_timeouts18 = []
 g18.sh = lambda *c, **k: (fold_timeouts18.append(k.get("timeout")), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
 g18.fold(18, {"isCrossRepository": False, "headRefOid": "head"})
-check("fold: outer timeout covers configured merge checks", fold_timeouts18, [1800])
+check("fold: outer timeout covers configured merge checks plus overhead", fold_timeouts18, [1920])
 
 # A failure without parsed test ids cannot be excused by another job's known flake.
 g18.sh = lambda *c, **k: types.SimpleNamespace(returncode=0,
