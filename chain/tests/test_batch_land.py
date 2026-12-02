@@ -199,12 +199,16 @@ ARGS = types.SimpleNamespace(land=True, review_model="rev", gate_model="gate", u
 
 @contextlib.contextmanager
 def section(name):
-    """A missing feature fails the section's name instead of ending the whole file."""
+    """Keep each scenario independent and release its scratch repositories promptly."""
+    first_world = World.count
     try:
         yield
     except Exception as e:  # noqa: BLE001
         print(f"FAIL {name}: {type(e).__name__}: {str(e)[:300]}")
         fails.append(name)
+    finally:
+        for number in range(first_world + 1, World.count + 1):
+            shutil.rmtree(tmp / f"world{number}", ignore_errors=True)
 
 
 # ---------------------------------------------------------------- config

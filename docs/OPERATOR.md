@@ -101,6 +101,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
 
+If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
+`NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
+resources, then remove the `chain/needs-person` label to allow a retry. The reason includes the diagnostic.
+
 ## What each agent is told
 
 A brief is the stage's file in `chain/prompts/` (or your edited copy in `prompts/` beside your config, which wins) with `field-guide.md` (plus the per-project guide from
