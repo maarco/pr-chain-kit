@@ -65,6 +65,15 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
             continue
         node, ctx.node = nodes[at], at
+        if node.get("kind") == "agent" and not pc.DRY and pc.LIM["max_agent_runs_per_pr"] != float("inf"):
+            cap = pc.LIM["max_agent_runs_per_pr"]
+            runs = pc.agent_run_count(pr)
+            if runs >= cap:
+                findings = pc.repeated_findings(pr)
+                repeated = "; ".join(findings) if findings else "none recorded"
+                ctx.why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+                           f"repeated findings: {repeated}")
+                return pc.die(pr, "NEEDS-PERSON", ctx.why)
         if node.get("uncount"):
             ctx.counts[node["uncount"]] -= 1
         if node.get("count"):
