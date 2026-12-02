@@ -182,10 +182,21 @@ class ContainerRunner:
         mapped = [part.replace(str(workspace), "/workspace") for part in command]
         if local_brief and not local_brief.is_relative_to(workspace):
             mapped = [part.replace(str(local_brief), "/pr-chain-brief") for part in mapped]
+        protect_workspace = any(
+            command[i] == "--ro-bind" and command[i + 1] == command[i + 2]
+            and Path(command[i + 1]).is_absolute() and command[i + 1] != "/"
+            and workspace.is_relative_to(Path(command[i + 1]).resolve())
+            for i in range(len(command) - 2)
+        )
         if mapped and Path(mapped[0]).name == "bwrap":
             isolated = []
             index = 0
             while index < len(mapped):
+                if mapped[index] == "--":
+                    if protect_workspace:
+                        isolated.extend(["--ro-bind", "/workspace", "/workspace"])
+                    isolated.extend(mapped[index:])
+                    break
                 if mapped[index] == "--ro-bind" and index + 2 < len(mapped):
                     source = Path(mapped[index + 1])
                     if source.is_absolute() and str(source) != "/workspace":
