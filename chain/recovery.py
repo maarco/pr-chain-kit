@@ -181,7 +181,7 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
 
 
 def started(outdir: Path, record: dict, pid: int) -> None:
-    record.update(status="running", agent_session={"pid": pid, "start": process_start(pid)}, updated=time.time())
+    record.update(status="running", agent_session={"pid": pid, "start": process_start(pid) or "unavailable"}, updated=time.time())
     write_json_atomic(outdir / "run.json", record, indent=1)
 
 
