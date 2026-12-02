@@ -1221,8 +1221,10 @@ def fold(pr, info):
     import fcntl
     train = fold_worktree(pr)
     lock = FOLD_LOCKS / f"{pr}.lock"
+    resource_lock = FOLD_LOCKS / "resource.lock"
     FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
-    with open(lock, "a") as lk:
+    with open(resource_lock, "a") as resource_lk, open(lock, "a") as lk:
+        fcntl.flock(resource_lk, fcntl.LOCK_EX)
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
