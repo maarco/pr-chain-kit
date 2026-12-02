@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import socket
 import subprocess
 import time
@@ -70,6 +71,39 @@ def acquire_stage_lock(outdir: Path, timeout: float | None):
             time.sleep(min(0.1, remaining))
 
 
+def valid_record(record: dict) -> bool:
+    """Accept only records with the complete shape written by this recovery version."""
+    status = record.get("status")
+    fields = {"status", "attempt_id", "output_start", "instance_id", "template_version", "checkout",
+              "cwd", "recreated", "updated"}
+    if status in {"running", "complete"}:
+        fields.add("agent_session")
+    if status == "complete":
+        fields.add("rc")
+    if set(record) != fields:
+        return False
+    if (not isinstance(record.get("attempt_id"), str) or not record["attempt_id"]
+            or not isinstance(record.get("instance_id"), str) or not record["instance_id"]
+            or not isinstance(record.get("template_version"), str) or not record["template_version"]
+            or type(record.get("output_start")) is not int or record["output_start"] < 0
+            or not isinstance(record.get("cwd"), str) or not record["cwd"]
+            or type(record.get("recreated")) is not bool
+            or type(record.get("updated")) not in (int, float) or not math.isfinite(record["updated"])):
+        return False
+    checkout = record.get("checkout")
+    if (not isinstance(checkout, dict) or set(checkout) != {"path", "head"}
+            or not isinstance(checkout.get("path"), str) or not checkout["path"]
+            or not isinstance(checkout.get("head"), str)):
+        return False
+    if status in {"running", "complete"}:
+        session = record.get("agent_session")
+        if (not isinstance(session, dict) or set(session) != {"pid", "start"}
+                or type(session.get("pid")) is not int or session["pid"] <= 1
+                or not isinstance(session.get("start"), str) or not session["start"]):
+            return False
+    return status != "complete" or type(record.get("rc")) is int
+
+
 def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_waited: bool = False) -> tuple[str, dict]:
     """Return attach for a live stage, else record a fresh launch or a recreation."""
     path = outdir / "run.json"
@@ -80,6 +114,11 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
         except (OSError, ValueError):
             prior = {}
         if not isinstance(prior, dict):
+            prior = {}
+    if prior.get("status") in {"starting", "running", "complete"} and not valid_record(prior):
+        if prior.get("status") in {"starting", "running"}:
+            prior = {"status": "malformed", "template_version": prior.get("template_version")}
+        else:
             prior = {}
     version = hashlib.sha256("\0".join(command).encode()).hexdigest()
     if prior.get("status") == "running" and prior.get("template_version") == version and process_alive(prior):
@@ -100,7 +139,7 @@ def prepare(outdir: Path, command: list[str], cwd: Path, checkout: Path, owner_w
             prior.update(rc=1, updated=time.time())
             write_json_atomic(path, prior, indent=1)
         return "complete", prior
-    recreated = prior.get("status") in ("starting", "running")
+    recreated = prior.get("status") in ("starting", "running", "malformed")
     if recreated and prior.get("template_version") != version:
         raise RuntimeError("cannot recover stage: configured runner template changed since it started")
     worktree = cwd
