@@ -49,11 +49,12 @@ def _protects_workspace(command, workspace):
     )
 
 
-def _translate_bwrap_binds(command, remote_workspace, protect_workspace):
+def _translate_bwrap_binds(command, remote_workspace, protect_workspace, writable_paths=()):
     """Keep only binds that refer to the runner filesystem or its mapped worktree."""
     if not command or Path(command[0]).name != "bwrap":
         return command
     workspace = Path(remote_workspace)
+    writable_paths = tuple(Path(path) for path in writable_paths)
     translated = []
     index = 0
     while index < len(command):
@@ -66,8 +67,10 @@ def _translate_bwrap_binds(command, remote_workspace, protect_workspace):
             source, target = Path(command[index + 1]), Path(command[index + 2])
             in_workspace = (source.is_absolute() and target.is_absolute()
                             and source.is_relative_to(workspace) and target.is_relative_to(workspace))
+            in_writable = (source.is_absolute() and target.is_absolute() and source == target
+                           and any(source.is_relative_to(path) for path in writable_paths))
             safe_system = source == target and source in _REMOTE_SYSTEM_BINDS
-            if not in_workspace and not safe_system:
+            if not in_workspace and not in_writable and not safe_system:
                 index += 3
                 continue
         translated.append(command[index])
@@ -79,7 +82,8 @@ def stage_environment(env):
     """Strip provider credentials before handing an agent environment to any remote machine."""
     blocked = ("AWS_", "AZURE_", "ARM_", "LINODE_", "LKE_", "CLOUD_")
     return {key: value for key, value in env.items()
-            if key != "PR_CHAIN_RUNNER_BRIEF" and not key.upper().startswith(blocked)
+            if key not in {"PR_CHAIN_RUNNER_BRIEF", "PR_CHAIN_RUNNER_OUTPUT_DIR"}
+            and not key.upper().startswith(blocked)
             and key.upper() not in {"DO_TOKEN", "DO_ACCESS_TOKEN", "DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN",
                                     "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR",
                                     "TMPDIR", "TMP", "TEMP"}}
@@ -90,16 +94,24 @@ class SSHTransport:
 
     def run(self, host, command, workspace, env, timeout, stdout=None, stderr=None):
         workspace = Path(workspace).resolve()
+        output_dir = Path(env["PR_CHAIN_RUNNER_OUTPUT_DIR"]).resolve() if env.get("PR_CHAIN_RUNNER_OUTPUT_DIR") else None
         local_brief = Path(env["PR_CHAIN_RUNNER_BRIEF"]).resolve() if env.get("PR_CHAIN_RUNNER_BRIEF") else None
         remote = f"/tmp/pr-chain-{uuid.uuid4().hex}"
+        remote_output = remote + "/stage-output"
         brief_name = f".pr-chain-brief-{uuid.uuid4().hex}"
         with tempfile.TemporaryDirectory() as temp_dir:
             archive = Path(temp_dir) / "workspace.tar.gz"
             try:
                 with tarfile.open(archive, "w:gz") as bundle:
                     bundle.add(workspace, arcname="workspace")
+                    if output_dir:
+                        bundle.add(output_dir, arcname="stage-output",
+                                   filter=lambda item: None if Path(item.name).name == "no-gh" else item)
                     if local_brief and not local_brief.is_relative_to(workspace):
-                        bundle.add(local_brief, arcname=f"workspace/{brief_name}")
+                        brief_copy = Path(temp_dir) / brief_name
+                        brief_copy.write_text(local_brief.read_text().replace(
+                            str(output_dir), remote_output) if output_dir else local_brief.read_text())
+                        bundle.add(brief_copy, arcname=f"workspace/{brief_name}")
                 with open(archive, "rb") as bundle:
                     subprocess.run(["ssh", host,
                                     (f"mkdir -p {shlex.quote(remote)} {shlex.quote(remote + '/no-gh')} && "
@@ -116,9 +128,14 @@ class SSHTransport:
                 # read-only. Recreate that protection at the remote workspace before dropping it.
                 protect_workspace = _protects_workspace(command, workspace)
                 remote_command = [part.replace(str(workspace), remote_cwd) for part in command]
+                if output_dir:
+                    remote_command = [part.replace(str(output_dir), remote_output) for part in remote_command]
                 if local_brief and not local_brief.is_relative_to(workspace):
                     remote_command = [part.replace(str(local_brief), remote_cwd + "/" + brief_name) for part in remote_command]
-                remote_command = _translate_bwrap_binds(remote_command, remote_cwd, protect_workspace)
+                remote_command = _translate_bwrap_binds(
+                    remote_command, remote_cwd, protect_workspace,
+                    writable_paths=(remote_output,) if output_dir else (),
+                )
                 run = f"cd {shlex.quote(remote_cwd)} && env {assignments} {shlex.join(remote_command)}"
                 result = subprocess.run(["ssh", host, run], timeout=timeout, check=False,
                                         stdout=stdout, stderr=stderr)
@@ -138,6 +155,31 @@ class SSHTransport:
                         path.unlink()
                 for path in result_workspace.iterdir():
                     shutil.move(str(path), str(workspace / path.name))
+                if output_dir:
+                    output_archive = Path(temp_dir) / "stage-output.tar.gz"
+                    with open(output_archive, "wb") as out:
+                        subprocess.run(["ssh", host,
+                                        f"tar -czf - -C {shlex.quote(remote_output)} ."],
+                                       stdout=out, check=True, timeout=timeout)
+                    output_result = Path(temp_dir) / "stage-output-result"
+                    output_result.mkdir()
+                    with tarfile.open(output_archive, "r:gz") as bundle:
+                        bundle.extractall(output_result, filter="data")
+                    returned_names = {path.name for path in output_result.iterdir()}
+                    for path in output_dir.iterdir():
+                        if path.name not in returned_names and path.name not in {"out.jsonl", "err.txt", "no-gh"}:
+                            if path.is_dir() and not path.is_symlink():
+                                shutil.rmtree(path)
+                            else:
+                                path.unlink()
+                    for path in output_result.iterdir():
+                        if path.name not in {"out.jsonl", "err.txt", "no-gh"}:
+                            destination = output_dir / path.name
+                            if destination.is_dir() and not destination.is_symlink():
+                                shutil.rmtree(destination)
+                            else:
+                                destination.unlink(missing_ok=True)
+                            shutil.move(str(path), str(destination))
                 return result.returncode
             finally:
                 subprocess.run(["ssh", host, f"rm -rf -- {shlex.quote(remote)}"], check=False, timeout=30,
@@ -184,32 +226,46 @@ class ContainerRunner:
 
     def run(self, command, workspace, env, timeout, stdout=None, stderr=None):
         workspace = Path(workspace).resolve()
+        output_dir = Path(env["PR_CHAIN_RUNNER_OUTPUT_DIR"]).resolve() if env.get("PR_CHAIN_RUNNER_OUTPUT_DIR") else None
         local_brief = Path(env["PR_CHAIN_RUNNER_BRIEF"]).resolve() if env.get("PR_CHAIN_RUNNER_BRIEF") else None
-        args = [self.runtime, "run", "--rm", "--network", self.template.network,
-                "--volume", f"{workspace}:/workspace", "--workdir", "/workspace"]
-        if local_brief and not local_brief.is_relative_to(workspace):
-            args.extend(["--volume", f"{local_brief}:/pr-chain-brief:ro"])
-        if self.template.size != "default":
-            args.extend(["--cpus", self.template.size])
-        remote_env = stage_environment(env)
-        if env.get("GH_CONFIG_DIR"):
-            remote_env["GH_CONFIG_DIR"] = "/tmp/pr-chain-no-gh"
-        for key, value in remote_env.items():
-            args.extend(["--env", f"{key}={value}"])
-        args.extend(["--env", "HOME=/tmp/pr-chain-home", "--env", "XDG_CONFIG_HOME=/tmp/pr-chain-home/.config",
-                     "--env", "XDG_DATA_HOME=/tmp/pr-chain-home/.local/share", "--env",
-                     "XDG_CACHE_HOME=/tmp/pr-chain-home/.cache"])
-        mapped = [part.replace(str(workspace), "/workspace") for part in command]
-        if local_brief and not local_brief.is_relative_to(workspace):
-            mapped = [part.replace(str(local_brief), "/pr-chain-brief") for part in mapped]
-        protect_workspace = _protects_workspace(command, workspace)
-        if mapped and Path(mapped[0]).name == "bwrap":
-            mapped = _translate_bwrap_binds(mapped, "/workspace", protect_workspace)
-        if self.template.tools:
-            checks = "; ".join(f"command -v {shlex.quote(tool)} >/dev/null || exit 127" for tool in self.template.tools)
-            mapped = ["sh", "-lc", f"{checks}; exec \"$@\"", "pr-chain-tools", *mapped]
-        args.extend([self.template.image, *mapped])
-        return subprocess.run(args, timeout=timeout, check=False, stdout=stdout, stderr=stderr).returncode
+        with tempfile.TemporaryDirectory() as temp_dir:
+            args = [self.runtime, "run", "--rm", "--network", self.template.network,
+                    "--volume", f"{workspace}:/workspace", "--workdir", "/workspace"]
+            if output_dir:
+                args.extend(["--volume", f"{output_dir}:/pr-chain-output"])
+            brief_container_path = None
+            if local_brief and not local_brief.is_relative_to(workspace):
+                brief_copy = Path(temp_dir) / "brief.md"
+                brief_copy.write_text(local_brief.read_text().replace(
+                    str(output_dir), "/pr-chain-output") if output_dir else local_brief.read_text())
+                args.extend(["--volume", f"{brief_copy}:/pr-chain-brief:ro"])
+                brief_container_path = "/pr-chain-brief"
+            if self.template.size != "default":
+                args.extend(["--cpus", self.template.size])
+            remote_env = stage_environment(env)
+            if env.get("GH_CONFIG_DIR"):
+                remote_env["GH_CONFIG_DIR"] = "/tmp/pr-chain-no-gh"
+            for key, value in remote_env.items():
+                args.extend(["--env", f"{key}={value}"])
+            args.extend(["--env", "HOME=/tmp/pr-chain-home", "--env", "XDG_CONFIG_HOME=/tmp/pr-chain-home/.config",
+                         "--env", "XDG_DATA_HOME=/tmp/pr-chain-home/.local/share", "--env",
+                         "XDG_CACHE_HOME=/tmp/pr-chain-home/.cache"])
+            mapped = [part.replace(str(workspace), "/workspace") for part in command]
+            if output_dir:
+                mapped = [part.replace(str(output_dir), "/pr-chain-output") for part in mapped]
+            if local_brief and not local_brief.is_relative_to(workspace) and brief_container_path:
+                mapped = [part.replace(str(local_brief), brief_container_path) for part in mapped]
+            protect_workspace = _protects_workspace(command, workspace)
+            if mapped and Path(mapped[0]).name == "bwrap":
+                mapped = _translate_bwrap_binds(
+                    mapped, "/workspace", protect_workspace,
+                    writable_paths=("/pr-chain-output",) if output_dir else (),
+                )
+            if self.template.tools:
+                checks = "; ".join(f"command -v {shlex.quote(tool)} >/dev/null || exit 127" for tool in self.template.tools)
+                mapped = ["sh", "-lc", f"{checks}; exec \"$@\"", "pr-chain-tools", *mapped]
+            args.extend([self.template.image, *mapped])
+            return subprocess.run(args, timeout=timeout, check=False, stdout=stdout, stderr=stderr).returncode
 
 
 class CloudProvider:

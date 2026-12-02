@@ -897,6 +897,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                         rc = 124
                 else:
                     env["PR_CHAIN_RUNNER_BRIEF"] = str(Path(brief).resolve())
+                    env["PR_CHAIN_RUNNER_OUTPUT_DIR"] = str(Path(outdir).resolve())
                     rc = selected_runner.run(cmd, cwd, env, AGENT_TIMEOUT, stdout=out, stderr=err)
             except subprocess.TimeoutExpired:
                 rc = 124
