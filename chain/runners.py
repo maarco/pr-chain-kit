@@ -199,7 +199,9 @@ class ContainerRunner:
                     break
                 if mapped[index] == "--ro-bind" and index + 2 < len(mapped):
                     source = Path(mapped[index + 1])
-                    if source.is_absolute() and str(source) != "/workspace":
+                    target = Path(mapped[index + 2])
+                    root_bind = source == Path("/") and target == Path("/")
+                    if source.is_absolute() and str(source) != "/workspace" and not root_bind:
                         index += 3
                         continue
                 isolated.append(mapped[index])
