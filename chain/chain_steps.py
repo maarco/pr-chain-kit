@@ -230,7 +230,7 @@ def round_setup(ctx, args):
 
 # ---------------------------------------------------------------- one round: what replaces the review, then the review
 def seed(ctx, args):
-    ctx.fixed_in = None
+    ctx.fixed_in = ctx.red_bad = None
     if ctx.seed is None:
         return "none"
     ctx.verdict, ctx.vp, ctx.head = "FAIL", ctx.seed, _head(ctx)  # a person asked for changes: the fixer takes them first
@@ -444,7 +444,7 @@ def agent_audit_after_ui(ctx, args):
     if g != "FAIL":
         ctx.why = f"audit after the UI fixes gave {g}; see {gp}"
         return "behind" if g in ("BEHIND", "CONFLICT") else "no_verdict"
-    ctx.vp, ctx.verdict, ctx.head = gp, "FAIL", ghead  # a UI fix broke code: findings go to the fixer, then a full lap
+    ctx.vp, ctx.verdict, ctx.head, ctx.fixed_in = gp, "FAIL", ghead, None  # a UI fix broke code: findings go to the fixer, then a full lap
     return "fail"
 
 
@@ -452,7 +452,9 @@ def agent_audit_after_ui(ctx, args):
 def same_findings(ctx, args):
     key = ctx.pc.finding_key(ctx.vp.read_text())
     if key == ctx.prev_key:
-        ctx.why = "the same findings came back two rounds in a row"
+        pushed, _ = ctx.pc.push_ready_review_fix(ctx.pr, _rnd(ctx), ctx.a.fix_model, ctx.vp, ctx.head, ctx.fixed_in)
+        ctx.why = ("the same findings came back two rounds in a row; pushed ready review-fix " + pushed[:8]
+                   if pushed else "the same findings came back two rounds in a row")
         return "same"
     ctx.prev_key = key
     return "new"
@@ -471,6 +473,14 @@ def agent_fix(ctx, args):
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head == "DISPUTE":
+        if ctx.src == "review replaced by red CI":
+            non_codeql = [c for c in (ctx.red_bad or []) if (c.get("name") or c.get("context")) != "CodeQL"]
+            if non_codeql and pc.ci_rerun(pr, ctx.head, non_codeql):
+                ctx.prev_key, ctx.extra = None, ""
+                return "flaky_rerun"
+        if ctx.src.startswith("review replaced"):
+            ctx.why = f"fixer disputed {ctx.src}; see fix-report.md"
+            return "nothing"
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
     ctx.extra = ""
