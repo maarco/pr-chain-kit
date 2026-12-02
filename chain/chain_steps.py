@@ -455,7 +455,9 @@ def agent_audit_after_ui(ctx, args):
 # ---------------------------------------------------------------- the fixer
 def same_findings(ctx, args):
     key = ctx.pc.finding_key(ctx.vp.read_text())
-    if key == ctx.prev_key:
+    fix_report = ctx.fixed_in / "fix-report.md" if ctx.fixed_in else None
+    review_fix_ready = bool(fix_report and fix_report.exists() and fix_report.read_text().strip().endswith("FIXED"))
+    if key == ctx.prev_key and not review_fix_ready:
         ctx.why = "the same findings came back two rounds in a row"
         return "same"
     ctx.prev_key = key
@@ -475,6 +477,13 @@ def agent_fix(ctx, args):
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head == "DISPUTE":
+        if ctx.src.startswith("review replaced"):
+            if ctx.src == "review replaced by red CI" and pc.main_flake_rerun(pr, ctx.head, ctx.red_bad):
+                ctx.prev_key = None
+                ctx.counts["rounds"] -= 1
+                return "flaky_rerun"
+            ctx.why = "a fixer disputed synthetic findings; see " + str(ctx.vp)
+            return "synthetic_dispute"
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
     ctx.extra = ""
