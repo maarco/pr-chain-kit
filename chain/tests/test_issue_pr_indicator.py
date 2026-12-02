@@ -59,4 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
     board.gh_json = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('offline'))
     assert board.issue_pr_references() == {}
     assert [p['n'] for p in board.issue_row(rows[1])['prs']] == [22]
+    page = (root / 'chain/board/issues.html').read_text(encoding='utf-8')
+    assert 'const badge=i.prs.length?' in page
+    assert "'PR #'+i.prs[0].n:i.prs.length+' PRs'" in page
+    assert '<span class="title-text">${esc(i.title)}</span>${badge}' in page
 print('issue pull-request links: PASS')
