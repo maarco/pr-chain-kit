@@ -158,7 +158,7 @@ function issueAttn(d){
  const actor=ev&&ev.by?ev.by:'pr-chain';
  const change=ev?`<code>${esc(actor)}</code> changed status <code>${esc(ev.from||'none')}</code> → <code>${esc(ev.to||ch.status||'')}</code>${ev.branch?` on <code>${esc(ev.branch)}</code>`:''}`
   :(ch&&ch.status?`<code>${esc(actor)}</code> stopped in <code>${esc(ch.status)}</code>${ch.branch?` on <code>${esc(ch.branch)}</code>`:''}`:'<code>chain/needs-person</code> is set on this issue.');
- return `<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>The issue builder will not retry this issue until the blocker is addressed${hasNeeds?' and <code>chain/needs-person</code> is removed':''}.</div>${why?`<div class="f why">Stop reason: ${esc(why)}</div>`:''}</div>`;
+ return `<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>The issue builder will not retry this issue until the blocker is addressed${hasNeeds?' and <code>chain/needs-person</code> is removed':''}.</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
 }
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select an issue to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
