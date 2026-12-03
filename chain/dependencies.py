@@ -27,6 +27,7 @@ _RENOVATE_ROW_RE = re.compile(
     r"`?v?(?P<old>\d+(?:\.\d+)*[^`\s|]*)`?\s*(?:->|→)\s*`?v?(?P<new>\d+(?:\.\d+)*[^`\s|]*)`?",
 )
 _SEMVER_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
+_MAX_VERSION_COMPONENT_DIGITS = 4300
 _DIGEST_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{7,64}$", re.IGNORECASE)
 _META_LOC_RE = re.compile(r"^(?:pr\.md|pr\s+body|pr\s+description|pr\s+text|gates)(?::\d+(?:-\d+)?)?$", re.IGNORECASE)
 _BUMP_SEVERITY = {"major": 4, "unknown": 3, "minor": 2, "patch": 1, "digest": 0}
@@ -100,8 +101,14 @@ def _compare_versions(old: str, new: str) -> str:
     m_new = _SEMVER_RE.match(new)
     if not m_old or not m_new:
         return "unknown"
-    v_old = tuple(int(part or 0) for part in m_old.groups())
-    v_new = tuple(int(part or 0) for part in m_new.groups())
+    if any(
+        len(part) > _MAX_VERSION_COMPONENT_DIGITS
+        for part in (*m_old.groups(), *m_new.groups())
+        if part is not None
+    ):
+        return "unknown"
+    v_old = tuple((len(part or "0"), part or "0") for part in m_old.groups())
+    v_new = tuple((len(part or "0"), part or "0") for part in m_new.groups())
     if v_new < v_old:
         return "unknown"
     if v_new[0] != v_old[0]:
