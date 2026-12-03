@@ -574,6 +574,11 @@ def test_starter_pack_dod_bot_exemption_and_self_ref() -> None:
     assert rep_self.failed_names() == ["linked_issue"]
     assert "1529" in rep_self.detail_for("linked_issue"), rep_self.failed
 
+    rep_self_with_other = dod.evaluate(
+        default_cfg, make_pr(pull_author_login="maarco", body="Refs #1529 and Fixes #400")
+    )
+    assert rep_self_with_other.failed_names() == ["linked_issue"]
+
     # A separate linked issue passes.
     rep_ok = dod.evaluate(default_cfg, make_pr(pull_author_login="maarco", body="Fixes #400"))
     assert not rep_ok.failed, rep_ok.failed
