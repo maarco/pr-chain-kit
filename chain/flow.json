@@ -671,8 +671,9 @@
   },
   "POLICY-HOLD": {
    "group": "stopped",
+   "label": "chain/needs-person",
    "means": "only fix breaks a project rule, or the PR declares a hold",
-   "then": "parked until the head moves"
+   "then": "labels chain/needs-person with an explanation comment; parked until a person removes the label or pushes a new head"
   },
   "CLOSED": {
    "group": "stopped",
