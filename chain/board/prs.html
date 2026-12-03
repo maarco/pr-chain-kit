@@ -242,7 +242,7 @@ async function approveScreens(){if(!det?.screens?.files?.length)return;const d=d
  if(!confirm(`Approve the ${count} screens of #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`))return;
  try{const r=await fetch(`/api/pr/${d.n}/approve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({head})}),data=await r.json();approvalMsg={ok:r.ok&&!!data.saved,text:data.saved||data.error||'approval failed'}}catch(e){approvalMsg={ok:false,text:'approval request failed'}}
  await loadDet(true)}
-async function allowRuns(){const d=det;if(!d?.runs)return;const more=runMore;
+async function allowRuns(){const d=det;if(!d?.runs||runMsg)return;const more=runMore;runMsg={ok:true,text:`Allowing ${more} more runs…`};redraw();
  try{const r=await fetch(`/api/pr/${d.n}/runs`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({more})}),data=await r.json();runMsg={ok:r.ok&&!!data.saved,text:data.saved||data.error||'request failed'}}catch(e){runMsg={ok:false,text:'request failed'}}
  redraw();loadList(true)}
 function allFiles(){if(openF.size)openF.clear();else{det.files.forEach(f=>openF.add(f.path));if(!diff||diffErr){diffErr='';loadDiff()}}redraw()}
