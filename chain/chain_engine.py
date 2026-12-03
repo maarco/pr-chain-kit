@@ -66,7 +66,7 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None):
             continue
         node, ctx.node = nodes[at], at
         if node.get("kind") == "agent" and not pc.DRY and pc.LIM["max_agent_runs_per_pr"] != float("inf"):
-            cap = pc.LIM["max_agent_runs_per_pr"]
+            cap = pc.agent_run_cap(pr)
             runs = pc.agent_run_count(pr)
             if runs >= cap:
                 findings = pc.repeated_findings(pr)

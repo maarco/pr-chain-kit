@@ -279,6 +279,31 @@ def agent_run_count(pr):
     return count
 
 
+RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
+
+
+def agent_run_cap(pr):
+    """limits.max_agent_runs_per_pr, or the higher cap a person granted this PR from the board (its latest
+    agent-runs-granted ledger row). The grant is per PR and absolute, so every other PR keeps the global cap."""
+    cap = LIM["max_agent_runs_per_pr"]
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except OSError:
+        return cap
+    granted = None
+    for line in lines:
+        if RUNS_GRANTED not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") == RUNS_GRANTED and str(row.get("pr")) == str(pr) \
+                and isinstance(row.get("cap"), int) and not isinstance(row.get("cap"), bool):
+            granted = row["cap"]
+    return cap if granted is None else max(cap, granted)
+
+
 def state_path(pr):
     d = WORK / "prs" / str(pr)
     d.mkdir(parents=True, exist_ok=True)
@@ -941,7 +966,7 @@ class AgentRunLimit(Exception):
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     if not DRY and str(pr).isdigit() and LIM["max_agent_runs_per_pr"] != math.inf:
-        cap = LIM["max_agent_runs_per_pr"]
+        cap = agent_run_cap(pr)
         runs = agent_run_count(pr)
         if runs >= cap:
             findings = repeated_findings(pr)
