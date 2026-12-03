@@ -73,6 +73,16 @@ def main():
         unc_space_path = pc.scrub(r"builder failed at \\server\share dir\Private Folder\file.py")
         assert unc_space_path == "builder failed at <local path>", "UNC path with spaces must be fully scrubbed"
 
+        # POSIX home paths can contain spaces; never expose the path in a public comment.
+        pc.set_state(15, head=head1, round=1)
+        calls.clear()
+        posix_space_path = "/home/dev user/private repo/file.py"
+        pc.die(15, "NEEDS-PERSON", f"builder failed at {posix_space_path}")
+        pr_comments = [c for c in calls if c[:3] == ("gh", "pr", "comment")]
+        assert len(pr_comments) == 1, calls
+        posix_body = pr_comments[0][pr_comments[0].index("--body") + 1]
+        assert posix_space_path not in posix_body, posix_body
+
         # Deduplication: exact same head + status + why posts no duplicate comment.
         calls.clear()
         pc.die(10, "NEEDS-PERSON", f"a fixer disputed synthetic findings; see {work}/prs/10/r1-fold-red.md")
