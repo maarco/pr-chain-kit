@@ -102,6 +102,8 @@ def _compare_versions(old: str, new: str) -> str:
         return "unknown"
     v_old = tuple(int(part or 0) for part in m_old.groups())
     v_new = tuple(int(part or 0) for part in m_new.groups())
+    if v_new < v_old:
+        return "unknown"
     if v_new[0] != v_old[0]:
         return "major"
     if v_new[1] != v_old[1]:
