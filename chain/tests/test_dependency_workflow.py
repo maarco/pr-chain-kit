@@ -643,6 +643,10 @@ def test_starter_pack_dod_bot_exemption_and_self_ref() -> None:
         assert dod.evaluate(cfg, make_pr(pull_author_login="dependabot[bot]")).failed == []
         assert dod.evaluate(cfg, make_pr(pull_author_login="app/dependabot")).failed == []
         assert dod.evaluate(cfg, make_pr(pull_author_login="Renovate[bot]")).failed == []
+        exempt_self_ref = dod.evaluate(
+            cfg, make_pr(pull_author_login="dependabot[bot]", body="Refs #1529 and Fixes #400")
+        )
+        assert exempt_self_ref.failed_names() == ["linked_issue"], exempt_self_ref.failed
         # Non-exempt human author still fails without an issue.
         assert dod.evaluate(cfg, make_pr(pull_author_login="maarco")).failed_names() == ["linked_issue"]
 
