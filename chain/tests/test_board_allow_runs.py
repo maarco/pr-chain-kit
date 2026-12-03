@@ -2,15 +2,25 @@
 
 The board writes one agent-runs-granted ledger row with an absolute cap (runs used + the chosen number) and removes the
 needs-person label; the chain's agent_run_cap reads that row, and every other PR keeps limits.max_agent_runs_per_pr."""
-import importlib.machinery, importlib.util, json, os, pathlib, sys, tempfile, threading, urllib.error, urllib.request
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
 
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="allowruns--"))
 os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
 os.environ["KIT_WORK"] = str(WORK)
-l = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
-bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)
+loader = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
+bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))
+loader.exec_module(bd)
 bd.WORK = WORK
 pc = bd._chain_mod()
 pc.LEDGER = WORK / "ledger.jsonl"
@@ -20,7 +30,8 @@ fails = []
 def check(name, got, want):
     ok = got == want
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": got {got!r}, want {want!r}"))
-    if not ok: fails.append(name)
+    if not ok:
+        fails.append(name)
 
 def ledger(*rows):
     (WORK / "ledger.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -30,29 +41,29 @@ def state(n, **st):
     d.mkdir(parents=True, exist_ok=True)
     (d / "STATE.json").write_text(json.dumps(st))
 
-CAPPED = dict(status="NEEDS-PERSON", why="total agent-run cap reached (14 of 12 across all runs and heads); repeated findings: none recorded")
+CAPPED = {"status": "NEEDS-PERSON", "why": "total agent-run cap reached (14 of 12 across all runs and heads); repeated findings: none recorded"}
 WRITES = []
 bd.gh_write = lambda args: WRITES.append(args)
 bd.gh_save = lambda: None
 
 # ---- the chain's cap: global by default, a grant raises it for that PR only
-ledger(*[dict(pr=7, stage="agent", role="fix")] * 14, dict(pr=8, stage="agent", role="fix"))
+ledger(*[{"pr": 7, "stage": "agent", "role": "fix"}] * 14, {"pr": 8, "stage": "agent", "role": "fix"})
 check("no grant: the global cap", pc.agent_run_cap(7), 12)
-(WORK / "ledger.jsonl").open("a").write("not json\n" + json.dumps(dict(pr=7, stage="agent-runs-granted", cap=26)) + "\n")
+(WORK / "ledger.jsonl").open("a").write("not json\n" + json.dumps({"pr": 7, "stage": "agent-runs-granted", "cap": 26}) + "\n")
 check("a grant raises that PR's cap", pc.agent_run_cap(7), 26)
 check("another PR keeps the global cap", pc.agent_run_cap(8), 12)
-(WORK / "ledger.jsonl").open("a").write(json.dumps(dict(pr=8, stage="agent-runs-granted", cap=5)) + "\n")
+(WORK / "ledger.jsonl").open("a").write(json.dumps({"pr": 8, "stage": "agent-runs-granted", "cap": 5}) + "\n")
 check("a grant never lowers the cap", pc.agent_run_cap(8), 12)
-(WORK / "ledger.jsonl").open("a").write(json.dumps(dict(pr=7, stage="agent-runs-granted", cap="99")) + "\n")
+(WORK / "ledger.jsonl").open("a").write(json.dumps({"pr": 7, "stage": "agent-runs-granted", "cap": "99"}) + "\n")
 check("a malformed grant is ignored", pc.agent_run_cap(7), 26)
 
 # ---- the board grant
-ledger(*[dict(pr=1236, stage="agent", role=r) for r in ["fix"] * 9 + ["review-fix"] * 5])
+ledger(*[{"pr": 1236, "stage": "agent", "role": r} for r in ["fix"] * 9 + ["review-fix"] * 5])
 state(1236, **CAPPED)
 use = bd.run_use(1236)
 check("run_use counts runs by role", (use["used"], use["roles"], use["cap"]), (14, {"fix": 9, "review-fix": 5}, 12))
 check("a capped PR detail carries the run use", bd.capped(bd.chain_state(1236)), True)
-check("other NEEDS-PERSON stops are not the cap", bd.capped(dict(status="NEEDS-PERSON", why="a new push lifted STUCK 2 times")), False)
+check("other NEEDS-PERSON stops are not the cap", bd.capped({"status": "NEEDS-PERSON", "why": "a new push lifted STUCK 2 times"}), False)
 
 check("only the offered numbers", bd.allow_runs(1236, {"more": 100})[0], 400)
 check("true is not a number of runs", bd.allow_runs(1236, {"more": True})[0], 400)
@@ -65,7 +76,7 @@ check("a grant answers 200", code, 200)
 check("it says where it stops again", "stops again at 26 runs" in data.get("saved", ""), True)
 row = json.loads((WORK / "ledger.jsonl").read_text().splitlines()[-1])
 check("ledger row: absolute cap, who and how many", {k: row[k] for k in ("pr", "stage", "cap", "more", "used", "by")},
-      dict(pr=1236, stage="agent-runs-granted", cap=26, more=12, used=14, by="board"))
+      {"pr": 1236, "stage": "agent-runs-granted", "cap": 26, "more": 12, "used": 14, "by": "board"})
 check("the chain now allows it 26 runs", pc.agent_run_cap(1236), 26)
 check("the needs-person label comes off", WRITES, [["pr", "edit", "1236", "--remove-label", pc.NEEDS_PERSON_LABEL]])
 
