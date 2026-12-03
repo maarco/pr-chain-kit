@@ -226,6 +226,32 @@ def test_dependency_downgrades_hold_for_human() -> None:
     assert downgrade.is_dep and downgrade.bump == "unknown" and downgrade.needs_human, downgrade
 
 
+def test_prerelease_and_malformed_versions_hold_for_human() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    for old, new in (
+        ("3.2.0", "3.2.0-beta.1"),
+        ("3.2.0-rc.1", "3.2.0"),
+        ("3.2.0+build.4", "3.2.0+build.3"),
+        ("3.2.0.1", "3.2.0"),
+    ):
+        result = deps.classify_dependency_pr(
+            {
+                "author": {"login": "dependabot[bot]"},
+                "title": f"Bump example from {old} to {new}",
+                "body": "",
+                "files": [],
+            },
+            cfg,
+        )
+        assert result.bump == "unknown", (old, new, result)
+        assert result.needs_human, (old, new, result)
+
+
 def test_unfixable_gate_and_metadata_detection() -> None:
     deps = _load_dependencies()
     dep_major = deps.DepInfo(is_dep=True, bump="major", needs_human=True, human_reason="major bump", packages=(("redis", "6.4.0", "8.1.0"),))
