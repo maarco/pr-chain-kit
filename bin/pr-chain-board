@@ -1654,8 +1654,14 @@ def issue_pr_references(fresh=False):
         prs = [pr for page in prs if isinstance(page, list) for pr in page]
     refs = {}
     for pr in prs:
-        for issue in re.findall(r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+#(\d+)\b", pr.get("body") or ""):
-            refs.setdefault(int(issue), set()).add(pr["number"])
+        issue_lists = re.findall(
+            r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+"
+            r"(#\d+\b(?:\s*(?:,|and)\s*#\d+\b)*)",
+            pr.get("body") or "",
+        )
+        for issue_list in issue_lists:
+            for issue in re.findall(r"#(\d+)\b", issue_list):
+                refs.setdefault(int(issue), set()).add(pr["number"])
     return refs
 
 
