@@ -56,6 +56,7 @@ check("other NEEDS-PERSON stops are not the cap", bd.capped(dict(status="NEEDS-P
 
 check("only the offered numbers", bd.allow_runs(1236, {"more": 100})[0], 400)
 check("true is not a number of runs", bd.allow_runs(1236, {"more": True})[0], 400)
+check("a float is not a number of runs", bd.allow_runs(1236, {"more": 6.0})[0], 400)
 state(1237, status="NEEDS-PERSON", why="required CI failed only on a platform this chain host does not run")
 check("a PR not stopped by the cap is refused", bd.allow_runs(1237, {"more": 12})[0], 409)
 check("refusals wrote nothing", (WRITES, "agent-runs-granted" in (WORK / "ledger.jsonl").read_text()), ([], False))
@@ -75,6 +76,13 @@ bd.gh_write = gh_down
 code, data = bd.allow_runs(1236, {"more": 6})
 check("a label failure still records the grant and says the label is on", (code, "still on" in data["saved"], pc.agent_run_cap(1236)), (200, True, 20))
 bd.gh_write = lambda args: WRITES.append(args)
+
+real_count = pc.agent_run_count
+def bad_ledger(pr):
+    raise SystemExit("agent-run cap cannot read ledger: malformed row")
+pc.agent_run_count = bad_ledger
+check("an unreadable ledger answers 500 instead of dropping the request", bd.allow_runs(1236, {"more": 6})[0], 500)
+pc.agent_run_count = real_count
 
 # ---- the route: same-origin JSON only, like every other board write
 srv = bd.BoardHTTPServer(("127.0.0.1", 0), bd.H)

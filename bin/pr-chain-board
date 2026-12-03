@@ -1668,12 +1668,15 @@ def allow_runs(n, body):
     if chain is None:
         return 500, {"error": "the board could not load pr-chain, so it cannot read the run count"}
     more = body.get("more") if isinstance(body, dict) else None
-    if more not in RUN_GRANTS or isinstance(more, bool):
+    if type(more) is not int or more not in RUN_GRANTS:  # 6.0 == 6: a float cap would be written and then ignored
         return 400, {"error": "more must be one of " + ", ".join(map(str, RUN_GRANTS))}
     st = chain_state(n)
     if not capped(st):
         return 409, {"error": "the chain did not stop this pull request at the agent-run cap"}
-    used = chain.agent_run_count(n)
+    try:
+        used = chain.agent_run_count(n)
+    except SystemExit as e:  # an unreadable ledger: answer instead of dropping the request
+        return 500, {"error": str(e)[:160]}
     cap = used + more
     row = {"pr": n, "stage": chain.RUNS_GRANTED, "cap": cap, "more": more, "used": used, "by": "board",
            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
