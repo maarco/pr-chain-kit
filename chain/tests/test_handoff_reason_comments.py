@@ -66,6 +66,8 @@ def main():
         assert head1[:12] in body10 and "none" in body10.lower()
         assert str(work) not in body10, "GitHub comment must scrub local work paths"
         assert "disputed synthetic findings" in body10
+        windows_path = pc.scrub(r"builder failed at C:\Users\alice\src\private\repo\file.py")
+        assert "C:\\Users" not in windows_path and "alice" not in windows_path, windows_path
 
         # Deduplication: exact same head + status + why posts no duplicate comment.
         calls.clear()
