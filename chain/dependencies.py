@@ -28,9 +28,27 @@ _RENOVATE_ROW_RE = re.compile(
 )
 _SEMVER_RE = re.compile(r"^[vV]?(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?$")
 _MAX_VERSION_COMPONENT_DIGITS = 4300
+_LINKED_ISSUE_RE = re.compile(
+    r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(?P<number>\d+)",
+    re.IGNORECASE,
+)
+_MAX_LINKED_ISSUE_NUMBER = "9223372036854775807"
 _DIGEST_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{7,64}$", re.IGNORECASE)
 _META_LOC_RE = re.compile(r"^(?:pr\.md|pr\s+body|pr\s+description|pr\s+text|gates)(?::\d+(?:-\d+)?)?$", re.IGNORECASE)
 _BUMP_SEVERITY = {"major": 4, "unknown": 3, "minor": 2, "patch": 1, "digest": 0}
+
+
+def _linked_issue_numbers(body: str | None) -> set[int]:
+    issue_numbers: set[int] = set()
+    for match in _LINKED_ISSUE_RE.finditer(body or ""):
+        digits = match.group("number").lstrip("0") or "0"
+        if len(digits) > len(_MAX_LINKED_ISSUE_NUMBER) or (
+            len(digits) == len(_MAX_LINKED_ISSUE_NUMBER)
+            and digits > _MAX_LINKED_ISSUE_NUMBER
+        ):
+            continue
+        issue_numbers.add(int(digits))
+    return issue_numbers
 
 
 @dataclass(frozen=True)
@@ -214,14 +232,7 @@ def unfixable_gate_reason(items: list[str] | tuple[str, ...], info: dict, dep: D
         for ref in (info.get("closingIssuesReferences") or ())
         if isinstance(ref, dict) and ref.get("number") and ref.get("number") != pr_num
     ]
-    body_references = {
-        int(match.group("number"))
-        for match in re.finditer(
-            r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(?P<number>\d+)",
-            str(info.get("body") or ""),
-            re.IGNORECASE,
-        )
-    }
+    body_references = _linked_issue_numbers(str(info.get("body") or ""))
     if closing or any(number != pr_num for number in body_references):
         return ""
     if dep.is_dep:

@@ -106,6 +106,22 @@ LINKED_ISSUE_RE = re.compile(
     r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(?P<number>\d+)",
     re.IGNORECASE,
 )
+_MAX_LINKED_ISSUE_NUMBER = "9223372036854775807"
+
+
+def _linked_issue_numbers(body: str | None) -> set[int]:
+    issue_numbers: set[int] = set()
+    for match in LINKED_ISSUE_RE.finditer(body or ""):
+        digits = match.group("number").lstrip("0") or "0"
+        if len(digits) > len(_MAX_LINKED_ISSUE_NUMBER) or (
+            len(digits) == len(_MAX_LINKED_ISSUE_NUMBER)
+            and digits > _MAX_LINKED_ISSUE_NUMBER
+        ):
+            continue
+        issue_numbers.add(int(digits))
+    return issue_numbers
+
+
 TOKEN_RE = re.compile(r"(ghp_|github_pat_)[A-Za-z0-9_]+")
 # Ruff's pyflakes rules share the finding-id shape (F63, F7, F82). The code list a
 # lint flag selects or ignores (ruff check --select E9,F63,F7,F82) names rules,
@@ -470,10 +486,7 @@ def _is_exempt_merge_flow_batch(cfg: DodConfig, data: PRData) -> bool:
 
 
 def _check_linked_issue(cfg: DodConfig, data: PRData) -> str:
-    issue_numbers = {
-        int(match.group("number"))
-        for match in LINKED_ISSUE_RE.finditer(data.body or "")
-    }
+    issue_numbers = _linked_issue_numbers(data.body)
     if data.pull_number and data.pull_number in issue_numbers:
         return f"body must reference an issue other than PR #{data.pull_number}"
     if data.pull_author_login:
@@ -1038,9 +1051,7 @@ def collect_pr_data(
     title = pull.get("title") or ""
     title_type = re.match(r"^([a-z]+)(?:\([^)]*\))?!?:", title.strip())
     if need_spec_or_fix_brief and title_type and title_type.group(1) in {"feat", "fix"}:
-        issue_numbers = {
-            int(match.group("number")) for match in LINKED_ISSUE_RE.finditer(body)
-        }
+        issue_numbers = _linked_issue_numbers(body)
         for issue_number in sorted(issue_numbers):
             issue = _gh("api", f"repos/{repo}/issues/{issue_number}")
             issue_body = issue.get("body") if isinstance(issue, dict) else None
