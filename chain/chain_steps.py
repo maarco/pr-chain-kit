@@ -664,7 +664,9 @@ def mark_ready(ctx, args):
 
 
 def human_gate(ctx, args):
-    if ctx.ui and not ctx.a.vision_ok:
+    if ctx.dep and ctx.dep.needs_human:
+        ctx.ended = ctx.pc.dependency_human_gate(ctx.pr, ctx.head, ctx.dep, ctx.summary_vp or ctx.vp, ctx.a)
+    elif ctx.ui and not ctx.a.vision_ok:
         ctx.ended = ctx.pc.human_gate(ctx.pr, ctx.head, ctx.ui_vp, ctx.a)  # screenshots on the PR; it parks the PR itself
     else:
         ctx.ended = ctx.pc.dependency_human_gate(ctx.pr, ctx.head, ctx.dep, ctx.summary_vp or ctx.vp, ctx.a)

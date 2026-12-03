@@ -3036,10 +3036,10 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 file_followups(pr, uvp)
                 head, ui_vp, need_ui = uhead or head, uvp, False
         set_state(pr, status="READY", head=head, why="")
-        if ui and not a.vision_ok and not approved and not a.no_human:
-            return human_gate(pr, head, ui_vp, a)  # screenshots on the PR; a person approves or comments
         if dep.needs_human and not approved and not a.no_human:
             return dependency_human_gate(pr, head, dep, summary_vp or vp, a)
+        if ui and not a.vision_ok and not approved and not a.no_human:
+            return human_gate(pr, head, ui_vp, a)  # screenshots on the PR; a person approves or comments
         if not a.land:
             return die(pr, "READY", f"review PASS + audit PASS at {head[:8]}; rerun with --land to approve and merge")
         if not DRY and ci_pending(pr, head):  # watching CI is no work for a slot: resume lands it once CI finishes
