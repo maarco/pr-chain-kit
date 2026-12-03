@@ -167,7 +167,7 @@ function paintStages(){
   const pv=D.provider_state?.providers||{};
   const byProvider=Object.entries(pv).find(([,p])=>p.command===v)?.[0];
   const opts=Object.entries(pv).map(([n,p])=>`<option value="provider:${esc(n)}"${byProvider===n?' selected':''}>provider · ${esc(n)} (${esc(p.billing)})</option>`).join('')
-   +names().map(n=>`<option value="cmd:${esc(n)}"${v==='cmd:'+n?' selected':''}>command · ${esc(n)}</option>`).join('')
+   +names().map(n=>`<option value="cmd:${esc(n)}"${byProvider===undefined&&v==='cmd:'+n?' selected':''}>command · ${esc(n)}</option>`).join('')
    +(v&&!v.startsWith('cmd:')?`<option value="${esc(v)}" selected>${esc(v)} (model name)</option>`:'')
    +(v.startsWith('cmd:')&&!D.named[v.slice(4)]?`<option value="${esc(v)}" selected>${esc(v.slice(4))} (missing)</option>`:'');
   return `<div class="st"><span class="n">${r}</span><select data-r="${r}">${opts}</select><span class="sum">${summary(c)}</span><span class="src${edited?' edit':''}">${edited?'edited':esc(src(r))}</span><div class="line">${hl(c)}</div></div>`}).join('');
