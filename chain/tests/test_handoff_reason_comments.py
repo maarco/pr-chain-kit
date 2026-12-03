@@ -73,15 +73,25 @@ def main():
         unc_space_path = pc.scrub(r"builder failed at \\server\share dir\Private Folder\file.py")
         assert unc_space_path == "builder failed at <local path>", "UNC path with spaces must be fully scrubbed"
 
-        # POSIX home paths can contain spaces; never expose the path in a public comment.
+        # POSIX home paths can contain spaces; never expose the path in a public comment,
+        # while preserving command arguments and trailing finding text after the path.
         pc.set_state(15, head=head1, round=1)
         calls.clear()
         posix_space_path = "/home/dev user/private repo/file.py"
-        pc.die(15, "NEEDS-PERSON", f"builder failed at {posix_space_path}")
+        pc.die(15, "NEEDS-PERSON", f"builder failed at {posix_space_path}; see exit code 2")
         pr_comments = [c for c in calls if c[:3] == ("gh", "pr", "comment")]
         assert len(pr_comments) == 1, calls
         posix_body = pr_comments[0][pr_comments[0].index("--body") + 1]
-        assert posix_space_path not in posix_body, posix_body
+        assert "dev user" not in posix_body and "private repo" not in posix_body, posix_body
+        assert "see exit code 2" in posix_body, posix_body
+        cmd_scrub = pc.scrub("ran /home/dev user/private repo/bin/python -m pytest; found it")
+        assert "dev user" not in cmd_scrub and "private repo" not in cmd_scrub, cmd_scrub
+        assert "-m pytest; found it" in cmd_scrub, cmd_scrub
+        win_cmd_scrub = pc.scrub(r"ran C:\Users\alice dir\Private Folder\python.exe -m pytest; found it")
+        assert "alice" not in win_cmd_scrub and "Private Folder" not in win_cmd_scrub, win_cmd_scrub
+        assert "-m pytest; found it" in win_cmd_scrub, win_cmd_scrub
+        quoted_scrub = pc.scrub('see "/home/dev user/private repo/my file.py" for details')
+        assert "dev user" not in quoted_scrub and "my file.py" not in quoted_scrub and "for details" in quoted_scrub, quoted_scrub
 
         # Deduplication: exact same head + status + why posts no duplicate comment.
         calls.clear()
