@@ -1405,7 +1405,8 @@ def scrub(text):
         if prefix and prefix != os.devnull:
             text = re.sub(re.escape(prefix) + r"[^\s`'\")\]]*", "<local path>", text)
     text = re.sub(r"\b[A-Za-z]:\\[^\r\n`'\")\]]*|\\\\[^\\\r\n]+\\[^\r\n`'\")\]]*", "<local path>", text)
-    text = re.sub(r"(?:/Users/[^/\s]+|/home/[^/\s]+|/private/var/folders/[^/\s]+|/var/folders/[^/\s]+|~)/[^\s`'\")\]]*",
+    # POSIX path components can contain spaces, so hide the remainder of their line.
+    text = re.sub(r"(?:/Users/|/home/|/private/var/folders/|/var/folders/|~/)[^\r\n`'\")\]]*",
                   "<local path>", text)
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
     text = re.sub(r"(?im)^(\W*)(?:haiku|opus|sonnet|luna|fable|codex|gpt[-\w.]*|claude)\s+(audit|review|reviewer|verdict)\b",
