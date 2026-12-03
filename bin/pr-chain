@@ -1404,6 +1404,7 @@ def scrub(text):
         prefix = str(root_dir)
         if prefix and prefix != os.devnull:
             text = re.sub(re.escape(prefix) + r"[^\s`'\")\]]*", "<local path>", text)
+    text = re.sub(r"\b[A-Za-z]:\\[^\s`'\")\]]*|\\\\[^\\\s]+\\[^\s`'\")\]]*", "<local path>", text)
     text = re.sub(r"(?:/Users/[^/\s]+|/home/[^/\s]+|/private/var/folders/[^/\s]+|/var/folders/[^/\s]+|~)/[^\s`'\")\]]*",
                   "<local path>", text)
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
