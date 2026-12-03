@@ -1285,7 +1285,6 @@ PRS_PAGE = PC / "board" / "prs.html"
 ISSUES_PAGE = PRS_PAGE.with_name("issues.html")
 ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt,createdAt,closedAt,closedByPullRequestsReferences"
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
-GH = config.gh_bin()  # [tools] gh, else gh on PATH, else the old fixed paths
 gh_cache = {}
 LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
 VIEW_FIELDS = ("number,title,body,author,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,labels,additions,"
@@ -1313,7 +1312,7 @@ def gh_save():
 
 
 def gh_fetch(key, args):
-    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
+    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     data = json.loads(p.stdout or "null")
@@ -1371,7 +1370,7 @@ def pr_diff(n, fresh=False):
     hit = gh_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < 60:
         return hit[1]
-    p = subprocess.run([GH, "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
+    p = subprocess.run([config.gh_bin(), "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
     if p.returncode:
         if hit:
             return hit[1]
@@ -1581,7 +1580,7 @@ def shot_file(n, round_name, file_name):
 
 def gh_write(args):
     """Run a board-owned GitHub write, raising with the command's failure reason."""
-    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
+    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     return p.stdout

@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """One gh resolver: config [tools] gh, else the first gh on PATH, else the old fixed paths. The board, bin/pr-chain's
 sh(), the agent-kit and the janitor all use it, so a gh shim first on PATH is the gh that runs. Scratch dirs only."""
-import os, pathlib, stat, subprocess, sys, tempfile
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
 d = pathlib.Path(tempfile.mkdtemp(prefix="gh-bin--prc")).resolve()
@@ -44,10 +50,18 @@ assert got == "/opt/custom/gh", f"[tools] gh must win: {got}"
 got = child(CH + "config.configure_standalone()\nprint(config.gh_bin())", str(emptydir))
 assert got.endswith("gh"), got
 
-# 4. the board's GH is the shim
-got = child(LOAD + CH + "config.configure_standalone()\n"
-            f"b = load('board', {str(root / 'bin/pr-chain-board')!r})\nprint(b.GH)", PATH_SHIM)
-assert got == str(shim), f"board GH: {got}"
+# 4. the board finds gh on every call: a gh removed or moved after the board started is found again, never a stale path
+#    (11-30 to 12-02: every omarchy board kept ~/.local/bin/gh from its start after that file was removed)
+moved = d / "moved"
+moved.mkdir()
+code = (LOAD + CH + "import os, shutil\nconfig.configure_standalone()\n"
+        f"b = load('board', {str(root / 'bin/pr-chain-board')!r})\nb.CHECKOUT = '.'\nfirst = b.gh_write(['version']).strip()\n"
+        f"shutil.move({str(shim)!r}, {str(moved / 'gh')!r})\n"
+        f"os.environ['PATH'] = {str(moved)!r} + ':/usr/bin:/bin'\n"
+        "print(first + ' | ' + b.gh_write(['version']).strip())")
+got = child(code, PATH_SHIM)
+shutil.move(str(moved / "gh"), str(shim))
+assert got == "shim-gh version | shim-gh version", f"board gh after the binary moved: {got}"
 
 # 5. bin/pr-chain sh('gh', ...) runs the shim
 got = child(LOAD + f"pc = load('prchain', {str(root / 'bin/pr-chain')!r})\nprint(pc.sh('gh', 'version').stdout.strip())", PATH_SHIM)
