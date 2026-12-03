@@ -468,7 +468,30 @@ def _run_engine_scenarios(engine: str) -> None:
         assert got == "AWAIT-HUMAN", (engine, "major dep should park AWAIT-HUMAN", got)
         assert dep_gate_calls == [(pr_num, "major")], (engine, dep_gate_calls)
 
-        # 3. Unfixable linked_issue from gate_findings stops immediately at NEEDS-PERSON with 0 fixer calls.
+        # 3. A major dependency PR that changes a UI path still posts its breaking-change summary.
+        pr_num = 106
+        shutil.rmtree(pc.WORK / "prs" / str(pr_num), ignore_errors=True)
+        info_combined = {
+            **info_major,
+            "number": pr_num,
+            "files": [
+                {"path": "scripts/relay/requirements.txt"},
+                {"path": "chain/board/prs.html"},
+            ],
+        }
+        pc.pr_info = lambda pr: info_combined
+        pc.ui_review = lambda pr, rnd, head, a: ("PASS", v_major, "b" * 40)
+        screenshot_gate_calls = []
+        pc.human_gate = lambda pr, head, ui_vp, a: (
+            screenshot_gate_calls.append(pr), "SCREENSHOT-GATE"
+        )[1]
+        dep_gate_calls.clear()
+        got = pc.run_chain(pr_num, args)
+        assert got == "AWAIT-HUMAN", (engine, "combined dependency/UI PR should use dependency gate", got)
+        assert dep_gate_calls == [(pr_num, "major")], (engine, dep_gate_calls)
+        assert not screenshot_gate_calls, screenshot_gate_calls
+
+        # 4. Unfixable linked_issue from gate_findings stops immediately at NEEDS-PERSON with 0 fixer calls.
         pr_num = 103
         shutil.rmtree(pc.WORK / "prs" / str(pr_num), ignore_errors=True)
         info_103 = {**info_major, "number": pr_num}
@@ -480,7 +503,7 @@ def _run_engine_scenarios(engine: str) -> None:
         assert got == "NEEDS-PERSON", (engine, "unfixable linked_issue gate must NEEDS-PERSON", got)
         assert not fix_calls, (engine, "fixer must never run for unfixable linked_issue", fix_calls)
 
-        # 4. Unfixable linked_issue from ci_red (dod/ready-for-review only) stops immediately at NEEDS-PERSON.
+        # 5. Unfixable linked_issue from ci_red (dod/ready-for-review only) stops immediately at NEEDS-PERSON.
         pr_num = 104
         shutil.rmtree(pc.WORK / "prs" / str(pr_num), ignore_errors=True)
         info_104 = {**info_major, "number": pr_num}
@@ -493,7 +516,7 @@ def _run_engine_scenarios(engine: str) -> None:
         assert got == "NEEDS-PERSON", (engine, "ci_red dod linked_issue must NEEDS-PERSON", got)
         assert not fix_calls, (engine, "fixer must never run for ci_red linked_issue", fix_calls)
 
-        # 5. Metadata-only reviewer FAIL + fixer BLOCKED stops immediately at NEEDS-PERSON (no RESTING loop).
+        # 6. Metadata-only reviewer FAIL + fixer BLOCKED stops immediately at NEEDS-PERSON (no RESTING loop).
         pr_num = 105
         shutil.rmtree(pc.WORK / "prs" / str(pr_num), ignore_errors=True)
         info_105 = {**info_major, "number": pr_num, "author": {"login": "owner"}}
