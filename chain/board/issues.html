@@ -153,11 +153,22 @@ async function loadList(fresh){try{const r=await (await fetch('/api/issues?state
   if(r.state!==which)return;items=r.issues;markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
+function issueAttn(d){
+ const ch=d.chain,hasNeeds=(d.labels||[]).includes('chain/needs-person');
+ if(d.state!=='OPEN'||(!hasNeeds&&(!ch||!/^(BUILD-FAILED|BLOCKED)$/.test(ch.status||''))))return'';
+ const ev=ch&&ch.handoff_event&&typeof ch.handoff_event==='object'?ch.handoff_event:null;
+ const why=String((ev&&ev.why)||(ch&&ch.why)||'').trim();
+ const when=(ev&&ev.at)?since(ev.at):(ch&&ch.updated?since(ch.updated):'');
+ const actor=ev&&ev.by?ev.by:'pr-chain';
+ const change=ev?`<code>${esc(actor)}</code> changed status <code>${esc(ev.from||'none')}</code> → <code>${esc(ev.to||ch.status||'')}</code>${ev.branch?` on <code>${esc(ev.branch)}</code>`:''}`
+  :(ch&&ch.status?`<code>${esc(actor)}</code> stopped in <code>${esc(ch.status)}</code>${ch.branch?` on <code>${esc(ch.branch)}</code>`:''}`:'<code>chain/needs-person</code> is set on this issue.');
+ return `<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>The issue builder will not retry this issue until the blocker is addressed${hasNeeds?' and <code>chain/needs-person</code> is removed':''}.</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
+}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select an issue to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
  const ch=d.chain;
  $('dh').innerHTML=`<h1><span class="num">#${d.n}</span>${esc(d.title)}</h1>
- <div class="facts">${esc(d.author)} · opened ${since(d.created)} · updated ${since(d.at)} · ${d.thread.length} ${d.thread.length===1?'comment':'comments'}</div>
+ <div class="facts">${esc(d.author)} · opened ${since(d.created)} · updated ${since(d.at)} · ${d.thread.length} ${d.thread.length===1?'comment':'comments'}</div>${issueAttn(d)}
  <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a data-copy="pr-chain issue ${d.n}">Copy Chain Command</a><a data-copy="Fixes #${d.n}">Copy Fixes Line</a><a id="fresh">Refresh</a></div>
  <dl>${kv('State',`<span class="${stCls(d)}">${stTxt(d)}</span>${d.closed?' '+ago(d.closed)+' ago':''}`)}
  ${kv('Tokens',d.tok?tk(d.tok)+' across its pull requests'+us(d.usd)+(d.usd?' at API rates':''):'none recorded')}
