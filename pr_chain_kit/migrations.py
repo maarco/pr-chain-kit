@@ -196,7 +196,7 @@ def plan_migration(
             if text and text not in notes:
                 notes.append(text)
         rel_changes = list(rel.get("changes") or [])
-        if rel.get("breaking") is True and not rel_changes:
+        if rel.get("breaking") is True:
             manifest_breaking = True
         for ch in rel_changes:
             if not isinstance(ch, dict):
