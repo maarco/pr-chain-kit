@@ -634,6 +634,69 @@ def test_board_dependency_approval_and_detail() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_oversized_linked_issue_references_fail_closed() -> None:
+    oversized_reference = "Refs #" + "9" * 5000
+    dod = _load_pr_gates_dod()
+    report = dod.evaluate(
+        dod.DodConfig(enabled=True, checks=["linked_issue"]),
+        dod.PRData(
+            title="fix: handle linked issue",
+            body=oversized_reference,
+            commits=(),
+            changed_files=(),
+            unresolved_threads=0,
+            review_comment_bodies=(),
+            default_branch="main",
+            default_branch_head="",
+            merge_base_sha="",
+            commits_behind_base=0,
+            pull_number=1,
+            pull_author_login="human",
+        ),
+    )
+    assert report.failed_names() == ["linked_issue"], report.failed
+    assert "no 'Fixes #N'" in report.detail_for("linked_issue"), report.failed
+
+
+def test_collect_pr_data_does_not_fetch_oversized_linked_issue() -> None:
+    dod = _load_pr_gates_dod()
+    original_gh = dod._gh
+    original_paginate = dod._gh_paginate
+
+    class PaginationReached(Exception):
+        pass
+
+    def fake_gh(*args: str):
+        assert args == ("api", "repos/example/repo/pulls/1"), args
+        return {"title": "fix: parse issue links", "body": "Refs #" + "9" * 5000}
+
+    def stop_at_pagination(endpoint: str):
+        raise PaginationReached(endpoint)
+
+    reached_pagination = False
+    dod._gh = fake_gh
+    dod._gh_paginate = stop_at_pagination
+    try:
+        try:
+            dod.collect_pr_data("example/repo", 1, need_spec_or_fix_brief=True)
+        except PaginationReached:
+            reached_pagination = True
+    finally:
+        dod._gh = original_gh
+        dod._gh_paginate = original_paginate
+    assert reached_pagination, "collection should ignore oversized issue links before pagination"
+
+
+def test_dependency_gate_treats_oversized_link_as_missing() -> None:
+    deps = _load_dependencies()
+    reason = deps.unfixable_gate_reason(
+        ["linked_issue: no 'Fixes #N' / 'Closes #N' / 'Refs #N' link in the body"],
+        {"number": 1, "body": "Refs #" + "9" * 5000, "closingIssuesReferences": []},
+        deps.DepInfo(is_dep=False),
+    )
+    assert reason and "no separate linked issue exists" in reason, reason
+
+
 def test_starter_pack_dod_bot_exemption_and_self_ref() -> None:
     dod = _load_pr_gates_dod()
 
