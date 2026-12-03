@@ -1698,7 +1698,15 @@ def issue_chain(n):
     """What pr-chain recorded when it built this issue into a pull request (None: never tried)."""
     try:
         st = json.loads((WORK / "issues" / str(n) / "STATE.json").read_text())
-        return dict(status=str(st.get("status") or ""), why=str(st.get("why") or "")[:300], pr=st.get("pr"))
+        return {
+            "status": str(st.get("status") or ""),
+            "why": str(st.get("why") or "")[:300],
+            "pr": st.get("pr"),
+            "updated": st.get("updated") or "",
+            "branch": str(st.get("branch") or ""),
+            "base": str(st.get("base") or ""),
+            "handoff_event": st.get("handoff_event") if isinstance(st.get("handoff_event"), dict) else None,
+        }
     except Exception:
         return None
 
