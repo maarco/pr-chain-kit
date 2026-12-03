@@ -31,4 +31,10 @@
   const load = () => fetch('/api/repo').then(r => r.json()).then(d => { if (d.repo) draw(d); }).catch(() => {});
   load();
   setInterval(load, 60000);
+  if (!document.querySelector('script[src="/upgrade.js"]')) {
+    const upg = document.createElement('script');
+    upg.src = '/upgrade.js';
+    upg.defer = true;
+    document.head.append(upg);
+  }
 })();

@@ -238,12 +238,27 @@ pr-chain updates status
 The destination must not already exist. If your existing setup uses `PR_CHAIN_CONFIG`, keep that environment value
 for the managed command; a checkout-local `pr-chain.local.toml` is not copied into the managed release.
 
-An enabled managed loop checks the latest stable GitHub release at most every six hours. Loops serialize staging
-and activation. New work uses the activated immutable version; active chains stay pinned to the version they started
-with, then an idle loop replaces itself on the new version. A running board stays on its starting version until
-restarted. Previous versions are retained. `pr-chain updates check` retries immediately; `pr-chain updates disable`
-turns automatic checks off. Status reports installed and available versions and any error. See [the managed update
-spec](specs/17-managed-updates.md) for the trust, recovery and unsupported-platform details.
+An enabled managed loop checks the latest stable GitHub release at most every `[updates] check_interval_hours` (default `6`).
+Even when `[updates] enabled = false`, managed loops and boards still perform check-only discovery (staging the release
+into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
+
+- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain across all
+  loops sharing the managed installation, waits until in-flight chains finish (`active_chains == 0`), activates and
+  validates the release (rolling back automatically on validation failure), and restarts both loops and boards onto the
+  new version while keeping existing `pr-chain.toml` intact. When `[updates] enabled = false`, the board shows an
+  **Update Available** banner with an **OK, Drain & Upgrade** confirmation modal (and `/config` provides an **Updates**
+  card to check on demand or toggle auto-updates).
+- **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release
+  whose `chain/config.py` rejects the existing `pr-chain.toml` is held in `needs-migration` and is never auto-activated.
+  The board pops up a **Config Migration Wizard** showing required configuration changes and optional new features,
+  previews a unified diff of `pr-chain.toml`, saves a timestamped backup before applying the validated edit atomically,
+  and then drains and upgrades.
+
+Previous versions are retained for rollback. CLI controls: `pr-chain updates status`, `pr-chain updates check`
+(stage & inspect without activating), `pr-chain updates upgrade` (drain and activate a non-breaking staged release),
+`pr-chain updates cancel` (cancel an active drain before activation), `pr-chain updates enable`, and
+`pr-chain updates disable`. See [the managed update spec](specs/17-managed-updates.md) for trust, coordination,
+migration schema, recovery, and unsupported-platform details.
 
 ## Guards
 

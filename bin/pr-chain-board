@@ -1768,6 +1768,270 @@ from datetime import datetime
 
 RUNS_JS = PC / "board" / "runs.js"
 REPO_JS = RUNS_JS.with_name("repo.js")  # the repo title on every page
+UPGRADE_JS = RUNS_JS.with_name("upgrade.js")  # managed upgrade banner and config migration dialog
+BOARD_RELEASE = ROOT
+UPDATE_MODULE = None
+MIGRATIONS_MODULE = None
+UPDATE_ROOT = None
+RESTART_BOARD_FN = None  # testable hook; defaults to shutting down the server and exec'ing the new release
+BOARD_SERVER = None
+_upgrade_watch_lock = threading.Lock()
+_upgrade_watch_running = False
+_restart_started = False
+
+try:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from pr_chain_kit import migrations as MIGRATIONS_MODULE
+    from pr_chain_kit import updates as UPDATE_MODULE
+    UPDATE_ROOT = UPDATE_MODULE.root_for(ROOT / "pr_chain_kit")
+except Exception:  # noqa: BLE001  minimal test fixtures may not ship pr_chain_kit
+    UPDATE_MODULE = None
+    MIGRATIONS_MODULE = None
+    UPDATE_ROOT = None
+
+
+def _updates_config_path():
+    cfg_path = getattr(config, "CFG_PATH", None)
+    if cfg_path is not None and str(cfg_path) != os.devnull:
+        return Path(cfg_path)
+    if UPDATE_MODULE is not None and hasattr(UPDATE_MODULE, "default_config_path"):
+        return UPDATE_MODULE.default_config_path()
+    return None
+
+
+def _auto_updates_enabled():
+    fn = getattr(config, "updates_enabled", None)
+    return bool(fn()) if callable(fn) else False
+
+
+def _updates_interval_hours():
+    fn = getattr(config, "updates_check_interval_seconds", None)
+    if callable(fn):
+        return round(fn() / 3600, 2)
+    return getattr(CONF, "updates_check_interval_hours", 6)
+
+
+def _running_version():
+    if UPDATE_MODULE is not None:
+        try:
+            return "v" + UPDATE_MODULE._version(BOARD_RELEASE)
+        except (OSError, ValueError, RuntimeError, SyntaxError):
+            return BOARD_RELEASE.name
+    return BOARD_RELEASE.name
+
+
+def _trigger_board_restart(selected: Path):
+    global _restart_started
+    with _upgrade_watch_lock:
+        if _restart_started and RESTART_BOARD_FN is None:
+            return
+        _restart_started = True
+    if RESTART_BOARD_FN is not None:
+        RESTART_BOARD_FN(selected)
+        return
+    # Give polling browsers a moment to read status=updated before closing the listening socket and re-exec'ing.
+    time.sleep(0.8)
+    if BOARD_SERVER is not None:
+        try:
+            BOARD_SERVER.shutdown()
+            BOARD_SERVER.server_close()
+        except OSError:
+            pass
+    os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-board"), *sys.argv[1:]])
+
+
+def _drain_watcher_worker():
+    global _upgrade_watch_running
+    try:
+        while UPDATE_ROOT is not None and UPDATE_MODULE is not None:
+            cfg_path = _updates_config_path()
+            selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+            if selected is not None:
+                _trigger_board_restart(selected)
+                return
+            draining = UPDATE_MODULE.is_draining(UPDATE_ROOT)
+            if draining is None:
+                return
+            done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+            if done and done.get("state") == "done":
+                selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+                if selected is not None:
+                    _trigger_board_restart(selected)
+                return
+            if done and done.get("state") == "failed":
+                return
+            time.sleep(0.25)
+    finally:
+        with _upgrade_watch_lock:
+            _upgrade_watch_running = False
+
+
+def _kick_upgrade_watcher():
+    global _upgrade_watch_running
+    with _upgrade_watch_lock:
+        if _upgrade_watch_running:
+            return
+        _upgrade_watch_running = True
+    threading.Thread(target=_drain_watcher_worker, daemon=True).start()
+
+
+def _board_update_background_loop():
+    while True:
+        time.sleep(5)
+        if UPDATE_ROOT is None or UPDATE_MODULE is None:
+            continue
+        try:
+            cfg_path = _updates_config_path()
+            selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+            if selected is not None:
+                _trigger_board_restart(selected)
+                return
+            if UPDATE_MODULE.is_draining(UPDATE_ROOT) is not None:
+                done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+                if done and done.get("state") == "done":
+                    selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+                    if selected is not None:
+                        _trigger_board_restart(selected)
+                    return
+                continue
+            interval_fn = getattr(config, "updates_check_interval_seconds", None)
+            interval = interval_fn() if callable(interval_fn) else 6 * 3600
+            UPDATE_MODULE.maybe_check(UPDATE_ROOT, interval=interval, config_path=cfg_path)
+        except (OSError, ValueError, RuntimeError):
+            pass
+
+
+def updates_view():
+    """Return upgrade status, migration metadata, and drain progress for the board UI."""
+    running_ver = _running_version()
+    cfg_path = _updates_config_path()
+    auto_on = _auto_updates_enabled()
+    if UPDATE_ROOT is None or UPDATE_MODULE is None:
+        return {
+            "managed": False,
+            "running_version": running_ver,
+            "installed_version": running_ver,
+            "available_version": None,
+            "staged_version": None,
+            "status": "unmanaged",
+            "breaking": False,
+            "auto_enabled": auto_on,
+            "check_interval_hours": _updates_interval_hours(),
+            "checked_at": None,
+            "error": None,
+            "summary": "",
+            "notes": [],
+            "migration": None,
+            "upgrade_request": None,
+            "loops": [],
+            "active_chains": 0,
+            "restart_pending": False,
+            "config_path": str(cfg_path) if cfg_path else None,
+        }
+    st = UPDATE_MODULE.status(UPDATE_ROOT, auto_enabled=auto_on)
+    selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+    st.update(
+        managed=True,
+        running_version=running_ver,
+        check_interval_hours=_updates_interval_hours(),
+        restart_pending=selected is not None,
+        config_path=str(cfg_path) if cfg_path else None,
+    )
+    return st
+
+
+def handle_updates_post(route: str, body: dict):
+    """Handle POST /api/updates/* requests cleanly; returns (http_status, response_dict)."""
+    if UPDATE_ROOT is None or UPDATE_MODULE is None or MIGRATIONS_MODULE is None:
+        return 400, {"error": "release updates require a managed installation (`pr-chain updates install <dir>`)"}
+    cfg_path = _updates_config_path()
+    if route == "/api/updates/check":
+        UPDATE_MODULE.check(UPDATE_ROOT, min_interval=0, config_path=cfg_path, activate=False)
+        data = updates_view()
+        data["saved"] = f"checked: {data.get('status', 'ok')}"
+        return 200, data
+    if route == "/api/updates/settings":
+        enabled = body.get("enabled")
+        if type(enabled) is not bool:
+            return 400, {"error": "enabled must be true or false"}
+        old_env = os.environ.get("PR_CHAIN_CONFIG")
+        try:
+            if cfg_path is not None:
+                os.environ["PR_CHAIN_CONFIG"] = str(cfg_path)
+            UPDATE_MODULE.set_enabled(enabled)
+        except (OSError, ValueError) as exc:
+            return 400, {"error": str(exc)}
+        finally:
+            if old_env is None:
+                os.environ.pop("PR_CHAIN_CONFIG", None)
+            else:
+                os.environ["PR_CHAIN_CONFIG"] = old_env
+        data = updates_view()
+        data["saved"] = "auto-updates enabled" if enabled else "auto-updates disabled"
+        return 200, data
+    if route == "/api/updates/upgrade":
+        try:
+            UPDATE_MODULE.request_upgrade(
+                UPDATE_ROOT,
+                body.get("version"),
+                requested_by="board",
+                config_path=cfg_path,
+                config_migrated=False,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            return 400, {"error": str(exc)}
+        _kick_upgrade_watcher()
+        data = updates_view()
+        data["saved"] = f"draining for upgrade to {data.get('available_version') or body.get('version')}"
+        return 200, data
+    if route == "/api/updates/cancel":
+        try:
+            UPDATE_MODULE.cancel_upgrade(UPDATE_ROOT)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return 400, {"error": str(exc)}
+        data = updates_view()
+        data["saved"] = "upgrade drain cancelled"
+        return 200, data
+    if route in ("/api/updates/preview", "/api/updates/migrate"):
+        st = UPDATE_MODULE.status(UPDATE_ROOT)
+        installed = st.get("installed_version") or _running_version()
+        target = str(body.get("version") or st.get("staged_version") or st.get("available_version") or "").strip()
+        if not target or not UPDATE_MODULE._tag_version(target):
+            return 400, {"error": "invalid or missing staged release version"}
+        releases_root = (UPDATE_ROOT / "releases").resolve()
+        release_dir = (releases_root / target).resolve()
+        if release_dir.parent != releases_root or not release_dir.is_dir():
+            return 400, {"error": f"release {target} is not staged"}
+        answers = body.get("answers")
+        if answers is not None and not isinstance(answers, dict):
+            return 400, {"error": "answers must be a JSON object"}
+        raw_toml = body.get("raw_toml")
+        if raw_toml is not None and not isinstance(raw_toml, str):
+            return 400, {"error": "raw_toml must be a string"}
+        if route == "/api/updates/preview":
+            preview = MIGRATIONS_MODULE.preview_migration(
+                installed, target, release_dir, cfg_path, answers or {}, raw_toml=raw_toml
+            )
+            return 200, preview
+        if cfg_path is None:
+            return 400, {"error": "no writable pr-chain.toml path is configured"}
+        try:
+            applied = UPDATE_MODULE.migrate_and_request_upgrade(
+                UPDATE_ROOT,
+                target,
+                config_path=cfg_path,
+                answers=answers or {},
+                raw_toml=raw_toml,
+                requested_by="board-migration",
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            return 400, {"error": str(exc)}
+        _kick_upgrade_watcher()
+        data = updates_view()
+        data.update(backup=applied["backup"], diff=applied["diff"], saved=f"config migrated; draining for {target}")
+        return 200, data
+    return 404, {"error": "unknown updates route"}
 RUN_RESULT = {"review": "verdict.md", "gate": "verdict.md", "ui": "ui-verdict.md", "fix": "fix-report.md", "build": "build-report.md"}
 RUN_ID = re.compile(r"p(\d+)/([A-Za-z0-9][A-Za-z0-9._-]*)|i(\d+)")
 BRIEF_HEAD = re.compile(r"[Pp]inned head:?\s*`?([0-9a-f]{12,40})|^head ([0-9a-f]{12,40})", re.M)
@@ -2025,8 +2289,19 @@ class H(BaseHTTPRequestHandler):
             body, ctype = RUNS_JS.read_bytes(), "text/javascript; charset=utf-8"
         elif path == "/repo.js":
             body, ctype = REPO_JS.read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/upgrade.js":
+            if not UPGRADE_JS.is_file():
+                self.send_error(404)
+                return
+            body, ctype = UPGRADE_JS.read_bytes(), "text/javascript; charset=utf-8"
         elif path == "/api/repo":
             body, ctype = json.dumps(repo_view()).encode(), "application/json"
+        elif path == "/api/updates":
+            try:
+                data = updates_view()
+            except Exception as e:  # noqa: BLE001
+                data = {"managed": False, "status": "error", "error": str(e)[:300]}
+            body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.startswith("/api/state"):
             try:
                 body, ctype = json.dumps({**state(int(m.group(1)) if (m := re.search(r"[?&]pr=(\d+)", self.path)) else None), "build": BUILD}).encode(), "application/json"
@@ -2116,8 +2391,16 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         route = self.path.split("?")[0].rstrip("/")
         approve_match = re.fullmatch(r"/api/pr/(\d+)/approve", route)
+        updates_post = route in (
+            "/api/updates/check",
+            "/api/updates/settings",
+            "/api/updates/upgrade",
+            "/api/updates/cancel",
+            "/api/updates/preview",
+            "/api/updates/migrate",
+        )
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not runs_match:
+        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match:
             self.send_error(404)
             return
         origin = self.headers.get("Origin")
@@ -2132,6 +2415,8 @@ class H(BaseHTTPRequestHandler):
                 raise ValueError("body must be a JSON object")
             if approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
+            elif updates_post:
+                status, data = handle_updates_post(route, body)
             elif runs_match:
                 status, data = allow_runs(int(runs_match.group(1)), body)
             elif route == "/api/loop":
@@ -2140,7 +2425,7 @@ class H(BaseHTTPRequestHandler):
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not runs_match:
+            if not approve_match and not updates_post and not runs_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:
@@ -2156,4 +2441,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8790
-    BoardHTTPServer(("127.0.0.1", port), H).serve_forever()
+    BOARD_SERVER = BoardHTTPServer(("127.0.0.1", port), H)
+    if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
+        threading.Thread(target=_board_update_background_loop, daemon=True).start()
+    BOARD_SERVER.serve_forever()
