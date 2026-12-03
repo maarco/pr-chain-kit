@@ -203,7 +203,7 @@ function paintCommands(){
 }
 function paintProviders(){
  const providers=D.provider_state?.providers||{};
- $('providers').innerHTML=Object.entries(providers).map(([n,p])=>`<div class="pf"><div class="hd"><span class="nm">${esc(n)}</span><span class="tag">${esc(p.billing)}</span></div>
+ $('providers').innerHTML=Object.entries(providers).map(([n,p])=>`<div class="pf"><div class="hd"><span class="nm" title="${esc(n)}">${esc(n)}</span><span class="tag">${esc(p.billing)}</span></div>
   <div class="line">command ${esc(p.command)} · fallbacks ${(p.fallbacks||[]).map(esc).join(' → ')||'none'}</div>
   <div class="line ${p.price_warning?'warn':'dim'}">${p.price_warning?`Price warning: ${esc(p.price_warning)}`:`Prices current as of ${esc(p.price_updated)}`}</div>
   <textarea data-provider-prices="${esc(n)}" rows="3" spellcheck="false">${esc(JSON.stringify(p.prices||{},null,2))}</textarea>
