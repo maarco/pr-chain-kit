@@ -262,6 +262,38 @@ def check_preview_and_apply_preserves_comments_and_creates_backup():
         assert after_plan["config_error"] is None and after_plan["changes"] == [], after_plan
 
 
+def check_release_level_breaking_flag_honored_with_nonempty_changes():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        cfg = base / "pr-chain.toml"
+        cfg.write_text('[repo]\nslug = "org/app"\n', encoding="utf-8")
+        manifest = {
+            "schema_version": 1,
+            "releases": [
+                {
+                    "version": "0.2.0",
+                    "breaking": True,
+                    "summary": "Release with non-config breaking behavior and a satisfied non-breaking change entry",
+                    "notes": ["Review runtime behavior changes before upgrading."],
+                    "changes": [
+                        {
+                            "id": "repo-slug-check",
+                            "kind": "required",
+                            "breaking": False,
+                            "title": "Ensure repo.slug is present",
+                            "key": "repo.slug",
+                            "type": "string",
+                            "required": True,
+                        }
+                    ],
+                }
+            ],
+        }
+        rel = write_release(base / "rel", manifest=manifest)
+        plan = migrations.plan_migration("v0.1.0", "v0.2.0", rel, cfg)
+        assert plan["breaking"] is True and plan["requires_action"] is True, plan
+
+
 def check_malformed_toml_refused():
     original = 'land = "not-a-table"\n'
     try:
@@ -277,6 +309,7 @@ def main():
     check_multi_hop_and_when_present_breaking_changes()
     check_major_bump_and_config_probe_guards()
     check_preview_and_apply_preserves_comments_and_creates_backup()
+    check_release_level_breaking_flag_honored_with_nonempty_changes()
     check_malformed_toml_refused()
     print("upgrade migrations: manifest/multi-hop/probe/preview/apply/backup/refusal: ok")
 
