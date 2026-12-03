@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory() as tmp:
     board.repo_view = lambda: {'prs': 1}
     board.gh_json = lambda *args, **kwargs: [{'number': 77, 'body': 'Refs #3, #4'}]
     assert board.issue_pr_references() == {3: {77}, 4: {77}}
+    board.gh_json = lambda *args, **kwargs: [{'number': 77, 'body': 'Resolves #3, resolves #4'}]
+    assert board.issue_pr_references() == {3: {77}, 4: {77}}
     board.repo_view = lambda: {'prs': 1}
     board.gh_cache['repocounts'] = (time.time() - 61, {'data': {'repository': {'issues': {'totalCount': 1}, 'pullRequests': {'totalCount': 1}}}})
     current_prs = [{'number': 101, 'body': 'Unrelated'}, {'number': 102, 'body': 'Refs #42'}]
