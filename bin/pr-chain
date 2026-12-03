@@ -397,14 +397,21 @@ def chain_label(pr, want):
         return
     changed = cur != want
     if changed:
+        removed = False
         if cur:
-            sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
+            remove = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
+            if remove.returncode != 0:
+                log(f"#{pr} remove label {cur} failed: {(remove.stderr or remove.stdout)[:120]}")
+                return
+            removed = True
         if want:
             sh("gh", "label", "create", want, "-R", REPO, "--force", "--color", "fbca04", "--description", FLOW["labels"][want][:100])
             add = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--add-label", want)
             if add.returncode != 0:
                 log(f"#{pr} add label {want} failed: {(add.stderr or add.stdout)[:120]}")
-                return
+                if not removed:
+                    return
+                want = None
         head = str(st.get("head") or "")
         retries_map = st.get("retries") or {}
         tried = retries_map.get(head, max(retries_map.values(), default=0)) if isinstance(retries_map, dict) else 0
