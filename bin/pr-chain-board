@@ -39,7 +39,10 @@ class BoardHTTPServer(ThreadingHTTPServer):
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
-import dependencies  # noqa: E402
+try:
+    import dependencies  # noqa: E402
+except ImportError:
+    dependencies = None  # minimal synthetic release archives omit chain/dependencies.py
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 config.ensure_standalone()
 
@@ -1542,7 +1545,8 @@ def pr_detail(n, fresh=False):
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
                 chain=chain_state(n), ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
-                dep=dependencies.classify_dependency_pr(d, CONF).to_dict(),
+                dep=(dependencies.classify_dependency_pr(d, CONF).to_dict() if dependencies
+                     else {"is_dep": False, "bump": "", "needs_human": False, "human_reason": "", "packages": []}),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],

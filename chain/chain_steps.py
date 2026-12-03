@@ -164,7 +164,8 @@ def rest_check(ctx, args):
     if (ctx.rested < pc.REST_STOP or ctx.prev.get("reviewed_head") != ctx.first_head
             or ctx.prev.get("last_verdict") != "FAIL"):
         return "below"
-    if pc.metadata_only_findings(pc.finding_history(ctx.pr)):
+    meta_only = getattr(pc, "metadata_only_findings", None)
+    if callable(meta_only) and meta_only(pc.finding_history(ctx.pr)):
         ctx.why = ("repeated PR-metadata-only findings cannot be solved by code redesign; "
                    "update the PR description or linked issue manually and remove chain/needs-person")
         return "metadata_hold"
@@ -281,7 +282,8 @@ def ci_red(ctx, args):
         ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
         pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
         return "platform_hold"
-    if bad and (hold := pc.unfixable_dod_checks(bad, ctx.info, ctx.dep)):
+    dod_hold = getattr(pc, "unfixable_dod_checks", None)
+    if bad and callable(dod_hold) and (hold := dod_hold(bad, ctx.info, ctx.dep)):
         ctx.head = _head(ctx)
         ctx.why = hold
         pc.ledger(pr=ctx.pr, stage="gates-hold", head=ctx.head, why=hold[:160])
@@ -299,7 +301,8 @@ def merge_gates(ctx, args):
     gbad = pc.gate_findings(pr)  # the merge gate first: a PR that cannot merge gets no review yet
     if not gbad:
         return "ok"
-    if hold := pc.unfixable_gate_reason(gbad, ctx.info, ctx.dep):
+    gate_hold = getattr(pc, "unfixable_gate_reason", None)
+    if callable(gate_hold) and (hold := gate_hold(gbad, ctx.info, ctx.dep)):
         ctx.head = _head(ctx)
         ctx.why = hold
         pc.ledger(pr=pr, stage="gates-hold", round=_rnd(ctx), head=ctx.head, items=gbad)
@@ -513,8 +516,9 @@ def agent_fix(ctx, args):
     if new_head is None and (note or "").startswith("fixer said BLOCKED POLICY"):
         ctx.why = note  # the only fix breaks a project rule, or the PR declares its own hold
         return "blocked_policy"
+    meta_only = getattr(pc, "metadata_only_findings", None)
     if (new_head is None and (note or "").startswith("fixer said BLOCKED")
-            and ctx.vp and ctx.vp.exists() and pc.metadata_only_findings(ctx.vp.read_text())):
+            and ctx.vp and ctx.vp.exists() and callable(meta_only) and meta_only(ctx.vp.read_text())):
         ctx.why = f"PR-metadata-only findings cannot be fixed by a credential-less fixer: {note}"
         return "blocked_metadata"
     if new_head is None and (note or "").startswith("fixer said BLOCKED") and not ctx.src.startswith("review replaced"):
