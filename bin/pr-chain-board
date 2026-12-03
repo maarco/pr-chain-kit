@@ -39,6 +39,7 @@ class BoardHTTPServer(ThreadingHTTPServer):
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
+import dependencies  # noqa: E402
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 config.ensure_standalone()
 
@@ -1541,6 +1542,7 @@ def pr_detail(n, fresh=False):
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
                 chain=chain_state(n), ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
+                dep=dependencies.classify_dependency_pr(d, CONF).to_dict(),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -1596,11 +1598,12 @@ def approve(n, body, origin=None, host=None):
     except (OSError, ValueError):
         return 400, {"error": "the chain has no readable STATE.json for this PR"}
     screens = screens_of(n)
-    if state.get("status") != "AWAIT-HUMAN" or screens is None:
+    dep_gate = state.get("gate_kind") == "dependency"
+    if state.get("status") != "AWAIT-HUMAN" or (screens is None and not dep_gate):
         return 409, {"error": "the chain is not waiting for human approval with screenshots"}
     gate_head = str(state.get("gate_head") or "")
-    if not isinstance(body, dict) or body.get("head") != gate_head:
-        return 409, {"error": "the requested head does not match the gate screenshots"}
+    if not gate_head or not isinstance(body, dict) or body.get("head") != gate_head:
+        return 409, {"error": "the requested head does not match the dependency gate" if dep_gate else "the requested head does not match the gate screenshots"}
     try:
         # gh_fetch, not gh_json: gh_json serves the last cached copy when GitHub fails, and a cached head may be stale
         current = gh_fetch(f"pr:{n}", ["pr", "view", str(n), "--json", VIEW_FIELDS])
@@ -1608,7 +1611,9 @@ def approve(n, body, origin=None, host=None):
         return 409, {"error": f"could not verify the current PR head: {str(e)[:200]}"}
     current_head = str(current.get("headRefOid") or "")
     if current_head != gate_head:
-        return 409, {"error": f"the PR moved to {current_head[:8]} after these screens; the chain shoots it again"}
+        msg = (f"the PR moved to {current_head[:8]} after this review; the chain reviews it again"
+               if dep_gate else f"the PR moved to {current_head[:8]} after these screens; the chain shoots it again")
+        return 409, {"error": msg}
     labels = [x.get("name") if isinstance(x, dict) else x for x in current.get("labels") or []]
     if CONF.human_label in labels:
         return 200, {"saved": "already approved"}

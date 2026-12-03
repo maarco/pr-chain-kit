@@ -151,7 +151,8 @@
    "next": {
     "below": "ui_seed",
     "redesign": "redesign",
-    "stuck": "stuck_report"
+    "stuck": "stuck_report",
+    "metadata_hold": "NEEDS-PERSON"
    }
   },
   "redesign": {
@@ -224,6 +225,7 @@
    "next": {
     "red": "same_findings",
     "platform_hold": "NEEDS-PERSON",
+    "unfixable_gate": "NEEDS-PERSON",
     "not_red": "merge_gates",
     "dry": "DRY"
    }
@@ -232,6 +234,7 @@
    "do": "merge_gates",
    "next": {
     "fails": "same_findings",
+    "unfixable": "NEEDS-PERSON",
     "ok": "ci_pending",
     "dry": "DRY"
    }
@@ -408,6 +411,7 @@
     "evidence": "round",
     "flaky_rerun": "round_stop",
     "blocked_policy": "POLICY-HOLD",
+    "blocked_metadata": "NEEDS-PERSON",
     "nothing": "RESTING",
     "fetch_failed": "FETCH-FAILED"
    }

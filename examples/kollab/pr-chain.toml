@@ -53,3 +53,8 @@ field_guide = "examples/kollab/field-guide-project.md"
 
 [notify]
 command = ""   # a command that pages you when the loop is down, called with one message argument
+
+[dependencies]
+authors = ["dependabot[bot]", "app/dependabot", "renovate[bot]", "app/renovate"]
+land_policy = "major_human"
+human_paths_regex = '(\.github/workflows/|Cargo\.(?:toml|lock)$|Dockerfile)'

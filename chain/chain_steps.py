@@ -9,6 +9,7 @@ from pathlib import Path
 
 def init(ctx):
     ctx.prev, ctx.info, ctx.st0, ctx.ui, ctx.first_head, ctx.rested = {}, None, {}, False, None, 0
+    ctx.dep, ctx.summary_vp = None, None
     ctx.head = ctx.vp = ctx.verdict = ctx.fixed_in = ctx.prev_key = ctx.red_bad = ctx.carry_old = None
     ctx.src, ctx.extra, ctx.class_note = "", "", ""
     ctx.carried = ctx.covered = ctx.need_ui = False
@@ -98,10 +99,13 @@ def pr_open(ctx, args):
     if info["state"] != "OPEN":
         ctx.why = f"PR is {info['state']}"
         return "closed"
-    if info["author"]["login"] not in pc.OUR_AUTHORS:
+    if not pc.is_our_author((info.get("author") or {}).get("login")):
         ctx.why = "outside contributor PR: the chain only works on PRs opened by our own accounts"
         return "not_ours"
     ctx.ui = any(pc.UI_RE.search(f["path"]) for f in info["files"])
+    ctx.dep = pc.classify_dependency_pr(info)
+    if ctx.dep.is_dep and not pc.DRY:
+        pc.set_state(ctx.pr, dep_bump=ctx.dep.bump, dep_reason=ctx.dep.human_reason)
     ctx.first_head = pc.branch_head(info)
     sp = pc.state_path(ctx.pr)
     ctx.st0 = json.loads(sp.read_text()) if sp.exists() else {}
@@ -146,7 +150,8 @@ def mode(ctx, args):
 
 def standing_approval(ctx, args):
     pc = ctx.pc
-    if ctx.seed is None and not pc.DRY and ctx.ui and ctx.st0.get("gate_head") and ctx.st0.get("gate_at"):
+    human_gated = ctx.ui or bool(ctx.dep and ctx.dep.needs_human)
+    if ctx.seed is None and not pc.DRY and human_gated and ctx.st0.get("gate_head") and ctx.st0.get("gate_at"):
         ap = pc.standing_approval(ctx.pr, ctx.info, ctx.st0, ctx.first_head)
         if ap:
             ctx.approved, ctx.head, ctx.need_ui = ap, ap["gate_head"], False
@@ -159,6 +164,10 @@ def rest_check(ctx, args):
     if (ctx.rested < pc.REST_STOP or ctx.prev.get("reviewed_head") != ctx.first_head
             or ctx.prev.get("last_verdict") != "FAIL"):
         return "below"
+    if pc.metadata_only_findings(pc.finding_history(ctx.pr)):
+        ctx.why = ("repeated PR-metadata-only findings cannot be solved by code redesign; "
+                   "update the PR description or linked issue manually and remove chain/needs-person")
+        return "metadata_hold"
     return "redesign" if (ctx.st0.get("redesigns") or 0) < pc.REDESIGN_TRIES else "stuck"
 
 
@@ -272,6 +281,11 @@ def ci_red(ctx, args):
         ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
         pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
         return "platform_hold"
+    if bad and (hold := pc.unfixable_dod_checks(bad, ctx.info, ctx.dep)):
+        ctx.head = _head(ctx)
+        ctx.why = hold
+        pc.ledger(pr=ctx.pr, stage="gates-hold", head=ctx.head, why=hold[:160])
+        return "unfixable_gate"
     if bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), bad):  # a test main also fails is rerun once instead
         ctx.head = _head(ctx)
         ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, bad), "review replaced by red CI"
@@ -285,6 +299,11 @@ def merge_gates(ctx, args):
     gbad = pc.gate_findings(pr)  # the merge gate first: a PR that cannot merge gets no review yet
     if not gbad:
         return "ok"
+    if hold := pc.unfixable_gate_reason(gbad, ctx.info, ctx.dep):
+        ctx.head = _head(ctx)
+        ctx.why = hold
+        pc.ledger(pr=pr, stage="gates-hold", round=_rnd(ctx), head=ctx.head, items=gbad)
+        return "unfixable"
     ctx.head = _head(ctx)
     ctx.vp = pc.WORK / "prs" / str(pr) / f"r{_rnd(ctx)}-gates.md"
     ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n" + "".join(
@@ -374,6 +393,7 @@ def agent_audit(ctx, args):
         return _fetch_failed(ctx, ghead, f"the remote fetch of {ghead[:8]} failed before the audit")
     if g == "PASS":
         ctx.head = ghead
+        ctx.summary_vp = gp
         return "pass"
     if g == "FAIL":
         ctx.vp, ctx.verdict, ctx.head, ctx.fixed_in = gp, "FAIL", ghead, None  # the audit's findings go to the next fixer
@@ -493,6 +513,10 @@ def agent_fix(ctx, args):
     if new_head is None and (note or "").startswith("fixer said BLOCKED POLICY"):
         ctx.why = note  # the only fix breaks a project rule, or the PR declares its own hold
         return "blocked_policy"
+    if (new_head is None and (note or "").startswith("fixer said BLOCKED")
+            and ctx.vp and ctx.vp.exists() and pc.metadata_only_findings(ctx.vp.read_text())):
+        ctx.why = f"PR-metadata-only findings cannot be fixed by a credential-less fixer: {note}"
+        return "blocked_metadata"
     if new_head is None and (note or "").startswith("fixer said BLOCKED") and not ctx.src.startswith("review replaced"):
         # The fixer says a model's finding cannot be fixed here (#1012). The next reviewer weighs that evidence under review.md rule 5.
         rep = (ctx.fixed_in or pc.WORK / "prs" / str(pr) / f"r{rnd}-fix") / "fix-report.md"
@@ -627,7 +651,7 @@ def agent_ui_final(ctx, args):
 def mark_ready(ctx, args):
     pc, a = ctx.pc, ctx.a
     pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
-    if ctx.ui and not a.vision_ok and not ctx.approved and not a.no_human:
+    if ((ctx.ui and not a.vision_ok) or (ctx.dep and ctx.dep.needs_human)) and not ctx.approved and not a.no_human:
         return "human_gate"
     if not a.land:
         ctx.why = f"review PASS + audit PASS at {ctx.head[:8]}; rerun with --land to approve and merge"
@@ -636,7 +660,10 @@ def mark_ready(ctx, args):
 
 
 def human_gate(ctx, args):
-    ctx.ended = ctx.pc.human_gate(ctx.pr, ctx.head, ctx.ui_vp, ctx.a)  # screenshots on the PR; it parks the PR itself
+    if ctx.ui and not ctx.a.vision_ok:
+        ctx.ended = ctx.pc.human_gate(ctx.pr, ctx.head, ctx.ui_vp, ctx.a)  # screenshots on the PR; it parks the PR itself
+    else:
+        ctx.ended = ctx.pc.dependency_human_gate(ctx.pr, ctx.head, ctx.dep, ctx.summary_vp or ctx.vp, ctx.a)
     return "ended"
 
 
