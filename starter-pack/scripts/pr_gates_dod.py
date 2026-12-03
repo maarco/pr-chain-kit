@@ -480,9 +480,9 @@ def _check_linked_issue(cfg: DodConfig, data: PRData) -> str:
         int(match.group("number"))
         for match in LINKED_ISSUE_RE.finditer(data.body or "")
     }
-    if data.pull_number and issue_numbers == {data.pull_number}:
+    if data.pull_number and data.pull_number in issue_numbers:
         return f"body must reference an issue other than PR #{data.pull_number}"
-    if not issue_numbers or issue_numbers == {data.pull_number}:
+    if not issue_numbers:
         return "no 'Fixes #N' / 'Closes #N' / 'Refs #N' link in the body"
     return ""
 
