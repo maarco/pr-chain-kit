@@ -68,6 +68,9 @@ with tempfile.TemporaryDirectory() as tmp:
         return [all_open_prs]
     board.gh_json = paginated
     assert [301] == sorted(board.issue_pr_references().get(42, set()))
+    board.repo_view = lambda: {'prs': 1}
+    board.gh_json = lambda *args, **kwargs: [{'number': 77, 'body': 'Refs #3, #4'}]
+    assert board.issue_pr_references() == {3: {77}, 4: {77}}
     page = (root / 'chain/board/issues.html').read_text(encoding='utf-8')
     assert 'const badge=i.prs.length?' in page
     assert "'PR #'+i.prs[0].n:i.prs.length+' PRs'" in page
