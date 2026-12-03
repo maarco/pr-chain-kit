@@ -83,6 +83,8 @@ env = {}
 # Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec with writes to the checkout denied.
 # Without sandbox-exec (Linux) they refuse to start unless this is false; then only the post-run clean-worktree check guards.
 require_sandbox = true
+# Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
+# recover_runs = true
 # Optional named profiles; selected stage profiles require Linux bubblewrap. Unselected stages keep legacy behavior.
 # [agent.sandbox_profiles.restricted]
 # writable = ["/tmp/pr-chain-output"]
@@ -94,6 +96,21 @@ require_sandbox = true
 # [agent.stage_profiles]
 # review = "restricted"
 # fix = "restricted"
+
+[runner]
+# Stage agents run on this controller unless an alternate runner is explicitly selected.
+# type = "local"             # local, container, or ssh
+# Container template: image supplies the configured tools; size is a Docker CPU count.
+# type = "container"
+# image = "python:3.13"
+# size = "2"
+# tools = ["git", "pytest"]
+# network = "bridge"
+# runtime = "docker"         # Docker-compatible CLI
+# SSH hosts are user-managed machines; SSH keys are configured by your SSH client.
+# type = "ssh"
+# hosts = ["worker-a", "worker-b"]
+# per_host_limit = 1
 
 [tripwire]
 # Settings file watched for damage while an agent runs: gone/unreadable, a setting removed, or a
@@ -110,6 +127,7 @@ field_guide = ""
 # the kit never loses them, while the flow itself stays the kit's current version. -1 means no limit.
 # prs_at_once = 3        # PRs the chain works on at the same time
 # max_rounds = 4         # review/fix rounds per run
+# max_agent_runs_per_pr = 12 # agent runs for one PR across all runs and heads
 # agent_timeout_minutes = 60 # minutes before an agent process group is stopped; -1 disables the timeout
 # daily_token_cap = 500000 # tokens per local calendar day; -1 disables the cap (usage must be present in ledger.jsonl)
 

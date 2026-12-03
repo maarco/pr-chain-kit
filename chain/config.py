@@ -135,6 +135,7 @@ class Cfg:
         notify = data.get("notify", {})
         updates = data.get("updates", {})
         tools = data.get("tools", {})
+        self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
 
@@ -212,6 +213,7 @@ class Cfg:
         self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
+        self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
@@ -323,7 +325,30 @@ def load_flow() -> dict:
         if k not in flow["limits"]:
             raise SystemExit(f"pr-chain.toml [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v
+    agent_limit(flow["limits"]["agent_timeout_minutes"]["value"], "agent_timeout_minutes")
+    for role, value in flow.get("agent_calls", {}).items():
+        agent_limit(value, f"agent_calls.{role}")
     return flow
+
+
+def agent_limit(value, name):
+    """Reject values that could silently disable a timeout or advisory call budget."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or (value < 0 and value != -1):
+        raise SystemExit(f"{name}: expected -1 (unlimited) or a finite nonnegative number; got {value!r}")
+    return value
+
+
+def agent_timeout(flow_timeout, override):
+    """Return seconds, or None for -1; the environment override is already in seconds."""
+    if override:
+        try:
+            seconds = float(override)
+        except ValueError:
+            raise SystemExit(f"CHAIN_AGENT_TIMEOUT: expected -1 or nonnegative seconds; got {override!r}") from None
+        agent_limit(seconds, "CHAIN_AGENT_TIMEOUT")
+        return None if seconds == -1 else seconds
+    agent_limit(flow_timeout, "agent_timeout_minutes")
+    return None if flow_timeout == -1 else flow_timeout * 60
 
 
 def kit_env_defaults():

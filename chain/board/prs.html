@@ -31,7 +31,7 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .mono{font-family:var(--mono);font-size:11px}
 h1{font-size:16px;font-weight:900;letter-spacing:-.01em;margin:0;line-height:1.35}h1 .num{font:500 12px var(--mono);color:var(--hi);margin-right:8px}
 .facts{color:var(--muted);font-size:11px;margin-top:3px;overflow-wrap:anywhere}
-.act{display:flex;gap:16px;font-size:11px;margin-top:6px;flex-wrap:wrap}.act a:hover,.sw a:hover,.link:hover{color:var(--fg)}
+.act{display:flex;gap:5px;font-size:11px;margin-top:6px;flex-wrap:wrap;align-items:center}.act a:hover,.sw a:hover,.link:hover{color:var(--fg)}
 h2{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:18px 0 6px;font-weight:500;display:flex;justify-content:space-between;gap:10px}
 h2 span{letter-spacing:.02em;text-transform:none;color:var(--muted);display:flex;gap:12px}
 dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:3px 26px;margin:14px 0 0}
@@ -70,17 +70,22 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 #gallery{position:fixed;inset:0;z-index:1000;background:var(--bg);display:flex;flex-direction:column;padding:12px 18px}
 #gallery .gh{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;color:var(--mid);font:11px var(--mono);padding-bottom:10px}
 #gallery .ga{display:flex;gap:16px;font:11px var(--sans)}#gallery a{color:var(--muted);cursor:pointer}#gallery a:hover{color:var(--fg)}
-.act a.ok,#gallery a.ok{color:var(--hi)}
+#gallery a.ok{color:var(--hi)}
+.act a,.at a[data-attn],.at a[data-copy],.at a.bt,.at .ah>:first-child{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:4px;background:var(--raise);color:var(--mid);font:600 11.5px var(--sans);text-decoration:none;cursor:pointer;white-space:nowrap}
+.act a:hover,.at a[data-attn]:hover,.at a[data-copy]:hover,.at a.bt:hover{color:var(--fg);filter:brightness(1.15)}
+.act a.ok,.at a[data-attn=a],.at a.bt.on,.at a.bt.go{background:var(--hi);color:var(--bg)}.act a.ok:hover,.at a[data-attn=a]:hover,.at a.bt.on:hover,.at a.bt.go:hover{color:var(--bg)}.at a.bt.go{font-weight:700;padding:0 8px;margin-left:3px}
+.at .ah>:first-child{font-weight:700;padding:0 6px;cursor:default}.at .ah>.warn:first-child{background:var(--warn);color:var(--bg)}
+.at .runs{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:6px 0 3px}
 #gallery .gb{overflow:auto;flex:1;min-height:0}#gallery .gg{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
 #gallery .gi{min-width:0;cursor:pointer}#gallery img{display:block;width:100%;background:var(--card);border-radius:6px;object-fit:contain}
 #gallery .gg img{aspect-ratio:4/3}#gallery .gn{font:11px var(--mono);color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
 #gallery .gs{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center}
 #gallery .gs img{flex:1 1 auto;min-height:0;width:100%;object-fit:contain;cursor:pointer}
 @media(max-width:520px){#gallery{padding:10px 12px}#gallery .gg{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
-@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}#vsplit,#dh+.rz{display:none}#dh{max-height:40vh}body.d #listcol{display:none}body:not(.d) #detcol{display:none}#back{display:inline}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}#vsplit,#dh+.rz{display:none}#dh{max-height:40vh}body.d #listcol{display:none}body:not(.d) #detcol{display:none}#back{display:inline-flex}
  main{padding:10px 14px 0}dl{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.c{grid-template-columns:34px 30px minmax(0,1fr)}.c .w,.c .g .dim{display:none}.c .b{grid-column:1/4}td{overflow-wrap:anywhere;padding-right:8px}table.led{table-layout:fixed}table.led td.k{white-space:normal}table.led td:nth-child(1){width:84px;white-space:nowrap}table.led td:nth-child(2){width:72px}table.led td:nth-child(3){display:none}}.runs{font-size:11px}.run{display:grid;grid-template-columns:84px minmax(0,1fr);column-gap:14px;padding:2px 0;align-items:baseline}.run .st{min-width:0;line-height:1.55}.run .sp:not(:last-child){white-space:nowrap}
-.at{margin:9px 0 2px;font-size:12px;line-height:1.5;color:var(--mid)}.at .ah{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;font-size:11px;margin-bottom:2px}.at .ah>:first-child{font-weight:700;letter-spacing:.02em}
+.at{margin:9px 0 2px;font-size:12px;line-height:1.5;color:var(--mid)}.at .ah{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:11px;margin-bottom:4px}
 .at ol{margin:3px 0 4px;padding-left:20px}.at li{margin:1px 0}.at li::marker{color:var(--faint)}.at a{color:var(--fg);cursor:pointer;text-decoration:underline;text-decoration-color:var(--faint);text-underline-offset:2px}.at code{font:11px var(--mono);color:var(--fg)}.at .why{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}
 </style></head><body><main>
 <div class="top"><div class="brand"><a href="/">Board</a><a class="on" href="/prs">Pull Requests</a><a href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta"><span id="meta"></span> · <span title="j / k: next or previous pull request&#10;/: filter the list&#10;o: open on GitHub&#10;r: read GitHub again&#10;e: expand or collapse every file&#10;v: jump to the latest verdict&#10;Esc: back to the list" style="cursor:help">Keys</span></div></div>
@@ -105,7 +110,7 @@ function chainNote(why){
 }
 const P=Object.assign({which:'open',q:'',sort:'updated',flt:{},wrap:false,chg:false,shut:{}},JSON.parse(localStorage.getItem('prs.prefs')||'{}')),seen=JSON.parse(localStorage.getItem('prs.seen')||'{}');
 const save=()=>{localStorage.setItem('prs.prefs',JSON.stringify(P));localStorage.setItem('prs.seen',JSON.stringify(seen))};let cq='';
-let which=P.which,prs=[],sel=null,det=null,openC=new Set(),only=false,bodyOpen=false,openF=new Set(),diff=null,diffErr='',gallery=null,galleryScroll=0,galleryOverflow='',approvalMsg=null;
+let which=P.which,prs=[],sel=null,det=null,openC=new Set(),only=false,bodyOpen=false,openF=new Set(),diff=null,diffErr='',gallery=null,galleryScroll=0,galleryOverflow='',approvalMsg=null,runMore=12,runMsg=null;
 function ago(t){if(!t)return'';const s=(Date.now()-new Date(t))/1e3;if(s<90)return'now';if(s<5400)return Math.round(s/60)+'m';if(s<129600)return Math.round(s/3600)+'h';return Math.round(s/86400)+'d'}
 const since=t=>{const a=ago(t);return !a?'':a==='now'?'just now':a+' ago'};
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
@@ -147,21 +152,30 @@ async function loadList(fresh){try{const r=await (await fetch('/api/prs?state='+
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
   if(r.state!==which)return;prs=r.prs;markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
-function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/.test(ch.status||''))return'';
+function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEEDS-PERSON|POLICY-HOLD|STUCK|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/.test(ch.status||''))return'';
  const n=d.n,why=String(ch.why||''),c=d.checks,h8=String(ch.head||'').slice(0,8),cp=x=>`<code>${esc(x)}</code> <a data-copy="${esc(x)}">Copy</a>`,gh=(t,u)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
  const again=`Run the chain again: ${cp('pr-chain run '+n+' --land')}`,land=`Land it: ${cp('pr-chain land '+n+' --land')}`,verdict='<a data-attn="v">Open The Latest Verdict</a>';
  const when=`stopped ${since(ch.updated)} at ${h8}, round ${ch.round??0}`;
- if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON')return`<div class="at"><div class="ah"><span class="dim">Nothing To Do Yet</span><span class="f">${when}</span></div><div>A new push arrived after this stop (the head is now ${d.head.slice(0,8)}). The loop runs this pull request again on its own within about 10 minutes.</div></div>`;
+ const ev=ch.label_event&&typeof ch.label_event==='object'?ch.label_event:null;
+ const hasNeeds=(ch.chain_label==='chain/needs-person')||(d.labels||[]).includes('chain/needs-person');
+ const labelInfo=ev&&ev.to?`Label change: <code>${esc(ev.by||'pr-chain')}</code> set <code>${esc(ev.to)}</code> (from <code>${esc(ev.from||'none')}</code> · status <code>${esc(ev.status||ch.status||'')}</code>${ev.retries&&ev.retry_cap&&ev.retries>=ev.retry_cap?` · retries ${ev.retries}/${ev.retry_cap}`:''}${ev.at?' · '+since(ev.at):''})`
+  :(hasNeeds?`Label: <code>chain/needs-person</code> (set by <code>pr-chain</code> · status <code>${esc(ch.status||'')}</code>)`:'');
+ if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON'&&!hasNeeds)return`<div class="at"><div class="ah"><span class="dim">Nothing To Do Yet</span><span class="f">${when}</span></div><div>A new push arrived after this stop (the head is now ${d.head.slice(0,8)}). The loop runs this pull request again on its own within about 10 minutes.</div></div>`;
  let what='',steps=[];
  if(ch.status==='AWAIT-HUMAN'){what='The UI review passed. The chain posted screenshots of the changed screens and waits for your look before it merges.';
   const shots=d.screens?.files?.length;
   steps=[`Look at the screenshots: ${shots?`<a data-attn="s">View Screens (${shots})</a>`:'<a data-attn="g">Show Them Here</a>'} or ${gh('Open Them On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
    `They look right: ${shots?'<a data-attn="a">Approve Screens</a> adds the label '+cp(d.human_label||'human-approved')+', or add it '+gh('on GitHub',d.url):`${gh('on GitHub',d.url)}, add the label ${cp('human-approved')}`}. The loop then waits for CI and merges on its next lap.`,
    `They look wrong: leave a comment on the pull request saying what to change. The fixer takes the comment on the next lap and the reviews start over.`]}
- else if(ch.status==='STUCK'){what='The chain stopped: this pull request came back 6 times with new findings in the same area and the redesign agent could not close it. It carries the chain/stuck label and a comment saying why.';
+ else if(ch.status==='STUCK'){what='The chain stopped: this pull request came back with repeated findings in the same area and the redesign agent could not close it. It carries the chain/stuck label and a comment saying why.';
   steps=['Read the design issue the chain filed and decide the approach.',`Push a change that is more than a merge of main: the next lap starts the chain again. After 2 such restarts it waits for you as NEEDS-PERSON.`]}
- else if(ch.status==='NEEDS-PERSON'){what='The chain gave up: a new push lifted STUCK twice and it came back each time. It carries the chain/needs-person label and does not run again on its own.';
-  steps=['Decide what this pull request needs; the filed design issue has the history.',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)}. The next lap starts it again with every counter at zero.`]}
+ else if(ch.status==='POLICY-HOLD'){what='The chain stopped on a POLICY-HOLD and applied chain/needs-person because fixing this pull request requires an action project rules forbid.';
+  steps=['Read the stop reason below and handle the policy issue manually (such as rewriting history or lifting a declared hold).',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)} once ready so the chain retries.`]}
+ else if(ch.status==='NEEDS-PERSON'&&d.runs){const r=d.runs,roles=Object.entries(r.roles||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${v} ${esc(k)}`).join(' · ');
+  what=`The chain stopped because this pull request used <b>${r.used} agent runs</b>. The limit for it is ${r.cap??'off'}.${roles?`<div class="f">${roles}</div>`:''}`
+   +(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><span>Allow</span>${(r.grants||[]).map(g=>`<a class="bt${g===runMore?' on':''}" data-more="${g}">${g}</a>`).join('')}<a class="bt go" data-runs="go">Allow ${runMore} More Runs</a></div><div class="f">Only this pull request changes. It stops again at ${r.used+runMore} runs.</div>`)}
+ else if(ch.status==='NEEDS-PERSON'){what=/lifted STUCK/i.test(why)?'The chain gave up: a new push lifted STUCK twice and it came back each time. It carries the chain/needs-person label and does not run again on its own.':'The chain stopped and applied chain/needs-person because a person needs to intervene. It does not run again until the label is removed.';
+  steps=['Read the stop reason below and address what blocked the chain.',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)}. The next lap starts it again with every counter at zero.`]}
  else if(ch.status==='HOLD-UI'){what='This changes UI and no vision review has run at this head.';steps=[`Run the chain so the vision review and the screenshot step happen: ${cp('pr-chain run '+n+' --land')}`,`Or, when you already looked at this head yourself: ${cp('pr-chain land '+n+' --vision-ok --land')}`]}
  else if(ch.status==='LAND-STOPPED'){what='Review and audit passed. The landing step refused to merge.';
   if(/d_issue|no 'Fixes/.test(why))steps.push(`The description links no issue. ${gh('Edit the description on GitHub',d.url)} and add a line such as <code>Fixes #123</code>.`);
@@ -170,8 +184,8 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEED
   if(!steps.length)steps.push('Read the stop reason below and fix what it names.');steps.push(land)}
  else if(ch.status==='CI-TIMEOUT'){what='Review and audit passed. The required checks did not finish inside the wait window.';
   steps=[c.fail?`${c.fail} checks are failing now: fix them (list under Checks Needing Attention), then push.`:c.wait?`${c.wait} checks are still running. Wait for them, then press Refresh.`:'All checks are green now.',land]}
- else if(ch.status==='ERROR'){what='The chain tool itself broke. This is not a verdict on the pull request.';steps=[`Read the state file: ${cp('~/backups/pr-chain/prs/'+n+'/STATE.json')}`,again]}
- else if(ch.status==='MAIN-MOVING'){what='main moved three times in a row while a stage ran, so the chain gave up for now.';steps=[again]}
+ else if(ch.status==='ERROR'){what='The chain tool hit an infrastructure error. This is not a verdict on the pull request.';steps=[`Inspect <code>prs/${n}/STATE.json</code> and the stop reason below.`,hasNeeds?`Remove ${cp('chain/needs-person')} ${gh('on GitHub',d.url)} once fixed.`:again]}
+ else if(ch.status==='MAIN-MOVING'){what='main moved three times in a row while a stage ran, so the chain gave up for now.';steps=[hasNeeds?`Remove ${cp('chain/needs-person')} ${gh('on GitHub',d.url)} to retry.`:again]}
  else{what='The chain could not finish this pull request on its own.';
   if(/conflict with main/.test(why))steps=[`Merge main into <code>${esc(d.branch)}</code>, resolve the conflicts and push. The loop runs the new head on its own.`];
   else if(/fork PR/.test(why))steps=['This comes from a fork, so the fixer cannot push to it. '+verdict+', then ask the author for the changes or push them to the fork branch yourself.'];
@@ -180,7 +194,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEED
   else if(/fixer/.test(why))steps=[verdict+' and the stop reason below: the fixer gave up.','Fix it by hand on <code>'+esc(d.branch)+'</code> and push (the loop runs the new head on its own).',`Or try once more: ${cp('pr-chain run '+n+' --land')}`];
   else steps=[verdict+'.',again]}
  const also=[];if(ch.status!=='LAND-STOPPED'&&!d.issues.length)also.push('the description links no issue, and landing refuses that');if(d.mergeable==='CONFLICTING'&&!/conflict/.test(why))also.push('the branch conflicts with main');if(c.fail&&ch.status!=='CI-TIMEOUT')also.push(c.fail+' checks are failing');
- return`<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span><span class="f">${when}</span></div><div>${what}</div><ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="f why">Stop reason: ${esc(why.trim())}</div>`:''}</div>`}
+ return`<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:''}</div>`}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select a pull request to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
@@ -234,6 +248,9 @@ async function approveScreens(){if(!det?.screens?.files?.length)return;const d=d
  if(!confirm(`Approve the ${count} screens of #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`))return;
  try{const r=await fetch(`/api/pr/${d.n}/approve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({head})}),data=await r.json();approvalMsg={ok:r.ok&&!!data.saved,text:data.saved||data.error||'approval failed'}}catch(e){approvalMsg={ok:false,text:'approval request failed'}}
  await loadDet(true)}
+async function allowRuns(){const d=det;if(!d?.runs||runMsg)return;const more=runMore;runMsg={ok:true,text:`Allowing ${more} more runs…`};redraw();
+ try{const r=await fetch(`/api/pr/${d.n}/runs`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({more})}),data=await r.json();runMsg={ok:r.ok&&!!data.saved,text:data.saved||data.error||'request failed'}}catch(e){runMsg={ok:false,text:'request failed'}}
+ redraw();loadList(true)}
 function allFiles(){if(openF.size)openF.clear();else{det.files.forEach(f=>openF.add(f.path));if(!diff||diffErr){diffErr='';loadDiff()}}redraw()}
 function lastVerdict(){let i=-1;det.thread.forEach((x,j)=>{if(x.verdict)i=j});if(i<0)return;only=false;cq='';delete P.shut.Conversation;openC.add(i);detHtml();document.querySelector('#det .c[data-c="'+i+'"]')?.scrollIntoView({block:'start'})}
 function redraw(){const y=$('det').scrollTop;detHtml();$('det').scrollTop=y}
@@ -246,7 +263,7 @@ function diffHtml(path){if(diffErr)return`<div class="df dim">Could not read the
  return`<div class="df"><div class="dl" data-p="${esc(path)}"${dlH[path]?` style="max-height:${dlH[path]}px"`:''}>${rows}</div><div class="rz y" data-rz="dl" title="Drag To Resize, Double-Click To Reset"></div>${f.cut?`<div class="dim">${f.cut} more lines not shown. Use Open Diff for the rest.</div>`:''}</div>`}
 async function loadDiff(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+'/diff'+(fresh?'?fresh=1':''))).json();if(n!==sel)return;if(r.error){diffErr=r.error}else{diff=r;diffErr=''}}catch(e){diffErr='request failed'}if(n===sel&&openF.size)detHtml()}
 async function loadDet(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+(fresh?'?fresh=1':''))).json();if(n!==sel)return;det=r;detHtml();if(!r.error)Runs.load('pr',n,redraw)}catch(e){}}
-function pick(n,push){if(n===sel&&det)return;sel=n;det=null;approvalMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
+function pick(n,push){if(n===sel&&det)return;sel=n;det=null;approvalMsg=null;runMore=12;runMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
 $('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();prs=[];listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
@@ -261,6 +278,8 @@ $('detcol').onclick=e=>{const t=e.target;if(t.closest('a[href]'))return;
  if(t.dataset.attn==='v'){lastVerdict();return}
  if(t.dataset.attn==='s'){galleryOpen();return}
  if(t.dataset.attn==='a'){approveScreens();return}
+ if(t.dataset.more){runMore=+t.dataset.more;redraw();return}
+ if(t.dataset.runs==='go'){allowRuns();return}
  if(t.dataset.attn==='g'){let i=-1;det.thread.forEach((x,j)=>{if(x.tag==='Human Gate')i=j});if(i<0)return;only=false;cq='';delete P.shut.Conversation;openC.add(i);detHtml();const el=document.querySelector('#det .c[data-c="'+i+'"]');if(el)el.scrollIntoView({block:'start'});return}
  if(t.dataset.copy){navigator.clipboard.writeText(t.dataset.copy);const o=t.textContent;t.textContent='Copied';setTimeout(()=>t.textContent=o,900);return}
  const fr=t.closest('.fr');if(fr){if(String(getSelection()))return;const p=det.files[+fr.dataset.f].path;if(openF.has(p))openF.delete(p);else{openF.add(p);if(!diff||diffErr){diffErr='';loadDiff()}}const y=$('det').scrollTop;detHtml();$('det').scrollTop=y;return}
