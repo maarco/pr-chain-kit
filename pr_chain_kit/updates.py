@@ -27,7 +27,7 @@ from . import migrations
 REPO = "maarco/pr-chain-kit"
 API = f"https://api.github.com/repos/{REPO}"
 TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
-LOOP_HEARTBEAT_TTL = 180  # seconds before an unrefreshed loop heartbeat is pruned as stale
+LOOP_HEARTBEAT_TTL = 180  # seconds before heartbeats require matching live process identity
 
 
 def _request(url: str, timeout: float = 8) -> bytes:
@@ -306,7 +306,7 @@ def unregister_loop(root: Path, pid: int) -> None:
 
 
 def active_loops(root: Path, *, stale_after: int = LOOP_HEARTBEAT_TTL, now: float | None = None) -> list[dict]:
-    """Return live, fresh loop records sharing this managed root, pruning dead, stale, or reused-PID entries."""
+    """Return live loop records, pruning dead, unverifiably stale, or reused-PID entries."""
     root = _managed_root(root)
     ldir = _loops_dir(root)
     if not ldir.is_dir():
@@ -322,14 +322,16 @@ def active_loops(root: Path, *, stale_after: int = LOOP_HEARTBEAT_TTL, now: floa
             or not isinstance(updated_at, (int, float))
             or (current_time - float(updated_at)) > stale_after
         )
-        reused = False
-        if not stale and _pid_alive(pid):
-            recorded_start = rec.get("process_start_time")
-            if isinstance(recorded_start, str) and recorded_start:
-                live_start = _process_identity(pid)
-                if live_start and live_start != recorded_start:
-                    reused = True
-        if stale or reused or not _pid_alive(pid):
+        pid_live = _pid_alive(pid)
+        recorded_start = rec.get("process_start_time") if rec else None
+        live_start = (
+            _process_identity(pid)
+            if pid_live and isinstance(recorded_start, str) and recorded_start
+            else None
+        )
+        same_process = bool(live_start and live_start == recorded_start)
+        reused = bool(live_start and live_start != recorded_start)
+        if (stale and not same_process) or reused or not pid_live:
             try:
                 path.unlink()
             except OSError:
