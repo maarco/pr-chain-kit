@@ -232,6 +232,11 @@ class Cfg:
                                   timeout=int(c.get("timeout", 900))) for c in data.get("merge_checks", [])]
         self.notify_cmd = notify.get("command", "")  # pages the operator when the loop is down; empty = no page
         self.updates_enabled = isinstance(updates, dict) and updates.get("enabled", False) is True
+        raw_interval = updates.get("check_interval_hours", 6) if isinstance(updates, dict) else 6
+        if type(raw_interval) in (int, float) and math.isfinite(raw_interval) and raw_interval > 0:
+            self.updates_check_interval_hours = raw_interval
+        else:
+            self.updates_check_interval_hours = 6
 
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):
@@ -314,6 +319,23 @@ def updates_enabled() -> bool:
         return isinstance(updates, dict) and updates.get("enabled", False) is True
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return False
+
+
+def updates_check_interval_seconds() -> int:
+    """Read [updates] check_interval_hours fresh; defaults to 6 hours on missing or invalid values."""
+    default = 6 * 3600
+    if CFG_PATH is None or not CFG_PATH.is_file():
+        return default
+    try:
+        updates = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+        if not isinstance(updates, dict):
+            return default
+        hours = updates.get("check_interval_hours", 6)
+        if type(hours) in (int, float) and math.isfinite(hours) and hours > 0:
+            return max(60, round(hours * 3600))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        pass
+    return default
 
 
 def configure(settings: dict, data_dir) -> Cfg:
