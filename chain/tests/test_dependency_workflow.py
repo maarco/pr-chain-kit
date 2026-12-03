@@ -280,6 +280,14 @@ def test_unfixable_gate_and_metadata_detection() -> None:
     )
     assert fixable_issue == "", fixable_issue
 
+    # A body-only Refs link is also usable after a fixer removes a self-reference.
+    fixable_body_ref = deps.unfixable_gate_reason(
+        ["linked_issue: body must reference an issue other than PR #42"],
+        {"number": 42, "body": "Refs #42 and Refs #100", "closingIssuesReferences": []},
+        not_dep,
+    )
+    assert fixable_body_ref == "", fixable_body_ref
+
     # Spec/docs gates remain fixable by a fixer.
     assert deps.unfixable_gate_reason(
         ["WARNING spec_or_fix_brief: feature PR needs a changed docs/specs/*.md file"],
