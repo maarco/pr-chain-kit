@@ -26,7 +26,7 @@ _RENOVATE_ROW_RE = re.compile(
     r"\|\s*(?:\[(?P<pkg_md>[^\]]+)\]\([^)]+\)|`?(?P<pkg_plain>[A-Za-z0-9_.@/-]+)`?)\s*\|[^|]*\|[^|]*"
     r"`?v?(?P<old>\d+(?:\.\d+)*[^`\s|]*)`?\s*(?:->|→)\s*`?v?(?P<new>\d+(?:\.\d+)*[^`\s|]*)`?",
 )
-_SEMVER_RE = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
+_SEMVER_RE = re.compile(r"^[vV]?(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?$")
 _MAX_VERSION_COMPONENT_DIGITS = 4300
 _DIGEST_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{7,64}$", re.IGNORECASE)
 _META_LOC_RE = re.compile(r"^(?:pr\.md|pr\s+body|pr\s+description|pr\s+text|gates)(?::\d+(?:-\d+)?)?$", re.IGNORECASE)
