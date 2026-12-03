@@ -1010,7 +1010,11 @@ def spend_runs():
         st = f.stat()
     except OSError:
         return []
-    key = (st.st_mtime_ns, st.st_size)
+    try:
+        provider_stat = (PROVIDERS_FILE.stat().st_mtime_ns, PROVIDERS_FILE.stat().st_size)
+    except OSError:
+        provider_stat = None
+    key = (st.st_mtime_ns, st.st_size, provider_stat)
     rates()
     if spend_cache["key"] != key:
         runs = []
