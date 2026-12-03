@@ -46,6 +46,9 @@ def main():
     assert "~/backups/pr-chain/" not in prs_html, "prs.html must not hardcode a local backup path"
     assert "POLICY-HOLD" in prs_html and "label_event" in prs_html, "prs.html must handle POLICY-HOLD and label_event"
     assert "handoff_event" in issues_html or "BUILD-FAILED" in issues_html, "issues.html must surface issue stop reasons"
+    assert 'class="why">Stop reason:' in issues_html and 'class="f why">Stop reason:' not in issues_html, (
+        "issue stop reasons must inherit the higher-contrast attention text color"
+    )
 
     # Evaluate prs.html attn() in Node to verify real rendered output for NEEDS-PERSON, POLICY-HOLD, and retry-capped ERROR.
     node_probe = r"""
