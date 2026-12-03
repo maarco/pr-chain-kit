@@ -74,7 +74,24 @@ def main():
         finally:
             updates._process_identity = orig_ident
 
-        # 4. A freshly registered live loop heartbeat stays active.
+        # 4. A stale heartbeat from the same live process still blocks upgrade drain.
+        process_start = updates._process_identity(pid)
+        assert process_start, "live process identity must be available for stale-heartbeat check"
+        now = time.time()
+        hb_path.write_text(json.dumps({
+            "pid": pid,
+            "slug": "org/slow-live",
+            "release": "v0.1.0",
+            "active_chains": 2,
+            "draining": True,
+            "updated_at": int(now) - updates.LOOP_HEARTBEAT_TTL - 1,
+            "process_start_time": process_start,
+        }), encoding="utf-8")
+        live = updates.active_loops(managed, now=now)
+        assert len(live) == 1 and live[0]["active_chains"] == 2, live
+        assert updates.total_active_chains(managed) == 2
+
+        # 5. A freshly registered live loop heartbeat stays active.
         updates.register_loop(managed, pid=pid, slug="org/live", release="v0.1.0", active_chains=2, draining=True)
         live = updates.active_loops(managed)
         assert len(live) == 1 and live[0]["slug"] == "org/live" and live[0]["active_chains"] == 2, live
