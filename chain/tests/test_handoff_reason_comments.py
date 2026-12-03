@@ -68,6 +68,10 @@ def main():
         assert "disputed synthetic findings" in body10
         windows_path = pc.scrub(r"builder failed at C:\Users\alice\src\private\repo\file.py")
         assert "C:\\Users" not in windows_path and "alice" not in windows_path, windows_path
+        windows_space_path = pc.scrub(r"builder failed at C:\Users\alice dir\Private Folder\file.py")
+        assert windows_space_path == "builder failed at <local path>", "Windows path with spaces must be fully scrubbed"
+        unc_space_path = pc.scrub(r"builder failed at \\server\share dir\Private Folder\file.py")
+        assert unc_space_path == "builder failed at <local path>", "UNC path with spaces must be fully scrubbed"
 
         # Deduplication: exact same head + status + why posts no duplicate comment.
         calls.clear()
