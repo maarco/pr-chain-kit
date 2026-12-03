@@ -3,7 +3,7 @@
 
 Shows the PR in flight, which step it is on, the agent's latest lines, the queue of PRs that come next and the last
 results. Reads only: the work folder (claims, prs/<n>/STATE.json, stage folders, ledger.jsonl, logs/loop.log) and
-`pr-chain pick` (cached 3 minutes). POST /api/loop {"action":"start"} starts pr-chain-loop when it is down (the Start Loop button). The other writing surface is /config (2026-11-13): it edits
+`pr-chain pick` (cached 3 minutes). POST /api/loop {"action":"start"} starts pr-chain-loop when it is down (the Start Loop button); POST /api/pr/<n>/runs {"more": 6|12|24} lets a PR parked at the agent-run cap run more agents (Allow More Runs). The other writing surface is /config (2026-11-13): it edits
 chain/models.json (backup beside it), the loop thread count (board-config.json) and the
 NO-BUILD issue-building block, and saves/applies named model profiles (profiles.json); every other route is read-only.
 The /config model rows render the real per-stage command through agent_cmd() loaded from the pr-chain script itself.
@@ -1282,7 +1282,6 @@ PRS_PAGE = PC / "board" / "prs.html"
 ISSUES_PAGE = PRS_PAGE.with_name("issues.html")
 ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt,createdAt,closedAt,closedByPullRequestsReferences"
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
-GH = config.gh_bin()  # [tools] gh, else gh on PATH, else the old fixed paths
 gh_cache = {}
 LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
 VIEW_FIELDS = ("number,title,body,author,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,labels,additions,"
@@ -1310,7 +1309,7 @@ def gh_save():
 
 
 def gh_fetch(key, args):
-    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
+    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     data = json.loads(p.stdout or "null")
@@ -1368,7 +1367,7 @@ def pr_diff(n, fresh=False):
     hit = gh_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < 60:
         return hit[1]
-    p = subprocess.run([GH, "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
+    p = subprocess.run([config.gh_bin(), "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
     if p.returncode:
         if hit:
             return hit[1]
@@ -1558,7 +1557,7 @@ def pr_detail(n, fresh=False):
                 files=[dict(path=f["path"], add=f.get("additions", 0), rem=f.get("deletions", 0)) for f in files[:60]],
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
-                chain=chain_state(n), ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
+                chain=chain_state(n), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 lock=lock_info(n),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
@@ -1600,7 +1599,7 @@ def shot_file(n, round_name, file_name):
 
 def gh_write(args):
     """Run a board-owned GitHub write, raising with the command's failure reason."""
-    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
+    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     return p.stdout
@@ -1646,6 +1645,72 @@ def approve(n, body, origin=None, host=None):
     except OSError as e:  # the label is already on the PR, so the approval stands; only the audit row is missing
         return 200, {"saved": f"{saved} (ledger row not written: {type(e).__name__})"}
     return 200, {"saved": saved}
+
+
+RUN_GRANTS = (6, 12, 24)  # the Allow More Runs choices on /prs
+
+
+def capped(st):
+    """True when the chain parked this PR at the PR-wide agent-run cap (max_agent_runs_per_pr)."""
+    return isinstance(st, dict) and st.get("status") == "NEEDS-PERSON" and str(st.get("why") or "").startswith("total agent-run cap reached")
+
+
+def run_use(n):
+    """Agent runs this PR used, by role, and the cap the chain applies to it now (the global cap or a board grant)."""
+    chain = _chain_mod()
+    if chain is None:
+        return None
+    roles = {}
+    try:
+        lines = (WORK / "ledger.jsonl").read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        if '"agent"' not in line:
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("stage") == "agent" and str(r.get("pr")) == str(n):
+            role = str(r.get("role") or "agent")
+            roles[role] = roles.get(role, 0) + 1
+    cap = chain.agent_run_cap(n)
+    return dict(used=sum(roles.values()), cap=None if cap == float("inf") else int(cap), roles=roles, grants=list(RUN_GRANTS))
+
+
+def allow_runs(n, body):
+    """Allow a PR parked at the agent-run cap `more` further runs: one agent-runs-granted ledger row (the chain reads it
+    through agent_run_cap), then the needs-person label comes off so the next lap takes the PR again."""
+    chain = _chain_mod()
+    if chain is None:
+        return 500, {"error": "the board could not load pr-chain, so it cannot read the run count"}
+    more = body.get("more") if isinstance(body, dict) else None
+    if type(more) is not int or more not in RUN_GRANTS:  # 6.0 == 6: a float cap would be written and then ignored
+        return 400, {"error": "more must be one of " + ", ".join(map(str, RUN_GRANTS))}
+    st = chain_state(n)
+    if not capped(st):
+        return 409, {"error": "the chain did not stop this pull request at the agent-run cap"}
+    try:
+        used = chain.agent_run_count(n)
+    except SystemExit as e:  # an unreadable ledger: answer instead of dropping the request
+        return 500, {"error": str(e)[:160]}
+    cap = used + more
+    row = {"pr": n, "stage": chain.RUNS_GRANTED, "cap": cap, "more": more, "used": used, "by": "board",
+           "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    try:
+        with (WORK / "ledger.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError as e:
+        return 500, {"error": f"could not record the grant: {type(e).__name__}"}
+    saved = f"{more} more runs allowed: it stops again at {cap} runs"
+    try:
+        gh_write(["pr", "edit", str(n), "--remove-label", chain.NEEDS_PERSON_LABEL])
+    except Exception as e:
+        return 200, {"saved": f"{saved}, but the {chain.NEEDS_PERSON_LABEL} label is still on: {str(e)[:160]}; remove it on GitHub"}
+    gh_cache.pop(f"pr:{n}", None)
+    gh_save()
+    return 200, {"saved": f"{saved}; the {chain.NEEDS_PERSON_LABEL} label is off and the next lap starts it"}
 
 
 def issue_chain(n):
@@ -2043,7 +2108,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         route = self.path.split("?")[0].rstrip("/")
         approve_match = re.fullmatch(r"/api/pr/(\d+)/approve", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match:
+        runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
+        if route not in ("/api/config", "/api/loop") and not approve_match and not runs_match:
             self.send_error(404)
             return
         origin = self.headers.get("Origin")
@@ -2058,13 +2124,15 @@ class H(BaseHTTPRequestHandler):
                 raise ValueError("body must be a JSON object")
             if approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
+            elif runs_match:
+                status, data = allow_runs(int(runs_match.group(1)), body)
             elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match:
+            if not approve_match and not runs_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:
