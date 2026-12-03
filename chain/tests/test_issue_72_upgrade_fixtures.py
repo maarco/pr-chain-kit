@@ -3,7 +3,6 @@ import runpy
 import tarfile
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = ROOT / "chain" / "tests"
 EXPECTED_MEMBER = "maarco-pr-chain-kit-fixture/chain/procs.py"
