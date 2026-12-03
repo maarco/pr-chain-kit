@@ -207,6 +207,25 @@ def test_dependency_classification_and_semver() -> None:
     assert "Refs #1529" in guide and "breaking" in guide.lower()
 
 
+def test_dependency_downgrades_hold_for_human() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    downgrade = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "chore(deps): bump example from 3.2.0 to 3.1.0",
+            "body": "Bumps example from 3.2.0 to 3.1.0.",
+            "files": [{"path": "requirements.txt"}],
+        },
+        cfg,
+    )
+    assert downgrade.is_dep and downgrade.bump == "unknown" and downgrade.needs_human, downgrade
+
+
 def test_unfixable_gate_and_metadata_detection() -> None:
     deps = _load_dependencies()
     dep_major = deps.DepInfo(is_dep=True, bump="major", needs_human=True, human_reason="major bump", packages=(("redis", "6.4.0", "8.1.0"),))
