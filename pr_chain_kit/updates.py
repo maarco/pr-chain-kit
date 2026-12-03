@@ -628,6 +628,69 @@ def maybe_update(root: Path, *, interval: int = 6 * 60 * 60, config_path: Path |
     return None if result.pop("_throttled", False) else result
 
 
+def _prepare_upgrade_locked(root: Path, version: str | None) -> tuple[str, dict, str, Path]:
+    installed = (root / "current").resolve().name
+    cur_status = _read_json(_status_path(root)) or {"installed_version": installed}
+    target = str(version or cur_status.get("staged_version") or cur_status.get("available_version") or "").strip()
+    if not target or not _tag_version(target):
+        raise ValueError("no staged release version is available to upgrade to")
+    if target == installed:
+        raise ValueError(f"{target} is already installed")
+    releases_root = (root / "releases").resolve()
+    final = (releases_root / target).resolve()
+    if final.parent != releases_root or not final.is_dir():
+        raise ValueError(f"release {target} is not staged; run a release check first")
+    _validate_files(final, target[1:])
+    existing = _read_json(_request_path(root))
+    if existing and existing.get("state") == "activating":
+        raise ValueError("an upgrade activation is already in progress")
+    return installed, cur_status, target, final
+
+
+def _commit_upgrade_request_locked(
+    root: Path,
+    installed: str,
+    cur_status: dict,
+    target: str,
+    plan: dict,
+    *,
+    requested_by: str,
+    config_migrated: bool,
+) -> dict:
+    req = {
+        "target_version": target,
+        "requested_at": int(time.time()),
+        "requested_by": str(requested_by or "board"),
+        "state": "draining",
+        "config_migrated": bool(config_migrated),
+        "error": None,
+    }
+    _write_json_atomic(_request_path(root), req)
+    cur_status.update(
+        installed_version=installed,
+        available_version=target,
+        staged_version=target,
+        status="draining",
+        breaking=False if config_migrated else bool(plan["breaking"]),
+        migration=plan,
+        error=None,
+    )
+    _write_status(root, cur_status)
+    return {**cur_status, "upgrade_request": req, "active_chains": total_active_chains(root)}
+
+
+def _restore_file_atomic(path: Path, data: bytes | None, mode: int) -> None:
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.rollback.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
 def request_upgrade(
     root: Path,
     version: str | None = None,
@@ -642,17 +705,7 @@ def request_upgrade(
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        installed = (root / "current").resolve().name
-        cur_status = _read_json(_status_path(root)) or {"installed_version": installed}
-        target = str(version or cur_status.get("staged_version") or cur_status.get("available_version") or "").strip()
-        if not target or not _tag_version(target):
-            raise ValueError("no staged release version is available to upgrade to")
-        if target == installed:
-            raise ValueError(f"{target} is already installed")
-        final = root / "releases" / target
-        if not final.is_dir():
-            raise ValueError(f"release {target} is not staged; run a release check first")
-        _validate_files(final, target[1:])
+        installed, cur_status, target, final = _prepare_upgrade_locked(root, version)
         plan = migrations.plan_migration(installed, target, final, config_path)
         if plan["breaking"] and not config_migrated:
             raise ValueError(f"release {target} contains breaking configuration changes and requires migration before upgrading")
@@ -660,29 +713,64 @@ def request_upgrade(
             cfg_err = migrations.probe_config(final, config_path)
             if cfg_err:
                 raise ValueError(f"configuration is not compatible with {target}: {cfg_err}")
-        existing = _read_json(_request_path(root))
-        if existing and existing.get("state") == "activating":
-            raise ValueError("an upgrade activation is already in progress")
-        req = {
-            "target_version": target,
-            "requested_at": int(time.time()),
-            "requested_by": str(requested_by or "board"),
-            "state": "draining",
-            "config_migrated": bool(config_migrated),
-            "error": None,
-        }
-        _write_json_atomic(_request_path(root), req)
-        cur_status.update(
-            installed_version=installed,
-            available_version=target,
-            staged_version=target,
-            status="draining",
-            breaking=False if config_migrated else bool(plan["breaking"]),
-            migration=plan,
-            error=None,
+        return _commit_upgrade_request_locked(
+            root,
+            installed,
+            cur_status,
+            target,
+            plan,
+            requested_by=requested_by,
+            config_migrated=config_migrated,
         )
-        _write_status(root, cur_status)
-        return {**cur_status, "upgrade_request": req, "active_chains": total_active_chains(root)}
+
+
+def migrate_and_request_upgrade(
+    root: Path,
+    version: str | None = None,
+    *,
+    config_path: Path,
+    answers: dict | None = None,
+    raw_toml: str | None = None,
+    requested_by: str = "board-migration",
+) -> dict:
+    """Atomically validate upgrade preconditions, migrate pr-chain.toml, and queue the drain under update.lock."""
+    root = _managed_root(root)
+    lock_path = root / "state" / "update.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        installed, cur_status, target, final = _prepare_upgrade_locked(root, version)
+        cfg = Path(config_path).expanduser()
+        orig_bytes = cfg.read_bytes() if cfg.is_file() else None
+        orig_mode = stat.S_IMODE(cfg.stat().st_mode) if cfg.is_file() else 0o600
+        req_path = _request_path(root)
+        prev_req_bytes = req_path.read_bytes() if req_path.is_file() else None
+        prev_req_mode = stat.S_IMODE(req_path.stat().st_mode) if req_path.is_file() else 0o644
+        applied = migrations.apply_migration(installed, target, final, cfg, answers or {}, raw_toml=raw_toml)
+        try:
+            cfg_err = migrations.probe_config(final, cfg)
+            if cfg_err:
+                raise ValueError(f"configuration is not compatible with {target}: {cfg_err}")
+            plan = migrations.plan_migration(installed, target, final, cfg)
+            result = _commit_upgrade_request_locked(
+                root,
+                installed,
+                cur_status,
+                target,
+                plan,
+                requested_by=requested_by,
+                config_migrated=True,
+            )
+            return {**result, "backup": applied["backup"], "diff": applied["diff"]}
+        except BaseException:
+            try:
+                _restore_file_atomic(cfg, orig_bytes, orig_mode)
+            finally:
+                try:
+                    _restore_file_atomic(req_path, prev_req_bytes, prev_req_mode)
+                finally:
+                    Path(applied["backup"]).unlink(missing_ok=True)
+            raise
 
 
 def cancel_upgrade(root: Path) -> dict:

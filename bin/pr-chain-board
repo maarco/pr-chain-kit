@@ -1925,15 +1925,13 @@ def handle_updates_post(route: str, body: dict):
         if cfg_path is None:
             return 400, {"error": "no writable pr-chain.toml path is configured"}
         try:
-            applied = MIGRATIONS_MODULE.apply_migration(
-                installed, target, release_dir, cfg_path, answers or {}, raw_toml=raw_toml
-            )
-            UPDATE_MODULE.request_upgrade(
+            applied = UPDATE_MODULE.migrate_and_request_upgrade(
                 UPDATE_ROOT,
                 target,
-                requested_by="board-migration",
                 config_path=cfg_path,
-                config_migrated=True,
+                answers=answers or {},
+                raw_toml=raw_toml,
+                requested_by="board-migration",
             )
         except (OSError, ValueError, RuntimeError) as exc:
             return 400, {"error": str(exc)}
