@@ -272,6 +272,25 @@ def test_huge_numeric_version_components_hold_for_human() -> None:
     assert result.is_dep and result.bump == "unknown" and result.needs_human, result
 
 
+def test_zero_padded_version_components_hold_for_human() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump pkg from 3.2.01 to 3.2.02",
+            "body": "",
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.is_dep and result.bump == "unknown" and result.needs_human, result
+
+
 def test_unfixable_gate_and_metadata_detection() -> None:
     deps = _load_dependencies()
     dep_major = deps.DepInfo(is_dep=True, bump="major", needs_human=True, human_reason="major bump", packages=(("redis", "6.4.0", "8.1.0"),))
