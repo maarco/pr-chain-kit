@@ -152,24 +152,30 @@ async function loadList(fresh){try{const r=await (await fetch('/api/prs?state='+
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
   if(r.state!==which)return;prs=r.prs;markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
-function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/.test(ch.status||''))return'';
+function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEEDS-PERSON|POLICY-HOLD|STUCK|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/.test(ch.status||''))return'';
  const n=d.n,why=String(ch.why||''),c=d.checks,h8=String(ch.head||'').slice(0,8),cp=x=>`<code>${esc(x)}</code> <a data-copy="${esc(x)}">Copy</a>`,gh=(t,u)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
  const again=`Run the chain again: ${cp('pr-chain run '+n+' --land')}`,land=`Land it: ${cp('pr-chain land '+n+' --land')}`,verdict='<a data-attn="v">Open The Latest Verdict</a>';
  const when=`stopped ${since(ch.updated)} at ${h8}, round ${ch.round??0}`;
- if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON')return`<div class="at"><div class="ah"><span class="dim">Nothing To Do Yet</span><span class="f">${when}</span></div><div>A new push arrived after this stop (the head is now ${d.head.slice(0,8)}). The loop runs this pull request again on its own within about 10 minutes.</div></div>`;
+ const ev=ch.label_event&&typeof ch.label_event==='object'?ch.label_event:null;
+ const hasNeeds=(ch.chain_label==='chain/needs-person')||(d.labels||[]).includes('chain/needs-person');
+ const labelInfo=ev&&ev.to?`Label change: <code>${esc(ev.by||'pr-chain')}</code> set <code>${esc(ev.to)}</code> (from <code>${esc(ev.from||'none')}</code> · status <code>${esc(ev.status||ch.status||'')}</code>${ev.retries&&ev.retry_cap&&ev.retries>=ev.retry_cap?` · retries ${ev.retries}/${ev.retry_cap}`:''}${ev.at?' · '+since(ev.at):''})`
+  :(hasNeeds?`Label: <code>chain/needs-person</code> (set by <code>pr-chain</code> · status <code>${esc(ch.status||'')}</code>)`:'');
+ if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON'&&!hasNeeds)return`<div class="at"><div class="ah"><span class="dim">Nothing To Do Yet</span><span class="f">${when}</span></div><div>A new push arrived after this stop (the head is now ${d.head.slice(0,8)}). The loop runs this pull request again on its own within about 10 minutes.</div></div>`;
  let what='',steps=[];
  if(ch.status==='AWAIT-HUMAN'){what='The UI review passed. The chain posted screenshots of the changed screens and waits for your look before it merges.';
   const shots=d.screens?.files?.length;
   steps=[`Look at the screenshots: ${shots?`<a data-attn="s">View Screens (${shots})</a>`:'<a data-attn="g">Show Them Here</a>'} or ${gh('Open Them On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
    `They look right: ${shots?'<a data-attn="a">Approve Screens</a> adds the label '+cp(d.human_label||'human-approved')+', or add it '+gh('on GitHub',d.url):`${gh('on GitHub',d.url)}, add the label ${cp('human-approved')}`}. The loop then waits for CI and merges on its next lap.`,
    `They look wrong: leave a comment on the pull request saying what to change. The fixer takes the comment on the next lap and the reviews start over.`]}
- else if(ch.status==='STUCK'){what='The chain stopped: this pull request came back 6 times with new findings in the same area and the redesign agent could not close it. It carries the chain/stuck label and a comment saying why.';
+ else if(ch.status==='STUCK'){what='The chain stopped: this pull request came back with repeated findings in the same area and the redesign agent could not close it. It carries the chain/stuck label and a comment saying why.';
   steps=['Read the design issue the chain filed and decide the approach.',`Push a change that is more than a merge of main: the next lap starts the chain again. After 2 such restarts it waits for you as NEEDS-PERSON.`]}
+ else if(ch.status==='POLICY-HOLD'){what='The chain stopped on a POLICY-HOLD and applied chain/needs-person because fixing this pull request requires an action project rules forbid.';
+  steps=['Read the stop reason below and handle the policy issue manually (such as rewriting history or lifting a declared hold).',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)} once ready so the chain retries.`]}
  else if(ch.status==='NEEDS-PERSON'&&d.runs){const r=d.runs,roles=Object.entries(r.roles||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${v} ${esc(k)}`).join(' · ');
   what=`The chain stopped because this pull request used <b>${r.used} agent runs</b>. The limit for it is ${r.cap??'off'}.${roles?`<div class="f">${roles}</div>`:''}`
    +(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><span>Allow</span>${(r.grants||[]).map(g=>`<a class="bt${g===runMore?' on':''}" data-more="${g}">${g}</a>`).join('')}<a class="bt go" data-runs="go">Allow ${runMore} More Runs</a></div><div class="f">Only this pull request changes. It stops again at ${r.used+runMore} runs.</div>`)}
- else if(ch.status==='NEEDS-PERSON'){what='The chain gave up: a new push lifted STUCK twice and it came back each time. It carries the chain/needs-person label and does not run again on its own.';
-  steps=['Decide what this pull request needs; the filed design issue has the history.',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)}. The next lap starts it again with every counter at zero.`]}
+ else if(ch.status==='NEEDS-PERSON'){what=/lifted STUCK/i.test(why)?'The chain gave up: a new push lifted STUCK twice and it came back each time. It carries the chain/needs-person label and does not run again on its own.':'The chain stopped and applied chain/needs-person because a person needs to intervene. It does not run again until the label is removed.';
+  steps=['Read the stop reason below and address what blocked the chain.',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)}. The next lap starts it again with every counter at zero.`]}
  else if(ch.status==='HOLD-UI'){what='This changes UI and no vision review has run at this head.';steps=[`Run the chain so the vision review and the screenshot step happen: ${cp('pr-chain run '+n+' --land')}`,`Or, when you already looked at this head yourself: ${cp('pr-chain land '+n+' --vision-ok --land')}`]}
  else if(ch.status==='LAND-STOPPED'){what='Review and audit passed. The landing step refused to merge.';
   if(/d_issue|no 'Fixes/.test(why))steps.push(`The description links no issue. ${gh('Edit the description on GitHub',d.url)} and add a line such as <code>Fixes #123</code>.`);
@@ -178,8 +184,8 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEED
   if(!steps.length)steps.push('Read the stop reason below and fix what it names.');steps.push(land)}
  else if(ch.status==='CI-TIMEOUT'){what='Review and audit passed. The required checks did not finish inside the wait window.';
   steps=[c.fail?`${c.fail} checks are failing now: fix them (list under Checks Needing Attention), then push.`:c.wait?`${c.wait} checks are still running. Wait for them, then press Refresh.`:'All checks are green now.',land]}
- else if(ch.status==='ERROR'){what='The chain tool itself broke. This is not a verdict on the pull request.';steps=[`Read the state file: ${cp('~/backups/pr-chain/prs/'+n+'/STATE.json')}`,again]}
- else if(ch.status==='MAIN-MOVING'){what='main moved three times in a row while a stage ran, so the chain gave up for now.';steps=[again]}
+ else if(ch.status==='ERROR'){what='The chain tool hit an infrastructure error. This is not a verdict on the pull request.';steps=[`Inspect <code>prs/${n}/STATE.json</code> and the stop reason below.`,hasNeeds?`Remove ${cp('chain/needs-person')} ${gh('on GitHub',d.url)} once fixed.`:again]}
+ else if(ch.status==='MAIN-MOVING'){what='main moved three times in a row while a stage ran, so the chain gave up for now.';steps=[hasNeeds?`Remove ${cp('chain/needs-person')} ${gh('on GitHub',d.url)} to retry.`:again]}
  else{what='The chain could not finish this pull request on its own.';
   if(/conflict with main/.test(why))steps=[`Merge main into <code>${esc(d.branch)}</code>, resolve the conflicts and push. The loop runs the new head on its own.`];
   else if(/fork PR/.test(why))steps=['This comes from a fork, so the fixer cannot push to it. '+verdict+', then ask the author for the changes or push them to the fork branch yourself.'];
@@ -188,7 +194,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEED
   else if(/fixer/.test(why))steps=[verdict+' and the stop reason below: the fixer gave up.','Fix it by hand on <code>'+esc(d.branch)+'</code> and push (the loop runs the new head on its own).',`Or try once more: ${cp('pr-chain run '+n+' --land')}`];
   else steps=[verdict+'.',again]}
  const also=[];if(ch.status!=='LAND-STOPPED'&&!d.issues.length)also.push('the description links no issue, and landing refuses that');if(d.mergeable==='CONFLICTING'&&!/conflict/.test(why))also.push('the branch conflicts with main');if(c.fail&&ch.status!=='CI-TIMEOUT')also.push(c.fail+' checks are failing');
- return`<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span><span class="f">${when}</span></div><div>${what}</div>${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="f why">Stop reason: ${esc(why.trim())}</div>`:''}</div>`}
+ return`<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:''}</div>`}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select a pull request to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
