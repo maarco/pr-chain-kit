@@ -49,21 +49,33 @@ def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None
     os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config.toml"))
     os.environ["KIT_WORK"] = str(work_root / "work")
     os.environ["PR_CHAIN_WT_ROOT"] = str(work_root / "wt")
+    cfg_mod = _load_config_module()
+    cfg_mod.CONFIGURED = False
     loader = importlib.machinery.SourceFileLoader("prchain_dep_test", str(ROOT / "bin/pr-chain"))
     spec = importlib.util.spec_from_loader("prchain_dep_test", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
+    mod.WORK = work_root / "work"
+    mod.WT_ROOT = work_root / "wt"
+    mod.STOPFILE = mod.WORK / "STOP"
     return mod
 
 
 def _load_board(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
     os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config.toml"))
     os.environ["KIT_WORK"] = str(work_root / "work")
+    cfg_mod = _load_config_module()
+    cfg_mod.CONFIGURED = False
     loader = importlib.machinery.SourceFileLoader("board_dep_test", str(ROOT / "bin/pr-chain-board"))
     spec = importlib.util.spec_from_loader("board_dep_test", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     mod.WORK = work_root / "work"
+    mod.GH_CACHE_FILE = mod.WORK / "board-gh-cache.json"
+    mod.LITELLM_FILE = mod.WORK / "litellm-rates.json"
+    mod.refresh_pick = lambda: None
+    mod.table_fetch = lambda: None
+    mod.table.update(loaded=True, at=time.time(), tried=time.time())
     return mod
 
 
@@ -510,6 +522,7 @@ def test_board_dependency_approval_and_detail() -> None:
         (bd.WORK / "ledger.jsonl").write_text("")
 
         det = bd.pr_detail(1529)
+        assert not bd.table["busy"], "board test must not spawn background rate fetch thread"
         assert det["dep"]["is_dep"] is True and det["dep"]["bump"] == "major" and det["dep"]["needs_human"] is True, det.get("dep")
 
         # Approve succeeds without PNG screenshots for gate_kind=dependency.
