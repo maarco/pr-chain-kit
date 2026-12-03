@@ -1660,7 +1660,7 @@ def issue_pr_references(fresh=False):
     for pr in prs:
         issue_lists = re.findall(
             r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+"
-            r"(#\d+\b(?:\s*(?:,|and)\s*#\d+\b)*)",
+            r"(#\d+\b(?:\s*(?:,|and)\s*(?:(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+)?#\d+\b)*)",
             pr.get("body") or "",
         )
         for issue_list in issue_lists:
