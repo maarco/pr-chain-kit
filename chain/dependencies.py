@@ -207,7 +207,15 @@ def unfixable_gate_reason(items: list[str] | tuple[str, ...], info: dict, dep: D
         for ref in (info.get("closingIssuesReferences") or ())
         if isinstance(ref, dict) and ref.get("number") and ref.get("number") != pr_num
     ]
-    if closing:
+    body_references = {
+        int(match.group("number"))
+        for match in re.finditer(
+            r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(?P<number>\d+)",
+            str(info.get("body") or ""),
+            re.IGNORECASE,
+        )
+    }
+    if closing or any(number != pr_num for number in body_references):
         return ""
     if dep.is_dep:
         return (
