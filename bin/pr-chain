@@ -1425,14 +1425,27 @@ def render(tpl, **kv):
 
 def scrub(text):
     """Public text: no local paths, no model names (audit 11-14: 37 of 110 comments carried paths, 7 named the model)."""
+    posix_tail = r"(?:(?:(?![ ]+(?:[-/]|~/))[^\r\n/`'\")\]|&;=,:])+/)*[^\s`'\")\]|&;,:]*"
+    win_tail = r"(?:(?:(?![ ]+(?:[-/]|\\))[^\r\n\\`'\")\]|&;=,:])+\\)*[^\s`'\")\]|&;,:]*"
     for root_dir in (WORK, WT_ROOT, CHECKOUT):
         prefix = str(root_dir)
         if prefix and prefix != os.devnull:
-            text = re.sub(re.escape(prefix) + r"[^\s`'\")\]]*", "<local path>", text)
-    text = re.sub(r"\b[A-Za-z]:\\[^\r\n`'\")\]]*|\\\\[^\\\r\n]+\\[^\r\n`'\")\]]*", "<local path>", text)
-    # POSIX path components can contain spaces, so hide the remainder of their line.
-    text = re.sub(r"(?:/Users/|/home/|/private/var/folders/|/var/folders/|~/)[^\r\n`'\")\]]*",
-                  "<local path>", text)
+            text = re.sub(re.escape(prefix) + posix_tail, "<local path>", text)
+    # Quoted local paths may contain spaces in their final segment; stop if a CLI flag or shell delimiter appears.
+    text = re.sub(
+        r'"(?:\b[A-Za-z]:\\|\\\\[^\\\r\n"]+?\\|/Users/|/home/|/private/var/folders/|/var/folders/|~/)'
+        r'(?:(?![ ]+(?:[-/]|\\|~/))[^"\r\n;|&=])+"',
+        '"<local path>"',
+        text,
+    )
+    text = re.sub(
+        r"'(?:\b[A-Za-z]:\\|\\\\[^\\\r\n']+?\\|/Users/|/home/|/private/var/folders/|/var/folders/|~/)"
+        r"(?:(?![ ]+(?:[-/]|\\|~/))[^'\r\n;|&=])+'",
+        "'<local path>'",
+        text,
+    )
+    text = re.sub(r"(?:\b[A-Za-z]:\\|\\\\[^\\\r\n`'\")\]|&;=,:]+\\)" + win_tail, "<local path>", text)
+    text = re.sub(r"(?:/Users/|/home/|/private/var/folders/|/var/folders/|~/)" + posix_tail, "<local path>", text)
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
     text = re.sub(r"(?im)^(\W*)(?:haiku|opus|sonnet|luna|fable|codex|gpt[-\w.]*|claude)\s+(audit|review|reviewer|verdict)\b",
                   lambda m: m.group(1) + m.group(2).capitalize(), text)
