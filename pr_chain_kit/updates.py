@@ -874,7 +874,10 @@ def launch_if_current(root: Path, release: Path, launch):
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if (root / "current").resolve() != release.resolve():
+        selected = (root / "current").resolve()
+        req = _read_json(_request_path(root))
+        draining = req and req.get("state") == "draining" and req.get("target_version") != selected.name
+        if selected != release.resolve() or draining:
             return None
         return launch()
 
