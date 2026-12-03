@@ -583,6 +583,36 @@ def test_dependency_human_gate_comment_and_state() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_dependency_human_gate_takes_priority_over_ui_screenshots() -> None:
+    chain_dir = str(ROOT / "chain")
+    if chain_dir not in sys.path:
+        sys.path.insert(0, chain_dir)
+    import chain_steps
+
+    calls = []
+    pc = types.SimpleNamespace(
+        set_state=lambda *a, **k: None,
+        human_gate=lambda *a: calls.append("screenshots"),
+        dependency_human_gate=lambda *a: calls.append("dependency summary"),
+    )
+    ctx = types.SimpleNamespace(
+        pc=pc,
+        a=types.SimpleNamespace(vision_ok=False, no_human=False, land=True),
+        pr=7,
+        head="abc",
+        ui=True,
+        dep=types.SimpleNamespace(needs_human=True),
+        ui_vp="screens",
+        summary_vp="audit",
+        vp=None,
+        approved=None,
+    )
+
+    assert chain_steps.mark_ready(ctx, {}) == "human_gate"
+    chain_steps.human_gate(ctx, {})
+    assert calls == ["dependency summary"]
+
+
 def test_board_dependency_approval_and_detail() -> None:
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="dep-board--"))
     try:
