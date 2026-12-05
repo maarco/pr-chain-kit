@@ -301,8 +301,8 @@ def ci_pending_review(ctx, args):
     pc = ctx.pc
     if pc.DRY or not pc.ci_pending(ctx.pr, _head(ctx)):
         return "settled"
-    h = _head(ctx)  # ci_wait_at: when this head started waiting; resume hands it to a fixer after the limit
-    pc.set_state(ctx.pr, ci_wait="review", head=h, ci_wait_at={h: (ctx.st0.get("ci_wait_at") or {}).get(h) or pc.time.time()},
+    h = _head(ctx)  # ci_wait_at: when this head started waiting; resume rechecks without launching an agent
+    pc.set_state(ctx.pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (ctx.st0.get("ci_wait_at") or {}).get(h) or pc.time.time()},
                  ci_wait_round=_rnd(ctx), ci_wait_key=ctx.prev_key)  # the next run goes on from this round
     ctx.why = "required checks still running; the review starts once none is pending"
     return "pending"
