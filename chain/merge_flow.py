@@ -123,11 +123,26 @@ def _build_tree(repo: Path, heads: list[Head]) -> tuple[list[dict[str, Any]], li
     return nodes, levels
 
 
+def _reject_duplicate_prs(numbers: list[int]) -> None:
+    """Refuse a list that names the same PR more than once."""
+    seen: set[int] = set()
+    dups: list[int] = []
+    for number in numbers:
+        if number in seen:
+            if number not in dups:
+                dups.append(number)
+            continue
+        seen.add(number)
+    if dups:
+        raise ValueError("duplicate PR numbers: " + ", ".join(f"#{n}" for n in dups))
+
+
 def plan(repo: Path, base: str, heads: list[Head], agents: int = FIX_AGENTS) -> dict[str, Any]:
     """Plan one window: what clashes, what needs a fix and in which order, what lands now.
 
     ``heads`` are in ready order; of two clashing PRs the later one takes the fix.
     """
+    _reject_duplicate_prs([h.number for h in heads])
     already = [h.number for h in heads if git(repo, "merge-base", "--is-ancestor", h.sha, base, ok=(0, 1))[0] == 0]
     prs = [h.number for h in heads]
     heads = [h for h in heads if h.number not in already]
@@ -436,6 +451,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open", action="store_true", help="push the window commit and open its PR")
     parser.add_argument("--land", type=_pr_number, metavar="PR", help="verify a window PR, then approve and merge it")
     args = parser.parse_args(argv)
+    listed_prs: list[int] | None = None
+    if args.prs:
+        listed_prs = [int(n) for n in args.prs.split(",")]
+        try:
+            _reject_duplicate_prs(listed_prs)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
 
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")[1])
     repo = github_repo(git(root, "remote", "get-url", args.remote)[1])  # PRs listed and fetched from one repo
@@ -443,8 +465,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.land:
         return land_window(root, args.remote, repo, args.base, args.land, checks)
     listed: dict[int, str] = {}  # head each ready PR had when it was judged ready
-    if args.prs:
-        numbers = [int(n) for n in args.prs.split(",")]
+    if listed_prs is not None:
+        numbers = listed_prs
     else:
         items = _gh_open_prs(repo)
         numbers = ready_prs(items, checks, args.base)
