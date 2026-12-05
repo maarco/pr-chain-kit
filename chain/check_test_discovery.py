@@ -4,7 +4,15 @@ import sys
 from pathlib import Path
 
 # These modules are intentionally run through pytest in .github/workflows/ci.yml.
-PYTEST_MODULES = {"test_project_report.py"}
+PYTEST_MODULES = {
+    "test_issue_133_agent_run_cap.py",
+    "test_issue_151_unverifiable_complete_outcome.py",
+    "test_issue_81_remote_home.py",
+    "test_issue_81_remote_output.py",
+    "test_issue_83_malformed_inflight_record.py",
+    "test_issue_83_zombie_agent.py",
+    "test_project_report.py",
+}
 # These existing standalone files use dynamic dispatch to run their test functions.
 SCRIPT_HARNESSES = {"test_kollab_plugin.py", "test_pr_text_snapshot.py", "test_review_gate_routing.py"}
 
