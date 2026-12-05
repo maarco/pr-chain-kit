@@ -847,7 +847,9 @@ runs.clear(); g9.ci_pending = lambda pr, h: True; g9.ci_runs_open = lambda h: Fa
 g9.resume_all(types.SimpleNamespace())
 check("resume: missing checks past the limit keep waiting without a fixer", runs, [])
 check("resume: long CI wait tells an operator what to inspect", "inspect CI" in json.loads(g9.state_path(19).read_text()).get("why", ""), True)
-g9.FOCUS = tmp / "focus-long-ci.json"; g9.FOCUS.write_text("[19]"); g9.LIM["prs_at_once"] = 1
+g9.FOCUS = tmp / "focus-long-ci.json"
+g9.FOCUS.write_text("[19]")
+g9.LIM["prs_at_once"] = 1
 long_owner = g9.owner_reason(p19, "")
 check("long CI wait releases the focus slot for another PR", g9.focus([{"number": 19, "owner": long_owner}, {"number": 20, "owner": None}]), [20])
 # A new head gets a fresh, persistent timer; its predecessor's long-wait warning does not carry over.
