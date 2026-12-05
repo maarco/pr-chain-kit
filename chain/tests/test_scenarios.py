@@ -871,6 +871,12 @@ check("resume: CI queued on GitHub past the limit -> keep waiting, no fixer", ru
 g9.ci_pending = lambda pr, h: False
 g9.resume_all(types.SimpleNamespace())
 check("resume: CI later settles and becomes eligible for review", bool(json.loads(g9.state_path(19).read_text()).get("ci_settled")), True)
+g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review")))
+g9.ci_pending = lambda pr, h: (_ for _ in ()).throw(RuntimeError("required-check status unreadable"))
+g9.resume_all(types.SimpleNamespace())
+unreadable_wait = json.loads(g9.state_path(19).read_text())
+check("resume: unreadable required checks preserve the CI hold", unreadable_wait.get("status"), "WAITING-CI")
+check("resume: unreadable required checks record a retry reason", "unreadable" in unreadable_wait.get("why", ""), True)
 
 # resume: landings go before a person's comments, which start a whole fixer chain (replay 11-14 21:02: #1057 behind #1050)
 g10 = importlib.machinery.SourceFileLoader("pc10", str(src)).load_module()
