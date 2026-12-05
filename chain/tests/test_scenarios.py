@@ -877,6 +877,27 @@ g9.resume_all(types.SimpleNamespace())
 unreadable_wait = json.loads(g9.state_path(19).read_text())
 check("resume: unreadable required checks preserve the CI hold", unreadable_wait.get("status"), "WAITING-CI")
 check("resume: unreadable required checks record a retry reason", "unreadable" in unreadable_wait.get("why", ""), True)
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "ci_wait": "review"}))
+g9.ci_pending = lambda pr, h: json.loads("not json")
+try:
+    g9.resume_all(types.SimpleNamespace())
+    malformed_error = None
+except ValueError as exc:
+    malformed_error = exc
+check("resume: malformed required-check status does not escape", malformed_error, None)
+unreadable_wait = json.loads(g9.state_path(19).read_text())
+check("resume: malformed required-check status remains held", unreadable_wait.get("status"), "WAITING-CI")
+check("resume: malformed required-check status records a retry reason", "unreadable" in unreadable_wait.get("why", ""), True)
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "gate_head": "h1"}))
+try:
+    g9.resume_all(types.SimpleNamespace())
+    malformed_error = None
+except ValueError as exc:
+    malformed_error = exc
+check("resume: malformed landing-check status does not escape", malformed_error, None)
+landing_wait = json.loads(g9.state_path(19).read_text())
+check("resume: malformed landing-check status remains held", landing_wait.get("status"), "WAITING-CI")
+check("resume: malformed landing-check status records a retry reason", "unreadable" in landing_wait.get("why", ""), True)
 
 # resume: landings go before a person's comments, which start a whole fixer chain (replay 11-14 21:02: #1057 behind #1050)
 g10 = importlib.machinery.SourceFileLoader("pc10", str(src)).load_module()
