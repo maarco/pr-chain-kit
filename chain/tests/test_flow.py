@@ -130,7 +130,7 @@ def flow_ci_case(pr, reader):
     error = None
     try:
         result = chain_engine.run(vars(pc), pr, types.SimpleNamespace(), flow=ci_flow)
-    except Exception as exc:  # the test checks unreadable status becomes a wait, not an engine failure
+    except RuntimeError as exc:  # the test checks unreadable status becomes a wait, not an engine failure
         result, error = None, exc
     state_path = pc.state_path(pr)
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
