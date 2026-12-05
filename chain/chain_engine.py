@@ -28,7 +28,7 @@ class Live:
 def limit_of(ctx, key):
     v = getattr(ctx.a, key, None)  # --max-rounds and friends override flow.json for one run; -1 = no limit
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return float("inf") if v < 0 else v
+        return float("inf") if v == -1 else v
     return ctx.pc.LIM[key]
 
 

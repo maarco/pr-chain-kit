@@ -106,6 +106,7 @@ check("a -1 call budget is no limit", all(pc.CAPS[k] == math.inf for k, v in flo
 check("limits: -1 reads as no limit", [k for k, v in limits.items() if v["value"] < 0 and pc.LIM[k] != math.inf], [])
 check("agent timeout defaults to 60 minutes", (limits.get("agent_timeout_minutes", {}).get("value"), getattr(pc, "AGENT_TIMEOUT", "missing")), (60, 3600))
 check("engine: --max-rounds -1 is no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-1), pc=pc), "max_rounds"), math.inf)
+check("engine: --max-rounds -2 does not mean no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-2), pc=pc), "max_rounds"), -2)
 (tmp / "p").mkdir(); (tmp / "p" / "t.md").write_text("{{CALLS_RULE}}")
 pc.config.PROMPTS_BASE = pc.config.PROMPTS_USER = tmp / "p"
 check("brief: no limit says so, never 'inf tool calls'", pc.render("t.md", CALLS=math.inf, CALLS_SOFT=math.inf).startswith("No tool-call limit"), True)
