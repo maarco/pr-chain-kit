@@ -256,6 +256,14 @@ is missing from this page or the README.
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
 | `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; none = ruff + pytest |
+| `[runner]` | `type` | `"local"` | stage execution location: `local`, `container` or `ssh` |
+| | `image` | required for `container` | container image with the agent CLI and tools |
+| | `size` | `"default"` | container CPU count |
+| | `tools` | `[]` | tools available in the container image |
+| | `network` | `"default"` | container network name |
+| | `runtime` | `"docker"` | Docker-compatible container CLI |
+| | `hosts` | required for `ssh` | SSH config hosts available for stage work |
+| | `per_host_limit` | `1` | maximum concurrent stages per SSH host |
 
 ## Loop and board
 
