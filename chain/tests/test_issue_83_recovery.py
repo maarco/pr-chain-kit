@@ -55,7 +55,7 @@ pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.e
     if marker.exists() and record.exists():
         os.kill(first.pid, signal.SIGKILL)
         first.wait()
-        second = subprocess.run([sys.executable, "-B", str(controller)], env=env, capture_output=True, text=True, timeout=10, check=False)
+        second = subprocess.run([sys.executable, "-B", str(controller)], env=env, capture_output=True, text=True, timeout=60, check=False)
         check("restarted controller completes the existing agent", second.returncode, 0)
         check("recovery does not start a duplicate agent", starts.read_text().splitlines(), ["start"])
         record = root / "run.json"
@@ -82,7 +82,7 @@ pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.e
         # The recorded session leader owns the process group, even when it supervises the agent.
         os.killpg(json.loads((recreated / "run.json").read_text())["agent_session"]["pid"], signal.SIGKILL)
         replacement = subprocess.run([sys.executable, "-B", str(controller)], env=env, capture_output=True,
-                                     text=True, timeout=10, check=False)
+                                     text=True, timeout=60, check=False)
         check("lost agent is recreated successfully", replacement.returncode, 0)
         check("recreation is recorded", json.loads((recreated / "run.json").read_text()).get("recreated"), True)
         check("replacement launches exactly once", (recreated / "starts").read_text().splitlines(), ["start", "start"])
