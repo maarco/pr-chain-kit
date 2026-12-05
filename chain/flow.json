@@ -76,6 +76,7 @@
    "value": 12,
    "what": "agent runs across every run and head of one PR before NEEDS-PERSON"
   },
+  "agent_runs_ceiling": {"value": 36, "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"},
   "agent_timeout_minutes": {
    "value": 60,
    "what": "minutes one agent may run before its process group is killed; -1 = no timeout"

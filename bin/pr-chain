@@ -305,6 +305,71 @@ def agent_run_cap(pr):
     return cap if granted is None else max(cap, granted)
 
 
+ESCALATE_ROLE = "escalate"
+ESCALATE_MODEL = None  # run_chain sets it to the gate model; without it the cap parks the PR as before
+
+
+def cap_stop(pr):
+    """None while pr may launch another agent, else why it parks NEEDS-PERSON. At the run cap one escalation agent reads
+    the PR's history: CONTINUE grants another max_agent_runs_per_pr runs (never past limits.agent_runs_ceiling), ESCALATE
+    parks it with the agent's reason. So a PR fighting real findings keeps going and only a stuck one waits on a person."""
+    if DRY or not str(pr).isdigit() or LIM["max_agent_runs_per_pr"] == math.inf:
+        return None
+    cap, runs = agent_run_cap(pr), agent_run_count(pr)
+    if runs < cap:
+        return None
+    findings = repeated_findings(pr)
+    why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+           f"repeated findings: {'; '.join(findings) if findings else 'none recorded'}")
+    ceiling = LIM["agent_runs_ceiling"]
+    if runs >= ceiling:
+        return f"{why}; the escalation ceiling of {ceiling:g} runs is reached"
+    if ESCALATE_MODEL is None:
+        return why
+    decision, reason = escalate(pr, runs, cap)
+    if decision == "CONTINUE":
+        used = runs + 1  # the escalation run itself
+        new = int(min(used + LIM["max_agent_runs_per_pr"], ceiling))
+        ledger(pr=pr, stage=RUNS_GRANTED, cap=new, more=new - used, used=used, by="escalation-agent", why=reason)
+        log(f"#{pr} escalation agent: CONTINUE to {new} runs: {reason}")
+        return None
+    return f"{why}; escalation agent: {reason}"
+
+
+def escalate(pr, runs, cap):
+    """Run the escalation agent on pr's ledger history. Returns (CONTINUE|ESCALATE, reason); any failure escalates."""
+    d = WORK / "prs" / str(pr) / f"esc-{runs}"
+    d.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for line in LEDGER.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", RUNS_GRANTED):
+            keep = ("stage", "ts", "role", "kind", "round", "verdict", "rc", "cap", "by", "why")
+            rows.append(" ".join(f"{k}={str(row[k])[:200]!r}" for k in keep if row.get(k) not in (None, "")))
+            if row.get("stage") == "fold" and str(row.get("rc")) != "0":
+                rows[-1] += f" tail={str(row.get('tail', ''))[-200:]!r}"
+    (d / "history.md").write_text("\n".join(rows[-300:]) + "\n")
+    fails = [f for f in sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"), key=lambda f: f.stat().st_mtime)
+             if f.read_text().startswith("FAIL")][-4:]
+    (d / "verdicts.md").write_text("".join(f"## {f.parent.name}\n{f.read_text()[:4000]}\n\n" for f in fails))
+    brief = d / "brief.md"
+    brief.write_text(render("escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
+    try:
+        res = run_agent(ESCALATE_ROLE, ESCALATE_MODEL, brief, d, d, pr)
+        lines = (d / "decision.md").read_text().strip().splitlines()
+    except Exception as e:  # noqa: BLE001 - an escalation that cannot run leaves the PR to a person
+        return "ESCALATE", f"the escalation agent did not decide ({type(e).__name__})"
+    decision = lines[0].strip().strip("`*").upper() if lines else ""
+    reason = " ".join(" ".join(lines[1:]).split())[:300] or "no reason given"
+    ledger(pr=pr, stage="escalation", decision=decision, reason=reason, rc=res.get("rc"), runs=runs, cap=cap)
+    if decision != "CONTINUE":
+        return "ESCALATE", reason if decision == "ESCALATE" else f"the escalation agent did not decide ({decision[:40] or 'empty'})"
+    return "CONTINUE", reason
+
+
 def state_path(pr):
     d = WORK / "prs" / str(pr)
     d.mkdir(parents=True, exist_ok=True)
@@ -966,14 +1031,9 @@ class AgentRunLimit(Exception):
 
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
-    if not DRY and str(pr).isdigit() and LIM["max_agent_runs_per_pr"] != math.inf:
-        cap = agent_run_cap(pr)
-        runs = agent_run_count(pr)
-        if runs >= cap:
-            findings = repeated_findings(pr)
-            repeated = "; ".join(findings) if findings else "none recorded"
-            raise AgentRunLimit(f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
-                                f"repeated findings: {repeated}")
+    why = None if role == ESCALATE_ROLE else cap_stop(pr)
+    if why:
+        raise AgentRunLimit(why)
     def invoke():
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
@@ -2594,6 +2654,8 @@ def retire_head_verdicts(pr, cur):
 def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
+    global ESCALATE_MODEL
+    ESCALATE_MODEL = getattr(a, "gate_model", None)
     for k in ("max_rounds", "max_audits", "max_ui"):  # --max-rounds -1 and friends: no limit, on both paths
         if isinstance(getattr(a, k, None), int) and getattr(a, k) < 0:
             setattr(a, k, math.inf)
