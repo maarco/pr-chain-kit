@@ -252,6 +252,7 @@ is missing from this page or the README.
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
+| | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
 | `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; none = ruff + pytest |
