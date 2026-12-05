@@ -1,0 +1,14 @@
+{
+ "dependency-desktop-dark": false,
+ "dependency-desktop-light": false,
+ "dependency-tablet-dark": false,
+ "dependency-tablet-light": false,
+ "dependency-phone-dark": false,
+ "dependency-phone-light": false,
+ "sibling-ui-desktop-dark": false,
+ "sibling-ui-desktop-light": false,
+ "sibling-ui-tablet-dark": false,
+ "sibling-ui-tablet-light": false,
+ "sibling-ui-phone-dark": false,
+ "sibling-ui-phone-light": false
+}
