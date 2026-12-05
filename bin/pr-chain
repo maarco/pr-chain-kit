@@ -3862,7 +3862,7 @@ def resume_all(a):
                     waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
                     try:
                         pending = ci_pending(pr, cur)
-                    except RuntimeError:
+                    except Exception:
                         # A status read failure is not evidence that required CI failed. Keep this parked for resume to retry.
                         set_state(pr, why="required CI status is unreadable; resume retries the read")
                         continue
@@ -3888,7 +3888,7 @@ def resume_all(a):
                 else:
                     try:
                         pending = ci_pending(pr, st["gate_head"])
-                    except RuntimeError:
+                    except Exception:
                         # Keep the landing hold when GitHub cannot report required-check status.
                         set_state(pr, why="required CI status is unreadable; resume retries the read")
                         continue
