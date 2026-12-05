@@ -9,6 +9,7 @@ PYTEST_MODULES = {
     "test_issue_151_unverifiable_complete_outcome.py",
     "test_issue_81_remote_home.py",
     "test_issue_81_remote_output.py",
+    "test_issue_83_fast_worker_exit_scheduling.py",
     "test_issue_83_malformed_inflight_record.py",
     "test_issue_83_zombie_agent.py",
     "test_project_report.py",
