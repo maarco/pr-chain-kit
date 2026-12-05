@@ -38,7 +38,8 @@ load = cfg[cfg.index("    def load("):cfg.index("\nCFG = ")]
 sections = set(re.findall(r'data\.get\("([a-z_]+)"', load))
 check("found the config sections", len(sections) >= 10, True)
 check("every config section is documented", sorted(s for s in sections if f"[{s}]" not in docs), [])
-keys = set(re.findall(r'\b(?!data\b|env\b)[a-z_]+(?:\.get\(|\[)"([a-z_]+)"', load))
+# Config helpers can read fresh values outside Cfg.load(), so scan the whole module.
+keys = set(re.findall(r'\b(?!data\b|env\b)[a-z_]+(?:\.get\(|\[)"([a-z_]+)"', cfg))
 sandbox_profiles = next(node for node in ast.parse(cfg).body
                         if isinstance(node, ast.FunctionDef) and node.name == "_sandbox_profiles")
 profile_fields = next(ast.literal_eval(node.value) for node in sandbox_profiles.body
