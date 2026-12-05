@@ -3865,6 +3865,8 @@ def resume_all(a):
                     except Exception:
                         # A status read failure is not evidence that required CI failed. Keep this parked for resume to retry.
                         set_state(pr, why="required CI status is unreadable; resume retries the read")
+                        if waited > LIM["ci_wait_max_minutes"] * 60 and not st.get("ci_wait_long"):
+                            set_state(pr, ci_wait_long=True)
                         continue
                     if not pending:
                         # 11-17: resume ran each settled PR inline, one at a time, while 51 PRs waited and 3 threads sat idle
