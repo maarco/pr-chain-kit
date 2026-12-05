@@ -102,4 +102,5 @@ def test_pid_exit_between_kill_and_ps_is_dead():
 if __name__ == "__main__":
     test_lock_status()
     test_lock_status_without_waitid()
+    test_pid_exit_between_kill_and_ps_is_dead()
     print("board lock status: PASS")
