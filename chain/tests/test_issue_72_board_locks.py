@@ -48,6 +48,9 @@ def test_lock_status():
             (lock / "pid").write_text(str(os.getpid()))
             assert board.lock_info(1580) == {"locked": True}
 
+        # macOS drops a blocked SIGCHLD whose action is the default (ignore), so sigwait
+        # would never return there; a no-op handler keeps the signal pending.
+        old_handler = signal.signal(signal.SIGCHLD, lambda *_: None)
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
         pid = None
         try:
@@ -61,6 +64,7 @@ def test_lock_status():
             assert board.procs.pid_alive(pid) is False
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            signal.signal(signal.SIGCHLD, old_handler)
             if pid is not None and pid > 0:
                 os.waitpid(pid, 0)
 
