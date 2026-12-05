@@ -76,6 +76,7 @@
    "value": 12,
    "what": "agent runs across every run and head of one PR before NEEDS-PERSON"
   },
+  "agent_runs_ceiling": {"value": 36, "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"},
   "agent_timeout_minutes": {
    "value": 60,
    "what": "minutes one agent may run before its process group is killed; -1 = no timeout"
@@ -671,8 +672,9 @@
   },
   "POLICY-HOLD": {
    "group": "stopped",
+   "label": "chain/needs-person",
    "means": "only fix breaks a project rule, or the PR declares a hold",
-   "then": "parked until the head moves"
+   "then": "labels chain/needs-person with an explanation comment; parked until a person removes the label or pushes a new head"
   },
   "CLOSED": {
    "group": "stopped",

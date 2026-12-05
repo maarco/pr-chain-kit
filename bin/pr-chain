@@ -279,6 +279,96 @@ def agent_run_count(pr):
     return count
 
 
+RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
+
+
+def agent_run_cap(pr):
+    """limits.max_agent_runs_per_pr, or the higher cap a person granted this PR from the board (its latest
+    agent-runs-granted ledger row). The grant is per PR and absolute, so every other PR keeps the global cap."""
+    cap = LIM["max_agent_runs_per_pr"]
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except OSError:
+        return cap
+    granted = None
+    for line in lines:
+        if RUNS_GRANTED not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") == RUNS_GRANTED and str(row.get("pr")) == str(pr) \
+                and isinstance(row.get("cap"), int) and not isinstance(row.get("cap"), bool):
+            granted = row["cap"]
+    return cap if granted is None else max(cap, granted)
+
+
+ESCALATE_ROLE = "escalate"
+ESCALATE_MODEL = None  # run_chain sets it to the gate model; without it the cap parks the PR as before
+
+
+def cap_stop(pr):
+    """None while pr may launch another agent, else why it parks NEEDS-PERSON. At the run cap one escalation agent reads
+    the PR's history: CONTINUE grants another max_agent_runs_per_pr runs (never past limits.agent_runs_ceiling), ESCALATE
+    parks it with the agent's reason. So a PR fighting real findings keeps going and only a stuck one waits on a person."""
+    if DRY or not str(pr).isdigit() or LIM["max_agent_runs_per_pr"] == math.inf:
+        return None
+    cap, runs = agent_run_cap(pr), agent_run_count(pr)
+    if runs < cap:
+        return None
+    findings = repeated_findings(pr)
+    why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+           f"repeated findings: {'; '.join(findings) if findings else 'none recorded'}")
+    ceiling = LIM["agent_runs_ceiling"]
+    if runs >= ceiling:
+        return f"{why}; the escalation ceiling of {ceiling:g} runs is reached"
+    if ESCALATE_MODEL is None:
+        return why
+    decision, reason = escalate(pr, runs, cap)
+    if decision == "CONTINUE":
+        used = runs + 1  # the escalation run itself
+        new = int(min(used + LIM["max_agent_runs_per_pr"], ceiling))
+        ledger(pr=pr, stage=RUNS_GRANTED, cap=new, more=new - used, used=used, by="escalation-agent", why=reason)
+        log(f"#{pr} escalation agent: CONTINUE to {new} runs: {reason}")
+        return None
+    return f"{why}; escalation agent: {reason}"
+
+
+def escalate(pr, runs, cap):
+    """Run the escalation agent on pr's ledger history. Returns (CONTINUE|ESCALATE, reason); any failure escalates."""
+    d = WORK / "prs" / str(pr) / f"esc-{runs}"
+    d.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for line in LEDGER.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", RUNS_GRANTED):
+            keep = ("stage", "ts", "role", "kind", "round", "verdict", "rc", "cap", "by", "why")
+            rows.append(" ".join(f"{k}={str(row[k])[:200]!r}" for k in keep if row.get(k) not in (None, "")))
+            if row.get("stage") == "fold" and str(row.get("rc")) != "0":
+                rows[-1] += f" tail={str(row.get('tail', ''))[-200:]!r}"
+    (d / "history.md").write_text("\n".join(rows[-300:]) + "\n")
+    fails = [f for f in sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"), key=lambda f: f.stat().st_mtime)
+             if f.read_text().startswith("FAIL")][-4:]
+    (d / "verdicts.md").write_text("".join(f"## {f.parent.name}\n{f.read_text()[:4000]}\n\n" for f in fails))
+    brief = d / "brief.md"
+    brief.write_text(render("escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
+    try:
+        res = run_agent(ESCALATE_ROLE, ESCALATE_MODEL, brief, d, d, pr)
+        lines = (d / "decision.md").read_text().strip().splitlines()
+    except Exception as e:  # noqa: BLE001 - an escalation that cannot run leaves the PR to a person
+        return "ESCALATE", f"the escalation agent did not decide ({type(e).__name__})"
+    decision = lines[0].strip().strip("`*").upper() if lines else ""
+    reason = " ".join(" ".join(lines[1:]).split())[:300] or "no reason given"
+    ledger(pr=pr, stage="escalation", decision=decision, reason=reason, rc=res.get("rc"), runs=runs, cap=cap)
+    if decision != "CONTINUE":
+        return "ESCALATE", reason if decision == "ESCALATE" else f"the escalation agent did not decide ({decision[:40] or 'empty'})"
+    return "CONTINUE", reason
+
+
 def state_path(pr):
     d = WORK / "prs" / str(pr)
     d.mkdir(parents=True, exist_ok=True)
@@ -334,18 +424,106 @@ def die(pr, status, why):
     return status
 
 
+def _handoff_next_step(status, why, tried):
+    if status == "POLICY-HOLD":
+        return (f"Resolve the policy hold (for example, rewrite history manually or lift the declared hold), "
+                f"push if needed, then remove `{NEEDS_PERSON_LABEL}` to let the chain retry.")
+    if tried >= RETRY_CAP and status in RETRYABLE:
+        return (f"Check the failure above (hit retry cap {tried}/{RETRY_CAP} at this head). Fix the underlying issue "
+                f"or push a new commit, then remove `{NEEDS_PERSON_LABEL}` to retry.")
+    if "disputed synthetic findings" in (why or ""):
+        return f"Inspect the CI/fold failure and fixer dispute above, push a fix or rerun CI, then remove `{NEEDS_PERSON_LABEL}`."
+    if "platform" in (why or "").lower():
+        return f"Reproduce and fix the platform-specific CI failure locally, push, then remove `{NEEDS_PERSON_LABEL}`."
+    return f"Review the stop reason above and take action, then remove `{NEEDS_PERSON_LABEL}` to let the chain retry with fresh counters."
+
+
+def post_needs_person_comment(pr, prev_label, label, st):
+    """Post one scrubbed, deduplicated explanation comment on GitHub when chain/needs-person is applied."""
+    if DRY or label != NEEDS_PERSON_LABEL:
+        return
+    status = str(st.get("status") or "NEEDS-PERSON")
+    head = str(st.get("head") or "")
+    rnd = st.get("round") or 0
+    retries_map = st.get("retries") or {}
+    tried = retries_map.get(head, max(retries_map.values(), default=0)) if isinstance(retries_map, dict) else 0
+    clean_why = scrub(str(st.get("why") or "no stop reason recorded")).strip()
+    why_sig = hashlib.sha1(clean_why.encode("utf-8", errors="replace")).hexdigest()[:10]
+    key = f"needs-person@{head}@{status}@{why_sig}"
+    posted = list(st.get("posted") or [])
+    if key in posted:
+        return
+    transition = f"`{prev_label}` -> `{label}`" if prev_label and prev_label != label else (
+        f"`{label}` (unchanged)" if prev_label == label else f"`none` -> `{label}`"
+    )
+    head_bits = [f"`{head[:12]}`" if head else "unknown"]
+    if rnd:
+        head_bits.append(f"round {rnd}")
+    if tried >= RETRY_CAP and status in RETRYABLE:
+        head_bits.append(f"retries {tried}/{RETRY_CAP}")
+    next_step = _handoff_next_step(status, clean_why, tried)
+    body = scrub(
+        f"<!-- pr-chain:needs-person -->\n"
+        f"**`pr-chain` applied `{label}`**\n\n"
+        f"- **Added by:** `pr-chain` (`{status}`)\n"
+        f"- **Label change:** {transition}\n"
+        f"- **Head:** {' · '.join(head_bits)}\n"
+        f"- **Why:** {clean_why}\n"
+        f"- **Next step:** {next_step}\n"
+    )
+    res = sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body)
+    if res.returncode == 0:
+        posted.append(key)
+        set_state(pr, posted=posted)
+    ledger(pr=pr, stage="handoff-comment", ok=res.returncode == 0, status=status, label=label)
+
+
 def chain_label(pr, want):
     """Keep at most one chain/* label on the PR (written by the merger gh account); None removes it."""
     sp = state_path(pr)
-    cur = (json.loads(sp.read_text()) if sp.exists() else {}).get("chain_label") or None
-    if DRY or cur == want:
+    st = json.loads(sp.read_text()) if sp.exists() else {}
+    cur = st.get("chain_label") or None
+    if DRY:
         return
-    if cur:
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
-    if want:
-        sh("gh", "label", "create", want, "-R", REPO, "--force", "--color", "fbca04", "--description", FLOW["labels"][want][:100])
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--add-label", want)
-    set_state(pr, chain_label=want or "")
+    changed = cur != want
+    if changed:
+        removed = False
+        if cur:
+            remove = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
+            if remove.returncode != 0:
+                log(f"#{pr} remove label {cur} failed: {(remove.stderr or remove.stdout)[:120]}")
+                return
+            removed = True
+        if want:
+            sh("gh", "label", "create", want, "-R", REPO, "--force", "--color", "fbca04", "--description", FLOW["labels"][want][:100])
+            add = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--add-label", want)
+            if add.returncode != 0:
+                log(f"#{pr} add label {want} failed: {(add.stderr or add.stdout)[:120]}")
+                if not removed:
+                    return
+                want = None
+        head = str(st.get("head") or "")
+        retries_map = st.get("retries") or {}
+        tried = retries_map.get(head, max(retries_map.values(), default=0)) if isinstance(retries_map, dict) else 0
+        event = {
+            "by": "pr-chain",
+            "from": cur or "",
+            "to": want or "",
+            "status": str(st.get("status") or ""),
+            "head": head,
+            "round": st.get("round") or 0,
+            "retries": tried,
+            "retry_cap": RETRY_CAP,
+            "why": scrub(str(st.get("why") or "")).strip()[:500],
+            "at": now(),
+        }
+        history = [*(st.get("label_history") or [])[-9:], event]
+        st = set_state(pr, chain_label=want or "", label_event=event, label_history=history)
+    if want == NEEDS_PERSON_LABEL:
+        try:
+            post_needs_person_comment(pr, cur, want, st)
+        except Exception as e:  # noqa: BLE001 - a comment must never break label handling
+            log(f"#{pr} handoff comment failed: {str(e)[:120]}")
 
 
 # ---------------------------------------------------------------- ownership / pick
@@ -854,14 +1032,9 @@ class AgentRunLimit(Exception):
 
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
-    if not DRY and str(pr).isdigit() and LIM["max_agent_runs_per_pr"] != math.inf:
-        cap = LIM["max_agent_runs_per_pr"]
-        runs = agent_run_count(pr)
-        if runs >= cap:
-            findings = repeated_findings(pr)
-            repeated = "; ".join(findings) if findings else "none recorded"
-            raise AgentRunLimit(f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
-                                f"repeated findings: {repeated}")
+    why = None if role == ESCALATE_ROLE else cap_stop(pr)
+    if why:
+        raise AgentRunLimit(why)
     def invoke():
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
@@ -1314,7 +1487,27 @@ def render(tpl, **kv):
 
 def scrub(text):
     """Public text: no local paths, no model names (audit 11-14: 37 of 110 comments carried paths, 7 named the model)."""
-    text = re.sub(r"(?:/Users/[^/\s]+|~)/[^\s`'\")\]]*", "<local path>", text)
+    posix_tail = r"(?:(?:(?![ ]+(?:[-/]|~/))[^\r\n/`'\")\]|&;=,:])+/)*[^\s`'\")\]|&;,:]*"
+    win_tail = r"(?:(?:(?![ ]+(?:[-/]|\\))[^\r\n\\`'\")\]|&;=,:])+\\)*[^\s`'\")\]|&;,:]*"
+    for root_dir in (WORK, WT_ROOT, CHECKOUT):
+        prefix = str(root_dir)
+        if prefix and prefix != os.devnull:
+            text = re.sub(re.escape(prefix) + posix_tail, "<local path>", text)
+    # Quoted local paths may contain spaces in their final segment; stop if a CLI flag or shell delimiter appears.
+    text = re.sub(
+        r'"(?:\b[A-Za-z]:\\|\\\\[^\\\r\n"]+?\\|/Users/|/home/|/private/var/folders/|/var/folders/|~/)'
+        r'(?:(?![ ]+(?:[-/]|\\|~/))[^"\r\n;|&=])+"',
+        '"<local path>"',
+        text,
+    )
+    text = re.sub(
+        r"'(?:\b[A-Za-z]:\\|\\\\[^\\\r\n']+?\\|/Users/|/home/|/private/var/folders/|/var/folders/|~/)"
+        r"(?:(?![ ]+(?:[-/]|\\|~/))[^'\r\n;|&=])+'",
+        "'<local path>'",
+        text,
+    )
+    text = re.sub(r"(?:\b[A-Za-z]:\\|\\\\[^\\\r\n`'\")\]|&;=,:]+\\)" + win_tail, "<local path>", text)
+    text = re.sub(r"(?:/Users/|/home/|/private/var/folders/|/var/folders/|~/)" + posix_tail, "<local path>", text)
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
     text = re.sub(r"(?im)^(\W*)(?:haiku|opus|sonnet|luna|fable|codex|gpt[-\w.]*|claude)\s+(audit|review|reviewer|verdict)\b",
                   lambda m: m.group(1) + m.group(2).capitalize(), text)
@@ -2433,6 +2626,8 @@ def retire_head_verdicts(pr, cur):
 def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
+    global ESCALATE_MODEL
+    ESCALATE_MODEL = getattr(a, "gate_model", None)
     for k in ("max_rounds", "max_audits", "max_ui"):  # --max-rounds -1 and friends: no limit, on both paths
         if isinstance(getattr(a, k, None), int) and getattr(a, k) < 0:
             setattr(a, k, math.inf)
@@ -2903,9 +3098,60 @@ def issue_set(n, **kw):
     write_json_atomic(p, cur, indent=1)
 
 
+def post_issue_handoff_comment(n, prev_status, status, why, st):
+    """Post one scrubbed, deduplicated explanation comment on GitHub when the issue builder stops."""
+    if DRY or status not in ("BUILD-FAILED", "BLOCKED"):
+        return
+    clean_why = scrub(str(why or "no stop reason recorded")).strip()
+    why_sig = hashlib.sha1(clean_why.encode("utf-8", errors="replace")).hexdigest()[:10]
+    key = f"issue-handoff@{status}@{why_sig}"
+    posted = list(st.get("posted") or [])
+    if key in posted:
+        return
+    branch = str(st.get("branch") or "")
+    base = str(st.get("base") or "")
+    transition = f"`{prev_status or 'none'}` -> `{status}`"
+    lines = [
+        "<!-- pr-chain:issue-handoff -->",
+        f"**`pr-chain` stopped on this issue (`{status}`)**",
+        "",
+        f"- **Actor:** `pr-chain` issue builder (`{status}`)",
+        f"- **Status change:** {transition}",
+    ]
+    if branch:
+        lines.append(f"- **Branch:** `{branch}`" + (f" (base `{base[:12]}`)" if base else ""))
+    lines.append(f"- **Why:** {clean_why}")
+    lines.append(f"- **Next step:** Address the blocker above (or clarify the issue), then clear the stopped state or run `pr-chain issue {n}` to retry.")
+    res = sh("gh", "issue", "comment", str(n), "-R", REPO, "--body", scrub("\n".join(lines) + "\n"))
+    if res.returncode == 0:
+        posted.append(key)
+        issue_set(n, posted=posted)
+    ledger(issue=n, stage="issue-handoff-comment", ok=res.returncode == 0, status=status)
+
+
 def issue_end(n, status, why, **kw):
     log(f"issue #{n} {status}: {why}")
-    issue_set(n, status=status, why=why, **kw)
+    sp = issue_dir(n) / "STATE.json"
+    prev = json.loads(sp.read_text()) if sp.exists() else {}
+    prev_status = str(prev.get("status") or "")
+    extra = dict(kw)
+    if status in ("BUILD-FAILED", "BLOCKED"):
+        extra["handoff_event"] = {
+            "by": "pr-chain",
+            "from": prev_status,
+            "to": status,
+            "branch": str(kw.get("branch") or prev.get("branch") or ""),
+            "base": str(kw.get("base") or prev.get("base") or ""),
+            "why": scrub(str(why or "")).strip()[:500],
+            "at": now(),
+        }
+    issue_set(n, status=status, why=why, **extra)
+    if status in ("BUILD-FAILED", "BLOCKED"):
+        try:
+            cur = json.loads(sp.read_text()) if sp.exists() else {}
+            post_issue_handoff_comment(n, prev_status, status, why, cur)
+        except Exception as e:  # noqa: BLE001 - a comment must never change how issue_end finishes
+            log(f"issue #{n} handoff comment failed: {str(e)[:120]}")
     ledger(issue=n, stage="issue-end", status=status, why=why)
     release(f"i{n}")
     return status
@@ -4264,6 +4510,17 @@ def cmd_clean(a):
     cleanup_pr(a.pr, force=pr_state(a.pr) in ("MERGED", "CLOSED"))
 
 
+def nonnegative_days(value):
+    """Parse a nonnegative day count for report lookbacks."""
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if days < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return days
+
+
 def main():
     global DRY
     ap = argparse.ArgumentParser(prog="pr-chain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -4297,7 +4554,7 @@ def main():
     sub.add_parser("status")
     rp = sub.add_parser("report", help="read-only: end states, review rounds, minutes, rests, reverts and fix follow-ups")
     rp.add_argument("--json", action="store_true", help="machine-readable output")
-    rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
+    rp.add_argument("--since", type=nonnegative_days, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
     sim = sub.add_parser("simulate-spend", help="estimate issue batch tokens, dollars, and time from recorded runs")
