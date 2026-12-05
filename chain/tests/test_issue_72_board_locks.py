@@ -31,6 +31,9 @@ def test_lock_status():
         assert board.lock_info(1580) == {"locked": False}
         assert (lock / "pid").read_text() == "invalid"
 
+        (lock / "pid").write_bytes(b"\xff")
+        assert board.lock_info(1580) == {"locked": False}
+
         # auto and resume hold the PR claim even though their command lock has a different key.
         claim = board.WORK / "claims/1580"
         claim.mkdir(parents=True)
