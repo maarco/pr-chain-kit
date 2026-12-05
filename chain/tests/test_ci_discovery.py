@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory(prefix='ci-discovery-') as tmp:
     test = Path(tmp) / 'test_unregistered.py'
     test.write_text('def test_skipped(tmp_path):\n    assert False\n')
     assert guard.check(Path(tmp)) == {'test_unregistered.py': ['test_skipped']}
+    assert guard.check(Path(guard.__file__).parent / 'tests') == {}
     script = Path(tmp) / 'check_test_discovery.py'
     script.write_text(Path(guard.__file__).read_text())
     test_dir = Path(tmp) / 'tests'
