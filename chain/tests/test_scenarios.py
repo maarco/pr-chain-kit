@@ -871,7 +871,7 @@ check("resume: CI queued on GitHub past the limit -> keep waiting, no fixer", ru
 g9.ci_pending = lambda pr, h: False
 g9.resume_all(types.SimpleNamespace())
 check("resume: CI later settles and becomes eligible for review", bool(json.loads(g9.state_path(19).read_text()).get("ci_settled")), True)
-g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review")))
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "ci_wait": "review"}))
 g9.ci_pending = lambda pr, h: (_ for _ in ()).throw(RuntimeError("required-check status unreadable"))
 g9.resume_all(types.SimpleNamespace())
 unreadable_wait = json.loads(g9.state_path(19).read_text())
