@@ -3860,7 +3860,13 @@ def resume_all(a):
                                   why="required checks still running; the review starts once none is pending")
                         st.update(head=cur, ci_wait_at={cur: started}, ci_wait_long=False)
                     waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
-                    if not ci_pending(pr, cur):
+                    try:
+                        pending = ci_pending(pr, cur)
+                    except RuntimeError:
+                        # A status read failure is not evidence that required CI failed. Keep this parked for resume to retry.
+                        set_state(pr, why="required CI status is unreadable; resume retries the read")
+                        continue
+                    if not pending:
                         # 11-17: resume ran each settled PR inline, one at a time, while 51 PRs waited and 3 threads sat idle
                         set_state(pr, ci_settled=True)
                         log(f"#{pr} CI settled before the review; the next free chain thread runs it")
@@ -3879,9 +3885,16 @@ def resume_all(a):
                         continue
                     log(f"#{pr} head moved while it waited for CI; running the chain again from the top")
                     results.append((pr, run_chain(pr, a)))
-                elif not ci_pending(pr, st["gate_head"]):
-                    log(f"#{pr} CI finished; landing")
-                    results.append((pr, run_chain(pr, a, approved=st)))
+                else:
+                    try:
+                        pending = ci_pending(pr, st["gate_head"])
+                    except RuntimeError:
+                        # Keep the landing hold when GitHub cannot report required-check status.
+                        set_state(pr, why="required CI status is unreadable; resume retries the read")
+                        continue
+                    if not pending:
+                        log(f"#{pr} CI finished; landing")
+                        results.append((pr, run_chain(pr, a, approved=st)))
                 continue
             if st["status"] == "LAND-STOPPED":
                 # no model runs here: the reviews stand, only fold + CI + land repeat (a moved head gets its audit there)
