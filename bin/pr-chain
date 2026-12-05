@@ -3216,7 +3216,7 @@ def agent_error(outdir):
         lines = (outdir / "err.txt").read_text(errors="replace").splitlines()
     except OSError:
         return ""
-    return next((scrub(line.strip())[:300] for line in lines if re.search(r"\berror\b", line, re.I)), "")
+    return next((scrub(line.strip())[:300] for line in lines if re.search(r"\b(error|fatal|failed)\b", line, re.I)), "")
 
 
 def agent_used_tool(outdir):
@@ -3892,6 +3892,8 @@ def doctor():
             result = sh(*shlex.split(CFG.notify_cmd), f"pr-chain build stage broken: {error}")
             if result.returncode == 0:
                 build_paged = now()
+            else:
+                rows[-1]["action"] = "notification failed; will retry"
     else:
         build_paged = None
     paged = old.get("paged_loop_down")
