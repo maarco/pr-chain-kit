@@ -55,3 +55,17 @@ jobs:
           uvx twine check dist/*
           uvx --from dist/*.whl pr-chain --help
           uvx --from dist/*.whl pr-chain path
+
+  ci-tests:
+    name: ci/tests
+    if: ${{ always() }}
+    needs: [tests, package]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require CI jobs to pass
+        env:
+          TESTS_RESULT: ${{ needs.tests.result }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
+        run: |
+          test "$TESTS_RESULT" = success
+          test "$PACKAGE_RESULT" = success
