@@ -83,6 +83,22 @@ def test_lock_status_without_waitid():
             os.waitid = waitid
 
 
+def test_pid_exit_between_kill_and_ps_is_dead():
+    with tempfile.TemporaryDirectory(prefix="lockswork--") as work:
+        env = {"PR_CHAIN_CONFIG": str(ROOT / "chain/tests/test-config.toml"), "KIT_WORK": work}
+        with mock.patch.dict(os.environ, env):
+            loader = importlib.machinery.SourceFileLoader("board_pid_race", str(ROOT / "bin/pr-chain-board"))
+            board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(board)
+
+        with (
+            mock.patch.object(board.procs.os, "kill", return_value=None),
+            mock.patch.object(board.procs.Path, "read_text", side_effect=OSError("procfs unavailable")),
+            mock.patch.object(board.procs.subprocess, "run", return_value=mock.Mock(stdout="", returncode=1)),
+        ):
+            assert board.procs.pid_alive(12345) is False
+
+
 if __name__ == "__main__":
     test_lock_status()
     test_lock_status_without_waitid()
