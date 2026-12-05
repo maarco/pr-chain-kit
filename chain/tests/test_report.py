@@ -144,6 +144,14 @@ try:
     buf = io.StringIO()
     report.run(w, as_json=True, use_git=False, out=buf)
     check("run: json includes merge rate", json.loads(buf.getvalue()).get("merge_rate"), 0.5)
+    for export in (None, "csv", "markdown"):
+        try:
+            report.run(w, since_days=-1, export=export, use_git=False, out=io.StringIO())
+            error = None
+        except ValueError as exc:
+            error = str(exc)
+        check(f"run: negative lookback rejected for {export or 'report'}",
+              error, "since_days must be zero or greater")
 finally:
     shutil.rmtree(w, ignore_errors=True)
 

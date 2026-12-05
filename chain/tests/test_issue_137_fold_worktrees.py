@@ -1,4 +1,4 @@
-"""Each PR fold owns its lock and worktree, so another PR can fold alongside it."""
+"""Each PR fold has isolated state while host-resource checks run one at a time."""
 import concurrent.futures
 import fcntl
 import importlib.machinery
@@ -6,7 +6,6 @@ import importlib.util
 import os
 import pathlib
 import tempfile
-import threading
 import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -24,12 +23,10 @@ loader.exec_module(pc)
 pc.kit = types.SimpleNamespace(TRAIN=tmp / "fold")
 locks = []
 fold_envs = []
-parallel = threading.Barrier(2)
 
 def sh(*cmd, **kwargs):
     if any("fold.py" in str(arg) for arg in cmd):
         fold_envs.append(kwargs.get("env", {}).get("KIT_TRAIN"))
-        parallel.wait(timeout=10)
     return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
 pc.sh = sh
@@ -41,7 +38,7 @@ pc.ledger = lambda **kwargs: None
 pc.log = lambda message: None
 pc.pr_info = lambda pr: {"headRefOid": "head"}
 
-# Replace flock only to observe the lock file; the test has no competing processes.
+# Replace flock only to observe the host and PR lock files; the test has no competing processes.
 real_flock = fcntl.flock
 
 def observe_flock(fd, operation):
@@ -59,7 +56,8 @@ finally:
     fcntl.flock = real_flock
 
 assert len(set(fold_envs)) == 2, f"different PRs used the same fold worktree: {fold_envs}"
-assert len(set(locks)) == 2, f"different PRs used the same fold lock: {locks}"
+assert len({lock for lock in locks if lock.name.endswith(".lock") and lock.name != "resource.lock"}) == 2, locks
+assert locks.count(pc.FOLD_LOCKS / "resource.lock") == 2, f"folds did not share the host resource lock: {locks}"
 # A dirty worktree is discarded and re-added before the next fold.
 train = pc.fold_worktree(139)
 train.mkdir(parents=True)
@@ -74,4 +72,4 @@ pc.sh = recover_sh
 pc.heal_train(train)
 assert not train.exists(), "dirty fold worktree was not removed before rebuilding"
 assert any(cmd[:4] == ("git", "-C", str(pc.CHECKOUT), "worktree") and "add" in cmd for cmd in recovery), recovery
-print("PASS: concurrent folds use distinct locks and worktrees; dirty worktree recovery is isolated")
+print("PASS: folds use distinct worktrees and a shared resource lock; dirty worktree recovery is isolated")

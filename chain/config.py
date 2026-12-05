@@ -135,6 +135,7 @@ class Cfg:
         notify = data.get("notify", {})
         updates = data.get("updates", {})
         tools = data.get("tools", {})
+        self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
 
@@ -212,6 +213,7 @@ class Cfg:
         self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
+        self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
@@ -229,6 +231,11 @@ class Cfg:
                                   timeout=int(c.get("timeout", 900))) for c in data.get("merge_checks", [])]
         self.notify_cmd = notify.get("command", "")  # pages the operator when the loop is down; empty = no page
         self.updates_enabled = isinstance(updates, dict) and updates.get("enabled", False) is True
+        raw_interval = updates.get("check_interval_hours", 6) if isinstance(updates, dict) else 6
+        if type(raw_interval) in (int, float) and math.isfinite(raw_interval) and raw_interval > 0:
+            self.updates_check_interval_hours = raw_interval
+        else:
+            self.updates_check_interval_hours = 6
 
 
 CFG = Cfg()                       # unconfigured: nothing is read until configure() or configure_standalone() runs
@@ -292,6 +299,23 @@ def updates_enabled() -> bool:
         return False
 
 
+def updates_check_interval_seconds() -> int:
+    """Read [updates] check_interval_hours fresh; defaults to 6 hours on missing or invalid values."""
+    default = 6 * 3600
+    if CFG_PATH is None or not CFG_PATH.is_file():
+        return default
+    try:
+        updates = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+        if not isinstance(updates, dict):
+            return default
+        hours = updates.get("check_interval_hours", 6)
+        if type(hours) in (int, float) and math.isfinite(hours) and hours > 0:
+            return max(60, round(hours * 3600))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        pass
+    return default
+
+
 def configure(settings: dict, data_dir) -> Cfg:
     """The host's entry (the kollab plugin): settings as a dict, every folder under data_dir. Reads no environment
     variable and no file, so two installs on one host never share settings or folders."""
@@ -323,7 +347,30 @@ def load_flow() -> dict:
         if k not in flow["limits"]:
             raise SystemExit(f"pr-chain.toml [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v
+    agent_limit(flow["limits"]["agent_timeout_minutes"]["value"], "agent_timeout_minutes")
+    for role, value in flow.get("agent_calls", {}).items():
+        agent_limit(value, f"agent_calls.{role}")
     return flow
+
+
+def agent_limit(value, name):
+    """Reject values that could silently disable a timeout or advisory call budget."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or (value < 0 and value != -1):
+        raise SystemExit(f"{name}: expected -1 (unlimited) or a finite nonnegative number; got {value!r}")
+    return value
+
+
+def agent_timeout(flow_timeout, override):
+    """Return seconds, or None for -1; the environment override is already in seconds."""
+    if override:
+        try:
+            seconds = float(override)
+        except ValueError:
+            raise SystemExit(f"CHAIN_AGENT_TIMEOUT: expected -1 or nonnegative seconds; got {override!r}") from None
+        agent_limit(seconds, "CHAIN_AGENT_TIMEOUT")
+        return None if seconds == -1 else seconds
+    agent_limit(flow_timeout, "agent_timeout_minutes")
+    return None if flow_timeout == -1 else flow_timeout * 60
 
 
 def kit_env_defaults():

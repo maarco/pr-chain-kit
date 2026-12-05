@@ -31,7 +31,7 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .mono{font-family:var(--mono);font-size:11px}
 h1{font-size:16px;font-weight:900;letter-spacing:-.01em;margin:0;line-height:1.35}h1 .num{font:500 12px var(--mono);color:var(--hi);margin-right:8px}
 .facts{color:var(--muted);font-size:11px;margin-top:3px;overflow-wrap:anywhere}
-.act{display:flex;gap:16px;font-size:11px;margin-top:6px;flex-wrap:wrap}.act a:hover,.sw a:hover,.link:hover{color:var(--fg)}
+.act{display:flex;gap:5px;font-size:11px;margin-top:6px;flex-wrap:wrap;align-items:center}.act a:hover,.sw a:hover,.link:hover{color:var(--fg)}
 h2{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:18px 0 6px;font-weight:500;display:flex;justify-content:space-between;gap:10px}
 h2 span{letter-spacing:.02em;text-transform:none;color:var(--muted);display:flex;gap:12px}
 dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:3px 26px;margin:14px 0 0}
@@ -67,10 +67,14 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 #cq{background:var(--card);border:0;border-radius:5px;color:var(--fg);font:11px var(--sans);padding:1px 7px;outline:none;width:130px}#cq::placeholder{color:var(--faint)}
 #files.wrap .dl>div{min-width:0}#files.wrap .dl b{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}.row .a.new{color:var(--hi)}.df .rz.y{height:9px}.df .rz.y::after{top:4px;left:40%;right:40%;height:2px}
 #back{display:none}
-@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}#vsplit,#dh+.rz{display:none}#dh{max-height:40vh}body.d #listcol{display:none}body:not(.d) #detcol{display:none}#back{display:inline}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}#vsplit,#dh+.rz{display:none}#dh{max-height:40vh}body.d #listcol{display:none}body:not(.d) #detcol{display:none}#back{display:inline-flex}
  main{padding:10px 14px 0}dl{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.c{grid-template-columns:34px 30px minmax(0,1fr)}.c .w,.c .g .dim{display:none}.c .b{grid-column:1/4}td{overflow-wrap:anywhere;padding-right:8px}table.led{table-layout:fixed}table.led td.k{white-space:normal}table.led td:nth-child(1){width:84px;white-space:nowrap}table.led td:nth-child(2){width:72px}table.led td:nth-child(3){display:none}}.runs{font-size:11px}.run{display:grid;grid-template-columns:84px minmax(0,1fr);column-gap:14px;padding:2px 0;align-items:baseline}.run .st{min-width:0;line-height:1.55}.run .sp:not(:last-child){white-space:nowrap}
-.at{margin:9px 0 2px;font-size:12px;line-height:1.5;color:var(--mid)}.at .ah{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;font-size:11px;margin-bottom:2px}.at .ah>:first-child{font-weight:700;letter-spacing:.02em}
+.at{margin:9px 0 2px;font-size:12px;line-height:1.5;color:var(--mid)}.at .ah{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:11px;margin-bottom:4px}
+.act a,.at a[data-copy],.at .ah>:first-child{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:4px;background:var(--raise);color:var(--mid);font:600 11.5px var(--sans);text-decoration:none;cursor:pointer;white-space:nowrap}
+.act a:hover,.at a[data-copy]:hover{color:var(--fg);filter:brightness(1.15)}
+.at .ah>:first-child{font-weight:700;padding:0 6px;cursor:default}.at .ah>.warn:first-child{background:var(--warn);color:var(--bg)}
+
 .at ol{margin:3px 0 4px;padding-left:20px}.at li{margin:1px 0}.at li::marker{color:var(--faint)}.at a{color:var(--fg);cursor:pointer;text-decoration:underline;text-decoration-color:var(--faint);text-underline-offset:2px}.at code{font:11px var(--mono);color:var(--fg)}.at .why{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}
 .c{grid-template-columns:64px 110px minmax(0,1fr)}.c .b{grid-column:2/4}
 @media(max-width:520px){.c{grid-template-columns:34px minmax(0,1fr)}.c .w{display:none}.c .b{grid-column:1/3}}
@@ -149,11 +153,22 @@ async function loadList(fresh){try{const r=await (await fetch('/api/issues?state
   if(r.state!==which)return;items=r.issues;markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
+function issueAttn(d){
+ const ch=d.chain,hasNeeds=(d.labels||[]).includes('chain/needs-person');
+ if(d.state!=='OPEN'||(!hasNeeds&&(!ch||!/^(BUILD-FAILED|BLOCKED)$/.test(ch.status||''))))return'';
+ const ev=ch&&ch.handoff_event&&typeof ch.handoff_event==='object'?ch.handoff_event:null;
+ const why=String((ev&&ev.why)||(ch&&ch.why)||'').trim();
+ const when=(ev&&ev.at)?since(ev.at):(ch&&ch.updated?since(ch.updated):'');
+ const actor=ev&&ev.by?ev.by:'pr-chain';
+ const change=ev?`<code>${esc(actor)}</code> changed status <code>${esc(ev.from||'none')}</code> → <code>${esc(ev.to||ch.status||'')}</code>${ev.branch?` on <code>${esc(ev.branch)}</code>`:''}`
+  :(ch&&ch.status?`<code>${esc(actor)}</code> stopped in <code>${esc(ch.status)}</code>${ch.branch?` on <code>${esc(ch.branch)}</code>`:''}`:'<code>chain/needs-person</code> is set on this issue.');
+ return `<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>The issue builder will not retry this issue until the blocker is addressed${hasNeeds?' and <code>chain/needs-person</code> is removed':''}.</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
+}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select an issue to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
  const ch=d.chain;
  $('dh').innerHTML=`<h1><span class="num">#${d.n}</span>${esc(d.title)}</h1>
- <div class="facts">${esc(d.author)} · opened ${since(d.created)} · updated ${since(d.at)} · ${d.thread.length} ${d.thread.length===1?'comment':'comments'}</div>
+ <div class="facts">${esc(d.author)} · opened ${since(d.created)} · updated ${since(d.at)} · ${d.thread.length} ${d.thread.length===1?'comment':'comments'}</div>${issueAttn(d)}
  <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a data-copy="pr-chain issue ${d.n}">Copy Chain Command</a><a data-copy="Fixes #${d.n}">Copy Fixes Line</a><a id="fresh">Refresh</a></div>
  <dl>${kv('State',`<span class="${stCls(d)}">${stTxt(d)}</span>${d.closed?' '+ago(d.closed)+' ago':''}`)}
  ${kv('Tokens',d.tok?tk(d.tok)+' across its pull requests'+us(d.usd)+(d.usd?' at API rates':''):'none recorded')}
