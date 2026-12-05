@@ -4,7 +4,6 @@ import importlib.util
 import json
 import os
 import tempfile
-import time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
@@ -23,9 +22,18 @@ with tempfile.TemporaryDirectory(prefix="issue83-fast-exit-") as raw:
     pc.CFG.recover_runs = True
     pc.agent_cmd = lambda *a, **kw: [str(agent)]
     original_started = pc.recovery.started
+    original_popen = pc.subprocess.Popen
+    children = []
+
+    def tracked_popen(*args, **kwargs):
+        child = original_popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    pc.subprocess.Popen = tracked_popen
 
     def delayed_started(outdir, record, pid):
-        time.sleep(1.0)
+        children[-1].wait()
         original_started(outdir, record, pid)
 
     pc.recovery.started = delayed_started
