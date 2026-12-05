@@ -110,15 +110,21 @@ def spawn_logged(log, *args):
     return p, pos
 
 
-def spawn_logged_current(log, *args):
+def spawn_logged_current(log, *args, allow_exec=True):
     if UPDATE_ROOT is None:
         return spawn_logged(log, *args)
     result = UPDATE_MODULE.launch_if_current(
         UPDATE_ROOT, UPDATE_RELEASE, lambda: spawn_logged(log, *args)
     )
     if result is None:
+        if not allow_exec:
+            return None
         selected = (UPDATE_ROOT / "current").resolve()
         say(f"release changed before launch; restarting loop on {selected.name}")
+        try:
+            UPDATE_MODULE.unregister_loop(UPDATE_ROOT, os.getpid())
+        except OSError:
+            pass
         os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-loop")])
         raise RuntimeError("loop restart returned unexpectedly")
     return result
@@ -177,89 +183,144 @@ def nap(secs):
         time.sleep(5)
 
 
+def _reexec_if_selected(idle):
+    if UPDATE_ROOT is None:
+        return
+    selected = UPDATE_MODULE.loop_restart_target(UPDATE_ROOT, UPDATE_RELEASE, idle=idle)
+    if selected is not None:
+        say(f"all chains are idle; restarting loop on {selected.name}")
+        try:
+            UPDATE_MODULE.unregister_loop(UPDATE_ROOT, os.getpid())
+        except OSError:
+            pass
+        os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-loop")])
+
+
 def main():
     say("started")
     running = {}  # pr -> [process, its run log, log size when it started]
     last_others = 0
     last_resume = 0.0
     next_auto = 0.0  # earliest time a new `auto` may start after one ended having built nothing (11-16)
-    while not STOP.exists():
-        if UPDATE_ROOT is not None and config.updates_enabled():
-            try:
-                result = UPDATE_MODULE.maybe_update(UPDATE_ROOT)
-                if result:
-                    say(f"release update {result['status']}: installed {result['installed_version']}, "
-                        f"available {result.get('available_version') or 'none'}"
-                        + (f" ({result['error']})" if result.get("error") else ""))
-            except Exception as exc:
-                say(f"release update check failed safely: {exc}")
-        if UPDATE_ROOT is not None:
-            selected = UPDATE_MODULE.loop_restart_target(
-                UPDATE_ROOT, UPDATE_RELEASE, idle=not running and chains_out() == 0
-            )
-            if selected is not None:
-                say(f"all chains are idle; restarting loop on {selected.name}")
-                os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-loop")])
-        for pr in [n for n, v in running.items() if v[0].poll() is not None]:
-            p, log, pos = running.pop(pr)
-            say(f"#{pr} ended {ended(pr, p, log, pos)}")
-            if str(pr).startswith("build"):  # an empty auto backs off for IDLE s; one that worked clears it
-                if built_nothing(last_result(log, pos)):
-                    next_auto = time.time() + IDLE
-                    say(f"no buildable issue; next build look in {IDLE // 2} min")  # once per backoff, not per lap
-                else:
-                    next_auto = 0.0
-        if STOP.exists():
-            break
-        limit = threads()
-        # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: it has its own lock
-        # and lands each PR under that PR's claim. It used to wait for every chain to end, so approvals sat for hours (11-14).
-        if "resume" not in running and time.time() - last_resume > 180:
-            log = WORK / "logs" / "resume.log"
-            p, pos = spawn_logged_current(log, "resume")
-            running["resume"] = [p, log, pos]
-            last_resume = time.time()
-        started = []
-        # keep one slot for `auto` while no build runs: auto builds a free p0/p1 issue before lower-priority PRs (2026-11-15)
-        building = any(str(k).startswith("build") for k in running) or (WORK / "NO-BUILD").exists()
-        pr_limit = limit - 1 if limit > 1 and not building else limit
-        while (n_out := max(len(running), chains_out())) < pr_limit:
-            free = [n for n in pick_free() if n not in running and n not in started]
-            if not free:
+    last_drain_note = ""
+    try:
+        while not STOP.exists():
+            draining = None
+            if UPDATE_ROOT is not None:
+                try:
+                    interval = config.updates_check_interval_seconds()
+                    result = UPDATE_MODULE.maybe_check(UPDATE_ROOT, interval=interval, config_path=config.CFG_PATH)
+                    if result:
+                        say(f"release check {result['status']}: installed {result['installed_version']}, "
+                            f"available {result.get('available_version') or 'none'}"
+                            + (" (breaking: open board to migrate)" if result.get("breaking") else "")
+                            + (f" ({result['error']})" if result.get("error") else ""))
+                    st_now = UPDATE_MODULE.status(UPDATE_ROOT)
+                    if (config.updates_enabled() and st_now.get("status") == "available"
+                            and not st_now.get("breaking") and st_now.get("staged_version")):
+                        UPDATE_MODULE.request_upgrade(
+                            UPDATE_ROOT, st_now["staged_version"], requested_by="auto", config_path=config.CFG_PATH
+                        )
+                        say(f"auto-update requested drain for {st_now['staged_version']}")
+                    draining = UPDATE_MODULE.is_draining(UPDATE_ROOT)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    say(f"release update check failed safely: {exc}")
+            for pr in [n for n, v in running.items() if v[0].poll() is not None]:
+                p, log, pos = running.pop(pr)
+                say(f"#{pr} ended {ended(pr, p, log, pos)}")
+                if str(pr).startswith("build"):  # an empty auto backs off for IDLE s; one that worked clears it
+                    if built_nothing(last_result(log, pos)):
+                        next_auto = time.time() + IDLE
+                        say(f"no buildable issue; next build look in {IDLE // 2} min")  # once per backoff, not per lap
+                    else:
+                        next_auto = 0.0
+            active_now = max(len(running), chains_out())
+            if UPDATE_ROOT is not None:
+                try:
+                    UPDATE_MODULE.register_loop(
+                        UPDATE_ROOT,
+                        pid=os.getpid(),
+                        slug=CONF.slug,
+                        release=UPDATE_RELEASE.name,
+                        active_chains=active_now,
+                        draining=bool(draining),
+                    )
+                except OSError:
+                    pass
+                if draining is not None:
+                    note = f"{draining.get('target_version')}:{active_now}"
+                    if note != last_drain_note:
+                        say(f"draining for upgrade to {draining.get('target_version')} ({active_now} active chain(s) here)")
+                        last_drain_note = note
+                    if active_now == 0:
+                        done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=config.CFG_PATH)
+                        if done and done.get("state") == "done":
+                            say(f"upgrade activated: {done.get('installed_version')}")
+                        elif done and done.get("state") == "failed":
+                            say(f"upgrade activation failed: {done.get('error')}")
+                    _reexec_if_selected(idle=active_now == 0)
+                    nap(5)
+                    continue
+                last_drain_note = ""
+                _reexec_if_selected(idle=active_now == 0)
+            if STOP.exists():
                 break
-            target = free[0]
-            tries[target].append(time.time())
-            log = WORK / "logs" / f"run-{target}.log"
-            say(f"next PR #{target} (chain {n_out + 1}/{limit}; output: {log})")
-            p, pos = spawn_logged_current(log, "run", str(target), "--land")
-            running[target] = [p, log, pos]
-            started.append(target)
-            time.sleep(2)  # let the new chain take its claim before the next pick
-        # no free PR but a slot left: build an issue into a draft PR (one build at a time), unless building is switched off
-        builds = [k for k in running if str(k).startswith("build")]
-        slot = next((f"build{i}" for i in (1, 2, 3) if f"build{i}" not in running), None)  # at most 3 builds at once
-        if max(len(running), chains_out()) < limit and slot and not (WORK / "NO-BUILD").exists() and time.time() >= next_auto:
-            log = WORK / "logs" / f"run-{slot}.log"  # one new build per lap, so two builds never pick the same issue at once
-            say(f"auto slot: an urgent issue, else the next free PR, else a free issue ({len(builds) + 1}/3, output: {log})")
-            p, pos = spawn_logged_current(log, "auto", "--land")  # a built PR that passes goes on to CI and the merge, like any PR
-            running[slot] = [p, log, pos]
-        others = max(0, chains_out() - len(running))
-        if others and others != last_others:
-            say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
-        last_others = others
+            limit = threads()
+            # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: it has its own lock
+            # and lands each PR under that PR's claim. It used to wait for every chain to end, so approvals sat for hours (11-14).
+            if "resume" not in running and time.time() - last_resume > 180:
+                log = WORK / "logs" / "resume.log"
+                launched = spawn_logged_current(log, "resume", allow_exec=not running)
+                if launched is not None:
+                    p, pos = launched
+                    running["resume"] = [p, log, pos]
+                    last_resume = time.time()
+            started = []
+            # keep one slot for `auto` while no build runs: auto builds a free p0/p1 issue before lower-priority PRs (2026-11-15)
+            building = any(str(k).startswith("build") for k in running) or (WORK / "NO-BUILD").exists()
+            pr_limit = limit - 1 if limit > 1 and not building else limit
+            while (n_out := max(len(running), chains_out())) < pr_limit:
+                free = [n for n in pick_free() if n not in running and n not in started]
+                if not free:
+                    break
+                target = free[0]
+                tries[target].append(time.time())
+                log = WORK / "logs" / f"run-{target}.log"
+                say(f"next PR #{target} (chain {n_out + 1}/{limit}; output: {log})")
+                launched = spawn_logged_current(log, "run", str(target), "--land", allow_exec=not running)
+                if launched is None:
+                    break
+                p, pos = launched
+                running[target] = [p, log, pos]
+                started.append(target)
+                time.sleep(2)  # let the new chain take its claim before the next pick
+            # no free PR but a slot left: build an issue into a draft PR (one build at a time), unless building is switched off
+            builds = [k for k in running if str(k).startswith("build")]
+            slot = next((f"build{i}" for i in (1, 2, 3) if f"build{i}" not in running), None)  # at most 3 builds at once
+            if max(len(running), chains_out()) < limit and slot and not (WORK / "NO-BUILD").exists() and time.time() >= next_auto:
+                log = WORK / "logs" / f"run-{slot}.log"  # one new build per lap, so two builds never pick the same issue at once
+                say(f"auto slot: an urgent issue, else the next free PR, else a free issue ({len(builds) + 1}/3, output: {log})")
+                launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)  # a built PR that passes goes on to CI and the merge, like any PR
+                if launched is not None:
+                    p, pos = launched
+                    running[slot] = [p, log, pos]
+            others = max(0, chains_out() - len(running))
+            if others and others != last_others:
+                say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
+            last_others = others
+            _reexec_if_selected(idle=not running and not others)
+            if running or others:
+                nap(10)
+            else:
+                say(f"no free PR; next look in {IDLE // 10} min")
+                nap(IDLE)
+        say("STOP file present; stopped")
+    finally:
         if UPDATE_ROOT is not None:
-            selected = UPDATE_MODULE.loop_restart_target(
-                UPDATE_ROOT, UPDATE_RELEASE, idle=not running and not others
-            )
-            if selected is not None:
-                say(f"all chains are idle; restarting loop on {selected.name}")
-                os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-loop")])
-        if running or others:
-            nap(10)
-        else:
-            say(f"no free PR; next look in {IDLE // 10} min")
-            nap(IDLE)
-    say("STOP file present; stopped")
+            try:
+                UPDATE_MODULE.unregister_loop(UPDATE_ROOT, os.getpid())
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
