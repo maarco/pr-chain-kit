@@ -55,7 +55,10 @@ def pid_alive(pid):
         result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return True
-    return not result.stdout.strip().startswith("Z")
+    status = result.stdout.strip()
+    if result.returncode and not status:
+        return False
+    return not status.startswith("Z")
 
 
 def kill_group(pgid, sig):
