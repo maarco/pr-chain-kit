@@ -159,16 +159,22 @@ pr-chain init --dry-run       # preview setup without writing files
 pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows); requires an existing work folder
 pr-chain run 970 --land       # the loop: review/fix/audit/UI/CI/merge
 pr-chain land 970 --land      # skip review/fix: gate + land at the current head
+pr-chain auto --land          # first free PR; none free: build an issue; none: scout (what the loop starts)
+pr-chain issue 54             # build issue 54 into a DRAFT PR with one fresh builder
+pr-chain scout                # one scout reads the code and files up to --scout-max well-evidenced issues
 pr-chain resume               # PRs waiting on a person
 pr-chain status               # one line per PR the chain has touched
 pr-chain models               # effective model per stage and its source
-pr-chain report [--json] [--since DAYS]  # DAYS must be zero or greater
+pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]   # read-only effectiveness report from the ledger; DAYS must be zero or greater
 pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix-model sonnet --gate-model opus \
   --effort medium --parallelism 2 --review-rounds 2
 pr-chain report --export csv   # project spend, effort and outcome export
 pr-chain report --export markdown
+pr-chain doctor               # stale state, stray labels, loop down, temp usage; writes doctor.json
+pr-chain permissions          # check the GitHub credential's permissions on the configured repo
 pr-chain clean 970            # remove leftover worktrees (never --force)
 pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
+pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
 pr-chain path                 # where the kit's own files live
 ```
 
@@ -193,6 +199,71 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate); the kollab setup (Codex) is `examples/kollab/models.json`.
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
+
+## Configuration reference
+
+Every key `pr-chain.toml` is read for (`chain/config.py`). Relative paths resolve next to the config file when
+they exist there, else under the kit. `chain/tests/test_docs_coverage.py` fails when a key or section the code reads
+is missing from this page or the README.
+
+| Section | Key | Default | Meaning |
+| --- | --- | --- | --- |
+| `[repo]` | `slug` | unset | `owner/name`; env `KIT_REPO` wins |
+| | `default_branch` | `"main"` | the branch PRs merge into |
+| | `checkout` | `~/dev/repo` | a local checkout of `slug`, its default branch kept read-only; env `KIT_CHECKOUT` wins |
+| | `python` | `<checkout>/.venv/bin/python` | interpreter with the repo's dev deps; env `KIT_PYTHON` wins |
+| | `import_guard` | `""` | a module the fold imports to prove tests load it from the worktree, not the main checkout |
+| | `src_globs` | `["packages/*/src", "src"]` | PYTHONPATH roots, globbed inside a worktree, for the fold's checks |
+| | `rules_doc` | `"CONTRIBUTING.md"` | the repo rules every agent skims |
+| | `run_prefix` | `[]` | prefix for the merge-time lint and test commands, `{wt}` = the worktree; empty = python |
+| `[accounts]` | `authors` | `[]` | the chain only ever works on PRs these accounts opened |
+| | `trusted` | `[]` | the only accounts that can approve or give feedback at the human gate |
+| | `merger` | `""` | the gh account that merges and writes labels; env `KIT_MERGER` wins |
+| | `approver_of` | `{}` | PR author to the non-author account named as approver; fallback `merger` |
+| | `checks` | `[]` | required CI checks the chain waits for; env `KIT_CHECKS` (comma list or `json:[...]`) wins |
+| `[paths]` | `work` | state folder `/work` | ledger, `prs/`, logs, claims, STOP, NO-BUILD; env `KIT_WORK` wins |
+| | `worktree_root` | state folder `/wt` | stage worktrees; env `PR_CHAIN_WT_ROOT` wins |
+| | `lane_root` | parent of `worktree_root` | where sibling lane worktrees live, for stale-lane detection |
+| | `lane_status_dir` | unset | `<dir>/*<pr>*/STATUS.md` notes from other writers; a fresh one without DONE or BLOCKED keeps the PR off-limits |
+| | `board_config` | unset | path of `board-config.json` (threads); unset = in the work folder |
+| | `models_file` | the kit's `chain/models.json` | stage models; `commands.json` and `profiles.json` sit beside it |
+| `[labels]` | `human_approved` | `"human-approved"` | the label that sends an `AWAIT-HUMAN` PR to CI and merge |
+| | `blocked` | `[]` | issue labels the chain never builds |
+| `[changelog]` | `forbidden` | `[]` | files no fixer or builder may edit (for example `CHANGELOG.md`) |
+| | `fragment_dir` | `""` | a PR that closes an issue must add `<fragment_dir>/<issue>.<section>.md`; empty = no fragment required |
+| `[ui]` | `enabled` | `true` | `false` turns UI review off |
+| | `paths_regex` | `(\.tsx$\|\.css$\|\.html$)` | a diff touching these paths needs a UI review |
+| | `proof_regex` | `frontend/tests/.+\.mjs$` | browser-proof test files the UI reviewer is told to run |
+| | `frontend_dir` | `""` | the frontend folder; its `node_modules` is linked from the main checkout |
+| | `stamp_file` | `""` | a tracked file the UI stack stamps for its build; worktree cleanup restores it |
+| | `stack_script` | unset | starts the app stack (`up` / `down`); unset = UI PRs end `STACK-DOWN` |
+| | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
+| | `term_shots_script` | unset | terminal-screenshot helper for PRs that add tmux specs |
+| | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
+| `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing |
+| `[agent]` | `env` | `{}` | extra variables every stage agent gets |
+| | `env_allowlist` | unset | when set, an agent sees only these names plus `env`; token-like values are dropped |
+| | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
+| | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
+| | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
+| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable` (absolute paths, default `[]`), `network` (`true`), `env_allowlist` (unset), `home` (`"inherit"`), `permission_mode` (`"read-only"`) and `backend` (`"auto"`) |
+| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; selected profiles require Linux bubblewrap, while unlisted stages keep the existing behavior |
+| `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
+| `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
+| `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off |
+| `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
+| | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
+| `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
+| `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
+| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; none = ruff + pytest |
+| `[runner]` | `type` | `"local"` | stage execution location: `local`, `container` or `ssh` |
+| | `image` | required for `container` | container image with the agent CLI and tools |
+| | `size` | `"default"` | container CPU count |
+| | `tools` | `[]` | tools available in the container image |
+| | `network` | `"default"` | container network name |
+| | `runtime` | `"docker"` | Docker-compatible container CLI |
+| | `hosts` | required for `ssh` | SSH config hosts available for stage work |
+| | `per_host_limit` | `1` | maximum concurrent stages per SSH host |
 
 ## Loop and board
 

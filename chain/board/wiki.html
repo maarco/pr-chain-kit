@@ -117,19 +117,19 @@ const STEPS={
  audit:{t:'Audit',lane:'chain',sub:'gate',role:'gate',prompts:['review.md'],
   d:'After a review PASS, a different agent audits the PR with the review brief. FAIL goes back to a fixer.',r:['Cap: 2 audits per run.']},
  ui:{t:'UI Review',lane:'chain',sub:'UI PRs only',role:'ui',prompts:['ui-review.md'],
-  d:'Builds a scratch web UI stack, then a fresh vision agent takes the shot of the changed behavior. Line 1 of ui-verdict.md: PASS, FAIL, NOT-SHOWN or STACK-BROKEN.',
-  r:['FAIL goes to a UI fixer and only the vision review reruns, at most 3 times.','A defect in markup the PR did not touch never fails it; it becomes a follow-up issue.','STACK-BROKEN is the stack\'s fault, not the PR\'s: BUILD-FAILED, retried.']},
+  d:'Builds a scratch web UI stack, then a fresh vision agent takes the shot of the changed behavior. Line 1 of ui-verdict.md: PASS, FAIL, NOT-SHOWN or STACK-BROKEN. STACK-DOWN means the stack never started: no [ui] stack_script, or its up command failed.',
+  r:['FAIL goes to a UI fixer and only the vision review reruns, at most 3 times.','A defect in markup the PR did not touch never fails it; it becomes a follow-up issue.','STACK-BROKEN and STACK-DOWN are the stack\'s fault, not the PR\'s: BUILD-FAILED, retried.','Screenshots are taken with animations off, so a resize or theme change has finished before the capture.','The kit itself is reviewed on a seeded copy of its own board (examples/kit_ui_stack.py).']},
  gate:{t:'Human Gate',lane:'chain',sub:'you',role:null,prompts:[],
-  d:'UI PRs only: the screenshots are posted on the PR and it waits as AWAIT-HUMAN. Add the human-approved label to approve, or comment to send changes to a fixer.',
-  r:['An approval stands for that head and any main-only move of it.','A label older than the newest screenshots does not count; remove and add it again.']},
+  d:'UI PRs only: the screenshots are posted on the PR and it waits as AWAIT-HUMAN. Add the human-approved label to approve, or comment to send changes to a fixer. On the board, the PR detail has View Screens (the gate screenshots) and Approve Screens (adds the label for that exact head after checking the PR has not moved).',
+  r:['An approval stands for that head and any main-only move of it.','A label older than the newest screenshots does not count; remove and add it again.','A new gate removes an older human-approved label and says so in its comment.','A push that changes no UI file keeps the approval: once the rerun passes review, audit and UI review, the gate moves to the new head and keeps the label.']},
  ci:{t:'CI',lane:'chain',sub:'required checks',role:null,prompts:[],
   d:'Waits for required checks. Still running: the PR ends WAITING-CI, its slot is freed, and Resume lands it when CI is green.',
   r:['Red: CI-RED, the next run sends the failing lines to a fixer first.','Main moved while waiting: fold, merge-only addendum, and the UI verdict carries when no web UI file changed.']},
  merge:{t:'Merge',lane:'chain',sub:'merge commit',role:null,prompts:[],
   d:'Approves as the non-author account and merges with a merge commit. A refusal ends LAND-STOPPED with the reason; Resume tries again once the PR changes, 3 times per head.',
-  r:['The PR body needs an explicit Closes/Fixes/Refs #N line for the definition-of-done check.','Batch mode: the chain ends BATCH-READY instead: the PR is approved at its audited head and marked ready, not merged; Batch Land lands it.']},
+  r:['The PR body needs an explicit Closes/Fixes/Refs #N line for the definition-of-done check.','Batch mode: the chain ends BATCH-READY instead: the PR is approved at its audited head and marked ready, not merged; Batch Land lands it.','When the approver cannot post the independent review status, the merger account posts it.','A PR a merge bot merges while the chain waits for CLEAN counts as landed, not as a failed try.']},
  guide:{t:'Every Agent',lane:'rules',sub:'field-guide.md',role:null,prompts:['field-guide.md'],
-  d:'Inlined into every review, audit, fix, build, UI review and redesign brief: what each answer costs, which file replaces each GitHub action, safety rules, reading limits, the repo map and the CI checks with their local commands.',r:[]}
+  d:'Inlined into every review, audit, fix, build, UI review and redesign brief: what each answer costs, which file replaces each GitHub action, safety rules, reading limits, the repo map and the CI checks with their local commands.',r:['An agent past agent_timeout_minutes has its whole process group stopped, children included.','daily_token_cap ([limits]) refuses new agent launches once the day\'s ledger usage reaches it, or when usage cannot be read.','Each stage agent gets a private temp folder that worktree cleanup removes.']}
 };
 const LANES=[['loop','Loop Lap',['resume','batch','pick','run','auto','nap']],['chain','Each Chain',['carry','fold','review','fix','audit','ui','gate','ci','merge']],['rules','Rules',['guide']]];
 const BACK={fix:'↺ Review'};
