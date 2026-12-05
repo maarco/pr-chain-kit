@@ -842,7 +842,8 @@ for pending in (True, False):
     check(f"pick: WAITING-CI with CI {'pending' if pending else 'settled'} is {'held' if pending else 'free'}", g9.owner_reason(p19, "") is None, not pending)
 g9.resume_all(types.SimpleNamespace())
 check("resume: a settled PR stays the threads' job (no second look, no inline run)", runs, [])
-g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review", ci_wait_at={"h1": time.time() - 2 * 3600})))
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "ci_wait": "review",
+                                        "ci_wait_at": {"h1": time.time() - 2 * 3600}}))
 runs.clear(); g9.ci_pending = lambda pr, h: True; g9.ci_runs_open = lambda h: False
 g9.resume_all(types.SimpleNamespace())
 check("resume: missing checks past the limit keep waiting without a fixer", runs, [])
