@@ -81,7 +81,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
    job and platform instead. When every
    failing test also failed in the base's recent CI runs, the script reruns the failed jobs once instead
-   of calling a fixer (`main_flake_rerun`).
+   of calling a fixer (`main_flake_rerun`). Missing or pending required checks keep the PR in `WAITING-CI`;
+   after `ci_wait_max_minutes` the reason asks an operator to inspect CI and frees the focus slot for other work.
+   Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
 3. FAIL → FIX (new agent, red-first, commits locally; the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`).
 4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
@@ -120,6 +122,8 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
   on added lines, and for builders a `[changelog] fragment_dir` fragment plus a test file — then pushes.
 - Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
   gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
+  Fix rounds check only their added lines that are also in the PR delta, excluding earlier PR lines and changes
+  brought in by a main merge. Build rounds check the whole PR delta.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
   with a `priority/p<N>` label; `pick_issue()` sorts by that label first, so the harmful ones build first.
 - Config-derived placeholders `render()` fills from `pr-chain.toml`: `{{ENV}}` (the `[agent] env`
@@ -306,3 +310,9 @@ without an attempt ID cannot prove an exit status and may be recreated after the
 - Never push to a branch the chain owns while its status is `running`.
 - Never move a chain PR forward by hand: no skip flags over a UI FAIL, no editing STATE.json or verdict
   files. A PR that stalls is a chain bug: fix the brief or the script, then rerun.
+
+### Builder launch failures
+
+A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way. Builds that actually run and fail remain `BUILD-FAILED` and need operator attention.
+
+Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.

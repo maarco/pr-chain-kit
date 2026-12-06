@@ -66,7 +66,7 @@
   },
   "ci_wait_max_minutes": {
    "value": 60,
-   "what": "minutes a head may wait for CI before the review; then a fixer gets it"
+   "what": "minutes before a pre-review CI wait asks an operator to inspect it; batch waits use this as a timeout"
   },
   "max_steps": {
    "value": 400,
@@ -831,9 +831,9 @@
    "scope": "per head",
    "limit": "ci_wait_max_minutes",
    "when_hit": {
-    "status": "a fixer gets 'required checks never finished'",
-    "github": "the fixer's push if it finds the cause",
-    "comes_back": "the fixer's new head waits for CI again; a fixer that cannot fix it rests"
+    "status": "WAITING-CI with an operator-facing reason; focus slot released",
+    "github": "nothing",
+    "comes_back": "resume rechecks until required CI settles"
    }
   },
   "ci_reruns": {
