@@ -1,5 +1,13 @@
 """auto builds an issue while the focus set has room; it waits only when the set is full (#248). Stubs only (no gh, no agents)."""
-import atexit, importlib.machinery, importlib.util, math, os, pathlib, shutil, sys, tempfile
+import atexit
+import importlib.machinery
+import importlib.util
+import math
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="i248--prc"))
 atexit.register(shutil.rmtree, tmp, True)
