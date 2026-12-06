@@ -2663,6 +2663,23 @@ def retire_head_verdicts(pr, cur):
             d.rename(d.with_name(d.name + f".old{int(time.time())}"))
 
 
+def landing_conflict(pr, a, tag, approved):
+    """Give a landing conflict to the same fixer as a review-round conflict."""
+    head = branch_head(pr_info(pr))
+    vp = WORK / "prs" / str(pr) / f"r{tag}-conflict.md"
+    vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
+                  "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
+    new_head, note = fix(pr, tag, a.fix_model, vp, head, None)
+    if new_head == "FETCH-FAILED":
+        return "FETCH-FAILED", note
+    if not new_head or new_head in ("DISPUTE", head):
+        return "RESTING", f"conflict fixer produced nothing usable: {note}"
+    if not main_only_move(head, new_head) or (approved and not standing_approval(pr, pr_info(pr), approved, new_head)):
+        set_state(pr, rest_total=0, rests={})
+        return "RESTING", "the conflict fix needs review at the new head"
+    return None, ""
+
+
 def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
@@ -3009,7 +3026,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
     # (up to DRIFT_TRIES): fold main in, cover the moved head (merge-only addendum, or the full audit), CI, land.
     if from_gate and not a.no_gate and not approved:  # `land`: no audit ran in this process yet
         if fold(pr, pr_info(pr)) is None:
-            return die(pr, "RESTING", "conflict with main")
+            status, why = landing_conflict(pr, a, "land-audit", None)
+            if status:
+                return die(pr, status, why)
         g, gp, head = audit_current(pr, a, "land", first_head)
         ledger(pr=pr, stage="audit", n="land", verdict=g, head=head, model=a.gate_model)
         if g == "FETCH-FAILED":  # the head is not in the clone: no landing audit ran; retried at that head (#62)
@@ -3026,7 +3045,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "STOPPED", "STOP file")
         if not DRY:
             if fold(pr, pr_info(pr)) is None:
-                return die(pr, "RESTING", "conflict with main after the " + ("human approval" if approved else "audit"))
+                status, why = landing_conflict(pr, a, f"land{tries}", approved)
+                if status:
+                    return die(pr, status, why)
             cur = branch_head(pr_info(pr))
             if cur != head:  # the head moved after the audit (main folded in, or a push): the audit does not cover it
                 g, gp, covered, how = cover_moved_head(pr, a, head, f"land{tries}", first_head)
