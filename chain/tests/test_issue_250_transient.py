@@ -57,6 +57,7 @@ TRANSIENT_WHYS = [
     "gh api --paginate repos/owner/repo/pulls: You have exceeded a secondary rate limit. Please wait a few minutes.",
     "gh api --paginate repos/owner/repo/pulls/1/reviews: gh: Server Error (HTTP 502)",
     "fold.py failed rc=1: Traceback (most recent call last): subprocess.TimeoutExpired: Command ['npm', 'ci'] timed out after 600 seconds",
+    "npm ci: timed out after 600 s",
 ]
 # An ordinary failure still uses a retry, and so does a 4xx: the PR or the request is at fault, not the host.
 COUNTED_WHYS = [
