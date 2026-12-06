@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory(prefix="configured-ruff-") as directory:
     root = Path(directory)
     repo = root / "repo"
     repo.mkdir()
+    (repo / "pyproject.toml").write_text('[tool.ruff.lint]\nselect = ["E702"]\n')
 
     def git(*args):
         return subprocess.run(
