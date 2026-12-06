@@ -79,7 +79,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
    required check sends the failing log lines to the fixer and no reviewer runs on that head. If all red
    checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
-   job and platform instead. When every
+   job and platform instead. If a failed job ran on the host platform, including when a run-level URL
+   makes its relationship to the required check ambiguous, the normal red-CI path applies. When every
    failing test also failed in the base's recent CI runs, the script reruns the failed jobs once instead
    of calling a fixer (`main_flake_rerun`). Missing or pending required checks keep the PR in `WAITING-CI`;
    after `ci_wait_max_minutes` the reason asks an operator to inspect CI and frees the focus slot for other work.
@@ -90,7 +91,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
-   the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`).
+   the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
+   head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
+   error during `resume` leaves the waiting state in place for the next pass.
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
    disposable work folder with sample PRs, issues, ledger rows and gate screenshots, plus a local `gh` fixture.
    Other projects keep their own `[ui] stack_script`; it must start the PR worktree and return its loopback URL.
