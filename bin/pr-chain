@@ -1358,15 +1358,17 @@ def make_wt(path, ref, branch=None):
             if generation.exists():
                 shutil.rmtree(generation)
             try:
-                shutil.copytree(source, generation, ignore=shutil.ignore_patterns("node_modules", ".git"))
+                snapshot = generation / "checkout"
+                shutil.copytree(CHECKOUT, snapshot, ignore=shutil.ignore_patterns("node_modules", ".git"))
+                install_dir = snapshot / CFG.ui_frontend_dir
                 # Install the exact lockfile compared above even if the checkout changes.
-                (generation / "package-lock.json").write_bytes(lock_bytes)
-                sh("npm", "ci", "--no-audit", "--no-fund", cwd=generation, timeout=900, check=True)
+                (install_dir / "package-lock.json").write_bytes(lock_bytes)
+                sh("npm", "ci", "--no-audit", "--no-fund", cwd=install_dir, timeout=900, check=True)
                 (generation / ".complete").touch()
             except BaseException:
                 shutil.rmtree(generation, ignore_errors=True)
                 raise
-        (fe / "node_modules").symlink_to(generation / "node_modules")
+        (fe / "node_modules").symlink_to(generation / "checkout" / CFG.ui_frontend_dir / "node_modules")
 
 
 STAMPED = CFG.ui_stamp_file  # the UI stack stamps it for the build; stacks before 11-13 left it modified
