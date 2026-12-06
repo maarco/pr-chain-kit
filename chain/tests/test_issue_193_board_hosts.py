@@ -3,9 +3,9 @@ import http.client
 import importlib.machinery
 import importlib.util
 import os
-from pathlib import Path
 import tempfile
 import threading
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
