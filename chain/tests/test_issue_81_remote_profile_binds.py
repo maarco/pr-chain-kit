@@ -30,7 +30,7 @@ def test_remote_runners_drop_controller_profile_binds(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runners.subprocess, "run", fake_ssh)
     assert runners.SSHTransport().run("host", command, workspace, {}, 10) == 0
-    ssh_stage = next(value for value in ssh_commands if "cd " in value)
+    ssh_stage = next(value for value in ssh_commands if value.startswith("cd "))
     assert str(host_output) not in ssh_stage and str(host_home) not in ssh_stage, ssh_stage
 
     with mock.patch.object(runners.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
