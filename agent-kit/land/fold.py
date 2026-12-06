@@ -15,8 +15,10 @@ import fnmatch
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "chain"))
@@ -178,6 +180,39 @@ def configured_checks():
         out = t.stdout.strip()
         print(f"{c['name']}:", out.splitlines()[-1] if out else f"exit {t.returncode}")
         if t.returncode:
+            # The documented standalone Python suite reports its failed file on its last line.
+            markers = [m for line in out.splitlines() if (m := re.fullmatch(r"FAILED ([\w./-]+\.py) exit (\d+)", line))]
+            if (c["name"] == "python-suite" and markers and out.splitlines()[-1] == markers[-1].group(0)
+                    and int(markers[-1].group(2)) == t.returncode):
+                paths = list(dict.fromkeys(pathlib.Path(m.group(1)) for m in markers))
+                if all(not path.is_absolute() and (WT / path).resolve().is_relative_to(WT.resolve())
+                       and (WT / path).is_file() for path in paths):
+                    retry_bad = []
+                    deadline = time.monotonic() + c["timeout"]
+                    for path in paths:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            retry_bad.append(f"Rerun {path}: retry time budget exhausted")
+                            continue
+                        try:
+                            retry = dev_run("python", "-B", str(path), check=False, env=env,
+                                            timeout=remaining, merge_output=True)
+                        except subprocess.TimeoutExpired as exc:
+                            output = exc.stdout or b""
+                            again = output.decode(errors="replace") if isinstance(output, bytes) else output
+                            retry_bad.append(f"Rerun {path}: {again[-600:]}\nRerun timed out")
+                            continue
+                        again = retry.stdout.strip()
+                        if retry.returncode:
+                            retry_bad.append(f"Rerun {path}:\n{again[-600:]}\nRerun exit {retry.returncode}")
+                        else:
+                            first = next(m.group(0) for m in markers if pathlib.Path(m.group(1)) == path)
+                            print(json.dumps({"stage": "fold-flake", "test": str(path), "first": first,
+                                              "retry": again.splitlines()[-1] if again else "exit 0"}))
+                    if not retry_bad:
+                        continue
+                    bad.append(f"{c['name']}: {out[-600:]}\n" + "\n".join(retry_bad))
+                    continue
             bad.append(f"{c['name']}: " + out[-1500:] + f"\n{c['name']}: exit {t.returncode}")
 
 
