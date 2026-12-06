@@ -248,6 +248,7 @@ is missing from this page or the README.
 | | `lane_status_dir` | unset | `<dir>/*<pr>*/STATUS.md` notes from other writers; a fresh one without DONE or BLOCKED keeps the PR off-limits |
 | | `board_config` | unset | path of `board-config.json` (threads); unset = in the work folder |
 | | `models_file` | the kit's `chain/models.json` | stage models; `commands.json` and `profiles.json` sit beside it |
+| `[board]` | `allowed_hosts` | `[]` | extra Host header authorities accepted for board writes through a proxy or VPN; empty keeps the default loopback host |
 | `[labels]` | `human_approved` | `"human-approved"` | the label that sends an `AWAIT-HUMAN` PR to CI and merge |
 | | `blocked` | `[]` | issue labels the chain never builds |
 | `[changelog]` | `forbidden` | `[]` | files no fixer or builder may edit (for example `CHANGELOG.md`) |
