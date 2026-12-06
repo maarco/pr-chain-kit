@@ -244,7 +244,7 @@ configured_load = (
     "loader.exec_module(module); print(module.LIM['max_rounds'])"
 )
 configured_result = subprocess.run([sys.executable, "-B", "-c", configured_load], cwd=root, env=configured_env,
-                                   capture_output=True, text=True)
+                                   capture_output=True, text=True, check=False)
 check("configured max_rounds -2 stays finite", (configured_result.returncode, configured_result.stdout.strip()), (0, "-2"))
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall flow checks passed")
