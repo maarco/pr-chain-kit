@@ -441,6 +441,7 @@
    "next": {
     "stop": "STOPPED",
     "conflict": "RESTING",
+    "fetch_failed": "FETCH-FAILED",
     "moved": "land_cover",
     "same": "ui_final_check"
    }
