@@ -402,6 +402,15 @@ def test_github_repo_comes_from_the_remote_url() -> None:
         github_repo("https://gitlab.com/owner/name.git")
 
 
+@pytest.mark.parametrize("url", [
+    "ssh://git@github.com:22/owner/repo.git",
+    "ssh://git@github.com:2222/owner/repo",
+    "ssh://git@github.com:22/owner/repo.git/",
+])
+def test_github_repo_accepts_ssh_port(url: str) -> None:
+    assert cli.github_repo(url) == "owner/repo"
+
+
 def test_fetch_writes_only_merge_flow_refs(repo: Path, tmp_path: Path) -> None:
     from merge_flow import fetch
 
