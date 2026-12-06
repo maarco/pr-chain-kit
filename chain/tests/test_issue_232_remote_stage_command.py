@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from chain import runners
-from chain.tests.test_remote_path_boundary import test_ssh_drops_controller_readonly_binds as check_binds
+from chain.tests.test_remote_path_boundary import (
+    test_ssh_drops_controller_readonly_binds as check_binds,
+)
 
 
 def test_remote_stage_with_cd_suffix(monkeypatch, tmp_path):
