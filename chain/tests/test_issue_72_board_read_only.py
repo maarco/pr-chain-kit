@@ -126,5 +126,10 @@ def test_pr_page_offers_lock_visibility_without_control_buttons():
         assert control not in page
 
 
+def test_pr_lock_notice_precedes_the_long_attention_content():
+    page = (ROOT / "chain/board/prs.html").read_text()
+    assert page.index("PR lock active") < page.index("${attn(d)}")
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
