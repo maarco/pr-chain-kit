@@ -3312,6 +3312,12 @@ def pick_issue(a=None):
     return free[0]["number"] if free else None
 
 
+def focus_full(focus):
+    """True while every prs_at_once slot holds a focus PR in flight. With room left, auto may build an issue; the old rule
+    (any focus PR in flight blocks the build) dates from prs_at_once = 1 and starved the builder at 12 (#248)."""
+    return len(focus or ()) >= LIM["prs_at_once"]
+
+
 def build_issue(n, a):
     """One fresh builder turns an issue into commits in its own worktree; this script checks, pushes and opens the DRAFT PR."""
     if STOPFILE.exists():
@@ -4807,7 +4813,7 @@ def main():
                     if pr is not None:
                         results.append((pr, run_chain(pr, a)))
                     else:
-                        if cmd_pick.focus:  # one at a time: while the focus PR waits on its CI, nothing else starts, no build
+                        if focus_full(cmd_pick.focus):  # every focus slot is taken: nothing else starts, no build (#248)
                             results.append(("focus", "skipped: " + ", ".join(f"#{k}" for k in cmd_pick.focus) + " in flight"))
                             break
                         if NO_BUILD.exists():
