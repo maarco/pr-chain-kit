@@ -110,6 +110,11 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
+For a check named `python-suite` using that `FAILED <file>.py exit <code>` final line, fold reruns the
+reported Python files individually in the same environment, within one additional check timeout. If they
+all pass, the fold continues; each passing retry is recorded as `fold-flake` in the ledger and filed or
+appended to an existing issue for that file. A failed or timed-out retry remains a failure and includes both
+outputs for the fixer. Failures without a recognized file remain failures.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
@@ -197,7 +202,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
-- Project exports use only ledger data. Missing or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
 - `simulate-spend` estimates a batch from local recorded agent runs. Model flags match exact ledger model names;
