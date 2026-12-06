@@ -8,6 +8,7 @@ import pathlib
 import sys
 import tempfile
 import threading
+import time
 
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -55,7 +56,16 @@ bd.spend_cache["key"] = None
 check("a cleared cache reads it all again", ([r["pr"] for r in bd.spend_runs()], SEEN), ([9], [9]))
 
 SEEN.clear()
+add(row(6))
+bd.run_usage = lambda r: (SEEN.append(r["pr"]), bd.spend_reset(), (100, 1.0, ""))[2]
+bd.spend_runs()
+bd.run_usage = lambda r: (SEEN.append(r["pr"]), (100, 1.0, ""))[1]
+SEEN.clear()
+check("rates that change during a read make the next read price every row again", ([r["pr"] for r in bd.spend_runs()], SEEN), ([9, 6], [9, 6]))
+
+SEEN.clear()
 add(row(5))
+bd.run_usage = lambda r: (SEEN.append(r["pr"]), time.sleep(0.2), (100, 1.0, ""))[2]  # slow, so the requests overlap
 ts = [threading.Thread(target=bd.spend_runs) for _ in range(8)]
 [t.start() for t in ts]
 [t.join() for t in ts]

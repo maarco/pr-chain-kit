@@ -584,7 +584,7 @@ def ledger_rows(n=400):
 
 TOK_CODEX = re.compile(r"tokens used\s*\n?\s*([\d,]+)")
 tok_cache = {}
-spend_cache = {"key": None, "runs": [], "pos": 0, "ino": None}
+spend_cache = {"key": None, "runs": [], "pos": 0, "ino": None, "gen": 0}
 spend_lock = threading.Lock()  # one thread reads the ledger; the rest wait for its result
 
 
@@ -667,7 +667,7 @@ def rates():
         if changed:
             tok_cache.clear()
             rate_used.clear()
-            spend_cache["key"] = None
+            spend_reset()
     return rates_cache["data"]
 
 
@@ -789,6 +789,12 @@ def run_usage(row):
     return tok_cache[key]
 
 
+def spend_reset():
+    """Price everything again on the next read (the rates changed). A read already under way notices and does not keep its key."""
+    spend_cache["key"] = None
+    spend_cache["gen"] += 1
+
+
 def spend_runs():
     """Every ledger row that is an agent run or a chain end, each agent run with its token count. Rebuilt when the ledger grows."""
     f = WORK / "ledger.jsonl"
@@ -802,6 +808,7 @@ def spend_runs():
         if spend_cache["key"] != key:
             # The ledger only grows: read just the lines added since the last read. A new file, a shorter one or a
             # cleared cache (rates changed) reads it all again.
+            gen = spend_cache["gen"]
             pos = spend_cache["pos"] if spend_cache["key"] and spend_cache["ino"] == st.st_ino and st.st_size >= spend_cache["pos"] else 0
             with f.open("rb") as fh:
                 fh.seek(pos)
@@ -819,6 +826,8 @@ def spend_runs():
                 elif r.get("stage") == "end":
                     runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
             spend_cache.update(key=key, runs=(spend_cache["runs"] if pos else []) + runs, pos=pos + whole, ino=st.st_ino)
+            if spend_cache["gen"] != gen:  # the rates changed during this read: read it all again next time
+                spend_cache["key"] = None
         return spend_cache["runs"]
 
 
