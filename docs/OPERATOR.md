@@ -154,7 +154,7 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
 | `BUILD-FAILED` | the scratch UI stack did not build, or the UI reviewer answered `STACK-BROKEN` | the loop retries (3 per head); the fault is in the stack script or the app, not the PR |
 | `LAND-STOPPED` | merge refused; `why` holds the reason (example: PR body has no `Fixes #N` link) | fix the named thing on the PR; `resume` lands it again once the PR changed, 3 times per head |
 | `MAIN-MOVING` | still behind base after 3 folds | run it again later |
-| `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail |
+| `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail. A GitHub rate limit, an HTTP 5xx or a timeout is marked `transient, not counted` and uses none of the 3, up to 10 times per head |
 | `FETCH-FAILED` | the remote fetch of the PR head failed before its worktree was made: the head is not in the clone yet, or the remote did not answer | nothing: `pick` hands it out again at the same head, 3 times per head; the `fetch-failed` line in `ledger.jsonl` holds the git error |
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
