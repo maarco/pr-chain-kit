@@ -3674,9 +3674,9 @@ def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
-    if not pngs:
-        return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
     if DRY:
+        if not pngs:
+            return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
         log(f"[dry] would push {len(pngs)} screenshots and post the human-gate comment on #{pr}")
         return "DRY"
     # An approval label from before this gate approved an older head and would never count (human_signal reads only
@@ -3701,6 +3701,15 @@ def human_gate(pr, head, ui_vp, a):
             set_state(pr, gate_head=head)
             ledger(pr=pr, stage="approval-stands", old=old, head=head, why="no UI file changed")
         return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
+    if old == head and prev.get("gate_comment"):
+        cid = prev["gate_comment"]
+        comment = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}")
+        if comment.returncode == 0:
+            return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
+        if not re.search(r"\bHTTP 404\b", comment.stderr or comment.stdout, re.I):
+            raise RuntimeError(f"gh api comment {cid}: {(comment.stderr or comment.stdout)[-300:]}")
+    if not pngs:
+        return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
     commit, rel = push_shots(pr, head, shots)
     base = f"https://github.com/{REPO}/blob/{commit}/{rel}"
     imgs = "\n".join(f"<img src=\"{base}/{p.name}?raw=true\" width=\"320\" alt=\"{p.stem}\">" for p in pngs)
@@ -4030,6 +4039,9 @@ def resume_all(a):
                                 f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
                 later.append((pr, seed))
         except RuntimeError as e:
+            if re.search(r"rate limit", str(e), re.I):
+                log(f"#{pr} GitHub rate limit; resume retries on the next pass")
+                continue
             results.append((pr, die(pr, "ERROR", str(e)[:200])))
     # A person's comments start a whole fixer chain (fix, review, audit, UI review: an hour or more). Every landing in this
     # pass goes first; #1057 (approved, CI green) waited behind #1050's comments on 11-14.
