@@ -83,6 +83,13 @@ check("dead ends: a loop without a counted node is found",
       chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"again": "b", "ok": "DONE"}},
                                     "b": {"do": "x", "next": {"ok": "a"}}}, _done)),
       ["loop a -> b has no counted node with a limit"])
+check("dead ends: an inner loop that avoids the limited node is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "count": "n", "limit": "max_rounds", "on_limit": "DONE", "next": {"ok": "DONE", "go": "b"}},
+                                    "b": {"do": "x", "next": {"stay": "b", "back": "a"}}}, _done)),
+      ["loop b has no counted node with a limit"])
+check("dead ends: an on_limit edge back into its own loop is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "count": "n", "limit": "max_rounds", "on_limit": "a", "next": {"ok": "DONE", "go": "a"}}}, _done)),
+      ["a: on_limit stays inside its own loop"])
 check("dead ends: a waiting state with no resume, retry, label or exit_by is found",
       chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "HELD"}}}, {"HELD": {"group": "waiting"}})),
       ["HELD: waiting with no way out (resume, retryable, label or exit_by)"])
