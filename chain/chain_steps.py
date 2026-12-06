@@ -548,8 +548,9 @@ def agent_land_audit(ctx, args):
     if not (ctx.from_gate and not ctx.a.no_gate and not ctx.approved):
         return "skip"
     if pc.fold(pr, pc.pr_info(pr)) is None:
-        ctx.why = "conflict with main"
-        return "fold_conflict"
+        status, ctx.why = pc.landing_conflict(pr, ctx.a, "land-audit", None)
+        if status:
+            return "fetch_failed" if status == "FETCH-FAILED" else "fold_conflict"
     g, gp, ctx.head = pc.audit_current(pr, ctx.a, "land", ctx.first_head)
     pc.ledger(pr=pr, stage="audit", n="land", verdict=g, head=ctx.head, model=_model(ctx, args))
     if g == "FETCH-FAILED":
@@ -570,8 +571,9 @@ def land_try(ctx, args):
     if pc.DRY:
         return "same"
     if pc.fold(pr, pc.pr_info(pr)) is None:
-        ctx.why = "conflict with main after the " + ("human approval" if ctx.approved else "audit")
-        return "conflict"
+        status, ctx.why = pc.landing_conflict(pr, ctx.a, f"land{ctx.counts['land_laps']}", ctx.approved)
+        if status:
+            return "fetch_failed" if status == "FETCH-FAILED" else "conflict"
     ctx.cur = pc.branch_head(pc.pr_info(pr))
     return "moved" if ctx.cur != ctx.head else "same"  # moved: main folded in, or a push; the audit does not cover it
 
