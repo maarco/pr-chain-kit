@@ -88,6 +88,26 @@ def scenario_counted():
         check(f"ordinary #{i + 1}: ERROR still uses a retry", (read_state(pr).get("retries") or {}).get(head, 0), 1)
 
 
+def scenario_pr_failure_text():
+    # The PR's own failure text can mention a rate limit or an HTTP 500 (a test named for it, a log line). Only a failure
+    # of the host's own call counts as transient: a CI-RED, and an ERROR whose text is not a gh or fold failure, still count.
+    cases = [("CI-RED", "required checks: RED test_rate_limit_backoff"),
+             ("CI-RED", "required checks: RED unit (HTTP 500 from the mock server)"),
+             ("ERROR", "pytest: test_retry_after_http_503 failed")]
+    for i, (status, why) in enumerate(cases):
+        pr, head = 5001 + i, f"HEAD{5001 + i}"
+        pc.set_state(pr, head=head)
+        with contextlib.redirect_stdout(io.StringIO()):
+            pc.die(pr, status, why)
+        check(f"PR failure text #{i + 1} ({status}) still uses a retry", (read_state(pr).get("retries") or {}).get(head, 0), 1)
+
+
+def scenario_pr_zero():
+    with contextlib.redirect_stdout(io.StringIO()):
+        pc.die(0, "ERROR", "gh pr view 0 -R owner/repo: Could not resolve to a PullRequest")
+    check("die with PR 0 writes no prs/0 folder", (pc.WORK / "prs" / "0").exists(), False)
+
+
 def scenario_bound():
     # A deterministic timeout looks transient too; it must still reach the retry cap instead of looping forever.
     pr, head = 3001, "HEAD3001"
@@ -119,7 +139,8 @@ def scenario_status():
 
 
 for name, fn in [("transient", scenario_transient), ("counted", scenario_counted), ("bound", scenario_bound),
-                 ("no PR", scenario_no_pr), ("status", scenario_status)]:
+                 ("no PR", scenario_no_pr), ("status", scenario_status),
+                 ("PR failure text", scenario_pr_failure_text), ("PR 0", scenario_pr_zero)]:
     scenario(name, fn)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall issue 250 checks passed")
