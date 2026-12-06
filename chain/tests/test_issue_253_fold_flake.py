@@ -30,6 +30,9 @@ env = {
     "HOME": str(tmp),
 }
 up, seed, train = tmp / "up.git", tmp / "seed", tmp / "train"
+fold_script = pathlib.Path(
+    os.environ.get("PRC_FOLD_SCRIPT", kit / "agent-kit/land/fold.py")
+)
 
 
 def g(*a, cwd=seed):
@@ -134,7 +137,7 @@ def fold(name):
         "KIT_PYTHON": sys.executable,
     }
     return subprocess.run(
-        [sys.executable, "-B", str(kit / "agent-kit/land/fold.py"), "1"],
+        [sys.executable, "-B", str(fold_script), "1"],
         env=e,
         check=False,
         capture_output=True,
@@ -152,7 +155,7 @@ text += (
         [
             "sh",
             "-c",
-            "python -B tests/test_flaky.py || { rc=$?; echo FAILED tests/test_flaky.py exit $rc; exit $rc; }",
+            "python -B ./tests/test_flaky.py || { rc=$?; echo FAILED ./tests/test_flaky.py exit $rc; exit $rc; }",
         ]
     )
     + "\ntimeout = 30\n"
@@ -167,6 +170,11 @@ check(
 check(
     "transient test records fold-flake and file",
     "fold-flake" in r.stdout and "tests/test_flaky.py" in r.stdout,
+    r.stdout[-1000:],
+)
+check(
+    "transient test preserves dot-prefixed first marker",
+    '"first": "FAILED ./tests/test_flaky.py exit 1"' in r.stdout,
     r.stdout[-1000:],
 )
 (tmp / "state").unlink(missing_ok=True)
