@@ -106,6 +106,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
 
+Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
+For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
+file and exit code even when the test exits without output. Adapt its test path to your project.
+
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
 resources, then remove the `chain/needs-person` label to allow a retry. The reason includes the diagnostic.
@@ -125,6 +129,7 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
   on added lines, and for builders a `[changelog] fragment_dir` fragment plus a test file — then pushes.
 - Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
   gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
+  Both gates and the safe fixes use Ruff from the configured Python interpreter, regardless of the Ruff on PATH.
   Fix rounds check only their added lines that are also in the PR delta, excluding earlier PR lines and changes
   brought in by a main merge. Build rounds check the whole PR delta.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
