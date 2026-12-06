@@ -2422,6 +2422,11 @@ class H(BaseHTTPRequestHandler):
         if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match:
             self.send_error(404)
             return
+        hosts = self.headers.get_all("Host", [])
+        allowed_hosts = (f"127.0.0.1:{self.server.server_port}", *CONF.board_allowed_hosts)
+        if len(hosts) != 1 or hosts[0].lower() not in allowed_hosts:
+            self.send_error(403, "untrusted Host")
+            return
         origin = self.headers.get("Origin")
         if not (self.headers.get("Content-Type") or "").startswith("application/json") or (
                 origin and origin.split("://", 1)[-1] != (self.headers.get("Host") or "")):
