@@ -32,8 +32,9 @@ PY = kit.PYTHON
 pr, push = sys.argv[1], "--push" in sys.argv
 
 
-def run(*cmd, check=True, **kw):
-    p = subprocess.run(cmd, cwd=WT, capture_output=True, text=True, **kw)
+def run(*cmd, check=True, merge_output=False, **kw):
+    p = subprocess.run(cmd, cwd=WT, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT if merge_output else subprocess.PIPE, text=True, **kw)
     if check and p.returncode:
         sys.exit(f"STOP: {' '.join(cmd[:4])}: {(p.stderr or p.stdout)[-600:]}")
     return p
@@ -173,11 +174,11 @@ def configured_checks():
         if not files:
             continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
-        t = dev_run(*cmd, check=False, env=env, timeout=c["timeout"])
-        out = (t.stdout + t.stderr).strip()
+        t = dev_run(*cmd, check=False, env=env, timeout=c["timeout"], merge_output=True)
+        out = t.stdout.strip()
         print(f"{c['name']}:", out.splitlines()[-1] if out else f"exit {t.returncode}")
         if t.returncode:
-            bad.append(f"{c['name']}: " + out[-1500:])
+            bad.append(f"{c['name']}: " + out[-1500:] + f"\n{c['name']}: exit {t.returncode}")
 
 
 if CFG.merge_checks:
