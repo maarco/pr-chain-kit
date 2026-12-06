@@ -138,6 +138,9 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
 
 ## End states and what each needs
 
+Batch landing supports GitHub SSH remotes with explicit ports, such as
+`ssh://git@github.com:22/owner/repo.git`.
+
 | Status | Meaning | Next action |
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
