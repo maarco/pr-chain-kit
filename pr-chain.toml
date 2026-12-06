@@ -37,6 +37,12 @@ models_file = ""                     # models.json (commands.json, profiles.json
 # match = ["*.rs", "Cargo.toml"]
 # cmd = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
 # timeout = 900
+# For a suite of standalone Python test files, identify silent failures as well:
+# [[merge_checks]]
+# name = "python-suite"
+# match = ["*.py"]
+# cmd = ["sh", "-c", 'for t in chain/tests/test_*.py; do python -B "$t" || { rc=$?; echo "FAILED $t exit $rc"; exit $rc; }; done']
+# timeout = 900
 
 [labels]
 human_approved = "human-approved"    # label that sends an AWAIT-HUMAN PR to CI + merge
