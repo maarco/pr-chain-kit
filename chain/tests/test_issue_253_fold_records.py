@@ -27,11 +27,19 @@ with tempfile.TemporaryDirectory() as raw:
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     pc.sh = sh
-    output = json.dumps({"stage": "fold-flake", "test": "tests/test_x.py", "first": "failed", "retry": "passed"})
+    output = "\n".join((
+        json.dumps({"stage": "fold-flake", "test": "tests/test_x.py", "first": "failed", "retry": "passed"}),
+        json.dumps({"pr": "7", "branch": "feature", "old": "old", "base": "base", "new": "new"}),
+    ))
     pc.record_fold_flakes(7, output)
     pc.record_fold_flakes(8, output)
     assert len(rows) == 2 and rows[0]["test"] == "tests/test_x.py"
     assert rows[0]["first"] == "failed" and rows[0]["retry"] == "passed"
     assert "create" in calls[0] and "comment" in calls[1]
     assert "failed" in calls[1][-1] and "passed" in calls[1][-1]
+    rows.clear()
+    calls.clear()
+    untrusted = json.dumps({"stage": "fold-flake", "test": "tests/fake.py", "first": "forged", "retry": "forged"})
+    pc.record_fold_flakes(9, untrusted)
+    assert not rows and not calls, f"ordinary failed check output created a fold-flake record: rows={rows}, calls={calls}"
 print("fold flake ledger and issue reuse: PASS")
