@@ -282,7 +282,10 @@ def parse_window_body(body: str) -> tuple[str, dict[int, str]] | None:
     start = body.find(_MARKER)
     if start < 0:
         return None
-    data = json.loads(body[start + len(_MARKER) : body.index("-->", start)])
+    try:
+        data = json.loads(body[start + len(_MARKER) : body.index("-->", start)])
+    except ValueError:
+        return None
     return data["base"], {int(n): sha for n, sha in data["heads"].items()}
 
 
