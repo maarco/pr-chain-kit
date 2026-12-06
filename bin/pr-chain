@@ -396,13 +396,14 @@ LAND_TRIES = LIM["land_tries"]  # `resume` lands a LAND-STOPPED PR again when th
 # ponytail: a rate limit, an HTTP 5xx or a fold timeout uses no retry, up to TRANSIENT_CAP times per head; after that it counts
 # like any other error, so a timeout that never stops still parks. Ceiling: no wait for the rate limit to reset, the loop cadence
 # is the only delay. Upgrade: read the reset time from the gh error and rest until then.
-TRANSIENT_WHY = re.compile(r"rate limit|HTTP 5\d\d|TimeoutExpired", re.IGNORECASE)
+TRANSIENT_WHY = re.compile(r"\bgh\b.*?(?:API rate limit|secondary rate limit|Server Error \(HTTP 5\d\d\))|subprocess\.TimeoutExpired", re.IGNORECASE)
+TRANSIENT_STATES = ("ERROR", "FETCH-FAILED")  # the host's own call failed; CI-RED and the rest come from the PR
 TRANSIENT_CAP = 10
 
 
 def die(pr, status, why):
     log(f"#{pr} {status}: {why}")
-    if pr is None:  # no PR to record on (a pick or resume that failed before it had one): the ledger keeps the row, no prs/None folder
+    if not pr:  # no PR to record on (None, or 0 from a bad argument) (a pick or resume that failed before it had one): the ledger keeps the row, no prs/None folder
         ledger(pr=None, stage="end", status=status, why=why)
         return status
     sp = state_path(pr)
@@ -410,7 +411,7 @@ def die(pr, status, why):
     key = "land_tries" if status == "LAND-STOPPED" else "retries" if status in RETRYABLE else None
     extra = {}
     h = cur.get("head") or ""
-    if key == "retries" and TRANSIENT_WHY.search(why or ""):  # the host failed, not the PR: no retry until TRANSIENT_CAP at this head
+    if key == "retries" and status in TRANSIENT_STATES and TRANSIENT_WHY.search(why or ""):  # the host failed, not the PR: no retry until TRANSIENT_CAP at this head
         seen = (cur.get("transient") or {}).get(h, 0) + 1
         if seen <= TRANSIENT_CAP:
             extra["transient"] = {h: seen}
