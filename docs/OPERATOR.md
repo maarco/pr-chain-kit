@@ -90,7 +90,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
-   the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`).
+   the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
+   head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
+   error during `resume` leaves the waiting state in place for the next pass.
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
    disposable work folder with sample PRs, issues, ledger rows and gate screenshots, plus a local `gh` fixture.
    Other projects keep their own `[ui] stack_script`; it must start the PR worktree and return its loopback URL.
