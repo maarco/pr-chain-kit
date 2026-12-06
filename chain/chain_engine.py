@@ -44,6 +44,58 @@ def check(flow):
     return bad
 
 
+def dead_ends(flow):
+    """Places a run can get stuck that the graph itself shows: a node with no path to an end state, a loop with no
+    counted node to bound it (only max_steps would stop it, as STOPPED), and a waiting or parked end state that names
+    no way out (resume edges, retryable, a label a person acts on, or exit_by: what moves it on outside the graph)."""
+    nodes, ends = flow["nodes"], flow["end_states"]
+    out = {k: [t for t in [*v["next"].values(), v.get("on_limit")] if t] for k, v in nodes.items()}
+    finishes = set(ends)
+    changed = True
+    while changed:
+        changed = False
+        for k, ts in out.items():
+            if k not in finishes and any(t in finishes for t in ts):
+                finishes.add(k)
+                changed = True
+    bad = [f"{k}: no path to an end state" for k in nodes if k not in finishes]
+    # loops: strongly connected groups of nodes (Tarjan); each needs a counted node with a limit
+    index, low, stack, on, groups = {}, {}, [], set(), []
+    def visit(v):
+        index[v] = low[v] = len(index)
+        stack.append(v)
+        on.add(v)
+        for w in (t for t in out[v] if t in nodes):
+            if w not in index:
+                visit(w)
+                low[v] = min(low[v], low[w])
+            elif w in on:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            group = []
+            while True:
+                w = stack.pop()
+                on.discard(w)
+                group.append(w)
+                if w == v:
+                    break
+            groups.append(group)
+    for k in nodes:
+        if k not in index:
+            visit(k)
+    order = {k: i for i, k in enumerate(nodes)}
+    for group in groups:
+        if len(group) == 1 and group[0] not in out[group[0]]:
+            continue
+        if not any(nodes[k].get("count") and nodes[k].get("limit") for k in group):
+            bad.append("loop " + " -> ".join(sorted(group, key=order.get)) + " has no counted node with a limit")
+    for k, v in ends.items():
+        if v.get("group") in ("waiting", "parked") and not (v.get("resume") or v.get("retryable") or v.get("label")
+                                                            or v.get("exit_by")):
+            bad.append(f"{k}: {v['group']} with no way out (resume, retryable, label or exit_by)")
+    return bad
+
+
 def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None):
     pc = Live(g)
     flow = flow or config.load_flow()
