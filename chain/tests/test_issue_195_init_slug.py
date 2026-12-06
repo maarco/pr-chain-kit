@@ -1,18 +1,19 @@
 """Init retries repository slugs until the configuration loader accepts them."""
 import contextlib
+import importlib
 import io
 import os
-from pathlib import Path
 import sys
 import tempfile
 import tomllib
+from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "chain"))
-import config  # noqa: E402
-from pr_chain_kit import cli  # noqa: E402
+config = importlib.import_module("config")
+cli = importlib.import_module("pr_chain_kit.cli")
 
 
 def check_init(dry_run):
