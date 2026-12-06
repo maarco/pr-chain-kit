@@ -67,6 +67,28 @@ reach_by_code = {"ERROR", "STOPPED"}  # the engine itself routes here (exception
 check("every end state is reachable", sorted(k for k in ends if k not in seen | reach_by_code and not ends[k].get("unused")), [])
 check("every resume edge lands on a node", [(s, t) for s, v in ends.items() for t in v.get("resume", {}).values() if t not in nodes], [])
 
+# ---- dead ends: a node that cannot finish, a loop nothing bounds, a parked state with no way out
+check("flow.json has no dead ends", chain_engine.dead_ends(flow), [])
+def _flow(nodes_, ends_):
+    return {"start": "a", "nodes": nodes_, "end_states": ends_}
+_done = {"DONE": {"group": "finished"}}
+check("dead ends: a node that cannot reach an end state is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "b"}}, "b": {"do": "x", "next": {"ok": "a"}},
+                                    "c": {"do": "x", "next": {"ok": "DONE"}}}, _done)),
+      ["a: no path to an end state", "b: no path to an end state", "loop a -> b has no counted node with a limit"])
+check("dead ends: a loop with a counted, limited node passes",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "count": "r", "limit": "max_rounds", "on_limit": "DONE", "next": {"again": "b", "ok": "DONE"}},
+                                    "b": {"do": "x", "next": {"ok": "a"}}}, _done)), [])
+check("dead ends: a loop without a counted node is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"again": "b", "ok": "DONE"}},
+                                    "b": {"do": "x", "next": {"ok": "a"}}}, _done)),
+      ["loop a -> b has no counted node with a limit"])
+check("dead ends: a waiting state with no resume, retry, label or exit_by is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "HELD"}}}, {"HELD": {"group": "waiting"}})),
+      ["HELD: waiting with no way out (resume, retryable, label or exit_by)"])
+check("dead ends: exit_by names who moves a held state on",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "HELD"}}}, {"HELD": {"group": "parked", "exit_by": "a new push"}})), [])
+
 # ---- end states: everything the code can set is in the graph
 not_status = {"FAIL", "PASS", "BEHIND", "CONFLICT", "STACK-DOWN", "GREEN", "DISPUTE", "FIXED", "BLOCKED", "OPEN", "BLOCKED POLICY", "DRY"}
 emitted = set()
