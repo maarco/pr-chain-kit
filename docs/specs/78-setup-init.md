@@ -11,7 +11,7 @@ The existing initializer writes config before it has explained missing setup req
 Make `pr-chain init` report actionable setup requirements, preview its actions without writing, and seed a bounded daily token cap while preserving agent sandboxing. PyPI publication and the complete first reviewed PR flow are outside this slice.
 
 ## What people see
-`pr-chain init --dry-run` asks the same configuration questions, reports the files it would create and the requirements it checks, and exits without creating config files. Normal setup names each missing requirement with a fix.
+`pr-chain init --dry-run` asks the same configuration questions, reports the files it would create and the requirements it checks, and exits without creating config files. Normal setup names each missing requirement with a fix. Invalid repository slugs and the example placeholder prompt for another owner/name before setup continues.
 
 ## Contract
 The CLI owns setup in `pr_chain_kit/cli.py`. The generated `[limits]` section enables `daily_token_cap = 500000`; `[agent] require_sandbox` remains true. A dry run skips all filesystem writes.
