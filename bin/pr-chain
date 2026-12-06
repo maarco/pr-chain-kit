@@ -1569,7 +1569,8 @@ def record_fold_flakes(pr, output):
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("stage") != "fold-flake":
+        if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
+                or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
             continue
         test, first, retry = row["test"], row["first"], row["retry"]
         ledger(pr=pr, stage="fold-flake", test=test, first=first, retry=retry)

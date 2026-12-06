@@ -206,7 +206,7 @@ def configured_checks():
                         if retry.returncode:
                             retry_bad.append(f"Rerun {path}:\n{again[-600:]}\nRerun exit {retry.returncode}")
                         else:
-                            first = next(m.group(0) for m in markers if m.group(1) == str(path))
+                            first = next(m.group(0) for m in markers if pathlib.Path(m.group(1)) == path)
                             print(json.dumps({"stage": "fold-flake", "test": str(path), "first": first,
                                               "retry": again.splitlines()[-1] if again else "exit 0"}))
                     if not retry_bad:
