@@ -2043,18 +2043,23 @@ def ruff_added(wt, base, head, changed):
         return ["ruff output unreadable: " + (r.stdout or r.stderr)[-120:]]
     added = {}
     for c in py:
-        spans = []
-        # Spans over the PR's own delta (merge-base(origin/main, head)..head), not base..head:
-        # a clean merge of main adds main's whole file set to base..head, and main's own lint
-        # debt (169 ruff errors CI never gates, --select only E9,F63,F7,F82) would be blamed
-        # on the fixer. Lines identical to main produce no hunk, so they cannot be flagged.
-        dl = sh("git", "-C", str(wt), "diff", "-U0", f"origin/main...{head}", "--", c)
-        if dl.returncode:  # no origin/main ref here: fall back to the raw range rather than skipping the guard
-            dl = sh("git", "-C", str(wt), "diff", "-U0", f"{base}..{head}", "--", c)
-        for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", dl.stdout, re.M):
-            start, n = int(m.group(1)), int(m.group(2) or 1)
-            spans.append((start, start + n - 1))
-        added[str((wt / c).resolve())] = spans
+        # Both diffs use final-head line numbers. Intersect the round's additions with
+        # the PR delta so neither earlier PR debt nor merged main debt is blamed here.
+        ranges = []
+        for rev in (f"{base}..{head}", f"origin/main...{head}"):
+            dl = sh("git", "-C", str(wt), "diff", "-U0", rev, "--", c)
+            if dl.returncode and ranges:  # Missing origin/main: retain the raw-range guard.
+                ranges.append(ranges[0])
+                break
+            spans = []
+            for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", dl.stdout, re.M):
+                start, n = int(m.group(1)), int(m.group(2) or 1)
+                spans.append((start, start + n - 1))
+            ranges.append(spans)
+        added[str((wt / c).resolve())] = [
+            (max(a, c1), min(b, d)) for a, b in ranges[0] for c1, d in ranges[1]
+            if max(a, c1) <= min(b, d)
+        ]
     out = []
     for f in found:
         spans = added.get(str(Path(f["filename"]).resolve()), [])
