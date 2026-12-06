@@ -282,8 +282,20 @@ def parse_window_body(body: str) -> tuple[str, dict[int, str]] | None:
     start = body.find(_MARKER)
     if start < 0:
         return None
-    data = json.loads(body[start + len(_MARKER) : body.index("-->", start)])
-    return data["base"], {int(n): sha for n, sha in data["heads"].items()}
+    try:
+        data = json.loads(body[start + len(_MARKER) : body.index("-->", start)])
+        if not isinstance(data, dict):
+            return None
+        base = data["base"]
+        heads = data["heads"]
+        if not isinstance(base, str) or not isinstance(heads, dict):
+            return None
+        parsed_heads = {int(number): sha for number, sha in heads.items()}
+        if any(not isinstance(sha, str) for sha in parsed_heads.values()):
+            return None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return base, parsed_heads
 
 
 def _gh(*args: str) -> str:
