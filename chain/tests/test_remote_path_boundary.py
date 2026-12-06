@@ -41,7 +41,7 @@ def test_ssh_restores_results_and_drops_controller_temp_paths(monkeypatch, tmp_p
 
     assert target.read_text() == "after"
     assert not deleted.exists()
-    stage_command = next(command for command in commands if "cd " in command)
+    stage_command = next(command for command in commands if command.startswith("cd "))
     assert all(key not in stage_command for key in ("TMPDIR=", "TMP=", "TEMP="))
 
 
@@ -65,7 +65,7 @@ def test_ssh_drops_controller_readonly_binds(monkeypatch, tmp_path):
                "--ro-bind", str(workspace), str(workspace), "--", "agent"]
     runners.SSHTransport().run("test-host", command, workspace, {}, 10)
 
-    stage_command = next(command for command in commands if "cd " in command)
+    stage_command = next(command for command in commands if command.startswith("cd "))
     assert controller_checkout not in stage_command, stage_command
     assert "--ro-bind / /" in stage_command, stage_command
     assert str(workspace) not in stage_command, stage_command
