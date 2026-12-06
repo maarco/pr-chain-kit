@@ -33,6 +33,7 @@ def ask(label, default=""):
 def init(args):
     sys.path.insert(0, str(KIT / "chain"))
     from config import user_config_path  # noqa: E402
+    config = sys.modules["config"]
     USER_CFG = user_config_path()
     dry_run = "--dry-run" in args
     force = "--force" in args
@@ -41,12 +42,16 @@ def init(args):
     if USER_CFG.exists() and not force and dry_run:
         print(f"dry run: {USER_CFG} already exists; a real run needs --force to replace it")
     print("pr-chain needs two GitHub accounts: one opens PRs, the other approves and merges them.")
-    slug = ask("GitHub repo (owner/name)")
+    while True:
+        slug = ask("GitHub repo (owner/name)")
+        if config.SLUG_RE.fullmatch(slug) and slug != config.TEMPLATE_SLUG:
+            break
+        print("Enter a valid GitHub repo as owner/name (the placeholder owner/name is not allowed).")
     checkout = ask("Local checkout of that repo", f"~/dev/{slug.split('/')[-1]}" if "/" in slug else "")
     author = ask("Account that opens PRs (you)")
     merger = ask("Account that approves and merges (a bot or second account)")
     checks = ask("Required CI checks, comma separated", "ci/tests")
-    if not (slug.count("/") == 1 and checkout and author and merger):
+    if not (checkout and author and merger):
         sys.exit("repo, checkout and both accounts are required")
     text = (KIT / "pr-chain.toml").read_text()
     q = lambda xs: "[" + ", ".join(json.dumps(x.strip()) for x in xs if x.strip()) + "]"

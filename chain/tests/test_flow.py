@@ -81,6 +81,13 @@ check("retryable states come from flow.json", sorted(pc.RETRYABLE), sorted(k for
 used = set(re.findall(r'LIM\["([a-z_]+)"\]', text)) | {v["limit"] for v in nodes.values() if v.get("limit")}
 check("every limit in flow.json is read", sorted(set(limits) - used), [])
 check("nothing reads a limit flow.json lacks", sorted(used - set(limits)), [])
+check("default per-PR agent-run cap is 24", limits["max_agent_runs_per_pr"]["value"], 24)
+check("default escalation ceiling is 48", limits["agent_runs_ceiling"]["value"], 48)
+operator_docs = (root / "docs/OPERATOR.md").read_text()
+example_config = (root / "pr-chain.toml").read_text()
+check("operator docs state the agent-run defaults", "24 by default" in operator_docs and "48 by default" in operator_docs, True)
+check("example config states the agent-run defaults",
+      "# max_agent_runs_per_pr = 24" in example_config and "# agent_runs_ceiling = 48" in example_config, True)
 for const, key in (("RETRY_CAP", "retry_cap"), ("LAND_TRIES", "land_tries"), ("DRIFT_TRIES", "drift_tries"),
                    ("LAND_FIX_CAP", "land_fix_cap"), ("REDESIGN_TRIES", "redesign_tries"), ("REST_STOP", "rest_stop")):
     check(f"{const} equals flow.json {key}", getattr(pc, const), limits[key]["value"])
