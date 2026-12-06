@@ -1558,7 +1558,44 @@ def fold_timeout():
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
-    return max(900, sum(max(0, int(c.get("timeout", 900))) for c in checks) + 120)
+    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+                        for c in checks) + 120)
+
+
+def record_fold_flakes(pr, output):
+    """Record successful single-file reruns and reuse the issue for each file."""
+    lines = output.splitlines()
+    try:
+        summary = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return
+    if (not isinstance(summary, dict)
+            or not all(isinstance(summary.get(key), str) for key in ("pr", "branch", "old", "base", "new"))):
+        return
+    for line in lines[:-1]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
+                or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
+            continue
+        test, first, retry = row["test"], row["first"], row["retry"]
+        ledger(pr=pr, stage="fold-flake", test=test, first=first, retry=retry)
+        title = f"Flaky merge check: {test}"
+        body = scrub(f"Merge check on #{pr} failed, then the file passed on rerun.\n\n"
+                     f"First: {first}\nRerun: {retry}")
+        try:
+            issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
+            existing = next((issue for issue in issues if issue.get("title") == title), None)
+            if existing:
+                result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
+            else:
+                result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
+            if result.returncode:
+                log(f"#{pr} could not record fold flake issue: {(result.stderr or result.stdout)[-200:]}")
+        except (RuntimeError, ValueError, OSError) as exc:
+            log(f"#{pr} could not record fold flake issue: {exc}")
 
 
 def fold(pr, info):
@@ -1597,6 +1634,8 @@ def fold(pr, info):
         env = dict(os.environ, KIT_TRAIN=str(train))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
                timeout=fold_timeout(), env=env)
+        if p.returncode == 0:
+            record_fold_flakes(pr, p.stdout)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
