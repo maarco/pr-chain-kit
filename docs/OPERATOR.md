@@ -81,7 +81,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
    job and platform instead. When every
    failing test also failed in the base's recent CI runs, the script reruns the failed jobs once instead
-   of calling a fixer (`main_flake_rerun`).
+   of calling a fixer (`main_flake_rerun`). Missing or pending required checks keep the PR in `WAITING-CI`;
+   after `ci_wait_max_minutes` the reason asks an operator to inspect CI and frees the focus slot for other work.
+   Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
 3. FAIL → FIX (new agent, red-first, commits locally; the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`).
 4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
@@ -120,6 +122,8 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
   on added lines, and for builders a `[changelog] fragment_dir` fragment plus a test file — then pushes.
 - Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
   gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
+  Fix rounds check only their added lines that are also in the PR delta, excluding earlier PR lines and changes
+  brought in by a main merge. Build rounds check the whole PR delta.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
   with a `priority/p<N>` label; `pick_issue()` sorts by that label first, so the harmful ones build first.
 - Config-derived placeholders `render()` fills from `pr-chain.toml`: `{{ENV}}` (the `[agent] env`
