@@ -655,6 +655,8 @@ def owner_reason(p, ps_text):
         if st.get("status") == "AWAIT-HUMAN":  # at any head: `pr-chain resume` owns it and reruns the chain itself when the PR's own code moved
             return "waiting for the human gate (approve with the human-approved label, or comment)"
         if st.get("status") == "WAITING-CI" and not st.get("ci_settled"):  # settled: resume handed it to the next free thread
+            if st.get("ci_wait") == "review" and st.get("ci_wait_long"):
+                return "long CI wait; inspect checks while resume keeps watching"
             return ("waiting for CI before its review; resume starts the chain when the checks finish" if st.get("ci_wait") == "review"
                     else "waiting for CI; resume lands it when the checks finish")
         if st.get("status") == "RESTING" and st.get("head") == p["headRefOid"] and time.time() < (st.get("rest_until") or 0):
@@ -2135,7 +2137,7 @@ def _runner_platform(job):
 
 
 def foreign_platform_ci_failures(bad):
-    """Names of failed jobs on foreign platforms; run-level URLs may include unrelated host jobs."""
+    """Names of failed jobs if all identified failures are on foreign platforms."""
     host = "Linux" if sys.platform.startswith("linux") else "macOS" if sys.platform == "darwin" else (
         "Windows" if sys.platform.startswith("win") else None)
     if not host:
@@ -2165,12 +2167,12 @@ def foreign_platform_ci_failures(bad):
             return []
         for job in jobs:
             platform = _runner_platform(job)
-            if not platform:
+            if not platform or platform == host:
                 return []
             jobs_found.append((job.get("name") or check.get("name") or "CI job", platform))
     if not jobs_found:
         return []
-    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found if platform != host))
+    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found))
 
 
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
@@ -2796,8 +2798,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             ledger(pr=pr, stage="gates", round=rnd, head=head, items=gbad)
         elif not DRY and ci_pending(pr, branch_head(pr_info(pr))):
             # flow.json ci_pending_wait: no agent judges a head while its required checks still run; the slot is freed
-            h = branch_head(pr_info(pr))  # ci_wait_at: when this head started waiting; resume hands it to a fixer after the limit
-            set_state(pr, ci_wait="review", head=h, ci_wait_at={h: (st0.get("ci_wait_at") or {}).get(h) or time.time()},
+            h = branch_head(pr_info(pr))  # ci_wait_at: when this head started waiting; resume rechecks it without launching an agent
+            set_state(pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (st0.get("ci_wait_at") or {}).get(h) or time.time()},
                       ci_wait_round=rnd, ci_wait_key=prev_key)  # the next run goes on from this round
             return die(pr, "WAITING-CI", "required checks still running; the review starts once none is pending")
         elif not carried and not DRY and not extra and (old := carried_pass(pr, branch_head(pr_info(pr)))):
@@ -3151,7 +3153,7 @@ def issue_end(n, status, why, **kw):
             post_issue_handoff_comment(n, prev_status, status, why, cur)
         except Exception as e:  # noqa: BLE001 - a comment must never change how issue_end finishes
             log(f"issue #{n} handoff comment failed: {str(e)[:120]}")
-    ledger(issue=n, stage="issue-end", status=status, why=why)
+    ledger(issue=n, stage="issue-end", status=status, why=why, **({"agent_error": kw["agent_error"]} if kw.get("agent_error") else {}))
     release(f"i{n}")
     return status
 
@@ -3166,7 +3168,69 @@ def excluded_issues():
     return out
 
 
-def issue_owner_reason(i, taken, ps_text):
+# A launch failure is temporary; leave enough time for an operator to repair the agent setup.
+BUILD_ERROR_COOLDOWN = 15 * 60
+
+
+def build_history():
+    """Pair completed issue builds with their agent result, including legacy ledger rows."""
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except OSError:
+        return []
+    pending, completed = {}, []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("pr", ""))
+        if row.get("stage") == "agent" and row.get("role") == "build" and re.fullmatch(r"i[0-9]+", key):
+            pending[int(key[1:])] = row
+        elif row.get("stage") == "issue-end" and row.get("issue") in pending:
+            agent = pending.pop(row["issue"])
+            completed.append((row["issue"], agent, row))
+    return completed
+
+
+def migrate_build_failure(n, st, history):
+    if st.get("status") != "BUILD-FAILED" or st.get("why") != "builder said: NO-REPORT":
+        return st
+    match = next((entry for entry in reversed(history) if entry[0] == n), None)
+    if not match:
+        return st
+    _, agent, end = match
+    if (end.get("status") != "BUILD-FAILED" or end.get("why") != st["why"]
+            or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < 60
+            or ((issue_dir(n) / "build-report.md").exists() and (issue_dir(n) / "build-report.md").read_text().strip())):
+        return st
+    try:
+        ended = time.mktime(time.strptime(st.get("updated", ""), "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        ended = 0
+    issue_set(n, status="BUILD-ERROR", retry_at=ended + BUILD_ERROR_COOLDOWN)
+    return {**st, "status": "BUILD-ERROR", "retry_at": ended + BUILD_ERROR_COOLDOWN}
+
+
+def agent_error(outdir):
+    try:
+        lines = (outdir / "err.txt").read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    return next((scrub(line.strip())[:300] for line in lines if re.search(r"\b(error|fatal|failed)\b", line, re.I)), "")
+
+
+def agent_used_tool(outdir):
+    try:
+        output = (outdir / "out.jsonl").read_text(errors="replace")
+    except OSError:
+        return True  # missing evidence cannot establish that no tool ran
+    return bool(re.search(r'"(?:tool_use|tool_call|function_call|command_execution)"', output))
+
+
+def issue_owner_reason(i, taken, ps_text, history=None):
     n = i["number"]
     names = {lb["name"] for lb in i["labels"]}
     if n in excluded_issues():
@@ -3183,8 +3247,13 @@ def issue_owner_reason(i, taken, ps_text):
     if claim_dir.exists() and pid_alive((claim_dir / "pid").read_text().strip() if (claim_dir / "pid").exists() else ""):
         return "claimed by a live chain"
     sp = WORK / "issues" / str(n) / "STATE.json"
-    if sp.exists() and json.loads(sp.read_text()).get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED"):
-        return "chain already tried it: " + json.loads(sp.read_text()).get("why", "")[:60]
+    if sp.exists():
+        st = migrate_build_failure(n, json.loads(sp.read_text()), history if history is not None else build_history())
+        if st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED"):
+            return "chain already tried it: " + st.get("why", "")[:60]
+        if st.get("status") == "BUILD-ERROR" and st.get("retry_at", 0) > time.time():
+            return "builder launch cooldown"
+
     if re.search(rf"(lane|issue)-{n}\b", ps_text):
         return "running agent process mentions it"
     return None
@@ -3210,8 +3279,9 @@ def pick_issue(a=None):
         names = [lb["name"] for lb in i["labels"]]
         return (label_prio(names), 0 if "status/ready-for-agent" in names else 1, 0 if "bug" in names else 1, i["number"])
     rows = []
+    history = build_history()
     for i in sorted(issues, key=prio):  # every open issue until a free one turns up: a fixed window of 60 hid 66 free issues on 11-16
-        rows.append((i, issue_owner_reason(i, taken, ps_text)))
+        rows.append((i, issue_owner_reason(i, taken, ps_text, history)))
         if len(rows) >= 12 and any(not why for _, why in rows):
             break
     for i, why in rows[:12]:
@@ -3273,6 +3343,14 @@ def build_issue(n, a):
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
     try:
         if status != "BUILT":
+            if status == "NO-REPORT":
+                head = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
+                no_commits = head == main
+                quick = isinstance(res.get("secs"), (int, float)) and 0 <= res["secs"] < 60
+                early_error = bool(agent_error(d)) and not agent_used_tool(d)
+                if no_commits and ((quick and res.get("rc") not in (None, 0)) or early_error):
+                    return issue_end(n, "BUILD-ERROR", "builder said: NO-REPORT",
+                                     retry_at=time.time() + BUILD_ERROR_COOLDOWN, agent_error=agent_error(d))
             return issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
         head = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
         if sh("git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no").stdout.strip():
@@ -3592,9 +3670,9 @@ def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
-    if not pngs:
-        return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
     if DRY:
+        if not pngs:
+            return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
         log(f"[dry] would push {len(pngs)} screenshots and post the human-gate comment on #{pr}")
         return "DRY"
     # An approval label from before this gate approved an older head and would never count (human_signal reads only
@@ -3619,6 +3697,15 @@ def human_gate(pr, head, ui_vp, a):
             set_state(pr, gate_head=head)
             ledger(pr=pr, stage="approval-stands", old=old, head=head, why="no UI file changed")
         return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
+    if old == head and prev.get("gate_comment"):
+        cid = prev["gate_comment"]
+        comment = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}")
+        if comment.returncode == 0:
+            return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
+        if not re.search(r"\bHTTP 404\b", comment.stderr or comment.stdout, re.I):
+            raise RuntimeError(f"gh api comment {cid}: {(comment.stderr or comment.stdout)[-300:]}")
+    if not pngs:
+        return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
     commit, rel = push_shots(pr, head, shots)
     base = f"https://github.com/{REPO}/blob/{commit}/{rel}"
     imgs = "\n".join(f"<img src=\"{base}/{p.name}?raw=true\" width=\"320\" alt=\"{p.stem}\">" for p in pngs)
@@ -3799,6 +3886,28 @@ def doctor():
                 continue
             sh("gh", "pr", "edit", str(n), "-R", REPO, "--remove-label", HUMAN_LABEL)
             rows.append(dict(pr=n, kind="stray-label", what=f"{HUMAN_LABEL} left on a {states[n]} PR", action="label removed"))
+    history = build_history()
+    for sp in (WORK / "issues").glob("*/STATE.json"):
+        if sp.parent.name.isdigit():
+            migrate_build_failure(int(sp.parent.name), json.loads(sp.read_text()), history)
+    recent = history[-3:]
+    broken = len(recent) == 3 and all(
+        isinstance(agent.get("secs"), (int, float)) and 0 <= agent["secs"] < 60
+        and end.get("why") == "builder said: NO-REPORT" for _, agent, end in recent)
+    build_paged = old.get("paged_build_broken")
+    if broken:
+        error = next((end.get("agent_error") or agent_error(WORK / "issues" / str(n)) for n, _, end in reversed(recent)
+                      if end.get("agent_error") or agent_error(WORK / "issues" / str(n))), "agent error unavailable")
+        rows.append(dict(kind="build-broken", what=f"last 3 builds ended quickly without a report: {error}",
+                         action="already paged" if build_paged else "operator paged" if CFG.notify_cmd else "configure notify"))
+        if not build_paged and CFG.notify_cmd:
+            result = sh(*shlex.split(CFG.notify_cmd), f"pr-chain build stage broken: {error}")
+            if result.returncode == 0:
+                build_paged = now()
+            else:
+                rows[-1]["action"] = "notification failed; will retry"
+    else:
+        build_paged = None
     paged = old.get("paged_loop_down")
     if not loop_alive():
         rows.append(dict(kind="loop-down", what="pr-chain-loop is not running", action="operator paged" if not paged else "already paged"))
@@ -3807,9 +3916,9 @@ def doctor():
             paged = now()
     else:
         paged = None
-    write_json_atomic(DOCTOR, dict(ts=now(), rows=rows, paged_loop_down=paged), indent=1)
+    write_json_atomic(DOCTOR, dict(ts=now(), rows=rows, paged_loop_down=paged, paged_build_broken=build_paged), indent=1)
     for r in rows:
-        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "loop-down") else None
+        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "loop-down", "build-broken") else None
     return rows
 
 
@@ -3850,23 +3959,33 @@ def resume_all(a):
             if st["status"] == "WAITING-CI":
                 cur = branch_head(info)
                 if st.get("ci_wait") == "review":  # parked before its review (flow.json ci_pending_wait): no gate to land on
-                    waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
                     if st.get("ci_settled"):
                         continue  # already handed to the loop's threads; pick runs it
-                    if not ci_pending(pr, cur):
+                    if st.get("head") != cur or not (st.get("ci_wait_at") or {}).get(cur):
+                        # A new head or older state needs a timer and cannot inherit another head's warning.
+                        started = time.time()
+                        set_state(pr, head=cur, ci_wait_at={cur: started}, ci_wait_long=False,
+                                  why="required checks still running; the review starts once none is pending")
+                        st.update(head=cur, ci_wait_at={cur: started}, ci_wait_long=False)
+                    waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
+                    try:
+                        pending = ci_pending(pr, cur)
+                    except Exception:
+                        # A status read failure is not evidence that required CI failed. Keep this parked for resume to retry.
+                        set_state(pr, why="required CI status is unreadable; resume retries the read")
+                        if waited > LIM["ci_wait_max_minutes"] * 60 and not st.get("ci_wait_long"):
+                            set_state(pr, ci_wait_long=True)
+                        continue
+                    if not pending:
                         # 11-17: resume ran each settled PR inline, one at a time, while 51 PRs waited and 3 threads sat idle
                         set_state(pr, ci_settled=True)
                         log(f"#{pr} CI settled before the review; the next free chain thread runs it")
                         results.append((pr, "CI settled: free for the next thread"))
-                    elif waited > LIM["ci_wait_max_minutes"] * 60 and not ci_runs_open(cur):
-                        # past the limit and GitHub has no queued or running workflow for this head: the checks never started,
-                        # which a fixer can find (a path filter, a workflow that does not trigger). A queued run is CI on its way.
-                        vp = sp.parent / f"ci-wait-{int(time.time())}.md"
-                        vp.write_text(f"FAIL\nhead {cur}\nFindings:\n- P1 ci:0 - required checks at this head have not finished after "
-                                      f"{int(waited // 60)} minutes - find why (a check that never started, a path filter, a stuck job) "
-                                      "and fix it in this PR, or end BLOCKED with the evidence\n")
-                        log(f"#{pr} required checks still pending after {int(waited // 60)} min; a fixer takes it")
-                        results.append((pr, run_chain(pr, a, seed=vp)))
+                    elif waited > LIM["ci_wait_max_minutes"] * 60:
+                        why = "required checks are still missing or pending; inspect CI; the chain retries when they settle"
+                        if st.get("why") != why or not st.get("ci_wait_long"):
+                            set_state(pr, why=why, ci_wait_long=True)
+                            log(f"#{pr} {why}")
                     continue
                 if cur != st.get("gate_head"):
                     fetch(info)
@@ -3876,9 +3995,16 @@ def resume_all(a):
                         continue
                     log(f"#{pr} head moved while it waited for CI; running the chain again from the top")
                     results.append((pr, run_chain(pr, a)))
-                elif not ci_pending(pr, st["gate_head"]):
-                    log(f"#{pr} CI finished; landing")
-                    results.append((pr, run_chain(pr, a, approved=st)))
+                else:
+                    try:
+                        pending = ci_pending(pr, st["gate_head"])
+                    except Exception:
+                        # Keep the landing hold when GitHub cannot report required-check status.
+                        set_state(pr, why="required CI status is unreadable; resume retries the read")
+                        continue
+                    if not pending:
+                        log(f"#{pr} CI finished; landing")
+                        results.append((pr, run_chain(pr, a, approved=st)))
                 continue
             if st["status"] == "LAND-STOPPED":
                 # no model runs here: the reviews stand, only fold + CI + land repeat (a moved head gets its audit there)
@@ -3909,6 +4035,9 @@ def resume_all(a):
                                 f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
                 later.append((pr, seed))
         except RuntimeError as e:
+            if re.search(r"rate limit", str(e), re.I):
+                log(f"#{pr} GitHub rate limit; resume retries on the next pass")
+                continue
             results.append((pr, die(pr, "ERROR", str(e)[:200])))
     # A person's comments start a whole fixer chain (fix, review, audit, UI review: an hour or more). Every landing in this
     # pass goes first; #1057 (approved, CI green) waited behind #1050's comments on 11-14.
