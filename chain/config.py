@@ -353,6 +353,7 @@ def load_flow() -> dict:
             raise SystemExit(f"pr-chain.toml [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v
     agent_limit(flow["limits"]["agent_timeout_minutes"]["value"], "agent_timeout_minutes")
+    agent_limit(flow["limits"]["daily_token_cap"]["value"], "daily_token_cap")
     for role, value in flow.get("agent_calls", {}).items():
         agent_limit(value, f"agent_calls.{role}")
     return flow

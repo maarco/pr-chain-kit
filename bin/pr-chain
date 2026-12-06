@@ -2034,11 +2034,7 @@ def ruff_added(wt, base, head, changed):
     py = [c for c in changed if c.endswith(".py") and (wt / c).exists()]
     if not py:
         return []
-    ruff_bin = Path(PY).with_name("ruff")
-    if not ruff_bin.is_file():
-        ruff_bin = Path(shutil.which("ruff") or "")
-    cmd = ([str(ruff_bin), "check"] if ruff_bin.is_file() else [str(PY), "-m", "ruff", "check"])
-    r = sh(*cmd, "--output-format", "json", *[str(wt / c) for c in py],
+    r = sh(str(PY), "-m", "ruff", "check", "--output-format", "json", *[str(wt / c) for c in py],
            cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
     if r.returncode not in (0, 1) or (r.returncode == 1 and not r.stdout.strip()):
         detail = (r.stderr or r.stdout).strip()[-120:] or f"exit status {r.returncode} without JSON output"
@@ -3294,6 +3290,12 @@ def pick_issue(a=None):
     pick_issue.prio = label_prio(free[0]["labels"]) if free else 9
     print(f"\nnext issue: #{free[0]['number']}" if free else "\nno free issue")
     return free[0]["number"] if free else None
+
+
+def focus_full(focus):
+    """True while every prs_at_once slot holds a focus PR in flight. With room left, auto may build an issue; the old rule
+    (any focus PR in flight blocks the build) dates from prs_at_once = 1 and starved the builder at 12 (#248)."""
+    return len(focus or ()) >= LIM["prs_at_once"]
 
 
 def build_issue(n, a):
@@ -4791,7 +4793,7 @@ def main():
                     if pr is not None:
                         results.append((pr, run_chain(pr, a)))
                     else:
-                        if cmd_pick.focus:  # one at a time: while the focus PR waits on its CI, nothing else starts, no build
+                        if focus_full(cmd_pick.focus):  # every focus slot is taken: nothing else starts, no build (#248)
                             results.append(("focus", "skipped: " + ", ".join(f"#{k}" for k in cmd_pick.focus) + " in flight"))
                             break
                         if NO_BUILD.exists():
