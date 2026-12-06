@@ -89,7 +89,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
-   `FAIL` or `STACK-BROKEN`. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
+   `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`).
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
    disposable work folder with sample PRs, issues, ledger rows and gate screenshots, plus a local `gh` fixture.
