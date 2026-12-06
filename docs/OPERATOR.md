@@ -202,7 +202,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
-- Project exports use only ledger data. Missing or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
 - `simulate-spend` estimates a batch from local recorded agent runs. Model flags match exact ledger model names;
@@ -225,6 +225,10 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
 
 - The board binds directly to its configured address without resolving a fully qualified hostname at startup.
+- Board writes accept `127.0.0.1:<board port>` by default. For a proxy or VPN, add each external
+  authority (hostname or IP address and port as sent in the HTTP `Host` header) to `pr-chain.toml`,
+  for example `[board]` followed by `allowed_hosts = ["board.example:8443"]`, then restart the board.
+  Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
 - While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
 - Each loop lap: `resume`, `pick`, `run <first FREE PR> --land`; no free PR → `auto` if a slot is free,

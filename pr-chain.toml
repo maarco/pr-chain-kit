@@ -62,6 +62,9 @@ fragment_dir = "changes"
 # max_base_age_hours = 48        # batch mode: a PR whose base (merge-base with main) is older than this takes main once
 # batch_branch_prefix = "merge-flow/batch"   # the batch PR's branch is <prefix>-<UTC yyyymmdd-HHMMSS>
 
+# [board]
+# allowed_hosts = ["board.example:8443"] # additional exact Host headers for proxy or VPN access
+
 [ui]
 enabled = true                       # false: no UI vision review, no screenshots, no stack
 paths_regex = '(\.tsx$|\.css$|\.html$)'   # a diff touching these paths needs a UI review
