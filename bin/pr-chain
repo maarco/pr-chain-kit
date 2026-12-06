@@ -1564,7 +1564,15 @@ def fold_timeout():
 
 def record_fold_flakes(pr, output):
     """Record successful single-file reruns and reuse the issue for each file."""
-    for line in output.splitlines():
+    lines = output.splitlines()
+    try:
+        summary = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return
+    if (not isinstance(summary, dict)
+            or not all(isinstance(summary.get(key), str) for key in ("pr", "branch", "old", "base", "new"))):
+        return
+    for line in lines[:-1]:
         try:
             row = json.loads(line)
         except ValueError:
@@ -1626,7 +1634,8 @@ def fold(pr, info):
         env = dict(os.environ, KIT_TRAIN=str(train))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
                timeout=fold_timeout(), env=env)
-        record_fold_flakes(pr, p.stdout)
+        if p.returncode == 0:
+            record_fold_flakes(pr, p.stdout)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
