@@ -102,6 +102,74 @@ check("every counter in the docs names a real limit", [k for k, v in flow["count
 import math, types  # noqa: E401,E402
 check("agent_calls covers every stage the code budgets", sorted(flow.get("agent_calls", {})),
       ["addendum", "build", "fix", "gate", "redesign", "review", "scout", "ui"])
+
+# The flow engine must park before any agent when required CI is pending, and unreadable status must remain retryable.
+ci_flow = {
+    "start": "start_run",
+    "nodes": {
+        "start_run": {"do": "start_run", "next": {"ok": "pr_open"}},
+        "pr_open": {"do": "pr_open", "next": {"closed": "CLOSED", "not_ours": "NOT-OURS", "ok": "ci_pending"}},
+        "ci_pending": {"do": "ci_pending_review", "next": {"pending": "WAITING-CI", "settled": "READY"}},
+    },
+    "end_states": {s: {"means": s} for s in ("CLOSED", "NOT-OURS", "WAITING-CI", "READY")},
+    "limits": {},
+}
+saved_ci = {k: getattr(pc, k) for k in ("DRY", "ci_pending", "pr_info", "branch_head", "chain_label", "log", "ledger",
+                                       "release", "cleanup_pr", "run_agent", "run_chain")}
+pc.DRY = False
+pc.pr_info = lambda pr: {"state": "OPEN", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "files": [], "headRefOid": "flow-head"}
+pc.branch_head = lambda info: "flow-head"
+pc.chain_label = pc.log = pc.ledger = lambda *a, **k: None
+pc.release = pc.cleanup_pr = lambda *a, **k: None
+agent_calls, chain_calls = [], []
+pc.run_agent = lambda *a, **k: (agent_calls.append(a), {})[1]
+pc.run_chain = lambda *a, **k: (chain_calls.append(a), "ran")[1]
+def flow_ci_case(pr, reader):
+    pc.state_path(pr).unlink(missing_ok=True)
+    pc.ci_pending = reader
+    error = None
+    try:
+        result = chain_engine.run(vars(pc), pr, types.SimpleNamespace(), flow=ci_flow)
+    except RuntimeError as exc:  # the test checks unreadable status becomes a wait, not an engine failure
+        result, error = None, exc
+    state_path = pc.state_path(pr)
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    return result, error, state
+
+wait_result, wait_error, wait_state = flow_ci_case(601, lambda pr, head: True)
+check("flow CI wait: pending checks park at WAITING-CI", (wait_result, wait_error is None, wait_state.get("status")),
+      ("WAITING-CI", True, "WAITING-CI"))
+check("flow CI wait: pending checks persist the head timer", (wait_state.get("ci_wait"), wait_state.get("head"),
+      "flow-head" in wait_state.get("ci_wait_at", {}), wait_state.get("ci_wait_long")), ("review", "flow-head", True, False))
+check("flow CI wait: pending checks launch no agent", agent_calls, [])
+pc.ci_pending = lambda pr, head: False
+pc.resume_all(types.SimpleNamespace())
+wait_state = json.loads(pc.state_path(601).read_text())
+flow_row = {"number": 601, "headRefOid": "flow-head", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "labels": []}
+check("flow CI wait: later completion hands it to a free chain thread",
+      (wait_state.get("status"), wait_state.get("ci_settled"), pc.owner_reason(flow_row, "")), ("WAITING-CI", True, None))
+check("flow CI wait: resume launches no fixer", chain_calls, [])
+
+def unreadable_flow_status(pr, head):
+    raise RuntimeError("required-check status unreadable")
+
+unreadable_result, unreadable_error, unreadable_state = flow_ci_case(602, unreadable_flow_status)
+check("flow CI wait: unreadable status stays held with a retry reason",
+      (unreadable_result, unreadable_error is None, unreadable_state.get("status"), unreadable_state.get("ci_wait"),
+       "unreadable" in unreadable_state.get("why", "")), ("WAITING-CI", True, "WAITING-CI", "review", True))
+pc.ci_pending = lambda pr, head: False
+pc.resume_all(types.SimpleNamespace())
+unreadable_state = json.loads(pc.state_path(602).read_text())
+flow_row["number"] = 602
+check("flow CI wait: unreadable status retries and becomes eligible after completion",
+      (unreadable_state.get("ci_settled"), pc.owner_reason(flow_row, "")), (True, None))
+
+settled_result, settled_error, settled_state = flow_ci_case(603, lambda pr, head: False)
+check("flow CI wait: completed checks continue into review", (settled_result, settled_error is None, settled_state.get("status")),
+      ("READY", True, "READY"))
+for k, v in saved_ci.items():
+    setattr(pc, k, v)
+
 check("a -1 call budget is no limit", all(pc.CAPS[k] == math.inf for k, v in flow.get("agent_calls", {}).items() if v < 0), True)
 check("limits: -1 reads as no limit", [k for k, v in limits.items() if v["value"] < 0 and pc.LIM[k] != math.inf], [])
 check("agent timeout defaults to 60 minutes", (limits.get("agent_timeout_minutes", {}).get("value"), getattr(pc, "AGENT_TIMEOUT", "missing")), (60, 3600))
