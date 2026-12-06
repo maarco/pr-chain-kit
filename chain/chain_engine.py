@@ -44,6 +44,35 @@ def check(flow):
     return bad
 
 
+def _cycles(out, keep):
+    """Strongly connected groups of `keep` (Tarjan) that hold a cycle: two or more nodes, or one node with an edge to itself."""
+    index, low, stack, on, groups = {}, {}, [], set(), []
+
+    def visit(v):
+        index[v] = low[v] = len(index)
+        stack.append(v)
+        on.add(v)
+        for w in (t for t in out[v] if t in keep):
+            if w not in index:
+                visit(w)
+                low[v] = min(low[v], low[w])
+            elif w in on:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            group = []
+            while True:
+                w = stack.pop()
+                on.discard(w)
+                group.append(w)
+                if w == v:
+                    break
+            groups.append(group)
+    for k in out:
+        if k in keep and k not in index:
+            visit(k)
+    return [g for g in groups if len(g) > 1 or g[0] in out[g[0]]]
+
+
 def dead_ends(flow):
     """Places a run can get stuck that the graph itself shows: a node with no path to an end state, a loop with no
     counted node to bound it (only max_steps would stop it, as STOPPED), and a waiting or parked end state that names
@@ -59,36 +88,17 @@ def dead_ends(flow):
                 finishes.add(k)
                 changed = True
     bad = [f"{k}: no path to an end state" for k in nodes if k not in finishes]
-    # loops: strongly connected groups of nodes (Tarjan); each needs a counted node with a limit
-    index, low, stack, on, groups = {}, {}, [], set(), []
-    def visit(v):
-        index[v] = low[v] = len(index)
-        stack.append(v)
-        on.add(v)
-        for w in (t for t in out[v] if t in nodes):
-            if w not in index:
-                visit(w)
-                low[v] = min(low[v], low[w])
-            elif w in on:
-                low[v] = min(low[v], index[w])
-        if low[v] == index[v]:
-            group = []
-            while True:
-                w = stack.pop()
-                on.discard(w)
-                group.append(w)
-                if w == v:
-                    break
-            groups.append(group)
-    for k in nodes:
-        if k not in index:
-            visit(k)
+    # loops: with every counted, limited node taken out, no cycle may remain (each loop must pass a bound), and a
+    # limit's on_limit edge must leave the loop it guards
     order = {k: i for i, k in enumerate(nodes)}
-    for group in groups:
-        if len(group) == 1 and group[0] not in out[group[0]]:
-            continue
-        if not any(nodes[k].get("count") and nodes[k].get("limit") for k in group):
-            bad.append("loop " + " -> ".join(sorted(group, key=order.get)) + " has no counted node with a limit")
+    limited = {k for k, v in nodes.items() if v.get("count") and v.get("limit")}
+    for group in _cycles(out, set(nodes) - limited):
+        bad.append("loop " + " -> ".join(sorted(group, key=order.get)) + " has no counted node with a limit")
+    home = {k: frozenset(g) for g in _cycles(out, set(nodes)) for k in g}
+    for k in sorted(limited, key=order.get):
+        t = nodes[k].get("on_limit")
+        if t in nodes and k in home and t in home[k]:
+            bad.append(f"{k}: on_limit stays inside its own loop")
     for k, v in ends.items():
         if v.get("group") in ("waiting", "parked") and not (v.get("resume") or v.get("retryable") or v.get("label")
                                                             or v.get("exit_by")):

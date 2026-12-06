@@ -28,6 +28,10 @@
    "value": 2,
    "what": "landing fixes per head on an approved PR"
   },
+  "max_round_laps": {
+   "value": 12,
+   "what": "entries to round_stop in one run, fix rounds plus flaky-CI reruns, before it rests; a backstop so a rerun loop that skips the round counter still ends"
+  },
   "max_land_laps": {
    "value": 6,
    "what": "laps of the landing loop in one run before it rests; a backstop above drift_tries plus land_fix_cap, which the steps check themselves"
@@ -201,6 +205,9 @@
   },
   "round_stop": {
    "do": "stop_file",
+   "count": "round_laps",
+   "limit": "max_round_laps",
+   "on_limit": "RESTING",
    "next": {
     "stop": "STOPPED",
     "go": "seed_check"
