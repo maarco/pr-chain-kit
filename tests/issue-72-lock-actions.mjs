@@ -14,7 +14,7 @@ const pr = { n: 1580, title: 'Locked pull request', author: 'Example', branch: '
   nfiles: 1, ncommits: 1, files: [], commits: [], issues: [], thread: [], body: 'A test pull request.', chain: { status: 'running', round: 1 }, screens: null,
   tok: 0, usd: 0, ledger: [], lock };
 const row = { n: pr.n, title: pr.title, author: pr.author, branch: pr.branch, draft: false, state: 'OPEN', merge: 'CLEAN', review: '', labels: [],
-  at: pr.updated, add: 12, rem: 3, files: 1, ok: 1, fail: 0, wait: 0, chain: 'running', ui: false, tok: 0, usd: 0, lock };
+  at: pr.updated, add: 24, rem: 3, files: 1, ok: 1, fail: 0, wait: 0, chain: 'await-human', ui: true, tok: 0, usd: 0, lock };
 const server = createServer(async (req, res) => {
   const send = (status, type, body) => { res.writeHead(status, { 'content-type': type }); res.end(body); };
   const path = new URL(req.url, 'http://localhost').pathname;
@@ -30,10 +30,13 @@ const server = createServer(async (req, res) => {
 await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
 try {
-  const pg = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const pg = await browser.newPage({ viewport: { width: 390, height: 844 } });
   pg.on('pageerror', error => console.log('page error:', error.message));
   await pg.goto(`http://127.0.0.1:${server.address().port}/prs`);
   await pg.locator('.row .s').filter({ hasText: 'Locked' }).waitFor();
+  const phoneStatus = pg.locator('.row .s');
+  if (await phoneStatus.evaluate(el => el.scrollWidth > el.clientWidth)) throw new Error('phone lock status is clipped');
+  await pg.setViewportSize({ width: 1440, height: 900 });
   await pg.locator('.row').click();
   await pg.getByText('PR lock active', { exact: true }).waitFor();
   for (const name of ['Stop now', 'Save work and stop', 'Custom message']) {
@@ -41,8 +44,10 @@ try {
   }
   await pg.waitForTimeout(1000);
   await pg.locator('#det').getByText('Description').waitFor();
-  await pg.screenshot({ path: process.argv[2] || resolve(root, 'docs/images/pr-lock-actions.png') });
-  console.log('issue-72 screenshot saved: pr-lock-actions.png');
+  if (process.env.SKIP_SCREENSHOT !== '1') {
+    await pg.screenshot({ path: process.argv[2] || resolve(root, 'docs/images/pr-lock-actions.png') });
+    console.log('issue-72 screenshot saved: pr-lock-actions.png');
+  }
 } finally {
   await browser.close();
   server.close();
