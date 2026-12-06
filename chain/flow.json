@@ -1,5 +1,5 @@
 {
- "about": "The chain's program. bin/pr-chain loads this file and runs it (pr-chain/chain_engine.py): start at `start`, run each node's `do` step, follow `next[outcome]` to the next node or an end state. Change the order, the routing, a limit, a label or a role here and the chain changes; a new kind of step needs one function in pr-chain/chain_steps.py. See ENGINE.md. Only -1 means no limit for a flow limit; negative agent_calls values mean no tool-call limit.",
+ "about": "The chain's program. bin/pr-chain loads this file and runs it (pr-chain/chain_engine.py): start at `start`, run each node's `do` step, follow `next[outcome]` to the next node or an end state. Change the order, the routing, a limit, a label or a role here and the chain changes; a new kind of step needs one function in pr-chain/chain_steps.py. See ENGINE.md. Only -1 means no limit for a flow limit; agent_calls values must be finite nonnegative numbers or -1 for no tool-call limit.",
  "start": "stop_check",
  "needs_person_label": "chain/needs-person",
  "labels": {
