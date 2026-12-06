@@ -109,4 +109,29 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     assert len(pages) == 1 and "ERROR: bad model" in pages[0]
     pc.doctor()
     assert len(pages) == 1
+
+    # A failed notification must stay visible and retry until one succeeds.
+    pc.DOCTOR.unlink()
+    pages.clear()
+    notify_rc = 1
+
+    def page_sh(*cmd, **kwargs):
+        if cmd[0] == "page-test":
+            pages.append(cmd[1])
+            return subprocess.CompletedProcess(cmd, notify_rc, "", "")
+        return fake_sh(*cmd, **kwargs)
+
+    pc.sh = page_sh
+    failed_notice = pc.doctor()
+    assert len(pages) == 1 and "ERROR: bad model" in pages[0]
+    assert any(row["action"] == "notification failed; will retry" for row in failed_notice)
+    assert json.loads(pc.DOCTOR.read_text()).get("paged_build_broken") is None
+    failed_notice = pc.doctor()
+    assert len(pages) == 2
+    assert any(row["action"] == "notification failed; will retry" for row in failed_notice)
+    notify_rc = 0
+    pc.doctor()
+    assert len(pages) == 3
+    pc.doctor()
+    assert len(pages) == 3
 print("PASS")
