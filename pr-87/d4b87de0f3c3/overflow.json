@@ -1,0 +1,20 @@
+{
+ "prs-desktop-dark": false,
+ "prs-desktop-light": false,
+ "prs-tablet-dark": false,
+ "prs-tablet-light": false,
+ "prs-phone-dark": false,
+ "prs-phone-light": false,
+ "prs-lock-details-desktop-dark": false,
+ "prs-lock-details-desktop-light": false,
+ "prs-lock-details-tablet-dark": false,
+ "prs-lock-details-tablet-light": false,
+ "prs-lock-details-phone-dark": false,
+ "prs-lock-details-phone-light": false,
+ "prs-unlocked-details-desktop-dark": false,
+ "prs-unlocked-details-desktop-light": false,
+ "prs-unlocked-details-tablet-dark": false,
+ "prs-unlocked-details-tablet-light": false,
+ "prs-unlocked-details-phone-dark": false,
+ "prs-unlocked-details-phone-light": false
+}
