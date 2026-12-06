@@ -34,7 +34,7 @@ pr, push = sys.argv[1], "--push" in sys.argv
 
 def run(*cmd, check=True, merge_output=False, **kw):
     p = subprocess.run(cmd, cwd=WT, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT if merge_output else subprocess.PIPE, text=True, **kw)
+                       stderr=subprocess.STDOUT if merge_output else subprocess.PIPE, text=True, check=False, **kw)
     if check and p.returncode:
         sys.exit(f"STOP: {' '.join(cmd[:4])}: {(p.stderr or p.stdout)[-600:]}")
     return p
