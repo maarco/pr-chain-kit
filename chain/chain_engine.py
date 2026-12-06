@@ -45,31 +45,47 @@ def check(flow):
 
 
 def _cycles(out, keep):
-    """Strongly connected groups of `keep` (Tarjan) that hold a cycle: two or more nodes, or one node with an edge to itself."""
-    index, low, stack, on, groups = {}, {}, [], set(), []
+    """Strongly connected groups of `keep` that contain a cycle."""
+    vertices = [v for v in out if v in keep]
+    reverse = {v: [] for v in vertices}
+    for v in vertices:
+        for w in out[v]:
+            if w in reverse:
+                reverse[w].append(v)
 
-    def visit(v):
-        index[v] = low[v] = len(index)
-        stack.append(v)
-        on.add(v)
-        for w in (t for t in out[v] if t in keep):
-            if w not in index:
-                visit(w)
-                low[v] = min(low[v], low[w])
-            elif w in on:
-                low[v] = min(low[v], index[w])
-        if low[v] == index[v]:
-            group = []
-            while True:
-                w = stack.pop()
-                on.discard(w)
-                group.append(w)
-                if w == v:
-                    break
-            groups.append(group)
-    for k in out:
-        if k in keep and k not in index:
-            visit(k)
+    seen, finished = set(), []
+    for root in vertices:
+        if root in seen:
+            continue
+        seen.add(root)
+        stack = [(root, iter(w for w in out[root] if w in reverse))]
+        while stack:
+            v, children = stack[-1]
+            w = next(children, None)
+            if w is None:
+                finished.append(v)
+                stack.pop()
+            elif w not in seen:
+                seen.add(w)
+                stack.append((w, iter(t for t in out[w] if t in reverse)))
+
+    seen, groups = set(), []
+    for root in reversed(finished):
+        if root in seen:
+            continue
+        group, stack = [], [root]
+        seen.add(root)
+        while stack:
+            v = stack.pop()
+            group.append(v)
+            for w in reverse[v]:
+                if w not in seen:
+                    seen.add(w)
+                    stack.append(w)
+        groups.append(group)
+
+    order = {v: i for i, v in enumerate(vertices)}
+    groups.sort(key=lambda group: min(order[v] for v in group))
     return [g for g in groups if len(g) > 1 or g[0] in out[g[0]]]
 
 
