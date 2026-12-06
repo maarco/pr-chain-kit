@@ -396,7 +396,7 @@ LAND_TRIES = LIM["land_tries"]  # `resume` lands a LAND-STOPPED PR again when th
 # ponytail: a rate limit, an HTTP 5xx or a fold timeout uses no retry, up to TRANSIENT_CAP times per head; after that it counts
 # like any other error, so a timeout that never stops still parks. Ceiling: no wait for the rate limit to reset, the loop cadence
 # is the only delay. Upgrade: read the reset time from the gh error and rest until then.
-TRANSIENT_WHY = re.compile(r"\bgh\b.*?(?:API rate limit|secondary rate limit|Server Error \(HTTP 5\d\d\))|subprocess\.TimeoutExpired", re.IGNORECASE)
+TRANSIENT_WHY = re.compile(r"\bgh\b.*?(?:API rate limit|secondary rate limit|Server Error \(HTTP 5\d\d\))|subprocess\.TimeoutExpired|timed out after \d+ s", re.IGNORECASE)
 TRANSIENT_STATES = ("ERROR", "FETCH-FAILED")  # the host's own call failed; CI-RED and the rest come from the PR
 TRANSIENT_CAP = 10
 
