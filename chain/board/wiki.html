@@ -117,7 +117,7 @@ const STEPS={
  audit:{t:'Audit',lane:'chain',sub:'gate',role:'gate',prompts:['review.md'],
   d:'After a review PASS, a different agent audits the PR with the review brief. FAIL goes back to a fixer.',r:['Cap: 2 audits per run.']},
  ui:{t:'UI Review',lane:'chain',sub:'UI PRs only',role:'ui',prompts:['ui-review.md'],
-  d:'Builds a scratch web UI stack, then a fresh vision agent takes the shot of the changed behavior. Line 1 of ui-verdict.md: PASS, FAIL, NOT-SHOWN or STACK-BROKEN. STACK-DOWN means the stack never started: no [ui] stack_script, or its up command failed.',
+  d:'Builds a scratch web UI stack, then a fresh vision agent takes the shot of the changed behavior. Line 1 of ui-verdict.md: PASS, FAIL or STACK-BROKEN. STACK-DOWN means the stack never started: no [ui] stack_script, or its up command failed.',
   r:['FAIL goes to a UI fixer and only the vision review reruns, at most 3 times.','A defect in markup the PR did not touch never fails it; it becomes a follow-up issue.','STACK-BROKEN and STACK-DOWN are the stack\'s fault, not the PR\'s: BUILD-FAILED, retried.','Screenshots are taken with animations off, so a resize or theme change has finished before the capture.','The kit itself is reviewed on a seeded copy of its own board (examples/kit_ui_stack.py).']},
  gate:{t:'Human Gate',lane:'chain',sub:'you',role:null,prompts:[],
   d:'UI PRs only: the screenshots are posted on the PR and it waits as AWAIT-HUMAN. Add the human-approved label to approve, or comment to send changes to a fixer. On the board, the PR detail has View Screens (the gate screenshots) and Approve Screens (adds the label for that exact head after checking the PR has not moved).',
