@@ -1,0 +1,14 @@
+{
+ "issues-desktop-dark": false,
+ "issues-desktop-light": false,
+ "issues-tablet-dark": false,
+ "issues-tablet-light": false,
+ "issues-phone-dark": false,
+ "issues-phone-light": false,
+ "prs-desktop-dark": false,
+ "prs-desktop-light": false,
+ "prs-tablet-dark": false,
+ "prs-tablet-light": false,
+ "prs-phone-dark": false,
+ "prs-phone-light": false
+}
