@@ -106,6 +106,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
 
+Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
+For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
+file and exit code even when the test exits without output. Adapt its test path to your project.
+
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
 resources, then remove the `chain/needs-person` label to allow a retry. The reason includes the diagnostic.
@@ -125,6 +129,7 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
   on added lines, and for builders a `[changelog] fragment_dir` fragment plus a test file — then pushes.
 - Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
   gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
+  Both gates and the safe fixes use Ruff from the configured Python interpreter, regardless of the Ruff on PATH.
   Fix rounds check only their added lines that are also in the PR delta, excluding earlier PR lines and changes
   brought in by a main merge. Build rounds check the whole PR delta.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
@@ -133,6 +138,9 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
   prefix), `{{RULES_DOC}}`, `{{FE}}`, `{{FRAG_DIR}}`, `{{PW_CACHE}}`.
 
 ## End states and what each needs
+
+Batch landing supports GitHub SSH remotes with explicit ports, such as
+`ssh://git@github.com:22/owner/repo.git`.
 
 | Status | Meaning | Next action |
 |---|---|---|
@@ -266,9 +274,9 @@ migration schema, recovery, and unsupported-platform details.
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
 - One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one file-locked claim per PR.
 - Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
-- A PR can use at most `limits.max_agent_runs_per_pr` agent runs across all chain runs and heads (12 by default). When the cap is reached, one escalation agent (the gate model) reads the PR's verdicts, folds and runs and decides: `CONTINUE` when reviewers keep finding new real problems or the runs went to main conflicts, host failures or flaky tests, which records an `agent-runs-granted` row (`by: escalation-agent`) for another `max_agent_runs_per_pr` runs; `ESCALATE` when the same finding keeps coming back or the PR needs a person's decision, which stops it at `NEEDS-PERSON` with the agent's reason. It never grants past `limits.agent_runs_ceiling` (36 by default); there the PR waits on a person. Override it for every PR in `pr-chain.toml` under `[limits]`. To let one capped PR continue, open it on the board's `/prs` page and use **Allow More Runs**: the board records an `agent-runs-granted` ledger row with that PR's new cap (runs used plus 6, 12 or 24) and removes `chain/needs-person`, so the next lap takes it again and stops it at the new cap.
+- A PR can use at most `limits.max_agent_runs_per_pr` agent runs across all chain runs and heads (24 by default). When the cap is reached, one escalation agent (the gate model) reads the PR's verdicts, folds and runs and decides: `CONTINUE` when reviewers keep finding new real problems or the runs went to main conflicts, host failures or flaky tests, which records an `agent-runs-granted` row (`by: escalation-agent`) for another `max_agent_runs_per_pr` runs; `ESCALATE` when the same finding keeps coming back or the PR needs a person's decision, which stops it at `NEEDS-PERSON` with the agent's reason. It never grants past `limits.agent_runs_ceiling` (48 by default); there the PR waits on a person. Override it for every PR in `pr-chain.toml` under `[limits]`. To let one capped PR continue, open it on the board's `/prs` page and use **Allow More Runs**: the board records an `agent-runs-granted` ledger row with that PR's new cap (runs used plus 6, 12 or 24) and removes `chain/needs-person`, so the next lap takes it again and stops it at the new cap.
 - The `agent_calls` budgets in `flow.json` are instructions in agent prompts, not enforced call counters. For these budgets and the agent timeout, use `-1` for unlimited or a nonnegative number; other negative and non-finite values are rejected. `CHAIN_AGENT_TIMEOUT` overrides the timeout in seconds and follows the same rule.
-- Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
+- Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it; other negative values are rejected. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
 - A head someone else pushed is left alone for `limits.head_min_age_minutes` from `flow.json` (45 by default); `pick` and the round-cap reason show that configured age.
 - The tripwire (when `[tripwire] settings_file` is set): every setting in that file is snapshotted before
   and after each agent as names and digests, never values. It stops every chain only on damage: the file

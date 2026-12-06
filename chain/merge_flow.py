@@ -372,10 +372,14 @@ def land_window(root: Path, remote: str, repo: str, branch: str, number: int, ch
 
 def github_repo(url: str) -> str:
     """``owner/name`` from a GitHub remote URL (https, ssh or scp form)."""
-    m = re.match(r"(?:(?:https?|ssh|git)://)?(?:[^@/]+@)?github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    m = re.match(
+        r"(?:(?P<ssh>ssh)://|(?:https?|git)://)?(?:[^@/]+@)?github\.com"
+        r"(?(ssh)(?::[0-9]+/|[:/])|[:/])([^/]+)/([^/]+?)(?:\.git)?/?$",
+        url,
+    )
     if not m:
         raise ValueError(f"not a GitHub remote: {url}")
-    return f"{m[1]}/{m[2]}"
+    return f"{m[2]}/{m[3]}"
 
 
 def fetch(repo: Path, remote: str, refspecs: list[str]) -> None:
