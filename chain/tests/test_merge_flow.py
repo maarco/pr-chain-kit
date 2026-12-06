@@ -466,6 +466,26 @@ def test_window_body_round_trips_the_landed_heads() -> None:
     assert parse_window_body("no marker here") is None
 
 
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<!-- merge-flow {bad} -->",
+        "<!-- merge-flow {bad}",
+        "<!-- merge-flow {é} -->",
+        '<!-- merge-flow {"base":"main"} -->',
+        '<!-- merge-flow {"base":"main","heads":[]} -->',
+        '<!-- merge-flow {"base":"main","heads":{"abc":"sha"}} -->',
+    ],
+)
+def test_land_rejects_malformed_window_marker(body: str, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(cli, "_gh", lambda *_args: json.dumps({"body": body, "state": "OPEN"}))
+
+    assert cli.parse_window_body(body) is None
+    assert cli.land_window(Path("."), "origin", "o/r", "main", 42, ()) == 1
+    assert capsys.readouterr().out == "#42 is not an open merge-flow window\n"
+
+
 def _open_window_call(
     monkeypatch: pytest.MonkeyPatch,
     numbers: list[int],

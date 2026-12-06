@@ -124,7 +124,8 @@ def run_suite(req):
 
     # Release active chain -> board watcher completes activation & calls restart hook.
     updates.register_loop(mroot, pid=os.getpid(), slug="org/app", release="v0.1.0", active_chains=0, draining=True)
-    deadline = time.time() + 10
+    # Release validation runs sequential 10-second path and 15-second board probes.
+    deadline = time.time() + 30
     while not restarts and time.time() < deadline:
         time.sleep(0.1)
     assert restarts == ["v0.2.0"], (restarts, updates.status(mroot))
@@ -205,7 +206,8 @@ def run_suite(req):
     assert st == 200 and pathlib.Path(mig["backup"]).is_file(), (st, mig)
     assert tomllib.loads(CFG_FILE.read_text(encoding="utf-8"))["land"]["mode"] == "batch"
 
-    deadline = time.time() + 10
+    # Allow the same release validation probes to finish before checking restart.
+    deadline = time.time() + 30
     while not restarts and time.time() < deadline:
         time.sleep(0.1)
     assert restarts == ["v0.3.0"], (restarts, updates.status(mroot))
