@@ -1559,7 +1559,44 @@ def fold_timeout():
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
-    return max(900, sum(max(0, int(c.get("timeout", 900))) for c in checks) + 120)
+    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+                        for c in checks) + 120)
+
+
+def record_fold_flakes(pr, output):
+    """Record successful single-file reruns and reuse the issue for each file."""
+    lines = output.splitlines()
+    try:
+        summary = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return
+    if (not isinstance(summary, dict)
+            or not all(isinstance(summary.get(key), str) for key in ("pr", "branch", "old", "base", "new"))):
+        return
+    for line in lines[:-1]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
+                or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
+            continue
+        test, first, retry = row["test"], row["first"], row["retry"]
+        ledger(pr=pr, stage="fold-flake", test=test, first=first, retry=retry)
+        title = f"Flaky merge check: {test}"
+        body = scrub(f"Merge check on #{pr} failed, then the file passed on rerun.\n\n"
+                     f"First: {first}\nRerun: {retry}")
+        try:
+            issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
+            existing = next((issue for issue in issues if issue.get("title") == title), None)
+            if existing:
+                result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
+            else:
+                result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
+            if result.returncode:
+                log(f"#{pr} could not record fold flake issue: {(result.stderr or result.stdout)[-200:]}")
+        except (RuntimeError, ValueError, OSError) as exc:
+            log(f"#{pr} could not record fold flake issue: {exc}")
 
 
 def fold(pr, info):
@@ -1598,6 +1635,8 @@ def fold(pr, info):
         env = dict(os.environ, KIT_TRAIN=str(train))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
                timeout=fold_timeout(), env=env)
+        if p.returncode == 0:
+            record_fold_flakes(pr, p.stdout)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
@@ -2064,11 +2103,7 @@ def ruff_added(wt, base, head, changed):
     py = [c for c in changed if c.endswith(".py") and (wt / c).exists()]
     if not py:
         return []
-    ruff_bin = Path(PY).with_name("ruff")
-    if not ruff_bin.is_file():
-        ruff_bin = Path(shutil.which("ruff") or "")
-    cmd = ([str(ruff_bin), "check"] if ruff_bin.is_file() else [str(PY), "-m", "ruff", "check"])
-    r = sh(*cmd, "--output-format", "json", *[str(wt / c) for c in py],
+    r = sh(str(PY), "-m", "ruff", "check", "--output-format", "json", *[str(wt / c) for c in py],
            cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
     if r.returncode not in (0, 1) or (r.returncode == 1 and not r.stdout.strip()):
         detail = (r.stderr or r.stdout).strip()[-120:] or f"exit status {r.returncode} without JSON output"
@@ -2171,7 +2206,7 @@ def _runner_platform(job):
 
 
 def foreign_platform_ci_failures(bad):
-    """Names of failed jobs on foreign platforms; run-level URLs may include unrelated host jobs."""
+    """Names of failed jobs if all identified failures are on foreign platforms."""
     host = "Linux" if sys.platform.startswith("linux") else "macOS" if sys.platform == "darwin" else (
         "Windows" if sys.platform.startswith("win") else None)
     if not host:
@@ -2201,12 +2236,12 @@ def foreign_platform_ci_failures(bad):
             return []
         for job in jobs:
             platform = _runner_platform(job)
-            if not platform:
+            if not platform or platform == host:
                 return []
             jobs_found.append((job.get("name") or check.get("name") or "CI job", platform))
     if not jobs_found:
         return []
-    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found if platform != host))
+    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found))
 
 
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
@@ -3343,6 +3378,12 @@ def pick_issue(a=None):
     pick_issue.prio = label_prio(free[0]["labels"]) if free else 9
     print(f"\nnext issue: #{free[0]['number']}" if free else "\nno free issue")
     return free[0]["number"] if free else None
+
+
+def focus_full(focus):
+    """True while every prs_at_once slot holds a focus PR in flight. With room left, auto may build an issue; the old rule
+    (any focus PR in flight blocks the build) dates from prs_at_once = 1 and starved the builder at 12 (#248)."""
+    return len(focus or ()) >= LIM["prs_at_once"]
 
 
 def build_issue(n, a):
@@ -4892,7 +4933,7 @@ def main():
                     if pr is not None:
                         results.append((pr, run_chain(pr, a)))
                     else:
-                        if cmd_pick.focus:  # one at a time: while the focus PR waits on its CI, nothing else starts, no build
+                        if focus_full(cmd_pick.focus):  # every focus slot is taken: nothing else starts, no build (#248)
                             results.append(("focus", "skipped: " + ", ".join(f"#{k}" for k in cmd_pick.focus) + " in flight"))
                             break
                         if NO_BUILD.exists():

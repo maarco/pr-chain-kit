@@ -34,7 +34,7 @@ fragment_dir = "changes"
 
 [ui]
 enabled = true
-paths_regex = '(packages/kollabor-webui/frontend/src/|\.tsx$|\.css$|\.html$|kollabor\.ai|/site/)'
+paths_regex = '^(?!.*\.(test|spec)\.[cm]?[jt]sx?$).*(packages/kollabor-webui/frontend/src/|\.tsx$|\.css$|\.html$|kollabor\.ai|/site/)'  # test files are not UI (#255)
 proof_regex = 'frontend/tests/.+\.mjs$'
 frontend_dir = "packages/kollabor-webui/frontend"
 stamp_file = "packages/kollabor-webui/frontend/package.json"

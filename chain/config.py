@@ -130,6 +130,7 @@ class Cfg:
         labels = data.get("labels", {})
         chlog = data.get("changelog", {})
         ui = data.get("ui", {})
+        board = data.get("board", {})
         agent = data.get("agent", {})
         trip = data.get("tripwire", {})
         proj = data.get("project", {})
@@ -173,6 +174,10 @@ class Cfg:
         self.train = Path(env["KIT_TRAIN"]) if env.get("KIT_TRAIN") else self.worktree_root.parent / f"{self.agent}-train"  # beside the stage worktrees
         self.lane_root = _p(paths["lane_root"], near, fallback) if paths.get("lane_root") else self.worktree_root.parent
         self.board_config = _p(paths["board_config"], near, fallback) if paths.get("board_config") else ""
+        allowed_hosts = board.get("allowed_hosts", [])
+        if not isinstance(allowed_hosts, list) or any(not isinstance(host, str) or not host for host in allowed_hosts):
+            raise SystemExit("pr-chain.toml [board] allowed_hosts must be a list of nonempty host strings")
+        self.board_allowed_hosts = tuple(host.lower() for host in allowed_hosts)
         self.lane_status_dir = _p(paths["lane_status_dir"], near, fallback) if paths.get("lane_status_dir") else None  # <dir>/*<pr>*/STATUS.md of other writers
         # models.json; commands.json and profiles.json are read from the same folder
         self.models_file = Path(env.get("PR_CHAIN_MODELS_FILE") or (_p(paths["models_file"], near, fallback) if paths.get("models_file") else CHAIN_DIR / "models.json"))
@@ -370,6 +375,7 @@ def load_flow() -> dict:
             raise SystemExit(f"pr-chain.toml [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v
     agent_limit(flow["limits"]["agent_timeout_minutes"]["value"], "agent_timeout_minutes")
+    agent_limit(flow["limits"]["daily_token_cap"]["value"], "daily_token_cap")
     for role, value in flow.get("agent_calls", {}).items():
         agent_limit(value, f"agent_calls.{role}")
     return flow
