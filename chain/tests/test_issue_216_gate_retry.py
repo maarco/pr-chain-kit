@@ -26,7 +26,7 @@ class GateRetry(unittest.TestCase):
         self.addCleanup(self.work_patch.stop)
         self.state = pc.state_path(1)
         self.state.parent.mkdir(parents=True, exist_ok=True)
-        self.original = dict(status="AWAIT-HUMAN", head="h0", gate_head="h0", gate_comment=123, gate_at="time")
+        self.original = {"status": "AWAIT-HUMAN", "head": "h0", "gate_head": "h0", "gate_comment": 123, "gate_at": "time"}
         self.state.write_text(json.dumps(self.original))
         self.verdict = self.work / "ui" / "verdict"
         self.verdict.parent.mkdir()
