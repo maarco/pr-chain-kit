@@ -79,7 +79,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
    required check sends the failing log lines to the fixer and no reviewer runs on that head. If all red
    checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
-   job and platform instead. When every
+   job and platform instead. If a failed job ran on the host platform, including when a run-level URL
+   makes its relationship to the required check ambiguous, the normal red-CI path applies. When every
    failing test also failed in the base's recent CI runs, the script reruns the failed jobs once instead
    of calling a fixer (`main_flake_rerun`).
 2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
