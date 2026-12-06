@@ -49,6 +49,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 import argparse
 import calendar
 import errno
+import fcntl
 import hashlib
 import json
 import math
@@ -1336,12 +1337,36 @@ def make_wt(path, ref, branch=None):
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
     install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
-    nm = (CHECKOUT / CFG.ui_frontend_dir / "node_modules") if CFG.ui_frontend_dir else None
-    if fe and nm and fe.exists() and not (nm / "vite").exists():  # 11-17: it was found empty and every UI review died STACK-DOWN
-        r = sh("npm", "ci", "--no-audit", "--no-fund", cwd=nm.parent, timeout=900)
-        log(f"shared frontend node_modules had no vite; npm ci rc={r.returncode}")
-    if fe and nm and fe.exists() and nm.exists() and not (fe / "node_modules").exists():
-        (fe / "node_modules").symlink_to(nm)
+    if not fe or not fe.exists() or (fe / "node_modules").exists():
+        return
+    source = CHECKOUT / CFG.ui_frontend_dir
+    stage_lock = fe / "package-lock.json"
+    source_lock = source / "package-lock.json"
+    if not stage_lock.is_file() or not source_lock.is_file() or stage_lock.read_bytes() != source_lock.read_bytes():
+        sh("npm", "ci", "--no-audit", "--no-fund", cwd=fe, timeout=900, check=True)
+        return
+
+    # Never mutate a directory already linked into a running stage. Serialize installs
+    # across chain processes and retain old generations for those stages.
+    cache = WORK / "frontend-deps" / hashlib.sha256(str(source.resolve()).encode()).hexdigest()
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_bytes = stage_lock.read_bytes()
+        generation = cache / hashlib.sha256(lock_bytes).hexdigest()
+        if not (generation / ".complete").is_file():
+            if generation.exists():
+                shutil.rmtree(generation)
+            try:
+                shutil.copytree(source, generation, ignore=shutil.ignore_patterns("node_modules", ".git"))
+                # Install the exact lockfile compared above even if the checkout changes.
+                (generation / "package-lock.json").write_bytes(lock_bytes)
+                sh("npm", "ci", "--no-audit", "--no-fund", cwd=generation, timeout=900, check=True)
+                (generation / ".complete").touch()
+            except BaseException:
+                shutil.rmtree(generation, ignore_errors=True)
+                raise
+        (fe / "node_modules").symlink_to(generation / "node_modules")
 
 
 STAMPED = CFG.ui_stamp_file  # the UI stack stamps it for the build; stacks before 11-13 left it modified
