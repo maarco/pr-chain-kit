@@ -1359,10 +1359,8 @@ def make_wt(path, ref, branch=None):
                 shutil.rmtree(generation)
             try:
                 snapshot = generation / "checkout"
-                shutil.copytree(CHECKOUT, snapshot, ignore=shutil.ignore_patterns("node_modules", ".git"))
+                shutil.copytree(path, snapshot, ignore=shutil.ignore_patterns("node_modules", ".git"))
                 install_dir = snapshot / CFG.ui_frontend_dir
-                # Install the exact lockfile compared above even if the checkout changes.
-                (install_dir / "package-lock.json").write_bytes(lock_bytes)
                 sh("npm", "ci", "--no-audit", "--no-fund", cwd=install_dir, timeout=900, check=True)
                 (generation / ".complete").touch()
             except BaseException:
