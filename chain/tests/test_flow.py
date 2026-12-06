@@ -95,6 +95,9 @@ check("dead ends: a waiting state with no resume, retry, label or exit_by is fou
       ["HELD: waiting with no way out (resume, retryable, label or exit_by)"])
 check("dead ends: exit_by names who moves a held state on",
       chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "HELD"}}}, {"HELD": {"group": "parked", "exit_by": "a new push"}})), [])
+_long_flow = {f"n{i}": {"do": "x", "next": {"go": f"n{i + 1}"}} for i in range(1200)}
+_long_flow["n1199"]["next"] = {"go": "DONE"}
+check("dead ends: a long acyclic flow is classified", chain_engine.dead_ends(_flow(_long_flow, _done)), [])
 
 # ---- end states: everything the code can set is in the graph
 not_status = {"FAIL", "PASS", "BEHIND", "CONFLICT", "STACK-DOWN", "GREEN", "DISPUTE", "FIXED", "BLOCKED", "OPEN", "BLOCKED POLICY", "DRY"}
