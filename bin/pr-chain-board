@@ -1028,7 +1028,9 @@ def spend_runs():
             # The ledger only grows: read just the lines added since the last read. A new file, a shorter one or a
             # cleared cache (rates changed) reads it all again.
             gen = spend_cache["gen"]
-            pos = spend_cache["pos"] if spend_cache["key"] and spend_cache["ino"] == st.st_ino and st.st_size >= spend_cache["pos"] else 0
+            providers_match = spend_cache["key"] and spend_cache["key"][2] == provider_stat
+            pos = spend_cache["pos"] if providers_match and spend_cache["ino"] == st.st_ino \
+                and st.st_size >= spend_cache["pos"] else 0
             with f.open("rb") as fh:
                 fh.seek(pos)
                 data = fh.read()
