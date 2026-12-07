@@ -2024,6 +2024,9 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if status.startswith("BLOCKED") or status == "NO-REPORT":
             return None, f"fixer said {status}"
         if status == "DISPUTE":
+            if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
+                    new != head or branch_head(pr_info(pr)) != head):
+                return None, "fixer disputed human feedback but the head changed"
             return "DISPUTE", rep.read_text()[-3000:]
         if dirty:
             return None, "fixer left uncommitted changes"
@@ -2834,7 +2837,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         fixed_in = red_bad = None
         if seed is not None:  # a person asked for changes: the fixer takes their comments before any new review
             verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
-            seed, src = None, "review replaced by a person's comments"
+            seed, src = None, ("human feedback" if re.search(r"(?m)^- P[0-9] human-feedback:0\b", vp.read_text())
+                               else "review replaced by a person's comments")
             log(f"#{pr} human feedback goes to the fixer first ({vp.name})")
         elif isinstance(folded := fold_or_red(pr), FoldResource):
             return die(pr, "NEEDS-PERSON", "merge checks stopped by host filesystem exhaustion; free space or quota "
@@ -3019,6 +3023,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "FETCH-FAILED", note)
         log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
         if new_head == "DISPUTE":
+            if src == "human feedback":
+                dismiss_human_feedback(pr, vp)
+                return die(pr, "AWAIT-HUMAN", "fixer disputed the feedback; screenshots still await review")
             if src.startswith("review replaced"):
                 if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
                     prev_key, extra, rnd = None, "", rnd - 1
@@ -3813,11 +3820,22 @@ def human_gate(pr, head, ui_vp, a):
         raise RuntimeError("could not read the human-gate comment id from: " + c.stdout[-120:])
     cid = int(m.group(1))
     at = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}", "--jq", ".created_at", check=True).stdout.strip()
-    set_state(pr, ui_vp=str(ui_vp), gate_comment=cid, gate_at=at, gate_head=head)
+    set_state(pr, ui_vp=str(ui_vp), gate_comment=cid, gate_at=at, gate_head=head, dismissed_feedback=[])
     return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
 
 
 APPROVAL_NOTE = re.compile(r"^(?!.*\b(not|un)\s*approved\b).*\b(approved|lgtm|looks good)\b", re.I)  # read on a comment's first line
+
+
+def feedback_key(note):
+    return hashlib.sha256(json.dumps(note, ensure_ascii=False).encode()).hexdigest()
+
+
+def dismiss_human_feedback(pr, vp):
+    match = re.search(r"(?m)^Feedback-keys: ([0-9a-f,]+)$", vp.read_text())
+    if match:
+        st = json.loads(state_path(pr).read_text())
+        set_state(pr, dismissed_feedback=sorted(set(st.get("dismissed_feedback", [])) | set(match.group(1).split(","))))
 
 
 def human_signal(pr, st):
@@ -3830,19 +3848,21 @@ def human_signal(pr, st):
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], c["body"]))
     for r in gh_events(f"repos/{REPO}/pulls/{pr}/reviews"):
-        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] \
+        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] and "<!-- agent-note -->" not in r["body"] \
                 and r.get("state") in ("COMMENTED", "CHANGES_REQUESTED"):
             notes.append((r["submitted_at"], r["body"]))
     for c in gh_events(f"repos/{REPO}/pulls/{pr}/comments"):  # inline review comments
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], f"{c.get('path', '')}:{c.get('line') or ''} {c['body']}"))
     # A comment that itself says approved is no change request (#1057, 11-14: a hub agent posted "UI GATE ...: APPROVED."
     # from a trusted account after the label, and the chain would have sent that to a fixer as feedback).
     notes = [n for n in notes if not APPROVAL_NOTE.search(next((ln for ln in n[1].splitlines() if ln.strip()), ""))]
-    if approved_at and not [n for n in notes if n[0] > approved_at]:
+    approval_notes = notes
+    notes = [n for n in notes if feedback_key(n) not in st.get("dismissed_feedback", [])]
+    if approved_at and not [n for n in approval_notes if n[0] > approved_at]:
         return "approved", approved_at
     if notes:
         return "feedback", sorted(notes)
@@ -4115,8 +4135,15 @@ def resume_all(a):
                 results.append((pr, run_chain(pr, a, approved=st)))
             elif kind == "feedback":
                 seed = sp.parent / f"human-{int(time.time())}.md"
-                text = "\n\n".join(t for _, t in payload)[:6000]
-                seed.write_text("FAIL\n" f"head {st['gate_head']}\nFindings:\n"
+                selected, size = [], 0
+                for note in payload:
+                    if selected and (len(selected) == 20 or size + len(note[1]) + 2 > 3000):
+                        break
+                    selected.append(note)
+                    size += len(note[1]) + 2
+                text = "\n\n".join(t for _, t in selected)[:3000]
+                seed.write_text("FAIL\n" f"head {st['gate_head']}\n"
+                                f"Feedback-keys: {','.join(feedback_key(n) for n in selected)}\nFindings:\n"
                                 f"- P1 human-feedback:0 - A person reviewed the screenshots and asked for these changes. Paraphrase them; "
                                 f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
                 later.append((pr, seed))
