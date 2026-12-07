@@ -141,8 +141,35 @@ def scenario_status():
     check("status lists the numbered PR beside a non-numeric folder", "#4001" in buf.getvalue(), True)
 
 
+def scenario_unicode_state_folder():
+    old_work = pc.WORK
+    pc.WORK = tmp / "unicode-state-work"
+    try:
+        pc.set_state(2, status="AWAIT-HUMAN", head="H2")
+        pc.set_state(10, status="BATCH-READY", head="H10")
+        junk = pc.WORK / "prs" / "²"
+        junk.mkdir(parents=True)
+        (junk / "STATE.json").write_text("{}")
+        try:
+            states = pc.pr_state_files()
+        except Exception as e:  # noqa: BLE001 - the regression is an uncaught int() conversion error
+            check("state enumeration skips Unicode digit folders", f"{type(e).__name__}: {e}", "no exception")
+            return
+        check("state enumeration is in numeric PR order", [sp.parent.name for sp in states], ["2", "10"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pc.cmd_status(None)
+        check("status lists numbered PRs with a Unicode digit folder present", "#2" in buf.getvalue() and "#10" in buf.getvalue(), True)
+        check("resume note lists numbered PRs with a Unicode digit folder present", pc.resume_note(),
+              "no PR moved; still waiting on a person: #2")
+        check("batch-ready scan skips Unicode digit folders", list(pc.batch_ready()), [10])
+    finally:
+        pc.WORK = old_work
+
+
 for name, fn in [("transient", scenario_transient), ("counted", scenario_counted), ("bound", scenario_bound),
                  ("no PR", scenario_no_pr), ("status", scenario_status),
+                 ("Unicode state folder", scenario_unicode_state_folder),
                  ("PR failure text", scenario_pr_failure_text), ("PR 0", scenario_pr_zero)]:
     scenario(name, fn)
 
