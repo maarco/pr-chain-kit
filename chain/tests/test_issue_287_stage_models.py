@@ -26,7 +26,7 @@ check("the script has a stage setting for redesign, escalate and addendum", set(
 check("the board knows the same stages as the script", roles(BOARD, "BUILTIN_MODELS"), script_roles)
 page = set(re.findall(r'"(\w+)"', re.search(r"const ROLES=\[([^\]]*)\]", CONFIG_PAGE).group(1)))
 check("the Per Stage page shows every stage", page, script_roles)
-check("no stage model is a command name fixed in the script", re.findall(r'^\w+_MODEL = "cmd:[^"]+"', SCRIPT, re.M), [])
+check("no stage model is a command name fixed in the script", re.findall(r'^\w+_MODEL = "cmd:[^"]+"', SCRIPT, re.MULTILINE), [])
 check("the escalation agent does not borrow the gate model", 'getattr(a, "gate_model", None)' in SCRIPT, False)
 check("the addendum agent does not borrow the gate model", '"addendum", a.gate_model' in SCRIPT, False)
 for f in ("chain/models.json", "examples/kollab/models.json"):
