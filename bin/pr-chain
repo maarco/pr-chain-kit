@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+from contextlib import contextmanager
 import errno
 import hashlib
 import json
@@ -375,6 +376,19 @@ def state_path(pr):
     return d / "STATE.json"
 
 
+@contextmanager
+def chain_label_lock(pr):
+    import fcntl
+
+    LOCKS.mkdir(parents=True, exist_ok=True)
+    with open(LOCKS / f"label-{pr}", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
 def set_state(pr, **kw):
     p = state_path(pr)
     cur = json.loads(p.read_text()) if p.exists() else {}
@@ -410,7 +424,8 @@ def die(pr, status, why):
     if not DRY:
         set_state(pr, chain_label_pending=NEEDS_PERSON_LABEL if tried >= RETRY_CAP else "")
     try:  # one visible chain/* label per parked state (flow.json end_states.*.label); every other end state clears it
-        chain_label(pr, CHAIN_LABELS.get(status) or (NEEDS_PERSON_LABEL if tried >= RETRY_CAP else None))
+        want = CHAIN_LABELS.get(status) or (NEEDS_PERSON_LABEL if tried >= RETRY_CAP else None)
+        chain_label(pr, want)
     except Exception as e:  # noqa: BLE001 - a label must never change how a chain ended
         log(f"#{pr} label failed: {str(e)[:120]}")
     if tried >= RETRY_CAP and not DRY:
@@ -485,9 +500,17 @@ def post_needs_person_comment(pr, prev_label, label, st):
 
 
 def chain_label(pr, want):
+    with chain_label_lock(pr):
+        return _chain_label_locked(pr, want)
+
+
+def _chain_label_locked(pr, want):
     """Keep at most one chain/* label on the PR (written by the merger gh account); None removes it."""
     sp = state_path(pr)
     st = json.loads(sp.read_text()) if sp.exists() else {}
+    if want == NEEDS_PERSON_LABEL and st.get("status") in RETRYABLE \
+            and st.get("chain_label_pending") != NEEDS_PERSON_LABEL:
+        return
     cur = st.get("chain_label") or None
     if DRY:
         return
@@ -655,9 +678,10 @@ def owner_reason(p, ps_text):
             try:
                 chain_label(n, NEEDS_PERSON_LABEL)
                 st = json.loads(sp.read_text())
-                if st.get("chain_label") == NEEDS_PERSON_LABEL:
-                    st = set_state(n, chain_label_pending="")
-                return "needs a person: label is pending or was just applied; remove it to retry"
+                if st.get("chain_label_pending") == NEEDS_PERSON_LABEL:
+                    if st.get("chain_label") == NEEDS_PERSON_LABEL:
+                        st = set_state(n, chain_label_pending="")
+                    return "needs a person: label is pending or was just applied; remove it to retry"
             except Exception as e:  # noqa: BLE001 - retry the label on the next lap
                 log(f"#{n} label retry failed: {str(e)[:120]}")
                 return "needs a person: label is pending; reset retries on the board"

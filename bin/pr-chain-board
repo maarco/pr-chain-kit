@@ -1724,18 +1724,19 @@ def reset_retries(n, body):
     chain = _chain_mod()
     if chain is None:
         return 500, {"error": "the board could not load pr-chain"}
-    st = chain_state(n) or {}
     head = body.get("head") if isinstance(body, dict) else None
-    if not retry_capped(st, head):
-        return 409, {"error": "this head is not stopped at the retry cap"}
-    if st.get("chain_label") == chain.NEEDS_PERSON_LABEL or st.get("chain_label_pending") == chain.NEEDS_PERSON_LABEL:
-        try:
-            gh_write(["pr", "edit", str(n), "--remove-label", chain.NEEDS_PERSON_LABEL])
-        except Exception as e:
-            return 502, {"error": f"could not remove the needs-person label: {str(e)[:160]}"}
-    retries = dict(st.get("retries") or {})
-    retries.pop(head, None)
-    chain.set_state(n, retries=retries, chain_label="", chain_label_pending="")
+    with chain.chain_label_lock(n):
+        st = chain_state(n) or {}
+        if not retry_capped(st, head):
+            return 409, {"error": "this head is not stopped at the retry cap"}
+        if st.get("chain_label") == chain.NEEDS_PERSON_LABEL or st.get("chain_label_pending") == chain.NEEDS_PERSON_LABEL:
+            try:
+                gh_write(["pr", "edit", str(n), "--remove-label", chain.NEEDS_PERSON_LABEL])
+            except Exception as e:
+                return 502, {"error": f"could not remove the needs-person label: {str(e)[:160]}"}
+        retries = dict(st.get("retries") or {})
+        retries.pop(head, None)
+        chain.set_state(n, retries=retries, chain_label="", chain_label_pending="")
     gh_cache.pop(f"pr:{n}", None)
     gh_save()
     return 200, {"saved": "Retries reset for this head; the next lap can start it again"}
