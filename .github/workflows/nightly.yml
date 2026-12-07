@@ -66,7 +66,7 @@ jobs:
       - run: uv build && uvx twine check dist/*
       - name: Publish
         run: |
-          git push origin "refs/tags/$TAG"
-          gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --latest --verify-tag
+          RELEASE_COMMIT=$(git rev-parse "refs/tags/$TAG")
+          gh release create "$TAG" dist/* --target "$RELEASE_COMMIT" --title "$TAG" --notes-file notes.md --latest
         env:
           GH_TOKEN: ${{ github.token }}
