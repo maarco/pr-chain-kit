@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Issue #285: the managed install's bin/pr-chain wrapper must find its release when it is run through a symlink.
 
 Installs a managed root into a temp dir, then runs `path` through the wrapper directly, through an absolute symlink,
@@ -14,7 +13,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from pr_chain_kit import updates  # noqa: E402
+updates = __import__("pr_chain_kit.updates", fromlist=["updates"])
 
 fails = []
 
@@ -30,7 +29,8 @@ def run_path(label, entry, base, want):
     """Run `<entry> path` from a directory that holds no pr_chain_kit, so only the wrapper can find the release."""
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env.update(PYTHON=sys.executable, HOME=str(base / "home"))
-    proc = subprocess.run([str(entry), "path"], cwd=str(base), env=env, capture_output=True, text=True, timeout=60)
+    proc = subprocess.run([str(entry), "path"], cwd=str(base), env=env, capture_output=True, text=True, timeout=60,
+                          check=False)
     out = proc.stdout.strip()
     got = (proc.returncode, str(pathlib.Path(out).resolve()) if proc.returncode == 0 and out else "")
     check(f"{label}: exits 0 and prints the managed release", got, (0, want))
