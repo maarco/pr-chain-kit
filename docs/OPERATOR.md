@@ -29,6 +29,7 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. Optional red checks do not stop a land; a required check that is failing or still pending does.
+A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
 
@@ -93,7 +94,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    `FAIL` or `STACK-BROKEN`. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
-   error during `resume` leaves the waiting state in place for the next pass.
+   error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
+   comments containing `<!-- agent-note -->` are ignored as agent notes. If a fixer disputes human feedback
+   without a commit, the PR returns to `AWAIT-HUMAN`; the disputed comments are not sent again, while new
+   feedback and approval can still proceed.
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
    disposable work folder with sample PRs, issues, ledger rows and gate screenshots, plus a local `gh` fixture.
    Other projects keep their own `[ui] stack_script`; it must start the PR worktree and return its loopback URL.
@@ -109,6 +113,11 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
+For a check named `python-suite` using that `FAILED <file>.py exit <code>` final line, fold reruns the
+reported Python files individually in the same environment, within one additional check timeout. If they
+all pass, the fold continues; each passing retry is recorded as `fold-flake` in the ledger and filed or
+appended to an existing issue for that file. A failed or timed-out retry remains a failure and includes both
+outputs for the fixer. Failures without a recognized file remain failures.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
@@ -129,6 +138,7 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
   on added lines, and for builders a `[changelog] fragment_dir` fragment plus a test file — then pushes.
 - Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
   gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
+  Both gates and the safe fixes use Ruff from the configured Python interpreter, regardless of the Ruff on PATH.
   Fix rounds check only their added lines that are also in the PR delta, excluding earlier PR lines and changes
   brought in by a main merge. Build rounds check the whole PR delta.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
@@ -137,6 +147,9 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
   prefix), `{{RULES_DOC}}`, `{{FE}}`, `{{FRAG_DIR}}`, `{{PW_CACHE}}`.
 
 ## End states and what each needs
+
+Batch landing supports GitHub SSH remotes with explicit ports, such as
+`ssh://git@github.com:22/owner/repo.git`.
 
 | Status | Meaning | Next action |
 |---|---|---|
@@ -192,7 +205,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
-- Project exports use only ledger data. Missing or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
 - `simulate-spend` estimates a batch from local recorded agent runs. Model flags match exact ledger model names;
@@ -215,6 +228,10 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
 
 - The board binds directly to its configured address without resolving a fully qualified hostname at startup.
+- Board writes accept `127.0.0.1:<board port>` by default. For a proxy or VPN, add each external
+  authority (hostname or IP address and port as sent in the HTTP `Host` header) to `pr-chain.toml`,
+  for example `[board]` followed by `allowed_hosts = ["board.example:8443"]`, then restart the board.
+  Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
 - While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
 - Each loop lap: `resume`, `pick`, `run <first FREE PR> --land`; no free PR → `auto` if a slot is free,
@@ -270,9 +287,9 @@ migration schema, recovery, and unsupported-platform details.
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
 - One chain per PR (`<work>/locks/<pr>`), one shared `ops` lock for multi-PR commands, one file-locked claim per PR.
 - Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
-- A PR can use at most `limits.max_agent_runs_per_pr` agent runs across all chain runs and heads (12 by default). When the cap is reached, one escalation agent (the gate model) reads the PR's verdicts, folds and runs and decides: `CONTINUE` when reviewers keep finding new real problems or the runs went to main conflicts, host failures or flaky tests, which records an `agent-runs-granted` row (`by: escalation-agent`) for another `max_agent_runs_per_pr` runs; `ESCALATE` when the same finding keeps coming back or the PR needs a person's decision, which stops it at `NEEDS-PERSON` with the agent's reason. It never grants past `limits.agent_runs_ceiling` (36 by default); there the PR waits on a person. Override it for every PR in `pr-chain.toml` under `[limits]`. To let one capped PR continue, open it on the board's `/prs` page and use **Allow More Runs**: the board records an `agent-runs-granted` ledger row with that PR's new cap (runs used plus 6, 12 or 24) and removes `chain/needs-person`, so the next lap takes it again and stops it at the new cap.
+- A PR can use at most `limits.max_agent_runs_per_pr` agent runs across all chain runs and heads (24 by default). When the cap is reached, one escalation agent (the gate model) reads the PR's verdicts, folds and runs and decides: `CONTINUE` when reviewers keep finding new real problems or the runs went to main conflicts, host failures or flaky tests, which records an `agent-runs-granted` row (`by: escalation-agent`) for another `max_agent_runs_per_pr` runs; `ESCALATE` when the same finding keeps coming back or the PR needs a person's decision, which stops it at `NEEDS-PERSON` with the agent's reason. It never grants past `limits.agent_runs_ceiling` (48 by default); there the PR waits on a person. Override it for every PR in `pr-chain.toml` under `[limits]`. To let one capped PR continue, open it on the board's `/prs` page and use **Allow More Runs**: the board records an `agent-runs-granted` ledger row with that PR's new cap (runs used plus 6, 12 or 24) and removes `chain/needs-person`, so the next lap takes it again and stops it at the new cap.
 - The `agent_calls` budgets in `flow.json` are instructions in agent prompts, not enforced call counters. For these budgets and the agent timeout, use `-1` for unlimited or a nonnegative number; other negative and non-finite values are rejected. `CHAIN_AGENT_TIMEOUT` overrides the timeout in seconds and follows the same rule.
-- Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
+- Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it; other negative values are rejected. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
 - A head someone else pushed is left alone for `limits.head_min_age_minutes` from `flow.json` (45 by default); `pick` and the round-cap reason show that configured age.
 - The tripwire (when `[tripwire] settings_file` is set): every setting in that file is snapshotted before
   and after each agent as names and digests, never values. It stops every chain only on damage: the file
