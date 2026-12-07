@@ -764,7 +764,7 @@ def migrate_and_request_upgrade(
             return {**result, "backup": applied["backup"], "diff": applied["diff"]}
         except BaseException:
             try:
-                _restore_file_atomic(cfg, orig_bytes, orig_mode)
+                _restore_file_atomic(cfg.resolve(), orig_bytes, orig_mode)
             finally:
                 try:
                     _restore_file_atomic(req_path, prev_req_bytes, prev_req_mode)

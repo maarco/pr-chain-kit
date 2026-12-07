@@ -142,7 +142,7 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     pc.cover_moved_head = lambda pr, a, old, tag, first: (cvs.pop(0) if cvs else cover)
     a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True,
                               max_ui=3, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix")
-    kw = {x: flags.pop(x) for x in ("from_gate", "approved") if x in flags}
+    kw = {x: flags.pop(x) for x in ("from_gate", "approved", "seed") if x in flags}
     a.land = not flags.pop("no_land", False)
     a.__dict__.update(flags)
     got = scenario.got = pc.run_chain(1, a, **kw)
@@ -156,6 +156,16 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
         check(name + " (state file agrees)", json.loads(pc.state_path(1).read_text()).get("status"), want)
     pc.STOPFILE.unlink(missing_ok=True)
     return dict(reviews_left=len(rs), fixes_left=len(fs), covers_left=len(cvs))
+
+# Human feedback disputes return to the screenshot gate in both engines.
+human_seed = tmp / "human-feedback.md"
+human_seed.write_text("FAIL\nhead h0\nFindings:\n- P1 human-feedback:0 - change requested\n")
+for engine in ("py", "flow"):
+    os.environ["PR_CHAIN_ENGINE"] = engine
+    scenario(f"{engine}: disputed human feedback returns to gate", "AWAIT-HUMAN",
+             fixes=["DISPUTE"], seed=human_seed, ui=True,
+             pre_state={"status": "AWAIT-HUMAN", "head": "h0", "gate_head": "h0", "gate_at": "t"})
+os.environ.pop("PR_CHAIN_ENGINE", None)
 
 R, G = ("review", "PASS"), ("gate", "PASS")
 DOD = ("LAND-FAILED: STOP: dod/ready-for-review failed after ready: pr-gates DoD: 1 failed item(s):\n"
