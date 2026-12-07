@@ -1,7 +1,6 @@
 """The redesign brief must preserve the linked issue's required capabilities."""
 from pathlib import Path
 
-
 prompt = (Path(__file__).resolve().parents[1] / "prompts" / "redesign.md").read_text()
 prompt = " ".join(prompt.split())
 
