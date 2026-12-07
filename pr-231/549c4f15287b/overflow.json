@@ -1,0 +1,14 @@
+{
+ "ui-review-desktop-dark": false,
+ "audit-desktop-dark": false,
+ "ui-review-desktop-light": false,
+ "audit-desktop-light": false,
+ "ui-review-tablet-dark": false,
+ "audit-tablet-dark": false,
+ "ui-review-tablet-light": false,
+ "audit-tablet-light": false,
+ "ui-review-phone-dark": false,
+ "audit-phone-dark": false,
+ "ui-review-phone-light": false,
+ "audit-phone-light": false
+}
