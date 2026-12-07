@@ -406,6 +406,7 @@
     "fixed": "round",
     "disputed": "round",
     "synthetic_dispute": "NEEDS-PERSON",
+    "human_dispute": "AWAIT-HUMAN",
     "evidence": "round",
     "flaky_rerun": "round_stop",
     "blocked_policy": "POLICY-HOLD",
