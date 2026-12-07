@@ -419,10 +419,11 @@ def die(pr, status, why):
         h = live_head(pr) or cur.get("head") or ""
         k = (cur.get("rests") or {}).get(h, 0) + 1
         extra.update(head=h, rests={h: k}, rest_until=time.time() + 3600 * min(LIM["rest_hours_max"], 2 ** (k - 1)), rest_total=(cur.get("rest_total") or 0) + 1)
-    set_state(pr, status=status, why=why, **extra)
     tried = max((extra.get("retries") or {}).values(), default=0)
     if not DRY:
-        set_state(pr, chain_label_pending=NEEDS_PERSON_LABEL if tried >= RETRY_CAP else "")
+        # Publish the cap and its pending label intent in one atomic STATE write.
+        extra["chain_label_pending"] = NEEDS_PERSON_LABEL if tried >= RETRY_CAP else ""
+    set_state(pr, status=status, why=why, **extra)
     try:  # one visible chain/* label per parked state (flow.json end_states.*.label); every other end state clears it
         want = CHAIN_LABELS.get(status) or (NEEDS_PERSON_LABEL if tried >= RETRY_CAP else None)
         chain_label(pr, want)
