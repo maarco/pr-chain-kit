@@ -465,9 +465,10 @@ def install(root: Path, source: Path, package_dir: Path) -> str:
         wrapper = stage_root / "bin" / "pr-chain"
         # Follow at most 40 symlink hops (the kernel's MAXSYMLINKS) so a link cycle fails instead of hanging.
         wrapper.write_text("#!/bin/sh\n"
-                           "SELF=$0; N=0; while [ -L \"$SELF\" ] && [ $N -lt 40 ]; do N=$((N+1)); L=$(readlink -- \"$SELF\"); "
-                           "case $L in /*) SELF=$L;; *) SELF=$(dirname -- \"$SELF\")/$L;; esac; done\n"
-                           "ROOT=$(CDPATH= cd -- \"$(dirname -- \"$SELF\")/..\" && pwd)\n"
+                           "SELF=$0; case $SELF in /*|./*|../*) ;; *) SELF=./$SELF;; esac; N=0; "
+                           "while [ -L \"$SELF\" ] && [ $N -lt 40 ]; do N=$((N+1)); L=$(readlink \"$SELF\"); "
+                           "case $L in /*) SELF=$L;; *) SELF=$(dirname \"$SELF\")/$L;; esac; done\n"
+                           "ROOT=$(CDPATH= cd \"$(dirname \"$SELF\")/..\" && pwd)\n"
                            "PR_CHAIN_MANAGED_PYTHONPATH=\"$ROOT/current\" exec \"${PYTHON:-python3}\" -B -c "
                            "'import os,runpy,sys; sys.path.insert(0, os.environ[\"PR_CHAIN_MANAGED_PYTHONPATH\"]); "
                            "runpy.run_module(\"pr_chain_kit.cli\", run_name=\"__main__\")' \"$@\"\n")
