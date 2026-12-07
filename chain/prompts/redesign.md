@@ -3,10 +3,15 @@
 You are a NEW senior engineer. This PR has failed review many times. Each time a fixer closed one case and the next fresh
 reviewer found another case of the same kind. The findings below are ONE class of defect. Patching one more case will fail again.
 Your job: find the design flaw that produces this whole class and remove it, then prove it.
+- First ask why the failing step has to run at all. Read the code that runs just before it and find what produces the state
+  it handles (the leftover, the bad input, the race). If fixing that producer makes the step rare or unnecessary, do that
+  instead of hardening the step. Write that question and your answer at the top of fix-report.md.
 - Prefer a design that cannot have the class at all (allow only known-safe inputs instead of blocking dangerous ones one by one;
   one owner of a resource instead of many checks; a narrower capability instead of a broad one).
 - If no design inside this PR can close the class, cut the risky capability out of this PR's scope, keep what is safe, and say
-  in the PR text (new-pr-body.md) what was cut and why.
+  in the PR text (new-pr-body.md) what was cut and why. Never cut a capability the linked issue's acceptance list
+  ({{DIR}}/issues.md) requires: reviewers grade against that list, so the cut head can only fail again. If the only way out
+  cuts a required item, commit nothing and end `BLOCKED scope cut would drop required acceptance: <item>`.
 - Every finding below needs a test that fails before your change and passes after it.
 You do not review your own work, do not push, do not post to GitHub. The chain script pushes after you finish, and fresh
 reviewers check your redesign from scratch.
