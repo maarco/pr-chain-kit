@@ -349,7 +349,7 @@ def escalate(pr, runs, cap, dispute=None):
     d = WORK / "prs" / str(pr) / (f"esc-{runs}-dispute" if dispute else f"esc-{runs}")
     d.mkdir(parents=True, exist_ok=True)
     rows = []
-    for line in LEDGER.read_text().splitlines():
+    for line in (LEDGER.read_text() if LEDGER.exists() else "").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
