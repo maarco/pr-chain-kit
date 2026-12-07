@@ -400,9 +400,55 @@ def edit_toml_text(
         if span is not None:
             start, end = span
             block = updated[start:end]
-            key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=[^\n]*$")
-            if key_re.search(block):
-                block = key_re.sub(lambda m, line=formatted: f"{m.group(1)}{line}", block, count=1)
+            key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=([^\r\n]*)")
+            match = key_re.search(block)
+            if match:
+                value_start = match.start(2)
+                i = value_start
+                quote = None
+                brackets = 0
+                comment_start = None
+                while i < len(block):
+                    if quote:
+                        if quote.startswith('"') and block[i] == "\\":
+                            i += 2
+                            continue
+                        if block.startswith(quote, i):
+                            i += len(quote)
+                            if len(quote) == 3:
+                                while i < len(block) and block[i] == quote[0]:
+                                    i += 1
+                            quote = None
+                            continue
+                    elif block[i] in "\"'":
+                        quote = block[i] * (3 if block.startswith(block[i] * 3, i) else 1)
+                        i += len(quote)
+                        continue
+                    elif block[i] in "[{":
+                        brackets += 1
+                    elif block[i] in "]}" and brackets:
+                        brackets -= 1
+                    elif block[i] == "#":
+                        if not brackets:
+                            comment_start = i
+                            while comment_start > match.start(2) and block[comment_start - 1] in " \t":
+                                comment_start -= 1
+                            break
+                        while i < len(block) and block[i] not in "\r\n":
+                            i += 1
+                        continue
+                    elif block[i] in "\r\n" and not brackets:
+                        break
+                    i += 1
+
+                if comment_start is not None:
+                    block = (
+                        block[:match.start()]
+                        + f"{match.group(1)}{formatted}{block[comment_start:i]}"
+                        + block[i:]
+                    )
+                else:
+                    block = block[:match.start()] + f"{match.group(1)}{formatted}" + block[i:]
             else:
                 suffix = "" if block.endswith("\n") or not block else "\n"
                 if block.strip():
@@ -555,12 +601,14 @@ def apply_migration(
         fh.write(original)
     os.chmod(backup, mode)
 
-    tmp = config_path.with_name(f"{config_path.name}.{os.getpid()}.mig.tmp")
+    target_path = config_path.resolve()
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target_path.with_name(f"{target_path.name}.{os.getpid()}.mig.tmp")
     fd_tmp = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with os.fdopen(fd_tmp, "w", encoding="utf-8") as fh:
         fh.write(preview["new_text"])
     os.chmod(tmp, mode)
-    os.replace(tmp, config_path)
+    os.replace(tmp, target_path)
     return {
         "backup": str(backup),
         "diff": preview["diff"],

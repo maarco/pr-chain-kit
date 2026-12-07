@@ -133,7 +133,7 @@ field_guide = ""
 
 [limits]
 # Overrides for chain/flow.json limits (the names are the keys of its "limits" block). Kept here so an upgrade of
-# the kit never loses them, while the flow itself stays the kit's current version. -1 means no limit.
+# the kit never loses them, while the flow itself stays the kit's current version. Only -1 means no limit.
 # prs_at_once = 3        # PRs the chain works on at the same time
 # max_rounds = 4         # review/fix rounds per run
 # max_agent_runs_per_pr = 24 # agent runs for one PR across all runs and heads

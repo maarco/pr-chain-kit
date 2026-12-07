@@ -143,7 +143,7 @@ SHOTS_BRANCH = "pr-chain-shots"             # orphan branch that only holds scre
 SHOTS_REPO = WORK / "shots-repo"
 HUMAN_LABEL = CFG.human_label
 FLOW = config.load_flow()  # the step graph: every node, outcome and end state; limits come from here
-LIM = {k: math.inf if v["value"] < 0 else v["value"] for k, v in FLOW["limits"].items()}  # -1 = no limit; test_flow.py keeps them in sync
+LIM = {k: math.inf if v["value"] == -1 else v["value"] for k, v in FLOW["limits"].items()}  # only -1 = no limit; test_flow.py keeps them in sync
 CAPS = {k: math.inf if v < 0 else v for k, v in FLOW["agent_calls"].items()}  # tool calls per stage, told to the agent in its brief
 _timeout_minutes = LIM["agent_timeout_minutes"]
 AGENT_TIMEOUT = config.agent_timeout(-1 if math.isinf(_timeout_minutes) else _timeout_minutes, os.environ.get("CHAIN_AGENT_TIMEOUT"))
@@ -2713,8 +2713,8 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
     global ESCALATE_MODEL
     ESCALATE_MODEL = getattr(a, "gate_model", None)
-    for k in ("max_rounds", "max_audits", "max_ui"):  # --max-rounds -1 and friends: no limit, on both paths
-        if isinstance(getattr(a, k, None), int) and getattr(a, k) < 0:
+    for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit, on both paths
+        if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
     why = batch_pr_reason(pr)
     if not why:
