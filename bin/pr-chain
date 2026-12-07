@@ -376,8 +376,18 @@ def state_path(pr):
 
 
 def pr_state_files():
-    """STATE.json of every numbered PR folder, in PR-number order; a stray folder such as prs/None is skipped."""
-    return sorted((sp for sp in (WORK / "prs").glob("*/STATE.json") if sp.parent.name.isdigit()), key=lambda sp: int(sp.parent.name))
+    """STATE.json of each ASCII-numbered PR folder, in PR-number order; stray folders are skipped."""
+    numbered = []
+    for sp in (WORK / "prs").glob("*/STATE.json"):
+        name = sp.parent.name
+        if not name.isascii() or not name.isdigit():
+            continue
+        try:
+            number = int(name)
+        except ValueError:
+            continue
+        numbered.append((number, sp))
+    return [sp for _, sp in sorted(numbered, key=lambda item: item[0])]
 
 
 def set_state(pr, **kw):
@@ -3942,9 +3952,7 @@ def doctor():
         open_prs = None
         rows.append(dict(kind="github-unreadable", what=str(e)[:120], action="none"))
     states = {}
-    for sp in (WORK / "prs").glob("*/STATE.json"):
-        if not sp.parent.name.isdigit():
-            continue
+    for sp in pr_state_files():
         n, st = int(sp.parent.name), json.loads(sp.read_text())
         s, states[n] = st.get("status"), st.get("status")
         if open_prs is not None and n not in open_prs and s not in ("MERGED", "CLOSED", "BATCH-READY"):  # resume tells merged from closed
@@ -4179,11 +4187,10 @@ merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's g
 def batch_ready():
     """PR number -> STATE of every PR that waits for a batch."""
     found = {}
-    for sp in (WORK / "prs").glob("*/STATE.json"):
-        if sp.parent.name.isdigit():
-            st = json.loads(sp.read_text())
-            if st.get("status") == "BATCH-READY":
-                found[int(sp.parent.name)] = st
+    for sp in pr_state_files():
+        st = json.loads(sp.read_text())
+        if st.get("status") == "BATCH-READY":
+            found[int(sp.parent.name)] = st
     return dict(sorted(found.items()))
 
 
