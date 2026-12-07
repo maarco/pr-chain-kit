@@ -30,7 +30,8 @@ def check(name, got, want):
 SEEN = []
 def agent(answer):
     def run(role, model, brief, cwd, outdir, pr):
-        SEEN.append(dict(role=role, brief=brief.read_text(), dispute=(outdir / "dispute.md").read_text(), dir=outdir.name))
+        SEEN.append({"role": role, "brief": brief.read_text(), "dispute": (outdir / "dispute.md").read_text(),
+                     "history": (outdir / "history.md").read_text(), "dir": outdir.name})
         if isinstance(answer, Exception):
             raise answer
         (outdir / "decision.md").write_text(answer)
@@ -38,6 +39,8 @@ def agent(answer):
     return run
 
 pc.LEDGER.write_text("".join(json.dumps({"pr": 262, "stage": "agent", "role": "fix"}) + "\n" for _ in range(9)))
+pc.LEDGER.write_text(pc.LEDGER.read_text() + json.dumps({"pr": 262, "stage": "escalation", "kind": "dispute",
+                                                            "decision": "CONTINUE", "reason": "same failure returned"}) + "\n")
 vp = WORK / "prs" / "262" / "r2-fold-red.md"
 vp.parent.mkdir(parents=True)
 vp.write_text("FAIL\nFindings:\n- P1 fold:0 - tests fail once origin/main is merged\n    AssertionError: agent did not start\n")
@@ -51,6 +54,7 @@ pc.run_agent = agent("CONTINUE\nthe startup test is timing-sensitive and passed 
 check("CONTINUE upholds the dispute", pc.judge_dispute(262, vp, note), ("CONTINUE", "the startup test is timing-sensitive and passed on rerun"))
 s = SEEN[-1]
 check("the agent runs as the escalation role", s["role"], "escalate")
+check("the agent sees prior dispute decisions", ("kind='dispute'" in s["history"], "decision='CONTINUE'" in s["history"]), (True, True))
 check("it gets the dispute brief, not the run-cap brief", ("disputed the chain's own findings" in s["brief"], "reached its agent-run limit" in s["brief"]), (True, False))
 check("it reads both the findings and the fixer's evidence", ("agent did not start" in s["dispute"], "passed alone" in s["dispute"]), (True, True))
 check("its folder is apart from run-cap escalations", s["dir"], "esc-9-dispute")
