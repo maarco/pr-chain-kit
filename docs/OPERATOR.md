@@ -25,6 +25,10 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
 | Design history and known weak spots | `docs/design.md` |
 
+When `[ui] frontend_dir` is set, stage worktrees with the checkout's lockfile share a cached `npm ci` install.
+Stages with a different lockfile install their own dependencies. Shared installs are stored under the work folder
+and retained when the checkout lockfile changes, so stages already using an older install can finish safely.
+
 `[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
