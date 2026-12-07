@@ -401,36 +401,54 @@ def edit_toml_text(
             start, end = span
             block = updated[start:end]
             key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=([^\r\n]*)")
-            if key_re.search(block):
-                def replace_value(match, line=formatted):
-                    value = match.group(2)
-                    quote = None
-                    i = 0
-                    while i < len(value):
-                        if quote:
-                            if quote.startswith('"') and value[i] == "\\":
-                                i += 2
-                                continue
-                            if value.startswith(quote, i):
-                                i += len(quote)
-                                if len(quote) == 3:
-                                    while i < len(value) and value[i] == quote[0]:
-                                        i += 1
-                                quote = None
-                                continue
-                        elif value[i] in "\"'":
-                            quote = value[i] * (3 if value.startswith(value[i] * 3, i) else 1)
-                            i += len(quote)
+            match = key_re.search(block)
+            if match:
+                value_start = match.start(2)
+                i = value_start
+                quote = None
+                brackets = 0
+                comment_start = None
+                while i < len(block):
+                    if quote:
+                        if quote.startswith('"') and block[i] == "\\":
+                            i += 2
                             continue
-                        elif value[i] == "#":
-                            start = i
-                            while start and value[start - 1] in " \t":
-                                start -= 1
-                            return f"{match.group(1)}{line}{value[start:]}"
-                        i += 1
-                    return f"{match.group(1)}{line}"
+                        if block.startswith(quote, i):
+                            i += len(quote)
+                            if len(quote) == 3:
+                                while i < len(block) and block[i] == quote[0]:
+                                    i += 1
+                            quote = None
+                            continue
+                    elif block[i] in "\"'":
+                        quote = block[i] * (3 if block.startswith(block[i] * 3, i) else 1)
+                        i += len(quote)
+                        continue
+                    elif block[i] in "[{":
+                        brackets += 1
+                    elif block[i] in "]}" and brackets:
+                        brackets -= 1
+                    elif block[i] == "#":
+                        if not brackets:
+                            comment_start = i
+                            while comment_start > match.start(2) and block[comment_start - 1] in " \t":
+                                comment_start -= 1
+                            break
+                        while i < len(block) and block[i] not in "\r\n":
+                            i += 1
+                        continue
+                    elif block[i] in "\r\n" and not brackets:
+                        break
+                    i += 1
 
-                block = key_re.sub(replace_value, block, count=1)
+                if comment_start is not None:
+                    block = (
+                        block[:match.start()]
+                        + f"{match.group(1)}{formatted}{block[comment_start:i]}"
+                        + block[i:]
+                    )
+                else:
+                    block = block[:match.start()] + f"{match.group(1)}{formatted}" + block[i:]
             else:
                 suffix = "" if block.endswith("\n") or not block else "\n"
                 if block.strip():
