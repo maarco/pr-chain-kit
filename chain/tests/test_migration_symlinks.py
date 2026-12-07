@@ -1,4 +1,5 @@
 """Migration keeps symlink-managed configurations intact, including on rollback."""
+import importlib
 import json
 import pathlib
 import sys
@@ -7,7 +8,8 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from pr_chain_kit import migrations, updates  # noqa: E402
+migrations = importlib.import_module("pr_chain_kit.migrations")
+updates = importlib.import_module("pr_chain_kit.updates")
 
 
 def main():
