@@ -246,7 +246,9 @@ def down(a):
     # the app starts helpers that leave its process group (lib/pty-manager.mjs detaches): stop whatever runs from this worktree
     try:
         wt = (d / "wt").read_text().rstrip("/") + "/"
-        rows = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True).stdout.splitlines()
+        rows = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True, check=False
+        ).stdout.splitlines()
         for row in rows:
             pid, _, args = row.strip().partition(" ")
             if wt in args and int(pid) != os.getpid():

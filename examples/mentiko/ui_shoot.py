@@ -10,6 +10,9 @@ import argparse
 import json
 import re
 from pathlib import Path
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 SIZES = {"desktop": (1440, 900), "tablet": (820, 1180), "phone": (390, 844)}
@@ -34,17 +37,17 @@ with sync_playwright() as p:
         # not "load": on a busy dev stack some subresource can hold the load event for minutes; content is the signal
         try:
             pg.goto(a.url + route, wait_until="domcontentloaded", timeout=LOAD_MS)
-        except Exception as e:
+        except PlaywrightError as e:
             failed[route] = str(e).splitlines()[0][:200]
             ctx.close()
             continue
         try:
             pg.wait_for_function("(t => t.length > 40 && !t.includes('Checking session'))(document.body.innerText.trim())",
                                  timeout=LOAD_MS)
-        except Exception:
-            pass  # shoot what is there; the reviewer sees the stuck state
+        except PlaywrightTimeoutError as e:
+            failed[route] = f"content wait timed out: {str(e).splitlines()[0][:150]}"
         # a fresh user gets the first-run setup dialog over every page; its own dismiss button only hides it client-side
-        skip = pg.get_by_role("button", name=re.compile("explore first", re.I))
+        skip = pg.get_by_role("button", name=re.compile("explore first", re.IGNORECASE))
         if skip.count():
             skip.first.click()
         pg.wait_for_timeout(1500)

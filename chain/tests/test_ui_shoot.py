@@ -64,6 +64,8 @@ class Playwright:
 
 
 sync_api = types.ModuleType("playwright.sync_api")
+sync_api.Error = Exception
+sync_api.TimeoutError = TimeoutError
 sync_api.sync_playwright = Playwright
 playwright = types.ModuleType("playwright")
 playwright.sync_api = sync_api
