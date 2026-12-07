@@ -782,7 +782,8 @@ def ledger_rows(n=400):
 
 TOK_CODEX = re.compile(r"tokens used\s*\n?\s*([\d,]+)")
 tok_cache = {}
-spend_cache = {"key": None, "runs": []}
+spend_cache = {"key": None, "runs": [], "pos": 0, "ino": None, "gen": 0}
+spend_lock = threading.Lock()  # one thread reads the ledger; the rest wait for its result
 
 
 RATES_FILE = next((f for f in (config.PROMPTS_USER.parent / "rates.json",) if config.PROMPTS_USER != config.PROMPTS_BASE and f.exists()), ROOT / "chain" / "rates.json")  # your copy beside the config wins
@@ -864,7 +865,7 @@ def rates():
         if changed:
             tok_cache.clear()
             rate_used.clear()
-            spend_cache["key"] = None
+            spend_reset()
     return rates_cache["data"]
 
 
@@ -1003,6 +1004,12 @@ def run_usage(row):
     return tok_cache[key]
 
 
+def spend_reset():
+    """Price everything again on the next read (the rates changed). A read already under way notices and does not keep its key."""
+    spend_cache["key"] = None
+    spend_cache["gen"] += 1
+
+
 def spend_runs():
     """Every ledger row that is an agent run or a chain end, each agent run with its token count. Rebuilt when the ledger grows."""
     f = WORK / "ledger.jsonl"
@@ -1016,20 +1023,31 @@ def spend_runs():
         provider_stat = None
     key = (st.st_mtime_ns, st.st_size, provider_stat)
     rates()
-    if spend_cache["key"] != key:
-        runs = []
-        for ln in f.read_text(errors="replace").splitlines():
-            try:
-                r = json.loads(ln)
-            except ValueError:
-                continue
-            if r.get("stage") == "agent":
-                runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
-                                 **dict(zip(("tok", "usd", "real"), run_usage(r)))))
-            elif r.get("stage") == "end":
-                runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
-        spend_cache.update(key=key, runs=runs)
-    return spend_cache["runs"]
+    with spend_lock:
+        if spend_cache["key"] != key:
+            # The ledger only grows: read just the lines added since the last read. A new file, a shorter one or a
+            # cleared cache (rates changed) reads it all again.
+            gen = spend_cache["gen"]
+            pos = spend_cache["pos"] if spend_cache["key"] and spend_cache["ino"] == st.st_ino and st.st_size >= spend_cache["pos"] else 0
+            with f.open("rb") as fh:
+                fh.seek(pos)
+                data = fh.read()
+            whole = data.rfind(b"\n") + 1  # a half-written last line waits for the next read
+            runs = []
+            for ln in data[:whole].decode(errors="replace").splitlines():
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if r.get("stage") == "agent":
+                    runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
+                                     **dict(zip(("tok", "usd", "real"), run_usage(r)))))
+                elif r.get("stage") == "end":
+                    runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
+            spend_cache.update(key=key, runs=(spend_cache["runs"] if pos else []) + runs, pos=pos + whole, ino=st.st_ino)
+            if spend_cache["gen"] != gen:  # the rates changed during this read: read it all again next time
+                spend_cache["key"] = None
+        return spend_cache["runs"]
 
 
 def spend(cur=None, started=""):
@@ -1945,12 +1963,49 @@ def issue_chain(n):
         return None
 
 
-def issue_row(r):
+def issue_pr_references(fresh=False):
+    """Open PRs explicitly referencing issues in their bodies, including non-closing Refs lines."""
+    try:
+        cached_counts = gh_cache.get("repocounts")
+        stale_counts = bool(cached_counts and time.time() - cached_counts[0] >= 60)
+        limit = repo_view().get("prs")
+        cached_counts = gh_cache.get("repocounts")
+        stale_counts = stale_counts or not cached_counts or time.time() - cached_counts[0] >= 60
+        if isinstance(limit, int) and limit > 0 and not stale_counts:
+            prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", str(limit),
+                                                        "--json", "number,body"], fresh)
+        else:
+            prs = gh_json("issue-pr-references", 90, ["api", "--paginate", "--slurp",
+                                                        f"repos/{CONF.slug}/pulls?state=open&per_page=100"], fresh)
+    except Exception:
+        return {}
+    if prs and isinstance(prs[0], list):
+        prs = [pr for page in prs if isinstance(page, list) for pr in page]
+    refs = {}
+    for pr in prs:
+        issue_lists = re.findall(
+            r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+"
+            r"(#\d+\b(?:\s*(?:,|and)\s*(?:(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+)?#\d+\b)*)",
+            pr.get("body") or "",
+        )
+        for issue_list in issue_lists:
+            for issue in re.findall(r"#(\d+)\b", issue_list):
+                refs.setdefault(int(issue), set()).add(pr["number"])
+    return refs
+
+
+def issue_row(r, referenced_prs=()):
+    build = issue_chain(r["number"]) or {}
+    numbers = {q["number"] for q in r.get("closedByPullRequestsReferences") or []}
+    numbers.update(referenced_prs)
+    recorded = build.get("pr")
+    if str(recorded).isdigit() and int(recorded) > 0:
+        numbers.add(int(recorded))
     return dict(n=r["number"], title=r["title"], author=(r.get("author") or {}).get("login", ""), state=r["state"], reason=r.get("stateReason") or "",
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r["updatedAt"], created=r["createdAt"], closed=r.get("closedAt"),
-                prs=[dict(n=q["number"], chain=(chain_state(q["number"]) or {}).get("status", "")) for q in r.get("closedByPullRequestsReferences") or []],
-                chain=(issue_chain(r["number"]) or {}).get("status", ""))
+                prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
+                chain=build.get("status", ""))
 
 
 def issue_list(which, fresh=False):
@@ -1959,14 +2014,15 @@ def issue_list(which, fresh=False):
     rows = gh_json("ilist:" + which, 90, ["issue", "list", "--state", which, "--limit", "300" if which == "open" else "80", "--json", ILIST_FIELDS], fresh)
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
-    out = [dict(issue_row(r), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
+    refs = issue_pr_references(fresh)
+    out = [dict(issue_row(r, refs.get(r["number"], ())), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]))
 
 
 def issue_detail(n, fresh=False):
     d = gh_json(f"issue:{n}", 45, ["issue", "view", str(n), "--json", IVIEW_FIELDS], fresh)
-    out = issue_row(d)
+    out = issue_row(d, issue_pr_references(fresh).get(n, ()))
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
     out["chain"] = issue_chain(n)
@@ -2627,6 +2683,11 @@ class H(BaseHTTPRequestHandler):
         if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match:
             self.send_error(404)
             return
+        hosts = self.headers.get_all("Host", [])
+        allowed_hosts = (f"127.0.0.1:{self.server.server_port}", *CONF.board_allowed_hosts)
+        if len(hosts) != 1 or hosts[0].lower() not in allowed_hosts:
+            self.send_error(403, "untrusted Host")
+            return
         origin = self.headers.get("Origin")
         if not (self.headers.get("Content-Type") or "").startswith("application/json") or (
                 origin and origin.split("://", 1)[-1] != (self.headers.get("Host") or "")):
@@ -2668,4 +2729,5 @@ if __name__ == "__main__":
     BOARD_SERVER = BoardHTTPServer(("127.0.0.1", port), H)
     if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
         threading.Thread(target=_board_update_background_loop, daemon=True).start()
+    threading.Thread(target=spend_runs, daemon=True).start()  # a long ledger takes a while to read the first time
     BOARD_SERVER.serve_forever()

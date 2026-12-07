@@ -105,7 +105,9 @@ cloud3 = runners.ManagedCloudRunner(provider3, template, max_instances=1, max_li
                                      max_spend=1, hourly_rate=1, idle_timeout=0.01,
                                      tags={"project": "pr-chain"})
 cloud3.run(["agent"], pathlib.Path("."), {}, 5)
-time.sleep(0.05)
+deadline = time.monotonic() + 5  # a slow CI runner can fire the 0.01s timer late
+while not provider3.deleted and time.monotonic() < deadline:
+    time.sleep(0.01)
 check("idle timer deletes instance", provider3.deleted, ["vm-1"])
 
 # An affordable VM is deleted when its lifetime expires, and a stage gets only its remaining lifetime.
