@@ -1064,9 +1064,11 @@ def run_agent(role, model, brief, cwd, outdir, pr):
             why = cap_stop(pr)
             if why:
                 raise AgentRunLimit(why)
-        home = config.make_stage_home(profile=profile)
+        home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
         try:
-            return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile)
+            if profile:
+                return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile)
+            return _run_agent(role, selected, brief, cwd, outdir, pr, home)
         finally:
             config.remove_stage_home(home)
 
