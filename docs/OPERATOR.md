@@ -29,6 +29,7 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. Optional red checks do not stop a land; a required check that is failing or still pending does.
+A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
 
@@ -93,7 +94,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    `FAIL` or `STACK-BROKEN`. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
-   error during `resume` leaves the waiting state in place for the next pass.
+   error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
+   comments containing `<!-- agent-note -->` are ignored as agent notes. If a fixer disputes human feedback
+   without a commit, the PR returns to `AWAIT-HUMAN`; the disputed comments are not sent again, while new
+   feedback and approval can still proceed.
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
    disposable work folder with sample PRs, issues, ledger rows and gate screenshots, plus a local `gh` fixture.
    Other projects keep their own `[ui] stack_script`; it must start the PR worktree and return its loopback URL.
@@ -109,6 +113,11 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
+For a check named `python-suite` using that `FAILED <file>.py exit <code>` final line, fold reruns the
+reported Python files individually in the same environment, within one additional check timeout. If they
+all pass, the fold continues; each passing retry is recorded as `fold-flake` in the ledger and filed or
+appended to an existing issue for that file. A failed or timed-out retry remains a failure and includes both
+outputs for the fixer. Failures without a recognized file remain failures.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
@@ -196,7 +205,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
-- Project exports use only ledger data. Missing or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
 - `simulate-spend` estimates a batch from local recorded agent runs. Model flags match exact ledger model names;
@@ -219,6 +228,10 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
 
 - The board binds directly to its configured address without resolving a fully qualified hostname at startup.
+- Board writes accept `127.0.0.1:<board port>` by default. For a proxy or VPN, add each external
+  authority (hostname or IP address and port as sent in the HTTP `Host` header) to `pr-chain.toml`,
+  for example `[board]` followed by `allowed_hosts = ["board.example:8443"]`, then restart the board.
+  Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
 - While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
 - Each loop lap: `resume`, `pick`, `run <first FREE PR> --land`; no free PR → `auto` if a slot is free,
@@ -226,7 +239,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
-  The Pull Requests and Issues pages show an empty-list message after a successful read returns no results.
+  The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.
   The Board page shows the repository's open issue and pull request totals in its title.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
@@ -261,8 +274,9 @@ into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can dis
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release
   whose `chain/config.py` rejects the existing `pr-chain.toml` is held in `needs-migration` and is never auto-activated.
   The board pops up a **Config Migration Wizard** showing required configuration changes and optional new features,
-  previews a unified diff of `pr-chain.toml`, saves a timestamped backup before applying the validated edit atomically,
-  and then drains and upgrades.
+  previews a unified diff of `pr-chain.toml`, saves a timestamped backup beside the configured path before applying the
+  validated edit atomically, and then drains and upgrades. If the config is a symlink, the edit updates its target and
+  preserves the symlink.
 
 Previous versions are retained for rollback. CLI controls: `pr-chain updates status`, `pr-chain updates check`
 (stage & inspect without activating), `pr-chain updates upgrade` (drain and activate a non-breaking staged release),

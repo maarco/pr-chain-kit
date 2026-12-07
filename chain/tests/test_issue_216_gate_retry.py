@@ -34,6 +34,16 @@ class GateRetry(unittest.TestCase):
         (self.verdict.parent / "shots").mkdir()
         (self.verdict.parent / "shots" / "screen.png").write_bytes(b"png")
 
+    def test_agent_markers_are_not_feedback(self):
+        note = {"user": {"login": "trusted"}, "created_at": "z", "body": "Note é\n<!-- agent-note -->"}
+        for endpoint in ("issues/1/comments", "pulls/1/reviews", "pulls/1/comments"):
+            with self.subTest(endpoint=endpoint):
+                item = dict(note, submitted_at="z", state="COMMENTED", path="a.py", line=1)
+                with patch.object(pc, "TRUSTED", {"trusted"}), \
+                        patch.object(pc, "gh_json", return_value={"labels": []}), \
+                        patch.object(pc, "gh_events", side_effect=lambda url, item=item, endpoint=endpoint: [item] if url.endswith(endpoint) else []):
+                    self.assertEqual(pc.human_signal(1, {"gate_at": "a"}), (None, None))
+
     def test_same_head_keeps_gate_comment(self):
         with patch.object(pc, "DRY", False), patch.object(pc, "gh_json", return_value={"labels": []}), \
                 patch.object(pc, "sh", return_value=types.SimpleNamespace(returncode=0, stdout="https://example.invalid/#issuecomment-456", stderr="")), \
