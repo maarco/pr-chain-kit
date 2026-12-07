@@ -5,7 +5,7 @@
   "review": "cmd:claude-sonnet-high",
   "scout": "cmd:claude-sonnet-high",
   "ui": "cmd:claude-sonnet-high",
-  "redesign": "cmd:claude-opus-high",
+  "redesign": "cmd:codex-sol-high",
   "escalate": "cmd:claude-opus-high",
   "addendum": "cmd:claude-opus-high"
 }
