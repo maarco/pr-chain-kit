@@ -14,6 +14,9 @@ def main():
             original = '[land]\nmode = ' + quotes * 3 + 'value' + quotes * count + ' # keep\n'
             expected = '[land]\nmode = "batch" # keep\n'
             assert edit_toml_text(original, set_values={"land.mode": "batch"}) == expected
+    original = '[land]\nmode = """first line\nsecond line""" # operator note\n'
+    expected = '[land]\nmode = "batch" # operator note\n'
+    assert edit_toml_text(original, set_values={"land.mode": "batch"}) == expected
     print('multiline quote comment migration: ok')
 
 
