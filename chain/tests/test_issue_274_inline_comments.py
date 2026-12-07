@@ -1,6 +1,11 @@
 """Regression coverage for inline comments in TOML migration edits."""
 
-from pr_chain_kit.migrations import edit_toml_text
+import importlib
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+edit_toml_text = importlib.import_module("pr_chain_kit.migrations").edit_toml_text
 
 
 def main():
