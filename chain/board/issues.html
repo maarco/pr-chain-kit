@@ -149,11 +149,11 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
    const badge=i.prs.length?`<span class="pr-badge" title="${i.prs.length===1?'Linked pull request':'Linked pull requests'}">${i.prs.length===1?'PR #'+i.prs[0].n:i.prs.length+' PRs'}</span>`:'';
    return `<div class="row${i.n===sel?' sel':''}" data-n="${i.n}"><span class="n">#${i.n}</span><span class="t"><span class="title-text">${esc(i.title)}</span>${badge}</span><span class="a${seen[i.n]&&i.at>seen[i.n]&&i.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(i.at)}</span>
   <span class="s">${bits.join(' · ')||'no labels'}</span></div>`}).join('')
-  :`<div class="empty">${items.length?'No issue matches the filter.':'Loading issues from GitHub…'}</div>`;
+  :`<div class="empty">${items.length?'No issue matches the filter.':listHtml.loaded?'No '+which+' issues.':'Loading issues from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 async function loadList(fresh){try{const r=await (await fetch('/api/issues?state='+which+(fresh?'&fresh=1':''))).json();
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
-  if(r.state!==which)return;items=r.issues;markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
+  if(r.state!==which)return;items=r.issues;listHtml.loaded=true;markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function issueAttn(d){
@@ -193,7 +193,7 @@ function redraw(){const y=$('det').scrollTop;detHtml();$('det').scrollTop=y}
 async function loadDet(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/issue/'+n+(fresh?'?fresh=1':''))).json();if(n!==sel)return;const y=$('det').scrollTop;det=r;detHtml();$('det').scrollTop=y;if(!r.error)Runs.load('issue',n,redraw)}catch(e){}}
 function pick(n,push){if(n===sel&&det)return;sel=n;det=null;openC=new Set();bodyOpen=false;cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
-$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();items=[];listHtml();loadList()}};
+$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();items=[];listHtml.loaded=false;listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
 $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'number',number:'created',created:'updated'}[P.sort]||'updated';else if(t.dataset.f)P.flt[t.dataset.f]=!P.flt[t.dataset.f];else return;save();listHtml()};
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});
