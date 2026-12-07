@@ -73,10 +73,10 @@
    "what": "nodes one run may enter before it ends as ERROR (no flow can loop forever)"
   },
   "max_agent_runs_per_pr": {
-   "value": 12,
+   "value": 24,
    "what": "agent runs across every run and head of one PR before NEEDS-PERSON"
   },
-  "agent_runs_ceiling": {"value": 36, "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"},
+  "agent_runs_ceiling": {"value": 48, "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"},
   "agent_timeout_minutes": {
    "value": 60,
    "what": "minutes one agent may run before its process group is killed; -1 = no timeout"
@@ -406,6 +406,7 @@
     "fixed": "round",
     "disputed": "round",
     "synthetic_dispute": "NEEDS-PERSON",
+    "human_dispute": "AWAIT-HUMAN",
     "evidence": "round",
     "flaky_rerun": "round_stop",
     "blocked_policy": "POLICY-HOLD",
@@ -441,6 +442,7 @@
    "next": {
     "stop": "STOPPED",
     "conflict": "RESTING",
+    "fetch_failed": "FETCH-FAILED",
     "moved": "land_cover",
     "same": "ui_final_check"
    }

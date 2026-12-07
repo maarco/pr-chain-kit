@@ -234,7 +234,8 @@ def seed(ctx, args):
     if ctx.seed is None:
         return "none"
     ctx.verdict, ctx.vp, ctx.head = "FAIL", ctx.seed, _head(ctx)  # a person asked for changes: the fixer takes them first
-    ctx.seed, ctx.src = None, "review replaced by a person's comments"
+    ctx.seed, ctx.src = None, ("human feedback" if re.search(r"(?m)^- P[0-9] human-feedback:0\b", ctx.vp.read_text())
+                               else "review replaced by a person's comments")
     ctx.pc.log(f"#{ctx.pr} human feedback goes to the fixer first ({ctx.vp.name})")
     return "dry" if _verdict(ctx) else "seed"
 
@@ -485,6 +486,10 @@ def agent_fix(ctx, args):
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head == "DISPUTE":
+        if ctx.src == "human feedback":
+            pc.dismiss_human_feedback(pr, ctx.vp)
+            ctx.why = "fixer disputed the feedback; screenshots still await review"
+            return "human_dispute"
         if ctx.src.startswith("review replaced"):
             if ctx.src == "review replaced by red CI" and pc.main_flake_rerun(pr, ctx.head, ctx.red_bad):
                 ctx.prev_key = None
@@ -520,8 +525,9 @@ def agent_land_audit(ctx, args):
     if not (ctx.from_gate and not ctx.a.no_gate and not ctx.approved):
         return "skip"
     if pc.fold(pr, pc.pr_info(pr)) is None:
-        ctx.why = "conflict with main"
-        return "fold_conflict"
+        status, ctx.why = pc.landing_conflict(pr, ctx.a, "land-audit", None)
+        if status:
+            return "fetch_failed" if status == "FETCH-FAILED" else "fold_conflict"
     g, gp, ctx.head = pc.audit_current(pr, ctx.a, "land", ctx.first_head)
     pc.ledger(pr=pr, stage="audit", n="land", verdict=g, head=ctx.head, model=_model(ctx, args))
     if g == "FETCH-FAILED":
@@ -542,8 +548,9 @@ def land_try(ctx, args):
     if pc.DRY:
         return "same"
     if pc.fold(pr, pc.pr_info(pr)) is None:
-        ctx.why = "conflict with main after the " + ("human approval" if ctx.approved else "audit")
-        return "conflict"
+        status, ctx.why = pc.landing_conflict(pr, ctx.a, f"land{ctx.counts['land_laps']}", ctx.approved)
+        if status:
+            return "fetch_failed" if status == "FETCH-FAILED" else "conflict"
     ctx.cur = pc.branch_head(pc.pr_info(pr))
     return "moved" if ctx.cur != ctx.head else "same"  # moved: main folded in, or a push; the audit does not cover it
 

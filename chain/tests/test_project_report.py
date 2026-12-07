@@ -1,4 +1,5 @@
 """Project report exports preserve missing measurements and summarize outcomes."""
+import csv
 import io
 import json
 import sys
@@ -95,3 +96,39 @@ def test_csv_export_marks_huge_integer_effort_unknown(tmp_path):
     assert report.run(work, use_git=False, export="csv", out=output) == 0
 
     assert "unknown,unknown,unknown,unknown,build,unknown,unknown,0.25,unknown,known,unknown,false" in output.getvalue()
+
+
+def test_exports_treat_negative_measurements_as_unknown(tmp_path):
+    entries = [
+        {"pr": 12, "stage": "agent", "cost": -5.0, "secs": -60},
+        {"pr": 12, "stage": "agent", "cost": 0, "secs": 0},
+        {"pr": 12, "stage": "agent", "cost": 2.5, "secs": 30},
+        {"pr": 13, "stage": "agent", "cost": -1, "secs": -1},
+        {"pr": 14, "stage": "agent"},
+    ]
+    (tmp_path / "ledger.jsonl").write_text("\n".join(json.dumps(row) for row in entries) + "\n")
+    csv_output = io.StringIO()
+    markdown_output = io.StringIO()
+
+    assert report.run(tmp_path, use_git=False, export="csv", out=csv_output) == 0
+    assert report.run(tmp_path, use_git=False, export="markdown", out=markdown_output) == 0
+
+    csv_rows = list(csv.DictReader(io.StringIO(csv_output.getvalue())))
+    assert [(row["effort_actual_seconds"], row["cost_actual_usd"], row["cost_status"]) for row in csv_rows] == [
+        ("unknown", "unknown", "unknown"), ("0", "0", "known"), ("30", "2.5", "known"),
+        ("unknown", "unknown", "unknown"), ("unknown", "unknown", "unknown"),
+    ]
+    result = markdown_output.getvalue()
+    assert "Unknown actual costs: 3 agent runs" in result
+    assert "actual effort 30s; actual spend $2.5000; 3 unknown costs" in result
+
+
+def test_markdown_export_labels_all_unknown_effort_as_unknown(tmp_path):
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({
+        "stage": "agent", "cost": -5, "secs": -60,
+    }) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, use_git=False, export="markdown", out=output) == 0
+
+    assert "actual effort unknown; actual spend unknown; 1 unknown costs" in output.getvalue()
