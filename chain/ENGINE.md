@@ -33,6 +33,15 @@ limit, a label, a model role or a prompt is a flow.json edit only.
   `on_limit` instead of running the step. Counters live for one run unless the counter is listed in `persist`.
 - `next`: outcome word to node or end state. An outcome with no edge ends the run as ERROR naming the node and outcome.
 - End state: the engine calls `die(pr, state, why)`; die() keeps the labels, rests and retries it has today.
+- `exit_by` (end state): what moves a `waiting` or `parked` state on when nothing in the graph does, such as the batch
+  lander or a new push. A held state needs `resume` edges, `retryable`, a label a person acts on, or `exit_by`.
+
+## No dead ends
+
+`chain_engine.dead_ends(flow)` lists places a run can get stuck that the graph shows, and test_flow fails on any:
+a node with no path to an end state, a loop of nodes with no counted node that has a `limit` (only `max_steps`
+would end it, as ERROR), and a held end state with no way out (see `exit_by`). A step's own `tries < ...` check does
+not count: put the bound on the node so the graph proves it.
 
 ## Engine rules
 
