@@ -250,7 +250,7 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
 
     args = types.SimpleNamespace(
         max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False,
-        land=True, max_ui=3, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix",
+        land=True, max_ui=3, review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix",
     )
     prev_engine = os.environ.get("PR_CHAIN_ENGINE")
     os.environ["PR_CHAIN_ENGINE"] = engine

@@ -4,5 +4,8 @@
   "gate": "cmd:claude-haiku-max",
   "review": "cmd:codex-luna-max",
   "scout": "cmd:codex-luna-max",
-  "ui": "cmd:codex-luna-max"
+  "ui": "cmd:codex-luna-max",
+  "redesign": "cmd:codex-sol-high",
+  "escalate": "cmd:claude-haiku-max",
+  "addendum": "cmd:claude-haiku-max"
 }
