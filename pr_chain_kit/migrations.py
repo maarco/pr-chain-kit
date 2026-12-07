@@ -555,12 +555,14 @@ def apply_migration(
         fh.write(original)
     os.chmod(backup, mode)
 
-    tmp = config_path.with_name(f"{config_path.name}.{os.getpid()}.mig.tmp")
+    target_path = config_path.resolve()
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target_path.with_name(f"{target_path.name}.{os.getpid()}.mig.tmp")
     fd_tmp = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with os.fdopen(fd_tmp, "w", encoding="utf-8") as fh:
         fh.write(preview["new_text"])
     os.chmod(tmp, mode)
-    os.replace(tmp, config_path)
+    os.replace(tmp, target_path)
     return {
         "backup": str(backup),
         "diff": preview["diff"],
