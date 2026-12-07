@@ -9,11 +9,29 @@ permissions:
   contents: read
 
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      nightly: ${{ steps.kind.outputs.nightly }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: kind
+        run: |
+          subject=$(git log -1 --format=%s "$GITHUB_SHA")
+          if [[ "$subject" == "chore(release): v"* ]]; then
+            echo "nightly=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nightly=false" >> "$GITHUB_OUTPUT"
+          fi
+
   ci:
+    needs: classify
+    if: needs.classify.outputs.nightly != 'true'
     uses: ./.github/workflows/ci.yml
 
   build:
-    needs: ci
+    needs: [classify, ci]
+    if: needs.classify.outputs.nightly != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +48,8 @@ jobs:
           path: dist/
 
   pypi:
-    needs: build
-    if: vars.PYPI_PUBLISH == 'true'  # set this repository variable once PyPI's trusted publisher is configured
+    needs: [classify, build]
+    if: vars.PYPI_PUBLISH == 'true' && needs.classify.outputs.nightly != 'true'  # set the variable once configured
     runs-on: ubuntu-latest
     environment: pypi            # PyPI trusted publisher: no token is stored anywhere
     permissions:
@@ -44,7 +62,8 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   github-release:
-    needs: build  # the updater reads GitHub releases; PyPI is optional and never holds a release back
+    needs: [classify, build]  # the updater reads GitHub releases; PyPI is optional and never holds a release back
+    if: needs.classify.outputs.nightly != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
