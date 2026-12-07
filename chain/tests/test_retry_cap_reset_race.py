@@ -34,7 +34,18 @@ def test_reset_while_pending_label_add_is_in_flight():
         allow_add = threading.Event()
         reset_started = threading.Event()
         remove_started = threading.Event()
+        pending_clear_started = threading.Event()
+        allow_pending_clear = threading.Event()
         labels = set()
+
+        write_json_atomic = pc.write_json_atomic
+
+        def write_state(path, data, **kwargs):
+            if (path == pc.state_path(42) and data.get("chain_label") == pc.NEEDS_PERSON_LABEL
+                    and data.get("chain_label_pending") == ""):
+                pending_clear_started.set()
+                assert allow_pending_clear.wait(5), "pending label state write was not released"
+            return write_json_atomic(path, data, **kwargs)
 
         def sh(*args, **kwargs):
             if "--add-label" in args:
@@ -49,6 +60,7 @@ def test_reset_while_pending_label_add_is_in_flight():
                 labels.discard(args[-1])
 
         pc.sh = sh
+        pc.write_json_atomic = write_state
         board.gh_write = gh_write
         board.gh_save = lambda: None
         pr = {"number": 42, "author": {"login": "author"}, "headRefName": "feature",
@@ -71,10 +83,14 @@ def test_reset_while_pending_label_add_is_in_flight():
         assert reset_started.wait(5), "board reset did not start"
         reset_won_during_add = remove_started.wait(0.2)
         allow_add.set()
+        assert pending_clear_started.wait(5), "pending label state clear did not start"
+        reset_won_during_clear = remove_started.wait(0.2)
+        allow_pending_clear.set()
         label_thread.join(5)
         reset_thread.join(5)
         assert not label_thread.is_alive() and not reset_thread.is_alive(), "label/reset threads did not finish"
         assert not reset_won_during_add, "reset removed the label while its add was still in flight"
+        assert not reset_won_during_clear, "reset removed the label while its state write was still in flight"
         assert reset_result[0][0] == 200, reset_result
         st = json.loads(pc.state_path(42).read_text())
         assert not labels and not st.get("chain_label"), (owner_result, st, labels)
