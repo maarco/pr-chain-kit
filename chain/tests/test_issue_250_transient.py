@@ -62,6 +62,7 @@ TRANSIENT_WHYS = [
 # An ordinary failure still uses a retry, and so does a 4xx: the PR or the request is at fault, not the host.
 COUNTED_WHYS = [
     "pytest: 3 tests failed in tests/unit/test_thing.py",
+    "pytest: integration test timed out after 30 s",
     "gh: Not Found (HTTP 404)",
 ]
 
