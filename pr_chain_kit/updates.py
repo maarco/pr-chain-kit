@@ -463,9 +463,9 @@ def install(root: Path, source: Path, package_dir: Path) -> str:
         shutil.copytree(package_dir, stage / "pr_chain_kit", symlinks=False,
                         ignore=shutil.ignore_patterns("kit", "__pycache__", "*.pyc"))
         wrapper = stage_root / "bin" / "pr-chain"
-        # ponytail: no cap on symlink hops; a cycle loops forever here. Add a hop counter (like the kernel's MAXSYMLINKS) if it bites.
+        # Follow at most 40 symlink hops (the kernel's MAXSYMLINKS) so a link cycle fails instead of hanging.
         wrapper.write_text("#!/bin/sh\n"
-                           "SELF=$0; while [ -L \"$SELF\" ]; do L=$(readlink -- \"$SELF\"); "
+                           "SELF=$0; N=0; while [ -L \"$SELF\" ] && [ $N -lt 40 ]; do N=$((N+1)); L=$(readlink -- \"$SELF\"); "
                            "case $L in /*) SELF=$L;; *) SELF=$(dirname -- \"$SELF\")/$L;; esac; done\n"
                            "ROOT=$(CDPATH= cd -- \"$(dirname -- \"$SELF\")/..\" && pwd)\n"
                            "PR_CHAIN_MANAGED_PYTHONPATH=\"$ROOT/current\" exec \"${PYTHON:-python3}\" -B -c "
