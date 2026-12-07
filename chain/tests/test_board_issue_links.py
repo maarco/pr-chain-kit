@@ -26,9 +26,9 @@ with tempfile.TemporaryDirectory() as tmp:
     git('commit', '-qm', 'initial')
     git('update-ref', 'refs/remotes/origin/main', 'HEAD')
     board.CHECKOUT = repo
-    pr = dict(number=1, title='Example', url='https://example.invalid/pull/1', state='OPEN', isDraft=False,
-              headRefName='feature', baseRefName='main', headRefOid='abc', createdAt='', updatedAt='',
-              additions=0, deletions=0, changedFiles=0, body='', closingIssuesReferences=[])
+    pr = {'number': 1, 'title': 'Example', 'url': 'https://example.invalid/pull/1', 'state': 'OPEN', 'isDraft': False,
+              'headRefName': 'feature', 'baseRefName': 'main', 'headRefOid': 'abc', 'createdAt': '', 'updatedAt': '',
+              'additions': 0, 'deletions': 0, 'changedFiles': 0, 'body': '', 'closingIssuesReferences': []}
     def fake_gh(key, ttl, args, fresh=False):
         data = pr if key.startswith('pr:') else []
         board.gh_cache[key] = (time.time(), data)
