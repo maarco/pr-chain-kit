@@ -7,7 +7,6 @@ change to `pr-chain.toml`, the `pr-chain` command or the work-folder layout bump
 ## [Unreleased]
 
 ### Added
-- `examples/mentiko/`: a UI review stack script (one worktree's web app on an isolated `next dev` stack, signed in as a fixture user through a loopback proxy) and a screenshot script that allows for first-visit compiles (#282).
 - `[land] mode = "batch"`: approved PRs end `BATCH-READY` with their branch left alone, and `resume` lands them together through one batch PR built on current main (#26).
 - A human approval stands across a push that changes no UI file: after the rerun passes review, audit and UI review,
   the gate moves to the new head, keeps the label and posts a note naming both heads, instead of asking again.
