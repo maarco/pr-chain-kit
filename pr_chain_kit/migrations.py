@@ -413,6 +413,9 @@ def edit_toml_text(
                                 continue
                             if value.startswith(quote, i):
                                 i += len(quote)
+                                if len(quote) == 3:
+                                    while i < len(value) and value[i] == quote[0]:
+                                        i += 1
                                 quote = None
                                 continue
                         elif value[i] in "\"'":
