@@ -49,7 +49,8 @@ def next_version(tag, root=ROOT):
     except (OSError, ValueError):
         declared = []
     found = [re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(r.get("version", ""))) for r in declared if isinstance(r, dict)]
-    return "%d.%d.%d" % max([(cur[0], cur[1], cur[2] + 1)] + [tuple(map(int, m.groups())) for m in found if m])
+    major, minor, patch = max([(cur[0], cur[1], cur[2] + 1)] + [tuple(map(int, m.groups())) for m in found if m])
+    return f"{major}.{minor}.{patch}"
 
 
 def notes(base, root=ROOT):
@@ -71,10 +72,19 @@ def plan(root=ROOT):
     base = base_of(tag, root)
     head = git("rev-parse", "HEAD", root=root)
     if base and git("rev-list", "--count", f"{base}..{head}", root=root) == "0":
-        return dict(skip=True, why=f"nothing merged since {tag}", tag=tag, base=base)
+        return {"skip": True, "why": f"nothing merged since {tag}", "tag": tag, "base": base}
     version = next_version(tag, root)
-    return dict(skip=False, why="", version=version, tag="v" + version, previous=tag, base=base, head=head,
-                date=time.strftime("%Y-%m-%d", time.gmtime()), notes=notes(base, root))
+    return {
+        "skip": False,
+        "why": "",
+        "version": version,
+        "tag": "v" + version,
+        "previous": tag,
+        "base": base,
+        "head": head,
+        "date": time.strftime("%Y-%m-%d", time.gmtime()),
+        "notes": notes(base, root),
+    }
 
 
 def prepare(root=ROOT):

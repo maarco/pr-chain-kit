@@ -21,7 +21,7 @@ def check(name, got, want):
         fails.append(name)
 
 R = pathlib.Path(tempfile.mkdtemp(prefix="nightly--"))
-env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+env = os.environ | {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 def sh(*a):
     return subprocess.run(a, cwd=R, check=True, capture_output=True, text=True, env=env).stdout.strip()
 def commit(msg, **files):
@@ -68,9 +68,9 @@ check("a newer release declared in migrations.json wins over the patch step", nr
 commit("old entry", **{"chain/migrations.json": json.dumps({"releases": [{"version": "0.1.0"}, "junk"]})})
 check("an older or malformed declared release is ignored", nr.plan(R)["tag"], "v0.1.2")
 
-commit("no notes", **{"README": "x\n"})
+commit("no notes", README="x\n")
 sh("git", "tag", "v0.1.2")
-commit("code only", **{"README": "y\n"})
+commit("code only", README="y\n")
 check("a window with no fragments still releases, saying so", nr.plan(R)["notes"], "No release notes were filed for this window.\n")
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall nightly-release checks passed")
