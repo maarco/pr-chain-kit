@@ -239,7 +239,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
-  The Board page shows the repository's open issue and pull request totals in its title.
+  The Board page shows the repository's open issue and pull request totals in its title. The Pull Requests and Issues pages show a settled empty message when GitHub returns no items for the selected state.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
@@ -273,8 +273,9 @@ into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can dis
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release
   whose `chain/config.py` rejects the existing `pr-chain.toml` is held in `needs-migration` and is never auto-activated.
   The board pops up a **Config Migration Wizard** showing required configuration changes and optional new features,
-  previews a unified diff of `pr-chain.toml`, saves a timestamped backup before applying the validated edit atomically,
-  and then drains and upgrades.
+  previews a unified diff of `pr-chain.toml`, saves a timestamped backup beside the configured path before applying the
+  validated edit atomically, and then drains and upgrades. If the config is a symlink, the edit updates its target and
+  preserves the symlink.
 
 Previous versions are retained for rollback. CLI controls: `pr-chain updates status`, `pr-chain updates check`
 (stage & inspect without activating), `pr-chain updates upgrade` (drain and activate a non-breaking staged release),
