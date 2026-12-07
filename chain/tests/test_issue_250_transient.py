@@ -159,7 +159,8 @@ def scenario_unicode_state_folder():
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             pc.cmd_status(None)
-        check("status lists numbered PRs with a Unicode digit folder present", "#2" in buf.getvalue() and "#10" in buf.getvalue(), True)
+        check("status lists numbered PRs with a Unicode digit folder present",
+              "#   2" in buf.getvalue() and "#  10" in buf.getvalue(), True)
         check("resume note lists numbered PRs with a Unicode digit folder present", pc.resume_note(),
               "no PR moved; still waiting on a person: #2")
         check("batch-ready scan skips Unicode digit folders", list(pc.batch_ready()), [10])
