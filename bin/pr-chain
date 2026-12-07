@@ -1556,7 +1556,44 @@ def fold_timeout():
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
-    return max(900, sum(max(0, int(c.get("timeout", 900))) for c in checks) + 120)
+    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+                        for c in checks) + 120)
+
+
+def record_fold_flakes(pr, output):
+    """Record successful single-file reruns and reuse the issue for each file."""
+    lines = output.splitlines()
+    try:
+        summary = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return
+    if (not isinstance(summary, dict)
+            or not all(isinstance(summary.get(key), str) for key in ("pr", "branch", "old", "base", "new"))):
+        return
+    for line in lines[:-1]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
+                or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
+            continue
+        test, first, retry = row["test"], row["first"], row["retry"]
+        ledger(pr=pr, stage="fold-flake", test=test, first=first, retry=retry)
+        title = f"Flaky merge check: {test}"
+        body = scrub(f"Merge check on #{pr} failed, then the file passed on rerun.\n\n"
+                     f"First: {first}\nRerun: {retry}")
+        try:
+            issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
+            existing = next((issue for issue in issues if issue.get("title") == title), None)
+            if existing:
+                result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
+            else:
+                result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
+            if result.returncode:
+                log(f"#{pr} could not record fold flake issue: {(result.stderr or result.stdout)[-200:]}")
+        except (RuntimeError, ValueError, OSError) as exc:
+            log(f"#{pr} could not record fold flake issue: {exc}")
 
 
 def fold(pr, info):
@@ -1595,6 +1632,8 @@ def fold(pr, info):
         env = dict(os.environ, KIT_TRAIN=str(train))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
                timeout=fold_timeout(), env=env)
+        if p.returncode == 0:
+            record_fold_flakes(pr, p.stdout)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
@@ -1963,6 +2002,9 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if status.startswith("BLOCKED") or status == "NO-REPORT":
             return None, f"fixer said {status}"
         if status == "DISPUTE":
+            if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
+                    new != head or branch_head(pr_info(pr)) != head):
+                return None, "fixer disputed human feedback but the head changed"
             return "DISPUTE", rep.read_text()[-3000:]
         if dirty:
             return None, "fixer left uncommitted changes"
@@ -2032,11 +2074,7 @@ def ruff_added(wt, base, head, changed):
     py = [c for c in changed if c.endswith(".py") and (wt / c).exists()]
     if not py:
         return []
-    ruff_bin = Path(PY).with_name("ruff")
-    if not ruff_bin.is_file():
-        ruff_bin = Path(shutil.which("ruff") or "")
-    cmd = ([str(ruff_bin), "check"] if ruff_bin.is_file() else [str(PY), "-m", "ruff", "check"])
-    r = sh(*cmd, "--output-format", "json", *[str(wt / c) for c in py],
+    r = sh(str(PY), "-m", "ruff", "check", "--output-format", "json", *[str(wt / c) for c in py],
            cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
     if r.returncode not in (0, 1) or (r.returncode == 1 and not r.stdout.strip()):
         detail = (r.stderr or r.stdout).strip()[-120:] or f"exit status {r.returncode} without JSON output"
@@ -2626,6 +2664,23 @@ def retire_head_verdicts(pr, cur):
             d.rename(d.with_name(d.name + f".old{int(time.time())}"))
 
 
+def landing_conflict(pr, a, tag, approved):
+    """Give a landing conflict to the same fixer as a review-round conflict."""
+    head = branch_head(pr_info(pr))
+    vp = WORK / "prs" / str(pr) / f"r{tag}-conflict.md"
+    vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
+                  "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
+    new_head, note = fix(pr, tag, a.fix_model, vp, head, None)
+    if new_head == "FETCH-FAILED":
+        return "FETCH-FAILED", note
+    if not new_head or new_head in ("DISPUTE", head):
+        return "RESTING", f"conflict fixer produced nothing usable: {note}"
+    if not main_only_move(head, new_head) or (approved and not standing_approval(pr, pr_info(pr), approved, new_head)):
+        set_state(pr, rest_total=0, rests={})
+        return "RESTING", "the conflict fix needs review at the new head"
+    return None, ""
+
+
 def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
@@ -2760,7 +2815,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         fixed_in = red_bad = None
         if seed is not None:  # a person asked for changes: the fixer takes their comments before any new review
             verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
-            seed, src = None, "review replaced by a person's comments"
+            seed, src = None, ("human feedback" if re.search(r"(?m)^- P[0-9] human-feedback:0\b", vp.read_text())
+                               else "review replaced by a person's comments")
             log(f"#{pr} human feedback goes to the fixer first ({vp.name})")
         elif isinstance(folded := fold_or_red(pr), FoldResource):
             return die(pr, "NEEDS-PERSON", "merge checks stopped by host filesystem exhaustion; free space or quota "
@@ -2945,6 +3001,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "FETCH-FAILED", note)
         log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
         if new_head == "DISPUTE":
+            if src == "human feedback":
+                dismiss_human_feedback(pr, vp)
+                return die(pr, "AWAIT-HUMAN", "fixer disputed the feedback; screenshots still await review")
             if src.startswith("review replaced"):
                 if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
                     prev_key, extra, rnd = None, "", rnd - 1
@@ -2972,7 +3031,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
     # (up to DRIFT_TRIES): fold main in, cover the moved head (merge-only addendum, or the full audit), CI, land.
     if from_gate and not a.no_gate and not approved:  # `land`: no audit ran in this process yet
         if fold(pr, pr_info(pr)) is None:
-            return die(pr, "RESTING", "conflict with main")
+            status, why = landing_conflict(pr, a, "land-audit", None)
+            if status:
+                return die(pr, status, why)
         g, gp, head = audit_current(pr, a, "land", first_head)
         ledger(pr=pr, stage="audit", n="land", verdict=g, head=head, model=a.gate_model)
         if g == "FETCH-FAILED":  # the head is not in the clone: no landing audit ran; retried at that head (#62)
@@ -2989,7 +3050,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "STOPPED", "STOP file")
         if not DRY:
             if fold(pr, pr_info(pr)) is None:
-                return die(pr, "RESTING", "conflict with main after the " + ("human approval" if approved else "audit"))
+                status, why = landing_conflict(pr, a, f"land{tries}", approved)
+                if status:
+                    return die(pr, status, why)
             cur = branch_head(pr_info(pr))
             if cur != head:  # the head moved after the audit (main folded in, or a push): the audit does not cover it
                 g, gp, covered, how = cover_moved_head(pr, a, head, f"land{tries}", first_head)
@@ -3292,6 +3355,12 @@ def pick_issue(a=None):
     pick_issue.prio = label_prio(free[0]["labels"]) if free else 9
     print(f"\nnext issue: #{free[0]['number']}" if free else "\nno free issue")
     return free[0]["number"] if free else None
+
+
+def focus_full(focus):
+    """True while every prs_at_once slot holds a focus PR in flight. With room left, auto may build an issue; the old rule
+    (any focus PR in flight blocks the build) dates from prs_at_once = 1 and starved the builder at 12 (#248)."""
+    return len(focus or ()) >= LIM["prs_at_once"]
 
 
 def build_issue(n, a):
@@ -3729,11 +3798,22 @@ def human_gate(pr, head, ui_vp, a):
         raise RuntimeError("could not read the human-gate comment id from: " + c.stdout[-120:])
     cid = int(m.group(1))
     at = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}", "--jq", ".created_at", check=True).stdout.strip()
-    set_state(pr, ui_vp=str(ui_vp), gate_comment=cid, gate_at=at, gate_head=head)
+    set_state(pr, ui_vp=str(ui_vp), gate_comment=cid, gate_at=at, gate_head=head, dismissed_feedback=[])
     return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
 
 
 APPROVAL_NOTE = re.compile(r"^(?!.*\b(not|un)\s*approved\b).*\b(approved|lgtm|looks good)\b", re.I)  # read on a comment's first line
+
+
+def feedback_key(note):
+    return hashlib.sha256(json.dumps(note, ensure_ascii=False).encode()).hexdigest()
+
+
+def dismiss_human_feedback(pr, vp):
+    match = re.search(r"(?m)^Feedback-keys: ([0-9a-f,]+)$", vp.read_text())
+    if match:
+        st = json.loads(state_path(pr).read_text())
+        set_state(pr, dismissed_feedback=sorted(set(st.get("dismissed_feedback", [])) | set(match.group(1).split(","))))
 
 
 def human_signal(pr, st):
@@ -3746,19 +3826,21 @@ def human_signal(pr, st):
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], c["body"]))
     for r in gh_events(f"repos/{REPO}/pulls/{pr}/reviews"):
-        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] \
+        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] and "<!-- agent-note -->" not in r["body"] \
                 and r.get("state") in ("COMMENTED", "CHANGES_REQUESTED"):
             notes.append((r["submitted_at"], r["body"]))
     for c in gh_events(f"repos/{REPO}/pulls/{pr}/comments"):  # inline review comments
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], f"{c.get('path', '')}:{c.get('line') or ''} {c['body']}"))
     # A comment that itself says approved is no change request (#1057, 11-14: a hub agent posted "UI GATE ...: APPROVED."
     # from a trusted account after the label, and the chain would have sent that to a fixer as feedback).
     notes = [n for n in notes if not APPROVAL_NOTE.search(next((ln for ln in n[1].splitlines() if ln.strip()), ""))]
-    if approved_at and not [n for n in notes if n[0] > approved_at]:
+    approval_notes = notes
+    notes = [n for n in notes if feedback_key(n) not in st.get("dismissed_feedback", [])]
+    if approved_at and not [n for n in approval_notes if n[0] > approved_at]:
         return "approved", approved_at
     if notes:
         return "feedback", sorted(notes)
@@ -4031,8 +4113,15 @@ def resume_all(a):
                 results.append((pr, run_chain(pr, a, approved=st)))
             elif kind == "feedback":
                 seed = sp.parent / f"human-{int(time.time())}.md"
-                text = "\n\n".join(t for _, t in payload)[:6000]
-                seed.write_text("FAIL\n" f"head {st['gate_head']}\nFindings:\n"
+                selected, size = [], 0
+                for note in payload:
+                    if selected and (len(selected) == 20 or size + len(note[1]) + 2 > 3000):
+                        break
+                    selected.append(note)
+                    size += len(note[1]) + 2
+                text = "\n\n".join(t for _, t in selected)[:3000]
+                seed.write_text("FAIL\n" f"head {st['gate_head']}\n"
+                                f"Feedback-keys: {','.join(feedback_key(n) for n in selected)}\nFindings:\n"
                                 f"- P1 human-feedback:0 - A person reviewed the screenshots and asked for these changes. Paraphrase them; "
                                 f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
                 later.append((pr, seed))
@@ -4789,7 +4878,7 @@ def main():
                     if pr is not None:
                         results.append((pr, run_chain(pr, a)))
                     else:
-                        if cmd_pick.focus:  # one at a time: while the focus PR waits on its CI, nothing else starts, no build
+                        if focus_full(cmd_pick.focus):  # every focus slot is taken: nothing else starts, no build (#248)
                             results.append(("focus", "skipped: " + ", ".join(f"#{k}" for k in cmd_pick.focus) + " in flight"))
                             break
                         if NO_BUILD.exists():

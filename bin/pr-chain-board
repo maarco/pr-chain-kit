@@ -581,7 +581,8 @@ def ledger_rows(n=400):
 
 TOK_CODEX = re.compile(r"tokens used\s*\n?\s*([\d,]+)")
 tok_cache = {}
-spend_cache = {"key": None, "runs": []}
+spend_cache = {"key": None, "runs": [], "pos": 0, "ino": None, "gen": 0}
+spend_lock = threading.Lock()  # one thread reads the ledger; the rest wait for its result
 
 
 RATES_FILE = next((f for f in (config.PROMPTS_USER.parent / "rates.json",) if config.PROMPTS_USER != config.PROMPTS_BASE and f.exists()), ROOT / "chain" / "rates.json")  # your copy beside the config wins
@@ -663,7 +664,7 @@ def rates():
         if changed:
             tok_cache.clear()
             rate_used.clear()
-            spend_cache["key"] = None
+            spend_reset()
     return rates_cache["data"]
 
 
@@ -785,6 +786,12 @@ def run_usage(row):
     return tok_cache[key]
 
 
+def spend_reset():
+    """Price everything again on the next read (the rates changed). A read already under way notices and does not keep its key."""
+    spend_cache["key"] = None
+    spend_cache["gen"] += 1
+
+
 def spend_runs():
     """Every ledger row that is an agent run or a chain end, each agent run with its token count. Rebuilt when the ledger grows."""
     f = WORK / "ledger.jsonl"
@@ -794,20 +801,31 @@ def spend_runs():
         return []
     key = (st.st_mtime_ns, st.st_size)
     rates()
-    if spend_cache["key"] != key:
-        runs = []
-        for ln in f.read_text(errors="replace").splitlines():
-            try:
-                r = json.loads(ln)
-            except ValueError:
-                continue
-            if r.get("stage") == "agent":
-                runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
-                                 **dict(zip(("tok", "usd", "real"), run_usage(r)))))
-            elif r.get("stage") == "end":
-                runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
-        spend_cache.update(key=key, runs=runs)
-    return spend_cache["runs"]
+    with spend_lock:
+        if spend_cache["key"] != key:
+            # The ledger only grows: read just the lines added since the last read. A new file, a shorter one or a
+            # cleared cache (rates changed) reads it all again.
+            gen = spend_cache["gen"]
+            pos = spend_cache["pos"] if spend_cache["key"] and spend_cache["ino"] == st.st_ino and st.st_size >= spend_cache["pos"] else 0
+            with f.open("rb") as fh:
+                fh.seek(pos)
+                data = fh.read()
+            whole = data.rfind(b"\n") + 1  # a half-written last line waits for the next read
+            runs = []
+            for ln in data[:whole].decode(errors="replace").splitlines():
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if r.get("stage") == "agent":
+                    runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
+                                     **dict(zip(("tok", "usd", "real"), run_usage(r)))))
+                elif r.get("stage") == "end":
+                    runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
+            spend_cache.update(key=key, runs=(spend_cache["runs"] if pos else []) + runs, pos=pos + whole, ino=st.st_ino)
+            if spend_cache["gen"] != gen:  # the rates changed during this read: read it all again next time
+                spend_cache["key"] = None
+        return spend_cache["runs"]
 
 
 def spend(cur=None, started=""):
@@ -2403,6 +2421,11 @@ class H(BaseHTTPRequestHandler):
         if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match:
             self.send_error(404)
             return
+        hosts = self.headers.get_all("Host", [])
+        allowed_hosts = (f"127.0.0.1:{self.server.server_port}", *CONF.board_allowed_hosts)
+        if len(hosts) != 1 or hosts[0].lower() not in allowed_hosts:
+            self.send_error(403, "untrusted Host")
+            return
         origin = self.headers.get("Origin")
         if not (self.headers.get("Content-Type") or "").startswith("application/json") or (
                 origin and origin.split("://", 1)[-1] != (self.headers.get("Host") or "")):
@@ -2444,4 +2467,5 @@ if __name__ == "__main__":
     BOARD_SERVER = BoardHTTPServer(("127.0.0.1", port), H)
     if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
         threading.Thread(target=_board_update_background_loop, daemon=True).start()
+    threading.Thread(target=spend_runs, daemon=True).start()  # a long ledger takes a while to read the first time
     BOARD_SERVER.serve_forever()

@@ -402,6 +402,15 @@ def test_github_repo_comes_from_the_remote_url() -> None:
         github_repo("https://gitlab.com/owner/name.git")
 
 
+@pytest.mark.parametrize("url", [
+    "ssh://git@github.com:22/owner/repo.git",
+    "ssh://git@github.com:2222/owner/repo",
+    "ssh://git@github.com:22/owner/repo.git/",
+])
+def test_github_repo_accepts_ssh_port(url: str) -> None:
+    assert cli.github_repo(url) == "owner/repo"
+
+
 def test_fetch_writes_only_merge_flow_refs(repo: Path, tmp_path: Path) -> None:
     from merge_flow import fetch
 
@@ -455,6 +464,26 @@ def test_window_body_round_trips_the_landed_heads() -> None:
     assert "#1450" in body and "#1458" in body
     assert parse_window_body(body) == ("abc123", {1450: "f00", 1458: "ba7"})
     assert parse_window_body("no marker here") is None
+
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<!-- merge-flow {bad} -->",
+        "<!-- merge-flow {bad}",
+        "<!-- merge-flow {é} -->",
+        '<!-- merge-flow {"base":"main"} -->',
+        '<!-- merge-flow {"base":"main","heads":[]} -->',
+        '<!-- merge-flow {"base":"main","heads":{"abc":"sha"}} -->',
+    ],
+)
+def test_land_rejects_malformed_window_marker(body: str, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(cli, "_gh", lambda *_args: json.dumps({"body": body, "state": "OPEN"}))
+
+    assert cli.parse_window_body(body) is None
+    assert cli.land_window(Path("."), "origin", "o/r", "main", 42, ()) == 1
+    assert capsys.readouterr().out == "#42 is not an open merge-flow window\n"
 
 
 def _open_window_call(

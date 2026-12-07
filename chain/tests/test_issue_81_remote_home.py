@@ -39,6 +39,6 @@ def test_ssh_maps_readonly_sandbox_home(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runners.subprocess, "run", fake_ssh)
     runners.SSHTransport().run("host", command, workspace, {}, 10)
-    stage = next(value for value in commands if "cd " in value)
+    stage = next(value for value in commands if value.startswith("cd "))
     assert "--bind /home/remote-user /home/remote-user" in stage, stage
     assert "HOME=/home/remote-user" in stage, stage
