@@ -45,6 +45,7 @@ change to `pr-chain.toml`, the `pr-chain` command or the work-folder layout bump
   to treat the template as a real repo and keep calling `gh`.
 - `[ui] enabled = false` turns UI review off; it was read and then ignored, so every .tsx change still went to UI review.
 - UI review with no `[ui] stack_script` ends STACK-DOWN with a clear reason, so the PR is held, never merged unreviewed.
+- The managed install's `bin/pr-chain` wrapper now works when called through a symlink (#285).
 
 ### Changed
 - The loop runs up to 8 chains at once (`{"threads": 1..8}` in board-config.json, the board's /config page and setup);
