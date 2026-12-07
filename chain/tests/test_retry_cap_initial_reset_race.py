@@ -28,18 +28,19 @@ def test_reset_during_initial_cap_write_does_not_reapply_label():
         proceed = threading.Event()
         real_set_state = pc.set_state
 
-        def pause_before_pending_state(pr, **kwargs):
-            if threading.current_thread().name == "die-thread" and "chain_label_pending" in kwargs:
+        def pause_after_capped_state(pr, **kwargs):
+            state = real_set_state(pr, **kwargs)
+            if threading.current_thread().name == "die-thread" and "status" in kwargs:
                 gap.set()
                 assert proceed.wait(5), "die() did not resume after the board reset"
-            return real_set_state(pr, **kwargs)
+            return state
 
         def sh(*args, **kwargs):
             if "--add-label" in args:
                 labels.add(args[-1])
             return subprocess.CompletedProcess(args, 0, "", "")
 
-        pc.set_state = pause_before_pending_state
+        pc.set_state = pause_after_capped_state
         pc.sh = sh
         pc.set_state(42, head="abc", retries={"abc": pc.RETRY_CAP - 1})
 
@@ -59,7 +60,7 @@ def test_reset_during_initial_cap_write_does_not_reapply_label():
             name="die-thread",
         )
         thread.start()
-        assert gap.wait(5), "die() did not reach the pending-state write"
+        assert gap.wait(5), "die() did not reach the capped-state write"
         assert board.reset_retries(42, {"head": "abc"})[0] == 200
         proceed.set()
         thread.join(5)
