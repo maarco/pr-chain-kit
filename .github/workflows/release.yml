@@ -31,6 +31,7 @@ jobs:
 
   pypi:
     needs: build
+    if: vars.PYPI_PUBLISH == 'true'  # set this repository variable once PyPI's trusted publisher is configured
     runs-on: ubuntu-latest
     environment: pypi            # PyPI trusted publisher: no token is stored anywhere
     permissions:
@@ -43,7 +44,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   github-release:
-    needs: pypi
+    needs: build  # the updater reads GitHub releases; PyPI is optional and never holds a release back
     runs-on: ubuntu-latest
     permissions:
       contents: write
