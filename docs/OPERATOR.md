@@ -105,6 +105,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
    disposable work folder with sample PRs, issues, ledger rows and gate screenshots, plus a local `gh` fixture.
    Other projects keep their own `[ui] stack_script`; it must start the PR worktree and return its loopback URL.
+   `examples/mentiko/` is a worked example for a Next.js app behind a login: `ui_stack.py` starts `next dev` on
+   the PR worktree with a scratch database, signs up a throwaway user and serves the app through a loopback proxy
+   that adds the session cookie; `ui_shoot.py` (set as `[ui] shoot_script`) waits for signed-in content before
+   each screenshot.
 6. Required CI, then merge (approve as the non-author account from `[accounts] approver_of`, merge
    commit). A person's approval (the `[labels] human_approved` label after the gate comment) stands for
    the gate head and any base-only move of it on every later run. If that approver cannot write commit
