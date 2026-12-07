@@ -193,7 +193,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEED
   else if(/same findings|no audited PASS|audit failed/.test(why))steps=[verdict+': the fixer could not clear these findings.','Fix them by hand on <code>'+esc(d.branch)+'</code> and push (the loop runs the new head on its own), or close the pull request.'];
   else if(/fixer/.test(why))steps=[verdict+' and the stop reason below: the fixer gave up.','Fix it by hand on <code>'+esc(d.branch)+'</code> and push (the loop runs the new head on its own).',`Or try once more: ${cp('pr-chain run '+n+' --land')}`];
   else steps=[verdict+'.',again]}
- const also=[];if(ch.status!=='LAND-STOPPED'&&!d.issues.length)also.push('the description links no issue, and landing refuses that');if(d.mergeable==='CONFLICTING'&&!/conflict/.test(why))also.push('the branch conflicts with main');if(c.fail&&ch.status!=='CI-TIMEOUT')also.push(c.fail+' checks are failing');
+ const also=[];if(ch.status!=='LAND-STOPPED'&&d.issue_gate&&!d.issues.length)also.push('the description links no issue, and landing refuses that');if(d.mergeable==='CONFLICTING'&&!/conflict/.test(why))also.push('the branch conflicts with main');if(c.fail&&ch.status!=='CI-TIMEOUT')also.push(c.fail+' checks are failing');
  return`<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:''}</div>`}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select a pull request to see its properties and conversation.'}</div>`;return}
@@ -208,7 +208,7 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  ${kv('Checks',`${c.ok} pass${c.fail?` · <span class="bad">${c.fail} failing</span>`:''}${c.wait?` · <span class="warn">${c.wait} running</span>`:''}${c.skip?` · ${c.skip} skipped`:''}`)}
  ${kv('Tokens',d.tok?tk(d.tok)+' used by chain agents'+us(d.usd)+(d.usd?' at API rates':''):'none recorded')}
  ${kv('Size',`+${d.add} −${d.rem} in ${d.nfiles} files · ${d.ncommits} commits`)}
- ${kv('Linked Issues',d.issues.length?d.issues.map(i=>`<a class="link" href="/issues#${i.n}" title="Open In The Issues Tab">#${i.n}</a>`).join(' '):'<span class="warn">none, landing needs one</span>')}
+ ${kv('Linked Issues',d.issues.length?d.issues.map(i=>`<a class="link" href="/issues#${i.n}" title="Open In The Issues Tab">#${i.n}</a>`).join(' '):d.issue_gate?'<span class="warn">none, landing needs one</span>':'none')}
  ${kv('Labels',d.labels.map(esc).join(', '))}
  ${kv('Kind',d.ui===true?'UI, stops for a human review':d.ui===false?'no UI, merges after Audit and CI':'')}
  ${kv('Chain',ch?`<span class="${vcls(ch.status||'')}">${low(ch.status)}</span>${ch.last_verdict?` · last verdict <span class="${vcls(ch.last_verdict)}">${low(ch.last_verdict)}</span>`:''} · round ${ch.round??0}${ch.head&&ch.head!==d.head?' · <span class="warn">head moved since</span>':''}`:'never run')}
