@@ -1729,12 +1729,49 @@ def issue_chain(n):
         return None
 
 
-def issue_row(r):
+def issue_pr_references(fresh=False):
+    """Open PRs explicitly referencing issues in their bodies, including non-closing Refs lines."""
+    try:
+        cached_counts = gh_cache.get("repocounts")
+        stale_counts = bool(cached_counts and time.time() - cached_counts[0] >= 60)
+        limit = repo_view().get("prs")
+        cached_counts = gh_cache.get("repocounts")
+        stale_counts = stale_counts or not cached_counts or time.time() - cached_counts[0] >= 60
+        if isinstance(limit, int) and limit > 0 and not stale_counts:
+            prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", str(limit),
+                                                        "--json", "number,body"], fresh)
+        else:
+            prs = gh_json("issue-pr-references", 90, ["api", "--paginate", "--slurp",
+                                                        f"repos/{CONF.slug}/pulls?state=open&per_page=100"], fresh)
+    except Exception:
+        return {}
+    if prs and isinstance(prs[0], list):
+        prs = [pr for page in prs if isinstance(page, list) for pr in page]
+    refs = {}
+    for pr in prs:
+        issue_lists = re.findall(
+            r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+"
+            r"(#\d+\b(?:\s*(?:,|and)\s*(?:(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+)?#\d+\b)*)",
+            pr.get("body") or "",
+        )
+        for issue_list in issue_lists:
+            for issue in re.findall(r"#(\d+)\b", issue_list):
+                refs.setdefault(int(issue), set()).add(pr["number"])
+    return refs
+
+
+def issue_row(r, referenced_prs=()):
+    build = issue_chain(r["number"]) or {}
+    numbers = {q["number"] for q in r.get("closedByPullRequestsReferences") or []}
+    numbers.update(referenced_prs)
+    recorded = build.get("pr")
+    if str(recorded).isdigit() and int(recorded) > 0:
+        numbers.add(int(recorded))
     return dict(n=r["number"], title=r["title"], author=(r.get("author") or {}).get("login", ""), state=r["state"], reason=r.get("stateReason") or "",
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r["updatedAt"], created=r["createdAt"], closed=r.get("closedAt"),
-                prs=[dict(n=q["number"], chain=(chain_state(q["number"]) or {}).get("status", "")) for q in r.get("closedByPullRequestsReferences") or []],
-                chain=(issue_chain(r["number"]) or {}).get("status", ""))
+                prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
+                chain=build.get("status", ""))
 
 
 def issue_list(which, fresh=False):
@@ -1743,14 +1780,15 @@ def issue_list(which, fresh=False):
     rows = gh_json("ilist:" + which, 90, ["issue", "list", "--state", which, "--limit", "300" if which == "open" else "80", "--json", ILIST_FIELDS], fresh)
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
-    out = [dict(issue_row(r), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
+    refs = issue_pr_references(fresh)
+    out = [dict(issue_row(r, refs.get(r["number"], ())), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]))
 
 
 def issue_detail(n, fresh=False):
     d = gh_json(f"issue:{n}", 45, ["issue", "view", str(n), "--json", IVIEW_FIELDS], fresh)
-    out = issue_row(d)
+    out = issue_row(d, issue_pr_references(fresh).get(n, ()))
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
     out["chain"] = issue_chain(n)

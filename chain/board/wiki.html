@@ -68,7 +68,7 @@ tr.hit td{background:var(--raise)}
 <h2>Chain Program <span>flow.json: the steps one chain runs, in order, and where each outcome goes. Edit flow.json to change the chain</span></h2>
 <div class="card"><table id="prog"></table></div>
 
-<h2>Limits <span>flow.json limits and agent_calls; -1 means no limit</span></h2>
+<h2>Limits <span>flow.json limits and agent_calls; only -1 means no limit</span></h2>
 <div class="card"><table id="lims"></table></div>
 
 <h2>Loop Setup <span>saved to board-config.json and the NO-BUILD file; the loop reads them every lap</span></h2>
@@ -161,7 +161,7 @@ function detail(){const s=STEPS[cur],ps=s.prompts.filter(n=>D.prompts.some(p=>p.
   $('revert').onclick=()=>{delete draft[n];detail()};
   $('saveprompt').onclick=()=>post({save_prompt:{name:n,text:draft[n]}},$('prmsg'),()=>delete draft[n]);
   $('detail').querySelectorAll('[data-t]').forEach(a=>a.onclick=()=>{tab=+a.dataset.t;detail()})}}
-const lim=v=>v<0?'no limit':String(v);
+const lim=v=>v===-1?'no limit':String(v);
 const order=()=>Object.keys(F.nodes);  // the order flow.json lists them: the page reads like the file
 const link=t=>`<a href="#${F.nodes[t]?'n':'e'}-${esc(t)}">${esc(t)}</a>`;
 function prog(){if(!F){$('prog').innerHTML='<tr><td class="n">flow.json is not readable</td></tr>';return}
@@ -169,7 +169,7 @@ function prog(){if(!F){$('prog').innerHTML='<tr><td class="n">flow.json is not r
   const what=esc(d.do)+(d.kind==='agent'?` <span class="f">agent, ${esc(d.args.role)} model</span>`:'');
   return `<tr id="n-${esc(n)}"><td class="k">${esc(n)}</td><td class="w">${what}${L?`<br><span class="n">${L}</span>`:''}</td><td class="n">${Object.entries(d.next).map(([o,t])=>`${esc(o)} &rarr; ${link(t)}`).join('<br>')}</td></tr>`}).join('')}
 function lims(){if(!F)return;const r=Object.entries(F.limits).map(([k,v])=>[k,v.value,v.what]).concat(Object.entries(F.agent_calls||{}).map(([k,v])=>[`calls: ${k}`,v,`tool calls one ${k} agent may make (told in its brief; nothing counts them yet)`]));
- $('lims').innerHTML=r.map(([k,v,w])=>`<tr><td class="k">${esc(k)}</td><td class="w${v<0?' ok':''}">${esc(lim(v))}</td><td class="n">${esc(w)}</td></tr>`).join('')}
+ $('lims').innerHTML=r.map(([k,v,w])=>`<tr><td class="k">${esc(k)}</td><td class="w${v===-1?' ok':''}">${esc(lim(v))}</td><td class="n">${esc(w)}</td></tr>`).join('')}
 function ends(){if(!F){$('ends').innerHTML='<tr><td class="n">flow.json is not readable</td></tr>';return}
  $('ends').innerHTML=Object.entries(F.end_states).filter(([k,v])=>!v.unused).map(([k,v])=>`<tr id="e-${esc(k)}" data-row="${esc(k)}"><td class="k">${esc(k)}</td><td class="w">${esc(v.means)}${v.label?` <span class="f">label ${esc(v.label)}</span>`:''}</td><td class="n">${esc(v.then)}</td></tr>`).join('')}
 function setup(){$('threads').value=D.threads;$('build').value=D.build_issues?'1':'0'}
