@@ -33,4 +33,7 @@ for f in ("chain/models.json", "examples/kollab/models.json"):
     check(f"{f} sets every stage", set(json.loads((KIT / f).read_text())) >= script_roles, True)
 for f in ("chain/models.json", "examples/kollab/models.json"):
     check(f"{f} keeps the redesign model it had before", json.loads((KIT / f).read_text())["redesign"], "cmd:codex-sol-high")
+check("the Per Stage page copy does not count six stages", "six stage" in CONFIG_PAGE, False)
+label_col = re.search(r"\.pf dl\{[^}]*grid-template-columns:(\d+)px", CONFIG_PAGE)
+check("profile stage labels fit the longest stage name (addendum)", int(label_col.group(1)) >= 64, True)
 print("issue 287 stage models: ok")
