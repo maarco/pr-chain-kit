@@ -428,10 +428,6 @@ def die(pr, status, why):
         chain_label(pr, want)
     except Exception as e:  # noqa: BLE001 - a label must never change how a chain ended
         log(f"#{pr} label failed: {str(e)[:120]}")
-    if tried >= RETRY_CAP and not DRY:
-        st = json.loads(state_path(pr).read_text())
-        if st.get("chain_label") == NEEDS_PERSON_LABEL:
-            set_state(pr, chain_label_pending="")
     ledger(pr=pr, stage="end", status=status, why=why)
     release(pr)
     if status == "LAND-STOPPED" and not DRY:  # ready+approved+green = the merge bot merges it: a refused merge goes back to draft
@@ -548,6 +544,8 @@ def _chain_label_locked(pr, want):
         }
         history = [*(st.get("label_history") or [])[-9:], event]
         st = set_state(pr, chain_label=want or "", label_event=event, label_history=history)
+    if want == NEEDS_PERSON_LABEL and st.get("chain_label_pending") == NEEDS_PERSON_LABEL:
+        st = set_state(pr, chain_label_pending="")
     if want == NEEDS_PERSON_LABEL:
         try:
             post_needs_person_comment(pr, cur, want, st)
@@ -678,9 +676,8 @@ def owner_reason(p, ps_text):
             try:
                 chain_label(n, NEEDS_PERSON_LABEL)
                 st = json.loads(sp.read_text())
-                if st.get("chain_label_pending") == NEEDS_PERSON_LABEL:
-                    if st.get("chain_label") == NEEDS_PERSON_LABEL:
-                        st = set_state(n, chain_label_pending="")
+                if (st.get("chain_label_pending") == NEEDS_PERSON_LABEL
+                        or st.get("chain_label") == NEEDS_PERSON_LABEL):
                     return "needs a person: label is pending or was just applied; remove it to retry"
             except Exception as e:  # noqa: BLE001 - retry the label on the next lap
                 log(f"#{n} label retry failed: {str(e)[:120]}")
