@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert detail['issue_gate'] is False, 'ungated repo should not require an issue link'
     assert detail['issues'] == []
     (repo / 'scripts').mkdir()
-    (repo / 'scripts/pr_gates_dod.py').write_text('# gate')
+    (repo / 'scripts/pr_gates_dod.py').write_text('')
     git('add', 'scripts/pr_gates_dod.py')
     git('commit', '-qm', 'gate')
     git('update-ref', 'refs/remotes/origin/main', 'HEAD')

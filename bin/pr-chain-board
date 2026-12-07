@@ -1548,7 +1548,7 @@ def pr_detail(n, fresh=False):
     commits = d.get("commits") or []
     led = [r for r in ledger_rows(3000) if str(r.get("pr")) == str(n)][-14:]
     gate = subprocess.run(["git", "-C", str(CHECKOUT), "show", "origin/main:scripts/pr_gates_dod.py"],
-                          capture_output=True, text=True, timeout=60).stdout
+                          capture_output=True, text=True, timeout=60).returncode == 0
     issues = [dict(n=i["number"], url=i["url"]) for i in d.get("closingIssuesReferences") or []]
     seen = {i["n"] for i in issues}
     for match in re.finditer(r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(\d+)", d.get("body") or "", re.I):
@@ -1560,7 +1560,7 @@ def pr_detail(n, fresh=False):
                 branch=d["headRefName"], base=d["baseRefName"], head=d["headRefOid"], created=d["createdAt"], updated=d["updatedAt"],
                 merged=d.get("mergedAt"), closed=d.get("closedAt"), mergeable=d.get("mergeable") or "", merge=d.get("mergeStateStatus") or "",
                 review=d.get("reviewDecision") or "", labels=[x["name"] for x in d.get("labels") or []],
-                issues=issues, issue_gate=bool(gate),
+                issues=issues, issue_gate=gate,
                 tok=tok_maps()[0].get(n, 0), usd=usd_maps()[0].get(n, 0),
                 add=d["additions"], rem=d["deletions"], nfiles=d["changedFiles"],
                 files=[dict(path=f["path"], add=f.get("additions", 0), rem=f.get("deletions", 0)) for f in files[:60]],
