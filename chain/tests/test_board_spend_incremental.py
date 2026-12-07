@@ -63,6 +63,18 @@ bd.run_usage = lambda r: (SEEN.append(r["pr"]), (100, 1.0, ""))[1]
 SEEN.clear()
 check("rates that change during a read make the next read price every row again", ([r["pr"] for r in bd.spend_runs()], SEEN), ([9, 6], [9, 6]))
 
+bd.PROVIDERS_FILE = WORK / "providers.json"
+bd.PROVIDERS_FILE.write_text('{"a":1}')
+L.write_text(row(9))
+bd.spend_cache.update(key=None, runs=[], pos=0, ino=None)
+SEEN.clear()
+bd.spend_runs()
+old_mtime = bd.PROVIDERS_FILE.stat().st_mtime_ns
+bd.PROVIDERS_FILE.write_text('{"b":1}')
+os.utime(bd.PROVIDERS_FILE, ns=(old_mtime, old_mtime + 2_000_000_000))
+SEEN.clear()
+check("provider price edits re-read existing runs", ([r["pr"] for r in bd.spend_runs()], SEEN), ([9], [9]))
+
 SEEN.clear()
 add(row(5))
 bd.run_usage = lambda r: (SEEN.append(r["pr"]), time.sleep(0.2), (100, 1.0, ""))[2]  # slow, so the requests overlap
