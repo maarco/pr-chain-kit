@@ -402,7 +402,7 @@ def edit_toml_text(
             block = updated[start:end]
             key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=([^\r\n]*)")
             if key_re.search(block):
-                def replace_value(match):
+                def replace_value(match, line=formatted):
                     value = match.group(2)
                     quote = None
                     i = 0
@@ -423,9 +423,9 @@ def edit_toml_text(
                             start = i
                             while start and value[start - 1] in " \t":
                                 start -= 1
-                            return f"{match.group(1)}{formatted}{value[start:]}"
+                            return f"{match.group(1)}{line}{value[start:]}"
                         i += 1
-                    return f"{match.group(1)}{formatted}"
+                    return f"{match.group(1)}{line}"
 
                 block = key_re.sub(replace_value, block, count=1)
             else:
