@@ -38,6 +38,29 @@ def run_path(label, entry, base, want):
         print("     stderr: " + (proc.stderr.strip().splitlines() or ["(empty)"])[-1])
 
 
+def run_with_bsd_utilities(wrapper, base, want):
+    """Exercise the wrapper with BSD-style tools that do not accept GNU's `--` option delimiter."""
+    tools = base / "bsd-tools"
+    tools.mkdir()
+    for name in ("dirname", "readlink"):
+        tool = tools / name
+        tool.write_text("#!/bin/sh\n"
+                        "if [ \"$1\" = -- ]; then echo '" + name + ": illegal option -- -' >&2; exit 1; fi\n"
+                        "exec /usr/bin/" + name + " \"$@\"\n")
+        tool.chmod(0o755)
+    alias = base / "bsd-alias"
+    os.symlink(str(wrapper), str(alias))
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(PYTHON=sys.executable, HOME=str(base / "home"), PATH=str(tools) + os.pathsep + os.environ["PATH"])
+    proc = subprocess.run([str(alias), "path"], cwd=str(base), env=env, capture_output=True, text=True, timeout=60,
+                          check=False)
+    out = proc.stdout.strip()
+    got = (proc.returncode, str(pathlib.Path(out).resolve()) if proc.returncode == 0 and out else "")
+    check("BSD-style dirname/readlink options: managed path resolves", got, (0, want))
+    if proc.returncode:
+        print("     stderr: " + (proc.stderr.strip().splitlines() or ["(empty)"])[-1])
+
+
 def main():
     base = pathlib.Path(tempfile.mkdtemp(prefix="pr-chain-wrapper-symlink-")).resolve()
     try:
@@ -63,6 +86,8 @@ def main():
         chained.parent.mkdir()
         os.symlink(str(absolute), str(chained))
         run_path("two-hop symlink chain", chained, base, want)
+
+        run_with_bsd_utilities(wrapper, base, want)
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
