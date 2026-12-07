@@ -3,6 +3,7 @@ import atexit
 import importlib.machinery
 import importlib.util
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -53,7 +54,15 @@ for name in sys.argv[4:]:
 print(json.dumps(findings))
 ''')
 fake.chmod(0o755)
-chain.PY = str(TMP / "python")
+interpreter = TMP / "python"
+interpreter.write_text(
+    "#!/bin/sh\n"
+    '[ "$1" = "-m" ] && [ "$2" = "ruff" ] || exit 2\n'
+    "shift 2\n"
+    f"exec {shlex.quote(str(fake))} \"$@\"\n"
+)
+interpreter.chmod(0o755)
+chain.PY = str(interpreter)
 report = TMP / "report"
 report.mkdir()
 (report / "fix-report.md").write_text("FIXED\n")
