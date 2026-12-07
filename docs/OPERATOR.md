@@ -347,7 +347,7 @@ into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can dis
   whose `chain/config.py` rejects the existing `pr-chain.toml` is held in `needs-migration` and is never auto-activated.
   The board pops up a **Config Migration Wizard** showing required configuration changes and optional new features,
   previews a unified diff of `pr-chain.toml`, saves a timestamped backup beside the configured path before applying the
-  validated edit atomically, and then drains and upgrades. If the config is a symlink, the edit updates its target and
+  validated edit atomically, preserving inline comments on updated settings, and then drains and upgrades. If the config is a symlink, the edit updates its target and
   preserves the symlink.
 
 Previous versions are retained for rollback. CLI controls: `pr-chain updates status`, `pr-chain updates check`
