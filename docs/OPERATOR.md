@@ -239,7 +239,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
-  The Board page shows the repository's open issue and pull request totals in its title.
+  The Board page shows the repository's open issue and pull request totals in its title. The Pull Requests and Issues pages show a settled empty message when GitHub returns no items for the selected state.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
