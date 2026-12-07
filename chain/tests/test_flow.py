@@ -1,7 +1,18 @@
 """flow.json is the chain's program (ENGINE.md). This test fails when it cannot run: an unknown step, an outcome a step can
 return with no edge, an edge to nowhere, an unreachable node, a limit nobody reads, an end state the code sets that the graph
 lacks, or labels that disagree with the code. No gh, no agents."""
-import ast, atexit, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile
+import ast
+import atexit
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="flow--prc"))
 atexit.register(shutil.rmtree, tmp, True)
@@ -213,6 +224,7 @@ check("a -1 call budget is no limit", all(pc.CAPS[k] == math.inf for k, v in flo
 check("limits: -1 reads as no limit", [k for k, v in limits.items() if v["value"] < 0 and pc.LIM[k] != math.inf], [])
 check("agent timeout defaults to 60 minutes", (limits.get("agent_timeout_minutes", {}).get("value"), getattr(pc, "AGENT_TIMEOUT", "missing")), (60, 3600))
 check("engine: --max-rounds -1 is no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-1), pc=pc), "max_rounds"), math.inf)
+check("engine: --max-rounds -2 does not mean no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-2), pc=pc), "max_rounds"), -2)
 (tmp / "p").mkdir(); (tmp / "p" / "t.md").write_text("{{CALLS_RULE}}")
 pc.config.PROMPTS_BASE = pc.config.PROMPTS_USER = tmp / "p"
 check("brief: no limit says so, never 'inf tool calls'", pc.render("t.md", CALLS=math.inf, CALLS_SOFT=math.inf).startswith("No tool-call limit"), True)
@@ -250,6 +262,22 @@ pc.ci_red = lambda pr, head: []
 check("approval: green or pending CI keeps it", pc.standing_approval(1, {}, st_ok, "a" * 40), st_ok)
 for k, v in saved.items():
     setattr(pc, k, v)
+
+# Load the entry point with a configured -2 round cap, as opposed to a CLI override.
+configured_config = tmp / "round-cap.toml"
+configured_config.write_text((root / "chain/tests/test-config.toml").read_text() + "\n[limits]\nmax_rounds = -2\n")
+configured_env = os.environ.copy()
+configured_env.update(PR_CHAIN_CONFIG=str(configured_config), KIT_WORK=str(tmp / "configured-work"),
+                      PR_CHAIN_WT_ROOT=str(tmp / "configured-wt"))
+configured_load = (
+    "import importlib.machinery, importlib.util; "
+    f"loader = importlib.machinery.SourceFileLoader('configured_prchain', {str(src)!r}); "
+    "module = importlib.util.module_from_spec(importlib.util.spec_from_loader('configured_prchain', loader)); "
+    "loader.exec_module(module); print(module.LIM['max_rounds'])"
+)
+configured_result = subprocess.run([sys.executable, "-B", "-c", configured_load], cwd=root, env=configured_env,
+                                   capture_output=True, text=True, check=False)
+check("configured max_rounds -2 stays finite", (configured_result.returncode, configured_result.stdout.strip()), (0, "-2"))
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall flow checks passed")
 sys.exit(1 if fails else 0)
