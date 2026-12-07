@@ -355,8 +355,8 @@ def escalate(pr, runs, cap, dispute=None):
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", RUNS_GRANTED):
-            keep = ("stage", "ts", "role", "kind", "round", "verdict", "rc", "cap", "by", "why")
+        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", "escalation", RUNS_GRANTED):
+            keep = ("stage", "ts", "role", "kind", "round", "verdict", "decision", "reason", "rc", "cap", "by", "why")
             rows.append(" ".join(f"{k}={str(row[k])[:200]!r}" for k in keep if row.get(k) not in (None, "")))
             if row.get("stage") == "fold" and str(row.get("rc")) != "0":
                 rows[-1] += f" tail={str(row.get('tail', ''))[-200:]!r}"
