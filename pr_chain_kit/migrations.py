@@ -400,9 +400,34 @@ def edit_toml_text(
         if span is not None:
             start, end = span
             block = updated[start:end]
-            key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=[^\n]*$")
+            key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=([^\r\n]*)")
             if key_re.search(block):
-                block = key_re.sub(lambda m, line=formatted: f"{m.group(1)}{line}", block, count=1)
+                def replace_value(match):
+                    value = match.group(2)
+                    quote = None
+                    i = 0
+                    while i < len(value):
+                        if quote:
+                            if quote.startswith('"') and value[i] == "\\":
+                                i += 2
+                                continue
+                            if value.startswith(quote, i):
+                                i += len(quote)
+                                quote = None
+                                continue
+                        elif value[i] in "\"'":
+                            quote = value[i] * (3 if value.startswith(value[i] * 3, i) else 1)
+                            i += len(quote)
+                            continue
+                        elif value[i] == "#":
+                            start = i
+                            while start and value[start - 1] in " \t":
+                                start -= 1
+                            return f"{match.group(1)}{formatted}{value[start:]}"
+                        i += 1
+                    return f"{match.group(1)}{formatted}"
+
+                block = key_re.sub(replace_value, block, count=1)
             else:
                 suffix = "" if block.endswith("\n") or not block else "\n"
                 if block.strip():
