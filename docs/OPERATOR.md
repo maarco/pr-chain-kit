@@ -19,7 +19,7 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | What every agent is told | `chain/prompts/field-guide.md` plus the per-project file `pr-chain.toml [project] field_guide` points to |
 | Every limit, label, end state and agent budget | `chain/flow.json` (`limits`, `labels`, `end_states`, `agent_calls`, `intake`, `nodes`); `[limits]` in `pr-chain.toml` overrides any `limits` value |
 | Flow engine, built and OFF | `chain/chain_engine.py`, `chain_steps.py`, design `chain/ENGINE.md` |
-| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/pr-chain.toml` (written by `pr-chain init`); template `pr-chain.toml`, worked example `examples/kollab/` |
+| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/pr-chain.toml` (written by `pr-chain init`); template `pr-chain.toml` |
 | All run state | the `[paths] work` folder, default `~/.local/state/pr-chain/work` (ledger.jsonl, prs/<n>/, logs/, focus.json); worktrees in `~/.local/state/pr-chain/wt` |
 | Shared helpers | `agent-kit/` (`kit.py`, `land/fold.py`, `land/land_pr.py`, `land/changelog_merge.py`) |
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
@@ -224,7 +224,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   needs at least three usable samples per stage or the total is shown as unknown. Effort scales recorded tokens,
   dollars and time by 0.75 (low), 1.0 (medium) or 1.5 (high). Parallelism changes elapsed time only. It is a
   planning estimate, not a charge or a live query of issue state.
-- Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate); the kollab setup (Codex) is `examples/kollab/models.json`.
+- Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
 
@@ -271,6 +271,7 @@ is missing from this page or the README.
 | | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
 | `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
+| | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | when set, an agent sees only these names plus `env`; token-like values are dropped |
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |

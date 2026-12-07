@@ -1,7 +1,7 @@
 # Proof the port works
 
 All commands run from the repo root on 2026-11-18, with
-`PR_CHAIN_CONFIG=$PWD/examples/kollab/pr-chain.toml` and `KIT_WORK` pointed at a scratch folder
+a then-existing example config and `KIT_WORK` pointed at a scratch folder
 (the real chain work folder is never touched).
 
 ## 1. Tests — `python3 -B` on every copied test file
@@ -22,7 +22,7 @@ test_ui_loop.py: rc=0 | all UI loop checks passed
 test_ui_stack.py: rc=0 | all ui_stack checks passed
 ```
 
-13/13 files, every exit code 0, run against `examples/kollab/pr-chain.toml` — the kit reproduces the
+13/13 files, every exit code 0, run against the example config — the kit reproduces the
 original setup's behavior.
 
 Two janitor fixes were needed during the port and are covered by its test: busy-process and
@@ -41,40 +41,19 @@ review  cmd:codex-luna-max       (<repo>/chain/models.json)
 ...
 
 $ python3 -B bin/pr-chain pick          # rc=0, read-only gh pr list against the configured repo
-   PR   size state    ui author       owner/free
-  653   4943 BEHIND   UI bot          FREE
- ...
-next target: #653
+... PR list and next target ...
 ```
 
 `pick` has no write path: it reads `gh pr list`/`pr view` and local state only. `--dry-run` exists on
 `run`/`auto`/`land` and launches nothing.
 
-## 3. Privacy grep
+## 3. Privacy and live checks
 
-```
-$ grep -rn '/Users/|10.0.0.|192.168.|@gmail' --exclude-dir=.git . | grep -v '^./examples/kollab/'
-bin/pr-chain:832:    text = re.sub(r"(?:/Users/[^/\s]+|~)/[^\s`'\")\]]*", "<local path>", text)
-chain/tests/test_term_shots.py:58:  out = ts.scrub("cwd /Users/realuser/x  someone@mail.test  REALUSER", toks)
-chain/tests/test_term_shots.py:59:  check("scrub: same length", len(out), ...)
-chain/tests/test_scenarios.py:871:  out = g11.scrub("Haiku audit: ran `HOME=/Users/someone/... ")
-chain/tests/test_scenarios.py:872:  check("scrub: no home paths", "/Users/" in out or "~/" in out, False)
-```
-
-Every remaining hit is the scrubber itself or a fake fixture (`realuser`, `someone`) that PROVES
-`scrub()` strips local paths — none is real data. Account names outside `examples/kollab/`: none since the test fixture change. Earlier note:
-GitHub-login fixture values in 4 test files, because the tests run against the kollab example config
-whose `[accounts] authors` are those two public accounts; no other personal data is in the tree.
-`kollab` as a word outside `examples/kollab/` appears only as pointers to that example folder.
-
-## Live runs, 2026-11-18 (after the neutral-defaults change)
-
-- kollab example config, read-only `pick`: listed #1235 (DIRTY, UI) and #1261 (BEHIND), next target #1235.
-- kollab example config, `run 1261 --dry-run` in a scratch work folder: fold step, review launch line, `RESULT: DRY`.
-- Second, non-kollab repo (`cli/cli`, branch `trunk`, root `pr-chain.toml` with only slug, branch and authors changed):
-  `pick` listed 3 PRs and named a next target. A dry `run` there needs a local checkout and was not done.
-- Tests now run against `chain/tests/test-config.toml` (the kollab example with neutral accounts `owner`/`bot`):
-  13/13 pass.
+A historical privacy scan found only scrubber patterns and synthetic test data. The example
+config for a public Python monorepo was also used for a read-only PR selection and a dry run with a scratch work folder.
+A second public repository was checked with read-only selection; its dry run was not run.
+The test fixture now uses neutral project and account values. These historical observations do
+not establish current runtime behavior.
 
 ## 4. Installed package (uvx)
 
