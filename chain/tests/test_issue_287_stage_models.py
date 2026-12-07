@@ -31,4 +31,6 @@ check("the escalation agent does not borrow the gate model", 'getattr(a, "gate_m
 check("the addendum agent does not borrow the gate model", '"addendum", a.gate_model' in SCRIPT, False)
 for f in ("chain/models.json", "examples/kollab/models.json"):
     check(f"{f} sets every stage", set(json.loads((KIT / f).read_text())) >= script_roles, True)
+for f in ("chain/models.json", "examples/kollab/models.json"):
+    check(f"{f} keeps the redesign model it had before", json.loads((KIT / f).read_text())["redesign"], "cmd:codex-sol-high")
 print("issue 287 stage models: ok")
