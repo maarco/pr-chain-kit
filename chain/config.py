@@ -217,7 +217,10 @@ class Cfg:
             raise SystemExit(f"pr-chain.toml [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
 
         self.gh = str(tools.get("gh") or "")  # [tools] gh: the gh binary; empty = the first gh on PATH
-        self.agent_env = dict(agent.get("env", {}))
+        agent_env = agent.get("env", {})
+        if not isinstance(agent_env, dict):
+            raise SystemExit("pr-chain.toml [agent].env must be a table")
+        self.agent_env = dict(agent_env)
         # [agent] env_allowlist: when set (even empty) a stage agent sees only these names plus [agent] env. None = off.
         self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
