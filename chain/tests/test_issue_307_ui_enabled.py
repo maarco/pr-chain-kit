@@ -1,11 +1,12 @@
 """UI review configuration accepts only TOML booleans."""
+import importlib
 import pathlib
 import sys
 import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import config  # noqa: E402
+config = importlib.import_module("config")
 
 
 def load(source):
