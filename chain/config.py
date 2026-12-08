@@ -26,6 +26,7 @@ import tomllib
 from pathlib import Path
 
 from atomic import write_json_atomic
+from mise_env import keep_mise_home
 
 ROOT = Path(__file__).resolve().parents[1]          # the repo root: bin/, chain/, pr-chain.toml
 CHAIN_DIR = ROOT / "chain"
@@ -416,7 +417,8 @@ TOKEN_PREFIXES = ("ghp_", "github_pat_", "gho_", "ghs_", "ghu_")  # GitHub token
 def stage_env(extra=None, home=None, environ=None, profile=None) -> dict:
     """The environment for one stage agent. Default: child_env() plus extra plus [agent] env. With [agent] env_allowlist
     set: only the listed names from the parent (still without KIT_/PR_CHAIN_/KOLLAB_/GH_/GITHUB_), then extra and
-    [agent] env, and every value that starts like a GitHub token is dropped whatever its name. home replaces HOME."""
+    [agent] env, and every value that starts like a GitHub token is dropped whatever its name. Mise stays on the
+    original HOME so a command can safely set its own HOME. home replaces HOME."""
     src = os.environ if environ is None else environ
     allowlist = profile["env_allowlist"] if profile else CFG.env_allowlist
     if allowlist is None:
@@ -427,6 +429,7 @@ def stage_env(extra=None, home=None, environ=None, profile=None) -> dict:
     env.update(CFG.agent_env)
     if allowlist is not None:
         env = {k: v for k, v in env.items() if not str(v).startswith(TOKEN_PREFIXES)}
+    keep_mise_home(env, src)
     if home is not None:
         env["HOME"] = str(home)
     return env
