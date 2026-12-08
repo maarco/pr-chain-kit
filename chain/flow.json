@@ -1,5 +1,5 @@
 {
- "about": "The chain's program. bin/pr-chain loads this file and runs it (pr-chain/chain_engine.py): start at `start`, run each node's `do` step, follow `next[outcome]` to the next node or an end state. Change the order, the routing, a limit, a label or a role here and the chain changes; a new kind of step needs one function in pr-chain/chain_steps.py. See ENGINE.md. Any limit or budget set to -1 means no limit.",
+ "about": "The chain's program. bin/pr-chain loads this file and runs it (pr-chain/chain_engine.py): start at `start`, run each node's `do` step, follow `next[outcome]` to the next node or an end state. Change the order, the routing, a limit, a label or a role here and the chain changes; a new kind of step needs one function in pr-chain/chain_steps.py. See ENGINE.md. Only -1 means no limit for a flow limit; agent_calls values must be finite nonnegative numbers or -1 for no tool-call limit.",
  "start": "stop_check",
  "needs_person_label": "chain/needs-person",
  "labels": {
@@ -27,6 +27,14 @@
   "land_fix_cap": {
    "value": 2,
    "what": "landing fixes per head on an approved PR"
+  },
+  "max_round_laps": {
+   "value": 12,
+   "what": "entries to round_stop in one run, fix rounds plus flaky-CI reruns, before it rests; a backstop so a rerun loop that skips the round counter still ends"
+  },
+  "max_land_laps": {
+   "value": 6,
+   "what": "laps of the landing loop in one run before it rests; a backstop above drift_tries plus land_fix_cap, which the steps check themselves"
   },
   "land_tries": {
    "value": 3,
@@ -198,6 +206,9 @@
   },
   "round_stop": {
    "do": "stop_file",
+   "count": "round_laps",
+   "limit": "max_round_laps",
+   "on_limit": "RESTING",
    "next": {
     "stop": "STOPPED",
     "go": "seed_check"
@@ -409,6 +420,7 @@
     "fixed": "round",
     "disputed": "round",
     "synthetic_dispute": "NEEDS-PERSON",
+    "human_dispute": "AWAIT-HUMAN",
     "evidence": "round",
     "flaky_rerun": "round_stop",
     "blocked_policy": "POLICY-HOLD",
@@ -442,6 +454,8 @@
   "land_try": {
    "do": "land_try",
    "count": "land_laps",
+   "limit": "max_land_laps",
+   "on_limit": "RESTING",
    "next": {
     "stop": "STOPPED",
     "conflict": "RESTING",
@@ -566,7 +580,8 @@
   "BATCH-READY": {
    "group": "waiting",
    "means": "approved at the audited head; waits for a merge-flow batch",
-   "then": "resume lands it in a batch PR; a new push runs the chain again"
+   "then": "resume lands it in a batch PR; a new push runs the chain again",
+   "exit_by": "the merge-flow batch lander, or a new push"
   },
   "AWAIT-HUMAN": {
    "group": "waiting",
@@ -646,7 +661,8 @@
   "CI-HEAD-MOVED": {
    "group": "parked",
    "means": "the head kept moving while CI ran",
-   "then": "parked until the head moves again"
+   "then": "parked until the head moves again",
+   "exit_by": "a new push to the PR starts a new run"
   },
   "HOLD-UI": {
    "group": "parked",

@@ -49,6 +49,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 import argparse
 import calendar
 import errno
+import fcntl
 import hashlib
 import json
 import math
@@ -143,7 +144,7 @@ SHOTS_BRANCH = "pr-chain-shots"             # orphan branch that only holds scre
 SHOTS_REPO = WORK / "shots-repo"
 HUMAN_LABEL = CFG.human_label
 FLOW = config.load_flow()  # the step graph: every node, outcome and end state; limits come from here
-LIM = {k: math.inf if v["value"] < 0 else v["value"] for k, v in FLOW["limits"].items()}  # -1 = no limit; test_flow.py keeps them in sync
+LIM = {k: math.inf if v["value"] == -1 else v["value"] for k, v in FLOW["limits"].items()}  # only -1 = no limit; test_flow.py keeps them in sync
 CAPS = {k: math.inf if v < 0 else v for k, v in FLOW["agent_calls"].items()}  # tool calls per stage, told to the agent in its brief
 _timeout_minutes = LIM["agent_timeout_minutes"]
 AGENT_TIMEOUT = config.agent_timeout(-1 if math.isinf(_timeout_minutes) else _timeout_minutes, os.environ.get("CHAIN_AGENT_TIMEOUT"))
@@ -336,18 +337,27 @@ def cap_stop(pr):
     return f"{why}; escalation agent: {reason}"
 
 
-def escalate(pr, runs, cap):
-    """Run the escalation agent on pr's ledger history. Returns (CONTINUE|ESCALATE, reason); any failure escalates."""
-    d = WORK / "prs" / str(pr) / f"esc-{runs}"
+def judge_dispute(pr, vp, note):
+    """A fixer disputed findings the chain wrote itself (red fold, red CI, a conflict, the merge gates). The escalation
+    agent reads both sides: CONTINUE runs the next round with the fixer's evidence, ESCALATE leaves it to a person."""
+    if ESCALATE_MODEL is None:
+        return "ESCALATE", "no escalation agent is set up"
+    return escalate(pr, agent_run_count(pr), agent_run_cap(pr), dispute=(vp, note))
+
+
+def escalate(pr, runs, cap, dispute=None):
+    """Run the escalation agent on pr's ledger history. Returns (CONTINUE|ESCALATE, reason); any failure escalates.
+    With dispute=(findings path, fixer note) it judges a fixer's dispute of the chain's own findings instead of the cap."""
+    d = WORK / "prs" / str(pr) / (f"esc-{runs}-dispute" if dispute else f"esc-{runs}")
     d.mkdir(parents=True, exist_ok=True)
     rows = []
-    for line in LEDGER.read_text().splitlines():
+    for line in (LEDGER.read_text() if LEDGER.exists() else "").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", RUNS_GRANTED):
-            keep = ("stage", "ts", "role", "kind", "round", "verdict", "rc", "cap", "by", "why")
+        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", "escalation", RUNS_GRANTED):
+            keep = ("stage", "ts", "role", "kind", "round", "verdict", "decision", "reason", "rc", "cap", "by", "why")
             rows.append(" ".join(f"{k}={str(row[k])[:200]!r}" for k in keep if row.get(k) not in (None, "")))
             if row.get("stage") == "fold" and str(row.get("rc")) != "0":
                 rows[-1] += f" tail={str(row.get('tail', ''))[-200:]!r}"
@@ -356,7 +366,14 @@ def escalate(pr, runs, cap):
              if f.read_text().startswith("FAIL")][-4:]
     (d / "verdicts.md").write_text("".join(f"## {f.parent.name}\n{f.read_text()[:4000]}\n\n" for f in fails))
     brief = d / "brief.md"
-    brief.write_text(render("escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
+    if dispute:
+        vp, note = dispute
+        try:
+            findings = Path(vp).read_text()[:6000]
+        except OSError:
+            findings = "(the findings file could not be read)"
+        (d / "dispute.md").write_text(f"## Findings the chain wrote\n{findings}\n\n## The fixer's dispute\n{(note or '')[:4000]}\n")
+    brief.write_text(render("escalate-dispute.md" if dispute else "escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
     try:
         res = run_agent(ESCALATE_ROLE, ESCALATE_MODEL, brief, d, d, pr)
         lines = (d / "decision.md").read_text().strip().splitlines()
@@ -364,7 +381,8 @@ def escalate(pr, runs, cap):
         return "ESCALATE", f"the escalation agent did not decide ({type(e).__name__})"
     decision = lines[0].strip().strip("`*").upper() if lines else ""
     reason = " ".join(" ".join(lines[1:]).split())[:300] or "no reason given"
-    ledger(pr=pr, stage="escalation", decision=decision, reason=reason, rc=res.get("rc"), runs=runs, cap=cap)
+    ledger(pr=pr, stage="escalation", kind="dispute" if dispute else "cap", decision=decision, reason=reason, rc=res.get("rc"),
+           runs=runs, cap=cap)
     if decision != "CONTINUE":
         return "ESCALATE", reason if decision == "ESCALATE" else f"the escalation agent did not decide ({decision[:40] or 'empty'})"
     return "CONTINUE", reason
@@ -1337,12 +1355,36 @@ def make_wt(path, ref, branch=None):
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
     install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
-    nm = (CHECKOUT / CFG.ui_frontend_dir / "node_modules") if CFG.ui_frontend_dir else None
-    if fe and nm and fe.exists() and not (nm / "vite").exists():  # 11-17: it was found empty and every UI review died STACK-DOWN
-        r = sh("npm", "ci", "--no-audit", "--no-fund", cwd=nm.parent, timeout=900)
-        log(f"shared frontend node_modules had no vite; npm ci rc={r.returncode}")
-    if fe and nm and fe.exists() and nm.exists() and not (fe / "node_modules").exists():
-        (fe / "node_modules").symlink_to(nm)
+    if not fe or not fe.exists() or (fe / "node_modules").exists():
+        return
+    source = CHECKOUT / CFG.ui_frontend_dir
+    stage_lock = fe / "package-lock.json"
+    source_lock = source / "package-lock.json"
+    if not stage_lock.is_file() or not source_lock.is_file() or stage_lock.read_bytes() != source_lock.read_bytes():
+        sh("npm", "ci", "--no-audit", "--no-fund", cwd=fe, timeout=900, check=True)
+        return
+
+    # Never mutate a directory already linked into a running stage. Serialize installs
+    # across chain processes and retain old generations for those stages.
+    cache = WORK / "frontend-deps" / hashlib.sha256(str(source.resolve()).encode()).hexdigest()
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_bytes = stage_lock.read_bytes()
+        generation = cache / hashlib.sha256(lock_bytes).hexdigest()
+        if not (generation / ".complete").is_file():
+            if generation.exists():
+                shutil.rmtree(generation)
+            try:
+                snapshot = generation / "checkout"
+                shutil.copytree(path, snapshot, ignore=shutil.ignore_patterns("node_modules", ".git"))
+                install_dir = snapshot / CFG.ui_frontend_dir
+                sh("npm", "ci", "--no-audit", "--no-fund", cwd=install_dir, timeout=900, check=True)
+                (generation / ".complete").touch()
+            except BaseException:
+                shutil.rmtree(generation, ignore_errors=True)
+                raise
+        (fe / "node_modules").symlink_to(generation / "checkout" / CFG.ui_frontend_dir / "node_modules")
 
 
 STAMPED = CFG.ui_stamp_file  # the UI stack stamps it for the build; stacks before 11-13 left it modified
@@ -2034,6 +2076,9 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if status.startswith("BLOCKED") or status == "NO-REPORT":
             return None, f"fixer said {status}"
         if status == "DISPUTE":
+            if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
+                    new != head or branch_head(pr_info(pr)) != head):
+                return None, "fixer disputed human feedback but the head changed"
             return "DISPUTE", rep.read_text()[-3000:]
         if dirty:
             return None, "fixer left uncommitted changes"
@@ -2715,8 +2760,8 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
     global ESCALATE_MODEL
     ESCALATE_MODEL = getattr(a, "gate_model", None)
-    for k in ("max_rounds", "max_audits", "max_ui"):  # --max-rounds -1 and friends: no limit, on both paths
-        if isinstance(getattr(a, k, None), int) and getattr(a, k) < 0:
+    for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit, on both paths
+        if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
     why = batch_pr_reason(pr)
     if not why:
@@ -2850,7 +2895,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         fixed_in = red_bad = None
         if seed is not None:  # a person asked for changes: the fixer takes their comments before any new review
             verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
-            seed, src = None, "review replaced by a person's comments"
+            seed, src = None, ("human feedback" if re.search(r"(?m)^- P[0-9] human-feedback:0\b", vp.read_text())
+                               else "review replaced by a person's comments")
             log(f"#{pr} human feedback goes to the fixer first ({vp.name})")
         elif isinstance(folded := fold_or_red(pr), FoldResource):
             return die(pr, "NEEDS-PERSON", "merge checks stopped by host filesystem exhaustion; free space or quota "
@@ -3043,11 +3089,17 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "FETCH-FAILED", note)
         log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
         if new_head == "DISPUTE":
+            if src == "human feedback":
+                dismiss_human_feedback(pr, vp)
+                return die(pr, "AWAIT-HUMAN", "fixer disputed the feedback; screenshots still await review")
             if src.startswith("review replaced"):
                 if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
                     prev_key, extra, rnd = None, "", rnd - 1
                     continue
-                return die(pr, "NEEDS-PERSON", "a fixer disputed synthetic findings; see " + str(vp))
+                decision, reason = judge_dispute(pr, vp, note)
+                if decision != "CONTINUE":
+                    return die(pr, "NEEDS-PERSON", f"a fixer disputed synthetic findings; escalation agent: {reason}; see {vp}")
+                log(f"#{pr} round {rnd} the escalation agent upheld the fixer's dispute ({reason}); the next round checks again")
             extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
             continue
         extra = ""
@@ -3842,7 +3894,7 @@ def human_gate(pr, head, ui_vp, a):
         raise RuntimeError("could not read the human-gate comment id from: " + c.stdout[-120:])
     cid = int(m.group(1))
     at = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}", "--jq", ".created_at", check=True).stdout.strip()
-    set_state(pr, ui_vp=str(ui_vp), gate_kind="ui", gate_comment=cid, gate_at=at, gate_head=head)
+    set_state(pr, ui_vp=str(ui_vp), gate_kind="ui", gate_comment=cid, gate_at=at, gate_head=head, dismissed_feedback=[])
     return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
 
 
@@ -3900,6 +3952,17 @@ def dependency_human_gate(pr, head, dep, review_vp, a):
 APPROVAL_NOTE = re.compile(r"^(?!.*\b(not|un)\s*approved\b).*\b(approved|lgtm|looks good)\b", re.I)  # read on a comment's first line
 
 
+def feedback_key(note):
+    return hashlib.sha256(json.dumps(note, ensure_ascii=False).encode()).hexdigest()
+
+
+def dismiss_human_feedback(pr, vp):
+    match = re.search(r"(?m)^Feedback-keys: ([0-9a-f,]+)$", vp.read_text())
+    if match:
+        st = json.loads(state_path(pr).read_text())
+        set_state(pr, dismissed_feedback=sorted(set(st.get("dismissed_feedback", [])) | set(match.group(1).split(","))))
+
+
 def human_signal(pr, st):
     """('approved'|'feedback'|None, payload) from what trusted people did on the PR after the gate comment."""
     since = st["gate_at"]
@@ -3910,19 +3973,21 @@ def human_signal(pr, st):
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], c["body"]))
     for r in gh_events(f"repos/{REPO}/pulls/{pr}/reviews"):
-        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] \
+        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] and "<!-- agent-note -->" not in r["body"] \
                 and r.get("state") in ("COMMENTED", "CHANGES_REQUESTED"):
             notes.append((r["submitted_at"], r["body"]))
     for c in gh_events(f"repos/{REPO}/pulls/{pr}/comments"):  # inline review comments
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], f"{c.get('path', '')}:{c.get('line') or ''} {c['body']}"))
     # A comment that itself says approved is no change request (#1057, 11-14: a hub agent posted "UI GATE ...: APPROVED."
     # from a trusted account after the label, and the chain would have sent that to a fixer as feedback).
     notes = [n for n in notes if not APPROVAL_NOTE.search(next((ln for ln in n[1].splitlines() if ln.strip()), ""))]
-    if approved_at and not [n for n in notes if n[0] > approved_at]:
+    approval_notes = notes
+    notes = [n for n in notes if feedback_key(n) not in st.get("dismissed_feedback", [])]
+    if approved_at and not [n for n in approval_notes if n[0] > approved_at]:
         return "approved", approved_at
     if notes:
         return "feedback", sorted(notes)
@@ -4195,9 +4260,16 @@ def resume_all(a):
                 results.append((pr, run_chain(pr, a, approved=st)))
             elif kind == "feedback":
                 seed = sp.parent / f"human-{int(time.time())}.md"
-                text = "\n\n".join(t for _, t in payload)[:6000]
+                selected, size = [], 0
+                for note in payload:
+                    if selected and (len(selected) == 20 or size + len(note[1]) + 2 > 3000):
+                        break
+                    selected.append(note)
+                    size += len(note[1]) + 2
+                text = "\n\n".join(t for _, t in selected)[:3000]
                 subject = "this dependency update" if st.get("gate_kind") == "dependency" else "the screenshots"
-                seed.write_text("FAIL\n" f"head {st['gate_head']}\nFindings:\n"
+                seed.write_text("FAIL\n" f"head {st['gate_head']}\n"
+                                f"Feedback-keys: {','.join(feedback_key(n) for n in selected)}\nFindings:\n"
                                 f"- P1 human-feedback:0 - A person reviewed {subject} and asked for these changes. Paraphrase them; "
                                 f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
                 later.append((pr, seed))

@@ -142,7 +142,7 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     pc.cover_moved_head = lambda pr, a, old, tag, first: (cvs.pop(0) if cvs else cover)
     a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True,
                               max_ui=3, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix")
-    kw = {x: flags.pop(x) for x in ("from_gate", "approved") if x in flags}
+    kw = {x: flags.pop(x) for x in ("from_gate", "approved", "seed") if x in flags}
     a.land = not flags.pop("no_land", False)
     a.__dict__.update(flags)
     got = scenario.got = pc.run_chain(1, a, **kw)
@@ -156,6 +156,16 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
         check(name + " (state file agrees)", json.loads(pc.state_path(1).read_text()).get("status"), want)
     pc.STOPFILE.unlink(missing_ok=True)
     return dict(reviews_left=len(rs), fixes_left=len(fs), covers_left=len(cvs))
+
+# Human feedback disputes return to the screenshot gate in both engines.
+human_seed = tmp / "human-feedback.md"
+human_seed.write_text("FAIL\nhead h0\nFindings:\n- P1 human-feedback:0 - change requested\n")
+for engine in ("py", "flow"):
+    os.environ["PR_CHAIN_ENGINE"] = engine
+    scenario(f"{engine}: disputed human feedback returns to gate", "AWAIT-HUMAN",
+             fixes=["DISPUTE"], seed=human_seed, ui=True,
+             pre_state={"status": "AWAIT-HUMAN", "head": "h0", "gate_head": "h0", "gate_at": "t"})
+os.environ.pop("PR_CHAIN_ENGINE", None)
 
 R, G = ("review", "PASS"), ("gate", "PASS")
 DOD = ("LAND-FAILED: STOP: dod/ready-for-review failed after ready: pr-gates DoD: 1 failed item(s):\n"
@@ -352,6 +362,7 @@ scenario("max_audits 1, the gate always fails: RESTING after one gate", "RESTING
 check("max_audits 1: why names the audit cap", json.loads(pc.state_path(1).read_text())["why"], "the audit failed 1 times")
 scenario("max_ui 1, the UI review always fails: RESTING after one UI fix", "RESTING", ui=True, uis=["FAIL", "FAIL"], fixes=["OK"], max_ui=1)
 scenario("max_rounds 0: not even one review runs", "RESTING", reviews=[], max_rounds=0)
+scenario("max_rounds -2 does not disable the round cap", "RESTING", reviews=[("review", "PASS"), ("gate", "PASS")], max_rounds=-2)
 dt = pc.LIM["drift_tries"]; pc.LIM["drift_tries"] = pc.DRIFT_TRIES = 1
 scenario("drift_tries 1, main always moving: MAIN-MOVING after one fold", "MAIN-MOVING", reviews=[("review", "BEHIND")] * 2)
 pc.LIM["drift_tries"] = pc.DRIFT_TRIES = dt
@@ -1264,6 +1275,9 @@ class PC18:
     def main_flake_rerun(self, *args):
         return False
 
+    def judge_dispute(self, *args):
+        return "ESCALATE", "the failure is in code this PR changes"
+
     def log(self, *args):
         pass
 
@@ -1272,6 +1286,9 @@ dispute18 = types.SimpleNamespace(pc=PC18(), pr=18, a=types.SimpleNamespace(fix_
                                   head="head", red_bad=None, fixed_in=None, extra="", why="", counts={"rounds": 1})
 check("agent_fix: synthetic disputes stop instead of retrying a fixer",
       steps18.agent_fix(dispute18, {"role": "fix"}), "synthetic_dispute")
+PC18.judge_dispute = lambda self, *args: ("CONTINUE", "the startup test is timing-sensitive and passed on rerun")
+check("agent_fix: an upheld synthetic dispute runs the next round with the fixer's evidence",
+      (steps18.agent_fix(dispute18, {"role": "fix"}), "synthetic evidence" in dispute18.extra), ("disputed", True))
 
 # The outer fold timeout must cover every configured merge check.
 g18.CFG = types.SimpleNamespace(merge_checks=[{"timeout": 1800}])

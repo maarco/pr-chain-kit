@@ -244,7 +244,8 @@ def seed(ctx, args):
     if ctx.seed is None:
         return "none"
     ctx.verdict, ctx.vp, ctx.head = "FAIL", ctx.seed, _head(ctx)  # a person asked for changes: the fixer takes them first
-    ctx.seed, ctx.src = None, "review replaced by a person's comments"
+    ctx.seed, ctx.src = None, ("human feedback" if re.search(r"(?m)^- P[0-9] human-feedback:0\b", ctx.vp.read_text())
+                               else "review replaced by a person's comments")
     ctx.pc.log(f"#{ctx.pr} human feedback goes to the fixer first ({ctx.vp.name})")
     return "dry" if _verdict(ctx) else "seed"
 
@@ -508,13 +509,20 @@ def agent_fix(ctx, args):
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head == "DISPUTE":
+        if ctx.src == "human feedback":
+            pc.dismiss_human_feedback(pr, ctx.vp)
+            ctx.why = "fixer disputed the feedback; screenshots still await review"
+            return "human_dispute"
         if ctx.src.startswith("review replaced"):
             if ctx.src == "review replaced by red CI" and pc.main_flake_rerun(pr, ctx.head, ctx.red_bad):
                 ctx.prev_key = None
                 ctx.counts["rounds"] -= 1
                 return "flaky_rerun"
-            ctx.why = "a fixer disputed synthetic findings; see " + str(ctx.vp)
-            return "synthetic_dispute"
+            decision, reason = pc.judge_dispute(pr, ctx.vp, note)
+            if decision != "CONTINUE":
+                ctx.why = f"a fixer disputed synthetic findings; escalation agent: {reason}; see {ctx.vp}"
+                return "synthetic_dispute"
+            pc.log(f"#{pr} round {rnd} the escalation agent upheld the fixer's dispute ({reason}); the next round checks again")
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
     ctx.extra = ""
