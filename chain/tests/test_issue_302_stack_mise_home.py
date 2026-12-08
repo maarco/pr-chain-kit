@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
 """A scratch HOME must not move mise: with the real config seen as an untrusted project file, every shim exits (#302)."""
+import importlib
 import importlib.util
 import os
 import sys
@@ -10,8 +10,8 @@ from unittest import mock
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import config  # noqa: E402
-import runners  # noqa: E402
+config = importlib.import_module("config")
+runners = importlib.import_module("runners")
 
 _spec = importlib.util.spec_from_file_location("ui_stack_302", ROOT / "examples/kollab/ui_stack.py")
 ui_stack = importlib.util.module_from_spec(_spec)

@@ -10,6 +10,7 @@ web 8200+, never 7433/8080 which are the operator's real stack), KOLLAB_HUB_SOLO
 PYTHONSAFEPATH=1 so the worktree code is what runs, and the dist is built from the worktree (a stale bundle lies).
 """
 import argparse
+import importlib
 import json
 import os
 import re
@@ -23,7 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parents[1] / "chain"))
-from mise_env import keep_mise_home  # noqa: E402
+keep_mise_home = importlib.import_module("mise_env").keep_mise_home
 
 # The engine lists every agent presence under /tmp/kollabor-hub (hardcoded). Shots go in public PR comments, so the stack
 # processes may not LIST that folder: real agent names would show in the sidebar. Only the listing is denied, a stat is
