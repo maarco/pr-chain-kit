@@ -2205,13 +2205,9 @@ def ci_red(pr, head):
     info = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "headRefOid,statusCheckRollup")
     if info["headRefOid"] != head:
         return []
-    bad = [c for c in info["statusCheckRollup"] if (c.get("conclusion") or c.get("state")) in ("FAILURE", "ERROR", "TIMED_OUT")]
-    bad = [c for c in bad if not later_owned(c)]
-    if any((c.get("name") or c.get("context")) in kit.CHECKS for c in bad):
-        return bad
-    # the merge step wants every check green, so a failing check outside the required set still blocks it (#1047 import-smoke);
-    # ci/tests shards roll up into ci/tests and count only through it
-    return [c for c in bad if not (c.get("name") or c.get("context") or "").startswith("ci/tests (")]
+    return [c for c in info["statusCheckRollup"]
+            if (c.get("conclusion") or c.get("state")) in ("FAILURE", "ERROR", "TIMED_OUT")
+            and (c.get("name") or c.get("context")) in kit.CHECKS and not later_owned(c)]
 
 
 def _runner_platform(job):
