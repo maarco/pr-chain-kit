@@ -32,7 +32,9 @@ and retained when the checkout lockfile changes, so stages already using an olde
 `[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
-protection and rulesets. Optional red checks do not stop a land; a required check that is failing or still pending does.
+protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
+treats rulesets as empty and still checks classic branch protection. Other ruleset API errors stop the land.
+Optional red checks do not stop a land; a required check that is failing or still pending does.
 A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
