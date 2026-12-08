@@ -26,6 +26,7 @@ import tomllib
 from pathlib import Path
 
 from atomic import write_json_atomic
+from mise_env import keep_mise_home
 
 ROOT = Path(__file__).resolve().parents[1]          # the repo root: bin/, chain/, pr-chain.toml
 CHAIN_DIR = ROOT / "chain"
@@ -428,6 +429,7 @@ def stage_env(extra=None, home=None, environ=None, profile=None) -> dict:
     if allowlist is not None:
         env = {k: v for k, v in env.items() if not str(v).startswith(TOKEN_PREFIXES)}
     if home is not None:
+        keep_mise_home(env, src)
         env["HOME"] = str(home)
     return env
 

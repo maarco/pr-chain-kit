@@ -22,6 +22,9 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parents[1] / "chain"))
+from mise_env import keep_mise_home  # noqa: E402
+
 # The engine lists every agent presence under /tmp/kollabor-hub (hardcoded). Shots go in public PR comments, so the stack
 # processes may not LIST that folder: real agent names would show in the sidebar. Only the listing is denied, a stat is
 # not: the hub's own startup runs mkdir(exist_ok=True) on the folder, and the old rule (deny file-read* on the whole
@@ -67,6 +70,7 @@ def stack_env(home, wt):
            and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     proj = Path(home).parent / "project"
     proj.mkdir(exist_ok=True)
+    keep_mise_home(env, os.environ)
     env.update(KOLLAB_PROJECT_ROOT=str(proj), HOME=str(home), KOLLAB_NO_KEYRING="1", KOLLAB_HUB_SOLO="1", BROWSER="true", PYTHONSAFEPATH="1",
                PYTHONPATH=os.pathsep.join(srcs))
     return env
