@@ -181,6 +181,9 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 
 ## Commands
 
+`pr-chain init` and `pr-chain init --dry-run` exit nonzero when setup requirements are missing;
+resolve the reported requirements before running init again.
+
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
 pr-chain init --dry-run       # preview setup without writing files
