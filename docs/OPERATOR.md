@@ -407,7 +407,7 @@ without an attempt ID cannot prove an exit status and may be recreated after the
 ## Editing the code
 
 1. Edit `bin/pr-chain` on a branch; a chain already running keeps the code it started with.
-2. Run the tests (`python3 -B chain/tests/test_*.py`, scratch git repos and stubs; no agents, no `gh`).
+2. Run the tests (`python3 -B chain/tests/test_*.py`, scratch git repos; no agents, no GitHub login).
 3. `pr-chain` edits need no restart. `pr-chain-board` edits need a board restart. `pr-chain-loop` edits
    apply only after a loop restart.
 4. Prompt files are read fresh for every agent launch. Never add a new `{{NAME}}` placeholder while a
