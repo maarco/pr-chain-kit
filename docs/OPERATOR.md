@@ -328,6 +328,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 
 ## Stable release updates
 
+Releases come out nightly. `.github/workflows/nightly.yml` runs at 02:00 Mountain time (and on demand from the Actions tab): when `main` moved since the last `vX.Y.Z` tag and its full test suite passes, it publishes the next version as a GitHub release. The version is one patch step past the last tag, or the newer version `chain/migrations.json` declares for a planned minor or breaking release. Its notes are the `changes/` fragments added since the last release. The release commit only bumps `pr_chain_kit/__init__.py` and is reachable from its tag, not from `main`. PyPI publishing runs only from a hand-pushed tag and only when the repository variable `PYPI_PUBLISH` is `true`.
+
 Updates default off and require an explicit managed installation. Ordinary checkouts, `uvx`, `uv tool`, and `pipx`
 installs are unsupported for automatic replacement and remain untouched. Create a separate managed installation,
 put its `bin/` directory on PATH, and point the loop/board service at that command:
