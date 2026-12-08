@@ -265,7 +265,7 @@ is missing from this page or the README.
 | | `blocked` | `[]` | issue labels the chain never builds |
 | `[changelog]` | `forbidden` | `[]` | files no fixer or builder may edit (for example `CHANGELOG.md`) |
 | | `fragment_dir` | `""` | a PR that closes an issue must add `<fragment_dir>/<issue>.<section>.md`; empty = no fragment required |
-| `[ui]` | `enabled` | `true` | `false` turns UI review off |
+| `[ui]` | `enabled` | `true` | TOML boolean; `false` turns UI review off, and non-booleans are rejected |
 | | `paths_regex` | `(\.tsx$\|\.css$\|\.html$)` | a diff touching these paths needs a UI review |
 | | `proof_regex` | `frontend/tests/.+\.mjs$` | browser-proof test files the UI reviewer is told to run |
 | | `frontend_dir` | `""` | the frontend folder; its `node_modules` is linked from the main checkout |

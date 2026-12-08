@@ -189,7 +189,9 @@ class Cfg:
         self.changelog_forbidden = tuple(chlog.get("forbidden", []))
         self.fragment_dir = chlog.get("fragment_dir", "")
 
-        self.ui_enabled = bool(ui.get("enabled", True))
+        self.ui_enabled = ui.get("enabled", True)
+        if not isinstance(self.ui_enabled, bool):
+            raise SystemExit("pr-chain.toml [ui] enabled must be a boolean")
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")
