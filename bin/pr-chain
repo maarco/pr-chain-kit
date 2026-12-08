@@ -1372,7 +1372,11 @@ def make_wt(path, ref, branch=None):
         lock_bytes = stage_lock.read_bytes()
         generation = cache / hashlib.sha256(lock_bytes).hexdigest()
         modules = generation / "checkout" / CFG.ui_frontend_dir / "node_modules"
-        if not (modules / ".package-lock.json").is_file():  # emptied after it was marked complete (#292)
+        usable = (modules / ".package-lock.json").is_file()
+        if usable:
+            resolved = sh("node", "-e", "require.resolve('vite')", cwd=modules.parent, timeout=30, check=False)
+            usable = resolved.returncode == 0
+        if not usable:  # emptied or left incomplete after it was marked complete (#292)
             (generation / ".complete").unlink(missing_ok=True)
         if not (generation / ".complete").is_file():
             if generation.exists():
@@ -3006,7 +3010,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 if uv != "PASS":
                     # No NOT-SHOWN here since 11-16: a reviewer that cannot get THE shot FAILs with a fix agents can
                     # make (a proof or a tmux spec that shows it), and a NOT-SHOWN file parses as no verdict (retried).
-                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "BUILD-FAILED",
+                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "STACK-DOWN",
                                f"UI review gave {uv}; see {uvp}")
                 file_followups(pr, uvp)
                 head, ui_vp = uhead or head, uvp

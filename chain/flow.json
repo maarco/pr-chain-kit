@@ -358,7 +358,7 @@
    "next": {
     "pass": "ui_pass",
     "fail": "ui_fix",
-    "stack_down": "BUILD-FAILED",
+    "stack_down": "STACK-DOWN",
     "no_verdict": "UI-NO-VERDICT",
     "fetch_failed": "FETCH-FAILED"
    }
@@ -628,6 +628,12 @@
    "group": "parked",
    "retryable": true,
    "means": "builder or UI stack failed",
+   "then": "retried at the same head"
+  },
+  "STACK-DOWN": {
+   "group": "parked",
+   "retryable": true,
+   "means": "UI stack infrastructure failed",
    "then": "retried at the same head"
   },
   "ERROR": {
