@@ -1,10 +1,10 @@
 """Nightly tag classification preserves manual releases with the same subject prefix."""
 import importlib.util
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import textwrap
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
