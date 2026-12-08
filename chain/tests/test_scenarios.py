@@ -28,7 +28,7 @@ def check(name, got, want):
 
 # what `pick` does with a PR whose chain ended in this state, head unchanged
 POLICY = {
-    "retry":  ["ERROR", "FETCH-FAILED", "NO-VERDICT", "UI-NO-VERDICT", "MAIN-MOVING", "CI-TIMEOUT", "BUILD-FAILED", "HOLD-UI", "CI-RED"],  # machinery failed
+    "retry":  ["ERROR", "FETCH-FAILED", "NO-VERDICT", "UI-NO-VERDICT", "MAIN-MOVING", "CI-TIMEOUT", "BUILD-FAILED", "STACK-DOWN", "HOLD-UI", "CI-RED"],  # machinery failed
     "free":   ["CLAIMED", "STOPPED"],                                   # always free again
     "rest":   ["RESTING"],                                              # models could not finish it: back after a timed rest
     "parked": ["POLICY-HOLD", "STUCK", "NEEDS-PERSON", "READY", "MERGED", "CLOSED", "NOT-OURS",  # a person or a new head
@@ -226,7 +226,7 @@ scenario("outside contributor PR", "NOT-OURS", author="stranger")
 scenario("another chain holds the PR", "CLAIMED", claim=False)
 scenario("STOP file present", "STOPPED", stop=True)
 scenario("UI PR: screenshots posted, waits for a person", "AWAIT-HUMAN", ui=True, uis=["PASS"])
-scenario("UI PR: scratch stack would not start", "BUILD-FAILED", ui=True, uis=["STACK-DOWN"])
+scenario("UI PR: scratch stack would not start", "STACK-DOWN", ui=True, uis=["STACK-DOWN"])
 scenario("UI PR: vision reviewer gave no verdict", "UI-NO-VERDICT", ui=True, uis=[None])
 scenario("UI PR: a NOT-SHOWN answer is no verdict (11-16): no human gate, retried like any missing verdict", "UI-NO-VERDICT", ui=True, uis=["NOT-SHOWN"])
 scenario("UI PR: vision review fails past --max-ui", "RESTING", ui=True, uis=["FAIL"] * 4, fixes=["OK"] * 3)
@@ -425,7 +425,7 @@ left = scenario("fixer says the red test is flaky, rerun is allowed: round is no
 check("flaky rerun: no PR fix was applied, review and audit ran", left, dict(reviews_left=0, fixes_left=0, covers_left=0))
 left = scenario("flaky rerun already used on this head: rests", "RESTING", red=[True], fixes=["fixer said BLOCKED flaky"], rerun=[False])
 check("CI-RED at the merge step is retried by the loop", "CI-RED" in pc.RETRYABLE, True)
-left = scenario("UI stack broken (replay #998): machinery state, no PR fixer", "BUILD-FAILED", ui=True, uis=["STACK-DOWN"], fixes=["OK"])
+left = scenario("UI stack broken (replay #998): machinery state, no PR fixer", "STACK-DOWN", ui=True, uis=["STACK-DOWN"], fixes=["OK"])
 check("stack broken: the PR fixer never ran", left["fixes_left"], 1)
 
 # the real ui_review: a STACK-BROKEN first line becomes STACK-DOWN, posts nothing, and is judged again on the next run

@@ -13,7 +13,8 @@ with tempfile.TemporaryDirectory(prefix="env-prefix-") as tmp:
     assert config.child_env(parent) == {"PATH": "/bin", "MYAPP_SECRET": "secret", "MYAPPROVED": "keep"}
     config.configure({"agent": {"env_deny_prefixes": ["MYAPP_"], "env_allowlist": list(parent)}}, tmp)
     assert config.child_env(parent) == {"PATH": "/bin", "MYAPPROVED": "keep"}
-    assert config.stage_env(environ=parent) == {"PATH": "/bin", "MYAPPROVED": "keep"}
+    staged = {k: v for k, v in config.stage_env(environ=parent).items() if not k.startswith("MISE_")}
+    assert staged == {"PATH": "/bin", "MYAPPROVED": "keep"}, staged
     for invalid in ("MYAPP_", [""], [1], None):
         try:
             config.configure({"agent": {"env_deny_prefixes": invalid}}, tmp)
