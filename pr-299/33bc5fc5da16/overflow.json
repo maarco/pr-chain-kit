@@ -1,0 +1,16 @@
+{
+ "config-error-desktop-dark": false,
+ "config-retry-desktop-dark": false,
+ "config-error-desktop-light": false,
+ "config-retry-desktop-light": false,
+ "config-error-tablet-dark": false,
+ "config-retry-tablet-dark": false,
+ "config-error-tablet-light": false,
+ "config-retry-tablet-light": false,
+ "config-error-phone-dark": false,
+ "config-retry-phone-dark": false,
+ "config-error-phone-light": false,
+ "config-retry-phone-light": false,
+ "sibling-board-desktop-dark": false,
+ "sibling-board-desktop-light": false
+}
