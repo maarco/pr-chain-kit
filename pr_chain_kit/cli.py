@@ -91,9 +91,10 @@ def init(args):
     print("missing: " + "; ".join(missing) if missing else "Python, GitHub CLI login, git, agent CLI, and checkout found")
     if dry_run:
         print("dry run complete; no files were written")
-    elif missing:
+    if missing:
         print("resolve the missing requirements and rerun pr-chain init")
-    else:
+        sys.exit(1)
+    if not dry_run:
         USER_CFG.parent.mkdir(parents=True, exist_ok=True)
         for f in ("models.json", "commands.json", "profiles.json"):  # editable copies the board writes; they survive upgrades
             if not (USER_CFG.parent / f).exists():
