@@ -173,6 +173,13 @@ def check_config_check_interval():
             assert config.updates_check_interval_seconds() == 2 * 3600
             p.write_text("[updates]\ncheck_interval_hours = -1\n", encoding="utf-8")
             assert config.updates_check_interval_seconds() == 6 * 3600
+            for value in ("1e308", "inf", "0", "-1"):
+                p.write_text(f"[updates]\ncheck_interval_hours = {value}\n", encoding="utf-8")
+                assert config.updates_check_interval_seconds() == 6 * 3600, value
+            p.write_text("[updates]\ncheck_interval_hours = 0.001\n", encoding="utf-8")
+            assert config.updates_check_interval_seconds() == 60
+            p.write_text("[updates]\n", encoding="utf-8")
+            assert config.updates_check_interval_seconds() == 6 * 3600
     finally:
         config.CFG_PATH = orig
 
