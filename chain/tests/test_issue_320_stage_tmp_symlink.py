@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import make_stage_tmp
 
 with tempfile.TemporaryDirectory() as scratch:
-    base = Path(scratch)
+    base = Path(scratch).resolve()  # macOS: /var is a link to /private/var; make_stage_tmp returns resolved paths
     root = base / "worktrees"
     root.mkdir()
     stage = root / "stage"
