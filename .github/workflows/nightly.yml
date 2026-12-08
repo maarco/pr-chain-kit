@@ -61,12 +61,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -q -m "chore(release): $tag" pr_chain_kit/__init__.py
-          git tag -a "$tag" -m "Nightly release $tag"
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - run: uv build && uvx twine check dist/*
       - name: Publish
         run: |
-          RELEASE_COMMIT=$(git rev-parse "refs/tags/$TAG")
+          RELEASE_COMMIT=$(git rev-parse HEAD)
           gh release create "$TAG" --target "$RELEASE_COMMIT" --title "$TAG" --notes-file notes.md --latest
         env:
           GH_TOKEN: ${{ github.token }}
