@@ -60,7 +60,15 @@ def test_per_stage_home_keeps_mise_on_the_original_home():
     with tempfile.TemporaryDirectory() as temp:
         config.configure({"repo": {"slug": "octo/widgets", "checkout": "/srv/w"}}, Path(temp))
         assert mise(config.stage_env(home="/scratch", environ=ORIG)) == WANT
-        assert not set(WANT) & set(config.stage_env(environ=ORIG)), "no HOME override, nothing added"
+        env = config.stage_env(environ=ORIG)
+        assert env["HOME"] == ORIG["HOME"]
+        assert mise(env) == WANT
+
+
+def test_command_home_prefix_keeps_mise_on_the_original_home():
+    env = config.stage_env(environ=ORIG)
+    env["HOME"] = "/scratch/command-home"
+    assert mise(env) == WANT
 
 
 def test_remote_stages_do_not_get_this_machines_mise_folders():
@@ -72,5 +80,6 @@ if __name__ == "__main__":
     test_stack_env_keeps_set_mise_values()
     test_stack_env_respects_xdg_folders()
     test_per_stage_home_keeps_mise_on_the_original_home()
+    test_command_home_prefix_keeps_mise_on_the_original_home()
     test_remote_stages_do_not_get_this_machines_mise_folders()
     print("all issue 302 mise home checks passed")
