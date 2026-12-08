@@ -105,7 +105,9 @@ def stage_environment(env):
             and not key.upper().startswith(blocked)
             and key.upper() not in {"DO_TOKEN", "DO_ACCESS_TOKEN", "DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN",
                                     "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR",
-                                    "TMPDIR", "TMP", "TEMP"}}
+                                    "TMPDIR", "TMP", "TEMP",
+                                    "MISE_GLOBAL_CONFIG_FILE", "MISE_CONFIG_DIR", "MISE_DATA_DIR", "MISE_STATE_DIR",
+                                    "MISE_CACHE_DIR"}}
 
 
 class SSHTransport:
