@@ -2288,7 +2288,7 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
 FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
 SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
 FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
-CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b")
+CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b|##\[error\](?!Process completed with exit code \d+)")
 
 
 def extract_failed_test_ids(text):
