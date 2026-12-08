@@ -1371,6 +1371,9 @@ def make_wt(path, ref, branch=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         lock_bytes = stage_lock.read_bytes()
         generation = cache / hashlib.sha256(lock_bytes).hexdigest()
+        modules = generation / "checkout" / CFG.ui_frontend_dir / "node_modules"
+        if not (modules / ".package-lock.json").is_file():  # emptied after it was marked complete (#292)
+            (generation / ".complete").unlink(missing_ok=True)
         if not (generation / ".complete").is_file():
             if generation.exists():
                 shutil.rmtree(generation)
@@ -1383,7 +1386,7 @@ def make_wt(path, ref, branch=None):
             except BaseException:
                 shutil.rmtree(generation, ignore_errors=True)
                 raise
-        (fe / "node_modules").symlink_to(generation / "checkout" / CFG.ui_frontend_dir / "node_modules")
+        (fe / "node_modules").symlink_to(modules)
 
 
 STAMPED = CFG.ui_stamp_file  # the UI stack stamps it for the build; stacks before 11-13 left it modified
