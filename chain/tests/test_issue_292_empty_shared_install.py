@@ -39,6 +39,7 @@ def check_reuse(case, leftovers, installs_expected):
             installs.append(cwd)
             (cwd / "node_modules").mkdir()
             (cwd / "node_modules/.package-lock.json").write_text("{}\n")
+            (cwd / "node_modules/vite").mkdir()
         elif "add" in args:  # git worktree add -q --detach <path> <ref>
             write_frontend(pathlib.Path(args[-2]))
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -70,6 +71,10 @@ def test_shared_install_with_only_vite_temp_is_rebuilt():
     check_reuse("vite-temp", [".vite-temp/build.mjs"], installs_expected=2)
 
 
+def test_partial_shared_install_is_rebuilt():
+    check_reuse("partial", [".package-lock.json"], installs_expected=2)
+
+
 def test_usable_shared_install_is_reused():
     check_reuse("usable", [".package-lock.json"], installs_expected=1)
 
@@ -77,4 +82,5 @@ def test_usable_shared_install_is_reused():
 if __name__ == "__main__":
     test_empty_shared_install_is_rebuilt()
     test_shared_install_with_only_vite_temp_is_rebuilt()
+    test_partial_shared_install_is_rebuilt()
     test_usable_shared_install_is_reused()
