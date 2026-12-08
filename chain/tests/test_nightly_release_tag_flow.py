@@ -28,6 +28,7 @@ def git(repo, *args):
 
 def classify(repo, commit):
     output = repo / "github-output"
+    output.unlink(missing_ok=True)
     env = os.environ | {"GITHUB_SHA": commit, "GITHUB_OUTPUT": str(output)}
     subprocess.run(["bash", "-e", "-o", "pipefail", "-c", classifier_script], cwd=repo, env=env, check=True)
     return output.read_text().strip()
