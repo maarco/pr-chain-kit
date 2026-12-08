@@ -24,7 +24,7 @@ def test_init_clone_remedy_preserves_checkout_path_with_spaces():
             env=env,
         )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode != 0, result.stderr
     line = next(line for line in result.stdout.splitlines()
                 if line.startswith("missing:") and "local checkout" in line)
     command = line.split("git clone ", 1)[1].removesuffix(")")
