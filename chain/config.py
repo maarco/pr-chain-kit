@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -238,7 +239,7 @@ class Cfg:
         self.notify_cmd = notify.get("command", "")  # pages the operator when the loop is down; empty = no page
         self.updates_enabled = isinstance(updates, dict) and updates.get("enabled", False) is True
         raw_interval = updates.get("check_interval_hours", 6) if isinstance(updates, dict) else 6
-        if type(raw_interval) in (int, float) and math.isfinite(raw_interval) and raw_interval > 0:
+        if type(raw_interval) in (int, float) and 0 < raw_interval <= sys.float_info.max / 3600:
             self.updates_check_interval_hours = raw_interval
         else:
             self.updates_check_interval_hours = 6
@@ -336,7 +337,7 @@ def updates_check_interval_seconds() -> int:
         if not isinstance(updates, dict):
             return default
         hours = updates.get("check_interval_hours", 6)
-        if type(hours) in (int, float) and math.isfinite(hours) and hours > 0:
+        if type(hours) in (int, float) and 0 < hours <= sys.float_info.max / 3600:
             return max(60, round(hours * 3600))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         pass

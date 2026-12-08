@@ -338,6 +338,7 @@ The destination must not already exist. If your existing setup uses `PR_CHAIN_CO
 for the managed command; a checkout-local `pr-chain.local.toml` is not copied into the managed release.
 
 An enabled managed loop checks the latest stable GitHub release at most every `[updates] check_interval_hours` (default `6`).
+Invalid, non-positive, or excessively large intervals fall back to six hours; positive intervals below one minute use one minute.
 Even when `[updates] enabled = false`, managed loops and boards still perform check-only discovery (staging the release
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
 
