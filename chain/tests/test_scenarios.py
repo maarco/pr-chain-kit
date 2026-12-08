@@ -1275,6 +1275,9 @@ class PC18:
     def main_flake_rerun(self, *args):
         return False
 
+    def judge_dispute(self, *args):
+        return "ESCALATE", "the failure is in code this PR changes"
+
     def log(self, *args):
         pass
 
@@ -1283,6 +1286,9 @@ dispute18 = types.SimpleNamespace(pc=PC18(), pr=18, a=types.SimpleNamespace(fix_
                                   head="head", red_bad=None, fixed_in=None, extra="", why="", counts={"rounds": 1})
 check("agent_fix: synthetic disputes stop instead of retrying a fixer",
       steps18.agent_fix(dispute18, {"role": "fix"}), "synthetic_dispute")
+PC18.judge_dispute = lambda self, *args: ("CONTINUE", "the startup test is timing-sensitive and passed on rerun")
+check("agent_fix: an upheld synthetic dispute runs the next round with the fixer's evidence",
+      (steps18.agent_fix(dispute18, {"role": "fix"}), "synthetic evidence" in dispute18.extra), ("disputed", True))
 
 # The outer fold timeout must cover every configured merge check.
 g18.CFG = types.SimpleNamespace(merge_checks=[{"timeout": 1800}])
