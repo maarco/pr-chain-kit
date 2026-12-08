@@ -278,7 +278,8 @@ def seed_prompts(dest: Path) -> None:
     """Copy each kit prompt into dest the first time that name is seen. An edited prompt is never overwritten and a
     prompt the user deleted is never copied again; a prompt a later kit version adds is copied once. Safe to call every run."""
     try:
-        done = set(json.loads((dest / SEEDED).read_text()))
+        cached = json.loads((dest / SEEDED).read_text())
+        done = set(cached) if isinstance(cached, list) and all(isinstance(name, str) for name in cached) else set()
     except (OSError, ValueError):
         done = set()
     new = [f for f in sorted(PROMPTS_BASE.glob("*.md")) if f.name not in done]

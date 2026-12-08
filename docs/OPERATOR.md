@@ -325,6 +325,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+  When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ## Stable release updates
 
