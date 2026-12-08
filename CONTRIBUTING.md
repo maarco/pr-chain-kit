@@ -28,7 +28,11 @@ the clone with `python3 -B bin/pr-chain ...` and a `pr-chain.local.toml` (gitign
 
 - One change per PR, linked to its issue (`Fixes #N`).
 - New behavior gets a test in `chain/tests/` that fails without the change. Tests stay stub-only.
-- Add a line under `## [Unreleased]` in `CHANGELOG.md` (not needed for docs-only or test-only changes).
+- A stub of something outside the kit (a GitHub API response, a release archive, a CLI's output) is copied from
+  real output, trimmed if needed, never written from memory: a hand-built fixture repeats the code's assumptions
+  (#318). A change to the board's JavaScript gets a test that runs that logic, for example under node (#323).
+- User-visible changes add a note file `changes/<issue>.<added|changed|fixed>.md` (not needed for docs-only or
+  test-only changes); the release folds them into `CHANGELOG.md`.
 - A new setting goes in `chain/config.py` with a safe default, plus a commented line in `pr-chain.toml`.
 - Nothing project-specific in the kit: names, paths and commands of one repo belong in `pr-chain.toml`
   or `examples/`.
