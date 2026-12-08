@@ -10,7 +10,7 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[2]
 head = "a" * 40
 plan_message = "Upgrade to GitHub Pro or make this repository public to enable this feature."
-fake_gh = '''#!{python}
+fake_gh = f'''#!{sys.executable}
 import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["CALLS"], "a") as calls:
@@ -28,7 +28,7 @@ elif args[0] == "api" and "/protection/required_status_checks" in args[1]:
 else:
     print("unexpected gh call", file=sys.stderr)
     sys.exit(1)
-'''.format(python=sys.executable, head=head)
+'''
 
 
 def land(error):
