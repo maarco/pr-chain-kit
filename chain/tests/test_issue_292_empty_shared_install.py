@@ -40,6 +40,10 @@ def check_reuse(case, leftovers, installs_expected):
             (cwd / "node_modules").mkdir()
             (cwd / "node_modules/.package-lock.json").write_text("{}\n")
             (cwd / "node_modules/vite").mkdir()
+            (cwd / "node_modules/vite/package.json").write_text('{"name":"vite"}\n')
+        elif args[:3] == ("node", "-e", "require.resolve('vite')"):
+            return subprocess.CompletedProcess(args, 0 if (cwd / "node_modules/vite/package.json").is_file() else 1,
+                                               "", "")
         elif "add" in args:  # git worktree add -q --detach <path> <ref>
             write_frontend(pathlib.Path(args[-2]))
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -76,7 +80,7 @@ def test_partial_shared_install_is_rebuilt():
 
 
 def test_usable_shared_install_is_reused():
-    check_reuse("usable", [".package-lock.json"], installs_expected=1)
+    check_reuse("usable", [".package-lock.json", "vite/package.json"], installs_expected=1)
 
 
 if __name__ == "__main__":
