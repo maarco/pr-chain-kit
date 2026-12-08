@@ -317,6 +317,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.
   The Board page shows the repository's open issue and pull request totals in its title.
+  The Config page reports failed configuration requests and offers Retry; it also retries on its normal refresh.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
