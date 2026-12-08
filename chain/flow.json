@@ -627,7 +627,8 @@
   "BUILD-FAILED": {
    "group": "parked",
    "retryable": true,
-   "means": "builder or UI stack failed",
+   "unused": true,
+   "means": "builder failed",
    "then": "retried at the same head"
   },
   "STACK-DOWN": {
