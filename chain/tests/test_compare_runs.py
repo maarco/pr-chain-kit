@@ -54,7 +54,7 @@ try:
 except ValueError as exc:
     assert "finite" in str(exc)
 kit_root = pathlib.Path(__file__).resolve().parents[2]
-for command_file in (kit_root / "chain/commands.json", kit_root / "examples/kollab/commands.json"):
+for command_file in (kit_root / "chain/commands.json",):
     definitions = json.loads(command_file.read_text())
     for family in ("claude-haiku", "claude-sonnet", "claude-opus", "codex-luna", "codex-terra", "codex-sol"):
         assert f"{family}-low" in definitions, (command_file, family, "low")

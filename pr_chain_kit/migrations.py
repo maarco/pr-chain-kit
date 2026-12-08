@@ -73,7 +73,7 @@ def probe_config(release_dir: Path, config_path: Path | None) -> str | None:
     )
     env = {
         k: v for k, v in os.environ.items()
-        if not k.startswith(("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_"))
+        if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))
     }
     env["PR_CHAIN_CONFIG"] = str(Path(config_path).resolve())
     env["PYTHONDONTWRITEBYTECODE"] = "1"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-agent environment. Default: parent env minus KIT_/PR_CHAIN_/KOLLAB_/GH_/GITHUB_, then [agent] env and mise paths
+"""Stage-agent environment. Default: parent env minus KIT_/PR_CHAIN_/GH_/GITHUB_, then [agent] env and mise paths
 from the original HOME. [agent] env_allowlist = [...]: the child gets only those names plus [agent] env and mise paths,
 the GH_/GITHUB_ strip still applies, and token-looking values are dropped whatever the name.
 [agent] home = "per-stage": every stage agent gets a fresh HOME under the work folder, created and removed by the kit."""
@@ -14,7 +14,7 @@ atexit.register(shutil.rmtree, tmp, True)
 import config  # noqa: E402
 
 PARENT = {"PATH": "/usr/bin:/bin", "HOME": "/srv/home", "LANG": "C", "TERM": "xterm", "EDITOR": "vi",
-          "GH_TOKEN": "plain", "GITHUB_TOKEN": "plain", "KIT_REPO": "x", "KOLLAB_X": "x",
+          "GH_TOKEN": "plain", "GITHUB_TOKEN": "plain", "KIT_REPO": "x", "MYAPP_X": "x",
           "MY_KEY": "ghp_aaaa", "OTHER": "github_pat_bbbb", "A": "gho_c", "B": "ghs_d", "C": "ghu_e", "KEEP": "notatoken"}
 MISE = {"MISE_GLOBAL_CONFIG_FILE": "/srv/home/.config/mise/config.toml",
         "MISE_CONFIG_DIR": "/srv/home/.config/mise",
@@ -29,9 +29,9 @@ def host(**agent):
 
 
 # 1. default: parent env plus derived mise paths. No allowlist, so an odd-named token value is NOT filtered here (opt-in only).
-host(env={"KOLLAB_NO_KEYRING": "1"})
+host(env={"MYAPP_NO_KEYRING": "1"})
 env = config.stage_env(environ=PARENT)
-assert env == dict(config.child_env(PARENT), KOLLAB_NO_KEYRING="1", **MISE), env
+assert env == dict(config.child_env(PARENT), MYAPP_NO_KEYRING="1", **MISE), env
 assert env["MY_KEY"] == "ghp_aaaa" and "GH_TOKEN" not in env
 
 # 2. allowlist: only those names + [agent] env and derived mise paths; strip still applies; token-looking values go whatever the name
@@ -120,7 +120,7 @@ assert config.make_stage_home() is None, "unset: no per-stage home"
 assert config.stage_env(environ=PARENT)["HOME"] == "/srv/home"
 
 # 4. run_agent uses all of it: a stub agent prints its environment and HOME
-env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_"))}
+env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 os.environ.clear(); os.environ.update(env_os)
 os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), KIT_WORK=str(tmp / "work"),
                   PR_CHAIN_WT_ROOT=str(tmp / "wt"), STRAY_SECRET="ghp_leak", LANG="C")

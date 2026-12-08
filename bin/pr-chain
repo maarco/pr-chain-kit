@@ -74,7 +74,7 @@ import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
-_hosted = config.CONFIGURED                        # a host (the kollab plugin) configured CFG before loading this file
+_hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
 config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
 if not _hosted:
     os.environ.setdefault("KIT_AGENT", "pr-chain")
@@ -1104,7 +1104,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
     nogh.mkdir(exist_ok=True)
-    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
+    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_ setting; [agent] env_allowlist and home narrow it further
     env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home,
                                                   profile=profile),
                         fresh=True)
@@ -3805,7 +3805,7 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (Marco, 11-26).
+    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
     # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
