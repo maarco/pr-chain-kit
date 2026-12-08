@@ -28,19 +28,19 @@ def host(**agent):
     return config.CFG
 
 
-# 1. default: unchanged. No allowlist, so an odd-named token value is NOT filtered here (opt-in only).
+# 1. default: parent env plus derived mise paths. No allowlist, so an odd-named token value is NOT filtered here (opt-in only).
 host(env={"KOLLAB_NO_KEYRING": "1"})
 env = config.stage_env(environ=PARENT)
 assert env == dict(config.child_env(PARENT), KOLLAB_NO_KEYRING="1", **MISE), env
 assert env["MY_KEY"] == "ghp_aaaa" and "GH_TOKEN" not in env
 
-# 2. allowlist: only those names + [agent] env; strip still applies; token-looking values go whatever the name
+# 2. allowlist: only those names + [agent] env and derived mise paths; strip still applies; token-looking values go whatever the name
 host(env_allowlist=["PATH", "LANG", "GH_TOKEN", "MY_KEY", "OTHER", "A", "B", "C", "KEEP", "NOPE"],
      env={"AGENT_VAR": "1", "BAD": "github_pat_zzz", "FINE": "ok"})
 env = config.stage_env(environ=PARENT)
 assert env == {"PATH": "/usr/bin:/bin", "LANG": "C", "KEEP": "notatoken", "AGENT_VAR": "1", "FINE": "ok", **MISE}, env
 
-# 2b. an empty allowlist is still opt-in: nothing but [agent] env
+# 2b. an empty allowlist is still opt-in: only [agent] env and derived mise paths
 host(env_allowlist=[], env={"ONLY": "me"})
 assert config.stage_env(environ=PARENT) == {"ONLY": "me", **MISE}
 
