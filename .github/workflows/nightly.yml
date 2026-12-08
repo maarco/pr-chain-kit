@@ -60,7 +60,7 @@ jobs:
           test "$tag" = "${{ needs.plan.outputs.tag }}" || { echo "plan changed between jobs: $tag"; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -m "chore(release): $tag" pr_chain_kit/__init__.py
+          git commit -q -m "chore(release): $tag" -m "Pr-Chain-Release: nightly" pr_chain_kit/__init__.py
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - run: uv build && uvx twine check dist/*
       - name: Publish

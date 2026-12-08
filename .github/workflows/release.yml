@@ -18,7 +18,8 @@ jobs:
       - id: kind
         run: |
           subject=$(git log -1 --format=%s "$GITHUB_SHA")
-          if [[ "$subject" == "chore(release): v"* ]]; then
+          body=$(git log -1 --format=%B "$GITHUB_SHA")
+          if [[ "$subject" == "chore(release): v"* ]] && grep -Fxq "Pr-Chain-Release: nightly" <<< "$body"; then
             echo "nightly=true" >> "$GITHUB_OUTPUT"
           else
             echo "nightly=false" >> "$GITHUB_OUTPUT"

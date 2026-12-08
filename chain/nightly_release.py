@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 KINDS = {"breaking": "Breaking", "added": "Added", "changed": "Changed", "fixed": "Fixed", "safety": "Safety"}
-RELEASE_SUBJECT = "chore(release): v"
+NIGHTLY_RELEASE_TRAILER = "Pr-Chain-Release: nightly"
 
 
 def git(*args, root=ROOT):
@@ -34,12 +34,18 @@ def latest_tag(root=ROOT):
     return max(tags, key=lambda t: tuple(map(int, TAG.match(t).groups())), default="")
 
 
+def is_nightly_release(tag, root=ROOT):
+    message = git("log", "-1", "--format=%B", tag + "^{commit}", root=root)
+    return NIGHTLY_RELEASE_TRAILER in message.splitlines()
+
+
 def base_of(tag, root=ROOT):
     """The main commit a release was cut from: a nightly's release commit sits one commit past it."""
     if not tag:
         return ""
-    subject = git("log", "-1", "--format=%s", tag + "^{commit}", root=root)
-    return git("rev-parse", tag + "^{commit}^" if subject.startswith(RELEASE_SUBJECT) else tag + "^{commit}", root=root)
+    commit = tag + "^{commit}"
+    base = commit + "^" if is_nightly_release(tag, root) else commit
+    return git("rev-parse", base, root=root)
 
 
 def next_version(tag, root=ROOT):
