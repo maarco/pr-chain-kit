@@ -10,7 +10,8 @@ git clone https://github.com/maarco/pr-chain-kit && cd pr-chain-kit
 for t in chain/tests/test_*.py; do python3 -B "$t"; done     # Python 3.11+, git; ruff optional
 ```
 
-The tests use scratch git repos and stubs only: no `gh`, no agents, no network. Run the chain itself from
+The tests use scratch git repos. A test may use real tools, real downloads or a real browser when that is what
+proves the behavior; it never needs your GitHub login and never writes to GitHub. Run the chain itself from
 the clone with `python3 -B bin/pr-chain ...` and a `pr-chain.local.toml` (gitignored) at the repo root.
 
 ## Where things live
@@ -27,10 +28,8 @@ the clone with `python3 -B bin/pr-chain ...` and a `pr-chain.local.toml` (gitign
 ## Rules for a PR
 
 - One change per PR, linked to its issue (`Fixes #N`).
-- New behavior gets a test in `chain/tests/` that fails without the change. Tests stay stub-only.
-- A stub of something outside the kit (a GitHub API response, a release archive, a CLI's output) is copied from
-  real output, trimmed if needed, never written from memory: a hand-built fixture repeats the code's assumptions
-  (#318). A change to the board's JavaScript gets a test that runs that logic, for example under node (#323).
+- New behavior gets a test in `chain/tests/` that fails without the change. Test against the real thing when you
+  can (a real release archive, the board in a real browser) rather than a fake written from memory (#318, #323).
 - User-visible changes add a note file `changes/<issue>.<added|changed|fixed>.md` (not needed for docs-only or
   test-only changes); the release folds them into `CHANGELOG.md`.
 - A new setting goes in `chain/config.py` with a safe default, plus a commented line in `pr-chain.toml`.

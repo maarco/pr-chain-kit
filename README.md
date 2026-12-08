@@ -219,7 +219,7 @@ docs/                OPERATOR.md (running it), design.md (why it is built this w
 for t in chain/tests/test_*.py; do python3 -B "$t"; done
 ```
 
-The suite uses scratch repositories and stubs; individual tests may start local services.
+The suite uses scratch repositories; tests may run real tools, downloads and a browser, but never need a GitHub login.
 
 ## Contributing
 
