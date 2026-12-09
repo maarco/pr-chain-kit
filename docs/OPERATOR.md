@@ -335,6 +335,8 @@ the acceptance bullet count, named files, and configured effort tags. The select
 issue state. `[budgets.overrides]` can set an issue number to `small`, `medium`, `large`, `extra_large`, or
 `extra_extra_large`; without an override, the estimate is used. Size amounts default to $2/100k, $10/500k,
 $25/1.25M, $50/2.5M, and $100/5M (USD/tokens).
+The `sizes`, `tags`, and `overrides` tables under `[budgets]` in `pr-chain.toml` let organizations tune size amounts,
+effort steps, and issue-specific size choices.
 The built-in tags are `ui`, `tests:shallow`, `tests:normal`, `tests:deep`, `tests:extra_deep`, and
 `tests:extra_extra_large`; their estimate steps are configurable under `[budgets.tags]`. Test-depth tags also
 ask the builder for deeper or lighter regression tests. The `ui` tag asks for matching docs and screenshot proof;
