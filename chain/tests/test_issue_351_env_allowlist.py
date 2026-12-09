@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Agent allowlists must be lists of environment variable names."""
 import pathlib
 import sys
