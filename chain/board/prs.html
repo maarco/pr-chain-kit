@@ -155,16 +155,17 @@ async function loadList(fresh){try{const r=await (await fetch('/api/prs?state='+
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
   if(r.state!==which)return;prs=r.prs;listHtml.loaded=true;markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
-function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.status||''))return'';
+function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|RESTING|POLICY-HOLD|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/.test(ch.status||''))return'';
  const n=d.n,why=String(ch.why||''),c=d.checks,h8=String(ch.head||'').slice(0,8),cp=x=>`<code>${esc(x)}</code> <a data-copy="${esc(x)}">Copy</a>`,gh=(t,u)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
  const again=`Run the chain again: ${cp('pr-chain run '+n+' --land')}`,land=`Land it: ${cp('pr-chain land '+n+' --land')}`,verdict='<a data-attn="v">Open The Latest Verdict</a>';
  const when=`stopped ${since(ch.updated)} at ${h8}, round ${ch.round??0}`;
  const ev=ch.label_event&&typeof ch.label_event==='object'?ch.label_event:null;
  const hasNeeds=(ch.chain_label==='chain/needs-person')||(d.labels||[]).includes('chain/needs-person');
+ const category=typeof blockerLabel==='function'?blockerLabel(ch.status):ch.status;
  const labelInfo=ev&&ev.to?`Label change: <code>${esc(ev.by||'pr-chain')}</code> set <code>${esc(ev.to)}</code> (from <code>${esc(ev.from||'none')}</code> · status <code>${esc(ev.status||ch.status||'')}</code>${ev.retries&&ev.retry_cap&&ev.retries>=ev.retry_cap?` · retries ${ev.retries}/${ev.retry_cap}`:''}${ev.at?' · '+since(ev.at):''})`
   :(hasNeeds?`Label: <code>chain/needs-person</code> (set by <code>pr-chain</code> · status <code>${esc(ch.status||'')}</code>)`:'');
  const earlier=!!(ch.head&&ch.head!==d.head);
- if(earlier&&ch.status!=='NEEDS-PERSON'&&!hasNeeds)return`<div class="at"><div class="ah"><span class="warn">${esc(blockerLabel(ch.status))} · Earlier Head</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>The current head is ${esc(d.head.slice(0,8))}; this stop belongs to an earlier head. The loop runs this pull request again on its own within about 10 minutes.</div>${why?`<div class="why">${esc(why.trim())}</div>`:''}</div>`;
+ if(earlier&&ch.status!=='NEEDS-PERSON'&&!hasNeeds)return`<div class="at"><div class="ah"><span class="warn">${esc(category)} · Earlier Head</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>The current head is ${esc(d.head.slice(0,8))}; this stop belongs to an earlier head. The loop runs this pull request again on its own within about 10 minutes.</div>${why?`<div class="why">${esc(why.trim())}</div>`:''}</div>`;
  let what='',steps=[];
  if(ch.status==='POLICY-HOLD'){what='The chain stopped on a recorded policy hold.';steps=['Review the recorded reason and the latest verdict before deciding how to proceed.']}
  else if(ch.status==='AWAIT-HUMAN'){what='The UI review passed. The chain posted screenshots of the changed screens and waits for your look before it merges.';
@@ -200,7 +201,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.s
   else if(/fixer/.test(why))steps=[verdict+' and the stop reason below: the fixer gave up.','Fix it by hand on <code>'+esc(d.branch)+'</code> and push (the loop runs the new head on its own).',`Or try once more: ${cp('pr-chain run '+n+' --land')}`];
   else steps=[verdict+'.',again]}
  const also=[];if(ch.status!=='LAND-STOPPED'&&!d.issues.length)also.push('the description links no issue, and landing refuses that');if(d.mergeable==='CONFLICTING'&&!/conflict/.test(why))also.push('the branch conflicts with main');if(c.fail&&ch.status!=='CI-TIMEOUT')also.push(c.fail+' checks are failing');
- return`<div class="at"><div class="ah"><span class="warn">${esc(blockerLabel(ch.status))}${earlier?' · Earlier Head':''}</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:'<div class="why">No reason recorded.</div>'}</div>`}
+ return`<div class="at"><div class="ah"><span class="warn">${esc(category)}${earlier?' · Earlier Head':''}</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:'<div class="why">No reason recorded.</div>'}</div>`}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select a pull request to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
