@@ -1,6 +1,15 @@
 """fold.py with [[merge_checks]]: configured commands replace the Python default, run once on matching changed files,
 and a failing one stops the fold (exit 3). Scratch repo, stub gh, no network."""
-import atexit, json, os, pathlib, shutil, subprocess, sys, tempfile
+import atexit
+import importlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
 
 kit = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="mergechecks--prc"))
@@ -66,6 +75,36 @@ check("no Python default when checks are configured", "ruff" not in r.stdout and
 r = fold("bad")
 check("a failing configured check stops the fold with exit 3", r.returncode == 3, f"rc={r.returncode} " + r.stdout[-300:] + r.stderr[-300:])
 check("the failure names the check", "rs-lint: " in r.stdout, r.stdout[-300:])
+
+# A warning from an early file must not obscure a later silent failure in the finding.
+sys.path.insert(0, str(kit / "chain"))
+chain_steps = importlib.import_module("chain_steps")
+
+early = tmp / "early.sh"
+late = tmp / "later.sh"
+early.write_text("echo early-out; echo early-warning >&2; echo after-warning\n")
+late.write_text("exit 23\n")
+loop = (f'for t in "{early}" "{late}"; do sh "$t" || '
+        '{ rc=$?; echo "FAILED $t exit $rc"; exit $rc; }; done')
+with (tmp / "pr-chain.toml").open("a") as config_file:
+    config_file.write('\n[[merge_checks]]\nname = "python-suite"\nmatch = ["*.rs"]\n'
+                      + 'cmd = ' + json.dumps(["sh", "-c", loop]) + '\n')
+r = fold("good")
+work = tmp / "work"
+(work / "prs" / "1").mkdir(parents=True)
+class FoldRed(Exception):
+    pass
+pc = types.SimpleNamespace(FoldRed=FoldRed, FoldResource=type("FoldResource", (FoldRed,), {}),
+                           fold_or_red=lambda pr: FoldRed(r.stdout[-3000:]),
+                           branch_head=lambda info: heads["good"], pr_info=lambda pr: {}, WORK=work,
+                           log=lambda *args: None, DRY=False, set_state=lambda *args, **kwargs: None)
+ctx = types.SimpleNamespace(pc=pc, pr=1, counts={"rounds": 1})
+check("silent suite failure stops the fold", r.returncode == 3, f"rc={r.returncode}")
+chain_steps.fold_main(ctx, {})
+finding = ctx.vp.read_text()
+check("finding preserves output order and names silent failure and exit code",
+      f"early-out\n    early-warning\n    after-warning\n    FAILED {late} exit 23" in finding
+      and "python-suite: exit 23" in finding, finding[-1000:])
 
 print("\nall passed" if not fails else f"\n{len(fails)} failed")
 sys.exit(1 if fails else 0)

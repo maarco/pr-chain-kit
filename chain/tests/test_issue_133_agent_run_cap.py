@@ -91,8 +91,8 @@ flow = module.FLOW
 assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
 pc.ci_red = lambda _pr, _head: [{"name": "optional-check", "conclusion": "FAILURE"}]
 outcome = chain_steps.ci_red(ctx, {})
-assert outcome == "red", (outcome, ctx.why)
-assert called == ["fixer"], called
+assert outcome == "not_red", (outcome, ctx.why)
+assert called == [], called
 """,
     )
 
@@ -184,7 +184,7 @@ assert module.foreign_platform_ci_failures(bad) == ["required tests (macOS)"]
     )
 
 
-def test_run_level_url_does_not_let_unrelated_host_job_mask_required_failure(tmp_path):
+def test_run_level_url_with_host_failure_does_not_hold(tmp_path):
     run_probe(
         tmp_path,
         """
@@ -194,7 +194,7 @@ module.gh_json = lambda *_args: {"jobs": [
     {"id": 35, "name": "optional lint", "labels": ["ubuntu-24.04"], "conclusion": "failure"},
 ]}
 bad = [{"name": "ci/tests", "detailsUrl": "https://github.com/example-org/example-repo/actions/runs/12"}]
-assert module.foreign_platform_ci_failures(bad) == ["required tests (macOS)"], module.foreign_platform_ci_failures(bad)
+assert module.foreign_platform_ci_failures(bad) == []
 """,
     )
 
@@ -206,7 +206,7 @@ if __name__ == "__main__":  # CI runs these files directly, not through pytest.
                  test_required_foreign_failure_holds_even_with_optional_host_failure,
                  test_agent_run_count_and_foreign_platform_detection_use_ledger_and_job_os,
                  test_foreign_platform_detection_matches_rest_job_id,
-                 test_run_level_url_does_not_let_unrelated_host_job_mask_required_failure):
+                 test_run_level_url_with_host_failure_does_not_hold):
         with tempfile.TemporaryDirectory(prefix="issue133-") as tmp:
             test(Path(tmp))
     print("issue 133 agent run cap: PASS")

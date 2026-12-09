@@ -366,7 +366,7 @@ def project_rows(rows):
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             return False
         try:
-            return math.isfinite(value)
+            return value >= 0 and math.isfinite(value)
         except OverflowError:
             return False
 
@@ -431,8 +431,9 @@ def render_project_markdown(rows):
         cost = sum(known_costs)
         actual_spend = f"${cost:.4f}" if known_costs else "unknown"
         unknown = sum(row["cost_status"] == "unknown" for row in items)
-        effort = sum(row["effort_actual_seconds"] for row in items if isinstance(row["effort_actual_seconds"], (int, float)))
-        lines.append(f"- Issue #{issue}: {len(items)} agent runs; actual effort {effort}s; actual spend {actual_spend}; {unknown} unknown costs; estimates and size unknown")
+        known_effort = [row["effort_actual_seconds"] for row in items if isinstance(row["effort_actual_seconds"], (int, float))]
+        effort = f"{sum(known_effort)}s" if known_effort else "unknown"
+        lines.append(f"- Issue #{issue}: {len(items)} agent runs; actual effort {effort}; actual spend {actual_spend}; {unknown} unknown costs; estimates and size unknown")
     by_model = defaultdict(list)
     for row in rows:
         by_model[row["model"]].append(row)
@@ -443,15 +444,18 @@ def render_project_markdown(rows):
             known_costs = [row["cost_actual_usd"] for row in group if isinstance(row["cost_actual_usd"], (int, float))]
             cost = sum(known_costs)
             actual_spend = f"${cost:.4f}" if known_costs else "unknown"
-            effort = sum(row["effort_actual_seconds"] for row in group if isinstance(row["effort_actual_seconds"], (int, float)))
+            known_effort = [row["effort_actual_seconds"] for row in group if isinstance(row["effort_actual_seconds"], (int, float))]
+            effort = f"{sum(known_effort)}s" if known_effort else "unknown"
             unknown = sum(row["cost_status"] == "unknown" for row in group)
-            lines.append(f"- {model} / {role}: {len(group)} runs; actual effort {effort}s; actual spend {actual_spend}; {unknown} unknown costs")
+            lines.append(f"- {model} / {role}: {len(group)} runs; actual effort {effort}; actual spend {actual_spend}; {unknown} unknown costs")
     return "\n".join(lines) + "\n"
 
 
 def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", use_git=True, out=None, export=None):
     """What `bin/pr-chain report` runs. Returns the process exit code."""
     import sys
+    if since_days is not None and since_days < 0:
+        raise ValueError("since_days must be zero or greater")
     out = out or sys.stdout
     rows, bad = load_ledger(Path(work, "ledger.jsonl"))
     if export:
