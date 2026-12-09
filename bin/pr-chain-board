@@ -198,12 +198,19 @@ def command_available(command):
     if not executable:
         return False
     try:
+        version = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=8)
         probe = subprocess.run([executable, *probe_words[1:], "--help"], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=8)
         invalid_option = f"--pr-chain-validation-{secrets.token_hex(8)}-invalid-option"
         invalid = subprocess.run([executable, invalid_option, *probe_words[1:], "--help"],
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
+        return False
+    version_text = f"{version.stdout}\n{version.stderr}"
+    version_brand = "Claude Code" if name == "claude" else "codex-cli"
+    if (version.returncode != 0 or not re.search(r"\b\d+\.\d+\.\d+\b", version_text)
+            or not re.search(re.escape(version_brand), version_text, re.IGNORECASE)):
         return False
     if invalid.returncode == 0:
         return False
