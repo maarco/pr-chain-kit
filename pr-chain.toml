@@ -178,3 +178,15 @@ command = ""                         # pages you when the loop is down (called w
 [updates]
 enabled = false                       # opt in to automatic drain-and-upgrade for non-breaking stable GitHub releases (managed installs only)
 # check_interval_hours = 6            # how often managed loops and boards check for new stable GitHub releases (hours)
+
+[dependencies]
+# Automated dependency-update bot accounts (still authorized via [accounts].authors).
+# Matching PRs skip linked-issue/Fix-brief demands and use dependency-focused review.
+authors = ["dependabot[bot]", "app/dependabot", "renovate[bot]", "app/renovate"]
+# How reviewed & audited dependency PRs land:
+#   "major_human"  — auto-land minor/patch/digest bumps; park major or unknown bumps at AWAIT-HUMAN (default)
+#   "auto"         — auto-land all bumps (unless human_paths_regex matches)
+#   "always_human" — park every dependency PR at AWAIT-HUMAN
+land_policy = "major_human"
+# Optional regex over changed paths that always require human approval on dependency PRs.
+human_paths_regex = ""
