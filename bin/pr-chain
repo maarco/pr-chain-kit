@@ -3315,7 +3315,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         if not a.land:
             return die(pr, "READY", f"review PASS + audit PASS at {head[:8]}; rerun with --land to approve and merge")
         if not DRY and ci_pending(pr, head):  # watching CI is no work for a slot: resume lands it once CI finishes
-            set_state(pr, gate_head=head, reviewer=reviewer)
+            set_state(pr, gate_head=head, reviewer=reviewer,
+                      ci_wait_at={head: (st0.get("ci_wait_at") or {}).get(head) or time.time()})
             return die(pr, "WAITING-CI", f"required checks still running at {head[:8]}; the slot is free, resume lands it after CI")
         ci = wait_ci(pr, head)
         log(f"#{pr} CI: {ci}")
@@ -4269,6 +4270,10 @@ def resume_all(a):
                     log(f"#{pr} head moved while it waited for CI; running the chain again from the top")
                     results.append((pr, run_chain(pr, a)))
                 else:
+                    if info.get("mergeStateStatus") == "DIRTY":
+                        log(f"#{pr} conflicts with its base while waiting for CI; landing folds the base in")
+                        results.append((pr, run_chain(pr, a, approved=st)))
+                        continue
                     try:
                         pending = ci_pending(pr, st["gate_head"])
                     except Exception:
@@ -4278,6 +4283,11 @@ def resume_all(a):
                     if not pending:
                         log(f"#{pr} CI finished; landing")
                         results.append((pr, run_chain(pr, a, approved=st)))
+                    else:
+                        waited = time.time() - ((st.get("ci_wait_at") or {}).get(st["gate_head"]) or sp.stat().st_mtime)
+                        if waited > LIM["ci_wait_max_minutes"] * 60:
+                            log(f"#{pr} required CI is still missing or pending past the wait limit; running the chain again")
+                            results.append((pr, run_chain(pr, a, approved=st)))
                 continue
             if st["status"] == "LAND-STOPPED":
                 # no model runs here: the reviews stand, only fold + CI + land repeat (a moved head gets its audit there)
