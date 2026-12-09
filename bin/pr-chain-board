@@ -212,7 +212,8 @@ def command_available(command):
     if (version.returncode != 0 or not re.search(r"\b\d+\.\d+\.\d+\b", version_text)
             or not re.search(re.escape(version_brand), version_text, re.IGNORECASE)):
         return False
-    if invalid.returncode == 0:
+    # Claude returns successful help output even when an unknown flag is present.
+    if name == "codex" and invalid.returncode == 0:
         return False
     help_text = f"{probe.stdout}\n{probe.stderr}"
     # Some CLIs print help and return zero even when another option is invalid.
