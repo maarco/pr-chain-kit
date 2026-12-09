@@ -12,7 +12,7 @@ loader = importlib.machinery.SourceFileLoader("board_listing_failure", str(ROOT 
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(bd)
 bd.WORK = WORK
-bd.spend_runs = lambda: []
+bd.spend_runs = list
 bd.table_cache = {"at": 0, "data": None}
 bd.CONF.budgets = {"enabled": True, "sizes": {}, "tags": {}, "overrides": {}}
 
