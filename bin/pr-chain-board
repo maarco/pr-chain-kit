@@ -2245,7 +2245,8 @@ def spend_table():
     for r in spend_runs():
         if r["end"]:
             continue
-        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, missing=0, last="", models={}))
+        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, missing=0,
+                                          today_missing=0, last="", models={}))
         tok, usd = r["tok"] or 0, r["usd"] or 0.0
         d["tok"] += tok
         d["usd"] += usd
@@ -2256,6 +2257,7 @@ def spend_table():
         if r["ts"].startswith(today):
             d["today"] += tok
             d["usd_today"] += usd
+            d["today_missing"] += r["tok"] is None
         m = r.get("real") or str(r["model"]).replace("codex:", "")
         for bag in (d["models"], by_model):
             e = bag.setdefault(m, [0, 0.0])
@@ -2276,7 +2278,8 @@ def spend_table():
     for n, d in per.items():
         if isinstance(n, str):
             if n[:1] == "i" and n[1:].isdigit():
-                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0, unpriced=0, runs=0))
+                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                                    unpriced=0, runs=0, missing=0, today_missing=0))
                 e["tok"] += d["tok"]
                 e["today"] += d["today"]
                 e["usd"] += d["usd"]
@@ -2284,6 +2287,8 @@ def spend_table():
                 e["build"] += d["tok"]
                 e["unpriced"] += d["unpriced"]
                 e["runs"] += d["runs"]
+                e["missing"] += d["missing"]
+                e["today_missing"] += d["today_missing"]
             continue
         q = idx.get(n) or {}
         links = {i["number"] for i in q.get("closingIssuesReferences") or []}
@@ -2293,13 +2298,16 @@ def spend_table():
         prs.append(dict(n=n, title=q.get("title", ""), state=q.get("state", ""), chain=(chain_state(n) or {}).get("status", ""),
                         issues=sorted(links), **d))
         for i in links:
-            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0, unpriced=0, runs=0))
+            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                       unpriced=0, runs=0, missing=0, today_missing=0))
             e["tok"] += d["tok"]
             e["today"] += d["today"]
             e["usd"] += d["usd"]
             e["usd_today"] += d["usd_today"]
             e["unpriced"] += d["unpriced"]
             e["runs"] += d["runs"]
+            e["missing"] += d["missing"]
+            e["today_missing"] += d["today_missing"]
             e["prs"].append(n)
     if WORK.joinpath("issues").exists():
         for state_file in (WORK / "issues").glob("*/STATE.json"):
@@ -2313,7 +2321,8 @@ def spend_table():
                 continue
             if (isinstance(budget, dict) and type(budget.get("usd")) in (int, float)
                     and type(budget.get("tokens")) is int and (names.get(issue) or {}).get("state") == "OPEN"):
-                iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0, unpriced=0, runs=0))
+                iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                           unpriced=0, runs=0, missing=0, today_missing=0))
     previews = {}
     budget_settings = getattr(CONF, "budgets", {})
     if budget_settings.get("enabled"):
@@ -2329,7 +2338,8 @@ def spend_table():
             selected = budgets.resolve(planned["size"], override, budget_settings)
             selected.update(basis=planned["basis"], estimate=planned)
             previews[issue] = selected
-            iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0, unpriced=0, runs=0))
+            iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                       unpriced=0, runs=0, missing=0, today_missing=0))
     issues = []
     for i, e in iss.items():
         try:
@@ -2341,7 +2351,9 @@ def spend_table():
                 or type(budget_state.get("tokens")) is not int):
             budget_state = previews.get(i)
         issues.append(dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
-                           actual_usd=None if e["unpriced"] or not e.get("runs") else round(e["usd"], 2), budget=budget_state, **e))
+                           actual_usd=None if e["unpriced"] or not e.get("runs") else round(e["usd"], 2),
+                           actual_tokens=None if e["missing"] else e["tok"],
+                           today_actual_tokens=None if e["today_missing"] else e["today"], budget=budget_state, **e))
     budgeted = [i for i in issues if i["budget"] and i["state"] == "OPEN"]
     actual_total = None if any(i["actual_usd"] is None for i in budgeted) else round(sum(i["actual_usd"] for i in budgeted), 4)
     budget_summary = {"open_issues": len(budgeted), "estimated_usd": round(sum(i["budget"]["usd"] for i in budgeted), 2),
