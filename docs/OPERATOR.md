@@ -408,8 +408,9 @@ migration schema, recovery, and unsupported-platform details.
   recorded. Compare the TRIPWIRE ledger row with `<work>/backup/` before removing STOP.
 - Agents get no GitHub credentials and a scratch HOME. No force push, no rebase, no admin merge, never
   `gpt-6-astra`.
-- Agents and commands run from a stage worktree use a private temp folder beside that worktree. Removing the worktree removes
-  the temp folder too; `pr-chain doctor` reports when system temp usage is above 80%.
+- Agents and commands run from a stage worktree use a private temp folder beside that worktree. An existing symlink at that
+  temp folder is rejected; fresh stage setup removes the link itself. Removing the worktree removes the temp folder too;
+  `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs `pick` must skip, one per line as `<pr> <reason>`.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 

@@ -529,6 +529,8 @@ def make_stage_tmp(worktree, fresh=False, worktree_root=None):
     if fresh:
         remove_stage_home(path)
     path.mkdir(mode=0o700, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError(f"stage temp directory must not be a symlink: {path}")
     return path
 
 
