@@ -1845,6 +1845,7 @@ BOARD_SERVER = None
 _upgrade_watch_lock = threading.Lock()
 _upgrade_watch_running = False
 _restart_started = False
+_restart_target = None  # the release a worker thread asked the main thread to exec
 
 try:
     if str(ROOT) not in sys.path:
@@ -1899,13 +1900,26 @@ def _trigger_board_restart(selected: Path):
         return
     # Give polling browsers a moment to read status=updated before closing the listening socket and re-exec'ing.
     time.sleep(0.8)
+    global _restart_target
+    _restart_target = selected
     if BOARD_SERVER is not None:
-        try:
-            BOARD_SERVER.shutdown()
-            BOARD_SERVER.server_close()
-        except OSError:
-            pass
+        # This runs on a daemon thread: exec here races the main thread, which leaves serve_forever() and exits the
+        # interpreter (status 0, so Restart=on-failure never brings the board back, #327). The main thread execs instead.
+        BOARD_SERVER.shutdown()
+        return
+    _exec_release(selected)
+
+
+def _exec_release(selected: Path):
     os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-board"), *sys.argv[1:]])
+
+
+def _serve_until_restart(server):
+    """Serve until shut down; when an upgrade asked for a restart, exec the new release on this (main) thread."""
+    server.serve_forever()
+    server.server_close()
+    if _restart_target is not None:
+        _exec_release(_restart_target)
 
 
 def _drain_watcher_worker():
@@ -2520,4 +2534,4 @@ if __name__ == "__main__":
     if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
         threading.Thread(target=_board_update_background_loop, daemon=True).start()
     threading.Thread(target=spend_runs, daemon=True).start()  # a long ledger takes a while to read the first time
-    BOARD_SERVER.serve_forever()
+    _serve_until_restart(BOARD_SERVER)
