@@ -254,6 +254,45 @@ def gh_json(*args):
             time.sleep(wait)
 
 
+GH_CACHE = WORK / "gh-cache"
+GH_LIST_TTL = 60  # ponytail: one fixed window; per-call windows if a list ever needs to be fresher
+
+
+def gh_cached(key, ttl, *args):
+    """gh_json shared through a file under WORK by every pr-chain process of this repo (pick, auto, resume, run).
+    ttl None: the answer can never change (a commit by SHA), so it is read once. The loop picks every 10 s while
+    chains are out; uncached, each pick read all open PRs, 500 issues and one commit per PR again (#329: 1,221 gh calls
+    in 15 minutes on one host). A failed read is never cached."""
+    path = GH_CACHE / (re.sub(r"[^A-Za-z0-9_.-]", "_", key) + ".json")
+    try:
+        if ttl is None or time.time() - path.stat().st_mtime < ttl:
+            return json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    if DRY:  # a dry run writes nothing
+        return gh_json(*args)
+    try:
+        GH_CACHE.mkdir(parents=True, exist_ok=True)
+        lock = open(GH_CACHE / "cache.lock", "a")
+    except OSError:
+        return gh_json(*args)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if ttl is None or time.time() - path.stat().st_mtime < ttl:
+                return json.loads(path.read_text())
+        except (OSError, ValueError):
+            pass
+        data = gh_json(*args)
+        try:
+            write_json_atomic(path, data)  # ponytail: one small file per head SHA, never pruned; a doctor sweep if it grows
+        except OSError:
+            pass
+        return data
+    finally:
+        lock.close()
+
+
 def ledger(**kw):
     kw["ts"] = now()
     with open(LEDGER, "a") as fh:
@@ -773,7 +812,8 @@ def owner_reason(p, ps_text):
         if fresh and not re.search(r"LANE (DONE|BLOCKED)", last[0]):
             return f"lane {status.parent.name} STATUS does not say DONE/BLOCKED"
     try:
-        c = gh_json("api", f"repos/{REPO}/commits/{p['headRefOid']}")
+        c = gh_cached(f"commit-{p['headRefOid']}", None, "api", f"repos/{REPO}/commits/{p['headRefOid']}",
+                      "--jq", "{commit: {committer: {date: .commit.committer.date}}}")
         age = time.time() - calendar.timegm(time.strptime(c["commit"]["committer"]["date"], "%Y-%m-%dT%H:%M:%SZ"))
         if age < LIM["head_min_age_minutes"] * 60 and not chain_pushed(p["headRefOid"]):  # the chain's own fixer push never blocks the chain
             return f"head pushed less than {LIM['head_min_age_minutes']:g} min ago"
@@ -785,7 +825,13 @@ def owner_reason(p, ps_text):
 def list_prs():
     fields = ("number,title,isDraft,headRefName,headRefOid,mergeStateStatus,author,isCrossRepository,additions,deletions,files,"
               "body,labels,closingIssuesReferences,baseRefName")
-    return gh_json("pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json", fields)
+    return gh_cached("open-prs", GH_LIST_TTL, "pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json", fields)
+
+
+def open_issues():
+    """Open issues with what issue_prios and pick_issue need, read once per window for every process (#329)."""
+    return gh_cached("open-issues", GH_LIST_TTL, "issue", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json",
+                     "number,title,labels,assignees")
 
 
 def linked_issues(p):
@@ -805,8 +851,7 @@ def label_prio(labels):
 
 def issue_prios():
     """Open issue number -> 0-3 priority (9 = no label)."""
-    rows = gh_json("issue", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json", "number,labels")
-    return {i["number"]: label_prio(i["labels"]) for i in rows}
+    return {i["number"]: label_prio(i["labels"]) for i in open_issues()}
 
 
 def rank(prs, prios=None):
@@ -3472,10 +3517,8 @@ def issue_owner_reason(i, taken, ps_text, history=None):
 
 def pick_issue(a=None):
     """The next open issue nobody is working on (no open PR, no branch, no agent), or None."""
-    issues = gh_json("issue", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json",
-                     "number,title,labels,assignees")
-    prs = gh_json("pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json",
-                  "number,title,body,headRefName,closingIssuesReferences")
+    issues = open_issues()
+    prs = list_prs()  # the same shared lists pick reads (#329); list_prs carries every field linked_issues needs
     taken = {}
     for p in prs:
         for n in linked_issues(p):
