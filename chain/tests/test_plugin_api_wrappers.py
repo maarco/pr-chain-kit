@@ -12,7 +12,7 @@ DIFF = "diff --git a/x.txt b/x.txt\\n--- a/x.txt\\n+++ b/x.txt\\n@@ -1 +1 @@\\n-
 (shim / "gh").write_text(f'#!/bin/sh\nif [ "$1 $2 $3" = "pr diff 7" ]; then printf \'{DIFF}\'; exit 0; fi\n'
                          'echo "boom" >&2; exit 1\n')
 (shim / "gh").chmod(0o755)
-env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_"))}
+env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 env.update(PATH=f"{shim}:{env['PATH']}", HOME=str(d / "home"))
 
 CODE = f"""

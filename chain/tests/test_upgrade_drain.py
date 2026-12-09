@@ -20,6 +20,7 @@ def make_archive(version="0.2.0", *, manifest=None, config_py: str | None = None
         "pr-chain.toml": "[repo]\nslug = 'owner/name'\n",
         "bin/pr-chain": "#!/bin/sh\n",
         "bin/pr-chain-loop": "#!/bin/sh\n",
+        "chain/budgets.py": (ROOT / "chain" / "budgets.py").read_text(encoding="utf-8"),
         "chain/board/config.html": "board fixture\n",
         "chain/board/wiki.html": "wiki fixture\n",
         "chain/board/spend.html": "spend fixture\n",
@@ -172,6 +173,13 @@ def check_config_check_interval():
             config.CFG_PATH = p
             assert config.updates_check_interval_seconds() == 2 * 3600
             p.write_text("[updates]\ncheck_interval_hours = -1\n", encoding="utf-8")
+            assert config.updates_check_interval_seconds() == 6 * 3600
+            for value in ("1e308", "inf", "0", "-1"):
+                p.write_text(f"[updates]\ncheck_interval_hours = {value}\n", encoding="utf-8")
+                assert config.updates_check_interval_seconds() == 6 * 3600, value
+            p.write_text("[updates]\ncheck_interval_hours = 0.001\n", encoding="utf-8")
+            assert config.updates_check_interval_seconds() == 60
+            p.write_text("[updates]\n", encoding="utf-8")
             assert config.updates_check_interval_seconds() == 6 * 3600
     finally:
         config.CFG_PATH = orig
