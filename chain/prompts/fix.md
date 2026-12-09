@@ -49,7 +49,7 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
    UI reviewer does. Say in the report exactly which element changed and which shot should now look different.
 5. PR text: when a finding is about the PR body, or your change makes the body wrong, or the body lacks `Fixes #N`, a
    `## Fix brief` section with `Root cause:` and `Regression test:` lines, or a `## How to see it` section, write the complete
-   corrected body to {{DIR}}/new-pr-body.md. That is a normal fix and ends FIXED.
+   corrected body to {{DIR}}/new-pr-body.md. That is a normal fix and ends FIXED. Never add a self-referencing `Refs #<this PR>` link; if a non-dependency PR truly has no separate linked issue on GitHub, end `BLOCKED` with that reason.
 6. Before you finish, in this order:
    - Run the field guide's local checks for every area you touched and paste each result line into the report.
    - `git -C {{WT}} diff --stat {{HEAD}}..HEAD`, then read your own diff once. Every hunk must belong to a finding. Remove
