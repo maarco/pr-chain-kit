@@ -21,7 +21,7 @@ class WaitingCiTimeout(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             state = {"status": "WAITING-CI", "head": "h1", "gate_head": "h1", "ci_wait": "",
-                     "ci_wait_at": {"h1": 0}}
+                     "ci_wait_at": {"h1": 1}}
             path = work / "prs" / "1" / "state.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(state))
