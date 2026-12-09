@@ -26,7 +26,7 @@ expected = {
     "GIT_CONFIG_VALUE_0": "main",
 }
 for name, value in expected.items():
-    assert re.search(rf"^      {name}:\s*{re.escape(value)}\s*$", env.group(1), re.M), (
+    assert re.search(rf"^      {name}:\s*{re.escape(value)}\s*$", env.group(1), re.MULTILINE), (
         f"ci.yml tests job must set {name} to {value}"
     )
 print("PASS")
