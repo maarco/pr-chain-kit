@@ -4168,6 +4168,10 @@ def resume_all(a):
                     log(f"#{pr} head moved while it waited for CI; running the chain again from the top")
                     results.append((pr, run_chain(pr, a)))
                 else:
+                    if info.get("mergeStateStatus") == "DIRTY":
+                        log(f"#{pr} conflicts with its base while waiting for CI; landing folds the base in")
+                        results.append((pr, run_chain(pr, a, approved=st)))
+                        continue
                     try:
                         pending = ci_pending(pr, st["gate_head"])
                     except Exception:
