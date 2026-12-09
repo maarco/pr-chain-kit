@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Issue #348: a step with no PR (pr None) writes no prs/None folder or STATE.json. die(None) keeps its ledger row,
 set_state(None) returns {} and writes nothing, state_path(None) makes no folder, `status` lists only PR-number folders,
 and the board's BATCH-READY scan skips a folder whose name is a Unicode digit that int() rejects. No gh and no git: sh()
