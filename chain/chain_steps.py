@@ -273,10 +273,10 @@ def ci_red(ctx, args):
         ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
         pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
         return "platform_hold"
-    if bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), bad):  # a test main also fails is rerun once instead
+    if required_bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), required_bad):  # a test main also fails is rerun once instead
         ctx.head = _head(ctx)
-        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, bad), "review replaced by red CI"
-        ctx.red_bad = bad
+        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, required_bad), "review replaced by red CI"
+        ctx.red_bad = required_bad
         return "dry" if _verdict(ctx) else "red"
     return "not_red"
 

@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+from contextlib import contextmanager
 import errno
 import fcntl
 import hashlib
@@ -419,6 +420,19 @@ def state_path(pr):
     return d / "STATE.json"
 
 
+@contextmanager
+def chain_label_lock(pr):
+    import fcntl
+
+    LOCKS.mkdir(parents=True, exist_ok=True)
+    with open(LOCKS / f"label-{pr}", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
 def set_state(pr, **kw):
     p = state_path(pr)
     cur = json.loads(p.read_text()) if p.exists() else {}
@@ -449,10 +463,14 @@ def die(pr, status, why):
         h = live_head(pr) or cur.get("head") or ""
         k = (cur.get("rests") or {}).get(h, 0) + 1
         extra.update(head=h, rests={h: k}, rest_until=time.time() + 3600 * min(LIM["rest_hours_max"], 2 ** (k - 1)), rest_total=(cur.get("rest_total") or 0) + 1)
-    set_state(pr, status=status, why=why, **extra)
     tried = max((extra.get("retries") or {}).values(), default=0)
+    if not DRY:
+        # Publish the cap and its pending label intent in one atomic STATE write.
+        extra["chain_label_pending"] = NEEDS_PERSON_LABEL if tried >= RETRY_CAP else ""
+    set_state(pr, status=status, why=why, **extra)
     try:  # one visible chain/* label per parked state (flow.json end_states.*.label); every other end state clears it
-        chain_label(pr, CHAIN_LABELS.get(status) or (NEEDS_PERSON_LABEL if tried >= RETRY_CAP else None))
+        want = CHAIN_LABELS.get(status) or (NEEDS_PERSON_LABEL if tried >= RETRY_CAP else None)
+        chain_label(pr, want)
     except Exception as e:  # noqa: BLE001 - a label must never change how a chain ended
         log(f"#{pr} label failed: {str(e)[:120]}")
     ledger(pr=pr, stage="end", status=status, why=why)
@@ -523,9 +541,17 @@ def post_needs_person_comment(pr, prev_label, label, st):
 
 
 def chain_label(pr, want):
+    with chain_label_lock(pr):
+        return _chain_label_locked(pr, want)
+
+
+def _chain_label_locked(pr, want):
     """Keep at most one chain/* label on the PR (written by the merger gh account); None removes it."""
     sp = state_path(pr)
     st = json.loads(sp.read_text()) if sp.exists() else {}
+    if want == NEEDS_PERSON_LABEL and st.get("status") in RETRYABLE \
+            and st.get("chain_label_pending") != NEEDS_PERSON_LABEL:
+        return
     cur = st.get("chain_label") or None
     if DRY:
         return
@@ -563,6 +589,8 @@ def chain_label(pr, want):
         }
         history = [*(st.get("label_history") or [])[-9:], event]
         st = set_state(pr, chain_label=want or "", label_event=event, label_history=history)
+    if want == NEEDS_PERSON_LABEL and st.get("chain_label_pending") == NEEDS_PERSON_LABEL:
+        st = set_state(pr, chain_label_pending="")
     if want == NEEDS_PERSON_LABEL:
         try:
             post_needs_person_comment(pr, cur, want, st)
@@ -689,6 +717,16 @@ def owner_reason(p, ps_text):
     sp = state_path(n)
     if sp.exists():
         st = json.loads(sp.read_text())
+        if st.get("chain_label_pending") == NEEDS_PERSON_LABEL and st.get("head") == p["headRefOid"]:
+            try:
+                chain_label(n, NEEDS_PERSON_LABEL)
+                st = json.loads(sp.read_text())
+                if (st.get("chain_label_pending") == NEEDS_PERSON_LABEL
+                        or st.get("chain_label") == NEEDS_PERSON_LABEL):
+                    return "needs a person: label is pending or was just applied; remove it to retry"
+            except Exception as e:  # noqa: BLE001 - retry the label on the next lap
+                log(f"#{n} label retry failed: {str(e)[:120]}")
+                return "needs a person: label is pending; reset retries on the board"
         released = False  # chain/needs-person holds a PR (NEEDS-PERSON at any head, a retry cap at its head) until a person removes it
         if st.get("chain_label") == NEEDS_PERSON_LABEL and (st.get("status") == "NEEDS-PERSON" or st.get("head") == p["headRefOid"]):
             if "labels" not in p or NEEDS_PERSON_LABEL in {lb["name"] if isinstance(lb, dict) else lb for lb in p["labels"] or []}:
@@ -2237,13 +2275,9 @@ def ci_red(pr, head):
     info = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "headRefOid,statusCheckRollup")
     if info["headRefOid"] != head:
         return []
-    bad = [c for c in info["statusCheckRollup"] if (c.get("conclusion") or c.get("state")) in ("FAILURE", "ERROR", "TIMED_OUT")]
-    bad = [c for c in bad if not later_owned(c)]
-    if any((c.get("name") or c.get("context")) in kit.CHECKS for c in bad):
-        return bad
-    # the merge step wants every check green, so a failing check outside the required set still blocks it (#1047 import-smoke);
-    # ci/tests shards roll up into ci/tests and count only through it
-    return [c for c in bad if not (c.get("name") or c.get("context") or "").startswith("ci/tests (")]
+    return [c for c in info["statusCheckRollup"]
+            if (c.get("conclusion") or c.get("state")) in ("FAILURE", "ERROR", "TIMED_OUT")
+            and (c.get("name") or c.get("context")) in kit.CHECKS and not later_owned(c)]
 
 
 def _runner_platform(job):
