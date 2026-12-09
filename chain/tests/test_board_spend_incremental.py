@@ -71,5 +71,21 @@ ts = [threading.Thread(target=bd.spend_runs) for _ in range(8)]
 [t.join() for t in ts]
 check("eight requests at once read the new row once", SEEN, [5])
 
+original_budgets = bd.CONF.budgets
+original_spend_runs, original_gh_json = bd.spend_runs, bd.gh_json
+del bd.CONF.budgets
+bd.spend_runs = lambda: []
+bd.gh_json = lambda *args, **kwargs: []
+bd.table_cache = {"at": 0, "data": None}
+missing_budgets_error = None
+try:
+    bd.spend_table()
+except AttributeError as error:
+    missing_budgets_error = str(error)
+finally:
+    bd.CONF.budgets = original_budgets
+    bd.spend_runs, bd.gh_json = original_spend_runs, original_gh_json
+check("missing budget settings disable estimates", missing_budgets_error, None)
+
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall spend-incremental checks passed")
 sys.exit(1 if fails else 0)
