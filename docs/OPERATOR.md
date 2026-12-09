@@ -84,7 +84,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    FAIL after it. Same head: review and audit are skipped. Head moved only by merging the base branch:
    one merge-only addendum (~3 minutes) covers the new head. No earlier PASS: the full review runs.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
-   required check sends the failing log lines to the fixer and no reviewer runs on that head. If all red
+   required check sends the failing log lines to the fixer and no reviewer runs on that head. Red checks outside
+   `[ci] checks` do not trigger a fixer or a rerun. If all red required
    checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
    job and platform instead. If a failed job ran on the host platform, including when a run-level URL
    makes its relationship to the required check ambiguous, the normal red-CI path applies. When every
