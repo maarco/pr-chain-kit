@@ -12,6 +12,21 @@ for wf in workflows:
         assert not re.search(r"git\s+config\s+--global", line), f"{wf.relative_to(ROOT)}:{n} writes global git config: {line.strip()}"
 
 ci = (ROOT / ".github/workflows/ci.yml").read_text()
-for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_COUNT"):
-    assert re.search(rf"^\s+{name}:", ci, re.M), f"ci.yml does not set {name} for the tests job"
+tests_job = re.search(r"(?ms)^  tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)", ci)
+assert tests_job, "ci.yml has no tests job"
+env = re.search(r"(?m)^    env:\n((?:^      .*\n)+)", tests_job.group(1))
+assert env, "ci.yml does not set environment variables for the tests job"
+expected = {
+    "GIT_AUTHOR_NAME": "ci",
+    "GIT_AUTHOR_EMAIL": "ci@example.invalid",
+    "GIT_COMMITTER_NAME": "ci",
+    "GIT_COMMITTER_EMAIL": "ci@example.invalid",
+    "GIT_CONFIG_COUNT": '"1"',
+    "GIT_CONFIG_KEY_0": "init.defaultBranch",
+    "GIT_CONFIG_VALUE_0": "main",
+}
+for name, value in expected.items():
+    assert re.search(rf"^      {name}:\s*{re.escape(value)}\s*$", env.group(1), re.M), (
+        f"ci.yml tests job must set {name} to {value}"
+    )
 print("PASS")
