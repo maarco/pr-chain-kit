@@ -30,6 +30,7 @@ def archive(version="0.2.0", *, complete=True):
         "chain/board/spend.html": "spend fixture\n",
         "chain/board/prs.html": "prs fixture\n",
         "chain/board/issues.html": "issues fixture\n",
+        "chain/budgets.py": (ROOT / "chain" / "budgets.py").read_text(),
         "chain/config.py": """from pathlib import Path
 class C:
  work=Path('/tmp'); models_file=Path('/dev/null'); board_config=''; checkout=Path('/tmp'); worktree_root=Path('/tmp'); slug=''
