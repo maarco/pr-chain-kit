@@ -388,8 +388,9 @@ migration schema, recovery, and unsupported-platform details.
   recorded. Compare the TRIPWIRE ledger row with `<work>/backup/` before removing STOP.
 - Agents get no GitHub credentials and a scratch HOME. No force push, no rebase, no admin merge, never
   `gpt-6-astra`.
-- Agents and commands run from a stage worktree use a private temp folder beside that worktree. Removing the worktree removes
-  the temp folder too; `pr-chain doctor` reports when system temp usage is above 80%.
+- Agents and commands run from a stage worktree use a private temp folder beside that worktree. An existing symlink at that
+  temp folder is rejected; fresh stage setup removes the link itself. Removing the worktree removes the temp folder too;
+  `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs `pick` must skip, one per line as `<pr> <reason>`.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 
@@ -431,3 +432,5 @@ without an attempt ID cannot prove an exit status and may be recreated after the
 A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way. Builds that actually run and fail remain `BUILD-FAILED` and need operator attention.
 
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
+
+When a retryable error reaches the per-head retry cap, investigate the stop reason and use **Reset Retries** on the pull request’s `/prs` page to let that head run again. The board removes `chain/needs-person` when necessary. If applying the label failed, the chain retries it on a later lap; the board action remains available in the meantime. This retry counter is separate from the PR-wide agent-run limit and **Allow More Runs**.
