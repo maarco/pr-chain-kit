@@ -2,10 +2,15 @@
 window.BoardActions = (() => {
  let actions=[];
  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const icons={
+  run:'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+  land:'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>',
+  build:'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>'
+ };
  async function load(refresh){try{const r=await fetch('/api/actions');actions=await r.json();if(refresh)refresh()}catch(_){}}
  function buttons(scope,n){return actions.filter(a=>a.scope===scope).map(a=>{
-  const icon=scope==='global'?esc(a.label):(({run:'▶',land:'⇣',build:'+'})[a.id]||'⋯');
-  return `<button type="button" class="board-action" data-action="${esc(a.id)}"${n?` data-number="${Number(n)}"`:''} aria-label="${esc(a.label)}" title="${esc(a.label+': '+a.help)}">${icon}</button>`
+  const icon=scope==='global'?'':(icons[a.id]||'');
+  return `<button type="button" class="board-action" data-action="${esc(a.id)}"${n?` data-number="${Number(n)}"`:''} aria-label="${esc(a.label)}" title="${esc(a.label+': '+a.help)}">${icon}<span>${esc(a.label)}</span></button>`
  }).join('')}
  function show(text){let el=document.getElementById('action-result');if(!el){el=document.createElement('div');el.id='action-result';el.setAttribute('role','status');el.title='Click to dismiss';el.onclick=()=>{el.hidden=true};document.body.append(el)}el.textContent=text;el.hidden=false}
  async function click(e){const b=e.target.closest('[data-action]');if(!b)return;e.stopPropagation();e.preventDefault();
