@@ -2330,6 +2330,26 @@ def foreign_platform_ci_failures(bad):
     return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found))
 
 
+def foreign_ci_hold(pr, head, bad, foreign):
+    """Hold unreadable foreign failures or failures still red after a foreign CI fix."""
+    state = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
+    fixed = state.get("foreign_ci_fix") or {}
+    if fixed.get("head") == head and set(fixed.get("jobs", [])) & set(foreign):
+        return True
+    for check in bad:
+        match = re.search(r"/runs/(\d+)/job/(\d+)", check.get("detailsUrl") or "")
+        if not match:
+            return True
+        try:
+            result = sh("gh", "run", "view", match.group(1), "-R", REPO, "--job", match.group(2),
+                        "--log-failed", timeout=120)
+        except (RuntimeError, OSError):
+            return True
+        if result.returncode or not extract_failed_test_ids(result.stdout) or "Traceback (most recent call last)" not in result.stdout:
+            return True
+    return False
+
+
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     """The fixer said a red check is flaky (does not reproduce, not in the PR's diff): rerun the failed jobs once per head and
     wait for the result. False when this head was already rerun or nothing could be rerun, so the chain ends NEEDS-HUMAN."""
@@ -2408,7 +2428,7 @@ def main_flake_rerun(pr, head, bad):
         and not ci_red(pr, head)
 
 
-def ci_findings(pr, rnd, head, bad):
+def ci_findings(pr, rnd, head, bad, foreign=None):
     """Red CI becomes a findings file for the fixer, so no reviewer or vision model runs on a head whose tests fail."""
     out = ["FAIL", f"head {head}", "Findings:"]
     for c in bad:
@@ -2416,11 +2436,14 @@ def ci_findings(pr, rnd, head, bad):
         lines = []
         if m:
             log_ = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-            lines = [msg[:300] for ln in log_.splitlines() if CI_FAILURE_LINE_RE.search(msg := re.sub(r"^.*?Z ", "", ln))][-25:]
+            lines = ([re.sub(r"^.*?Z ", "", ln) for ln in log_.splitlines()] if foreign else
+                     [msg[:300] for ln in log_.splitlines() if CI_FAILURE_LINE_RE.search(msg := re.sub(r"^.*?Z ", "", ln))][-25:])
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
                 "nothing in this PR's diff touches it (a flaky test)")
+        if foreign:
+            hint = ("this host cannot run " + ", ".join(foreign) + "; reason from the log and name the platform difference fixed")
         if name == "CodeQL":  # CodeQL cannot run in a fix lane; without the alerts a fixer can only say BLOCKED (#1065)
             lines += codeql_alerts(pr)
             hint = ("CodeQL cannot run here; the open alerts below are its evidence. Fix each one in the code, or end DISPUTE "
@@ -2951,9 +2974,12 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and (foreign := foreign_platform_ci_failures(
                 [check for check in bad if (check.get("name") or check.get("context")) in CHECKS])):
             head = branch_head(pr_info(pr))
-            ledger(pr=pr, stage="ci-platform-hold", head=head, jobs=foreign)
-            return die(pr, "NEEDS-PERSON", "required CI failed only on a platform this chain host does not run: "
-                       + ", ".join(foreign))
+            if foreign_ci_hold(pr, head, bad, foreign):
+                ledger(pr=pr, stage="ci-platform-hold", head=head, jobs=foreign)
+                return die(pr, "NEEDS-PERSON", "required CI failed only on a platform this chain host does not run: "
+                           + ", ".join(foreign))
+            verdict, vp, src = "FAIL", ci_findings(pr, rnd, head, bad, foreign), "review replaced by red CI"
+            red_bad = bad
         elif bad and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
             # red tests go to the fixer before any model reviews the head (a test main also fails is rerun once instead)
             head = branch_head(pr_info(pr))
@@ -3145,6 +3171,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             continue
         if new_head is None:
             return die(pr, "RESTING", f"fixer produced nothing usable: {note}")
+        if src == "review replaced by red CI" and foreign and new_head != head:
+            set_state(pr, foreign_ci_fix={"head": new_head, "jobs": foreign})
     # Ready (Haiku PASS + Opus audit PASS + UI PASS at this head, unless skipped by flags). Then, as often as main moves
     # (up to DRIFT_TRIES): fold main in, cover the moved head (merge-only addendum, or the full audit), CI, land.
     if from_gate and not a.no_gate and not approved:  # `land`: no audit ran in this process yet
