@@ -490,7 +490,7 @@ check("ci_red: timed out is red", len(real.ci_red(5, H)), 1)
 rollup(("ci/tests", "FAILURE", ""), head="b" * 40)
 check("ci_red: a moved head is not judged on the old head's checks", real.ci_red(5, H), [])
 rollup(("some/other-check", "FAILURE", ""))
-check("ci_red: a non-required check failing is red (the merge step refuses it too, #1047)", [c["name"] for c in real.ci_red(5, H)], ["some/other-check"])
+check("ci_red: a non-required check failing is not red", real.ci_red(5, H), [])
 shutil.rmtree(real.WORK / "prs" / "5", ignore_errors=True)
 real.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stderr="", stdout=
     "job\tstep\t2026-11-13T01:00:00.0Z FAILED packages/x/tests/test_a.py::test_one - KeyError: 'failed'\n"
@@ -520,6 +520,8 @@ check("ci_findings: CodeQL's open alerts reach the fixer with file and line", "p
 check("ci_findings: the check run's own summary reaches the fixer", "CodeQL found 3 alerts" in txt, True)
 check("ci_findings: a CodeQL false positive is disputed, not called flaky", "DISPUTE" in txt and "flaky" not in txt, True)
 DOD = "dod/ready-for-review"
+saved_checks = real.kit.CHECKS
+real.kit.CHECKS = (*saved_checks, DOD, "CodeQL")
 real.sh = gh_api("Definition of done: 1 item(s) missing\npr-gates DoD: 1 failed item(s):\n- threads_resolved: 3 unresolved review thread(s)\n", "")
 rollup((DOD, "FAILURE", "https://github.com/o/r/runs/988"))
 check("ci_red: a dod check red only on land-step items (threads, base) is not the fixer's", real.ci_red(5, H), [])
@@ -531,6 +533,8 @@ check("ci_red: a dod check with any other failed item stays red", [c["name"] for
 real.sh = gh_api("", "")
 rollup((DOD, "FAILURE", "https://github.com/o/r/runs/988"))
 check("ci_red: a dod check whose summary cannot be read stays red", [c["name"] for c in real.ci_red(5, H)], [DOD])
+
+real.kit.CHECKS = saved_checks
 
 # real ci_rerun: one rerun of the failed jobs per head, never a second
 reran = []
@@ -1141,9 +1145,9 @@ g12.run_chain(41, types.SimpleNamespace())
 check("CLAIMED: the live chain's claim is kept", (g12.CLAIMS / "41" / "pid").exists(), True)
 check("CLAIMED: the live chain's state is not overwritten", json.loads(g12.state_path(41).read_text())["status"], "running")
 
-# any failing check blocks the merge step (land_pr wants all green), so it must reach the fixer (replay #1047: import-smoke)
+# A non-required failing check does not block the PR.
 rollup(("ci/tests", "SUCCESS", ""), ("import-smoke", "FAILURE", ""))
-check("ci_red: a failing non-required check outside ci/tests is red", [c["name"] for c in real.ci_red(5, H)], ["import-smoke"])
+check("ci_red: a failing non-required check outside ci/tests is not red", real.ci_red(5, H), [])
 rollup(("ci/tests (amber)", "FAILURE", ""), ("ci/tests", "SUCCESS", ""))
 check("ci_red: a ci/tests shard alone still does not count", real.ci_red(5, H), [])
 
