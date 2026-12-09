@@ -643,9 +643,13 @@ class Client:
                 pr.update(link_map.get(pr["number"], {"closingIssuesReferences": [], "reviewDecision": None}))
         return out
 
-    def checks(self, sha):
+    def checks(self, sha, max_age=15, settled_max_age=None):
         """Check runs and commit statuses for a head SHA in statusCheckRollup shape, values upper-cased to GraphQL's
-        names; a running check keeps conclusion None. Every page is read; a short read raises."""
+        names; a running check keeps conclusion None. Every page is read; a short read raises.
+        settled_max_age: once every check of this SHA had finished, re-read it at most this often (the board's lists;
+        the chain's CI waits leave it None and stay at max_age)."""
+        if settled_max_age and self._load(f"settled:{sha}"):
+            max_age = max(max_age, settled_max_age)
         def runs_page(body):
             return {"total_count": body.get("total_count"),
                     "check_runs": [{"name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
@@ -657,10 +661,14 @@ class Client:
                     "statuses": [{"context": s.get("context"), "state": s.get("state"),
                                   "created_at": s.get("created_at"), "target_url": s.get("target_url")}
                                  for s in body.get("statuses") or []]}
-        runs = self.get_pages(f"repos/{self.repo}/commits/{sha}/check-runs?per_page=100", 10, project=runs_page,
-                              items="check_runs")
-        stats = self.get_pages(f"repos/{self.repo}/commits/{sha}/status?per_page=100", 10, project=status_page,
-                               items="statuses")
+        runs = self.get_pages(f"repos/{self.repo}/commits/{sha}/check-runs?per_page=100", 10, max_age,
+                              project=runs_page, items="check_runs")
+        stats = self.get_pages(f"repos/{self.repo}/commits/{sha}/status?per_page=100", 10, max_age,
+                               project=status_page, items="statuses")
+        if runs or stats:
+            done = all(c["status"] == "completed" for c in runs) and all(s["state"] != "pending" for s in stats)
+            if done:
+                self._store(f"settled:{sha}", {"fetched": time.time(), "body": True})
         out = [{"__typename": "CheckRun", "name": c["name"], "status": _upper(c["status"]),
                 "conclusion": _upper(c["conclusion"]), "startedAt": c["started_at"], "detailsUrl": c["html_url"],
                 "databaseId": c["id"]} for c in runs]
