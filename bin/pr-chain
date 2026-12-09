@@ -533,6 +533,21 @@ def state_path(pr):
     return d / "STATE.json"
 
 
+def pr_state_files():
+    """STATE.json of each ASCII-numbered PR folder, in PR-number order; stray folders are skipped."""
+    numbered = []
+    for sp in (WORK / "prs").glob("*/STATE.json"):
+        name = sp.parent.name
+        if not name.isascii() or not name.isdigit():
+            continue
+        try:
+            number = int(name)
+        except ValueError:
+            continue
+        numbered.append((number, sp))
+    return [sp for _, sp in sorted(numbered, key=lambda item: item[0])]
+
+
 @contextmanager
 def chain_label_lock(pr):
     import fcntl
@@ -559,16 +574,31 @@ def set_state(pr, **kw):
 RETRYABLE = tuple(k for k, v in FLOW["end_states"].items() if v.get("retryable"))  # flow.json "retryable": true
 RETRY_CAP = LIM["retry_cap"]
 LAND_TRIES = LIM["land_tries"]  # `resume` lands a LAND-STOPPED PR again when the PR changed on GitHub, this many times per head
+# ponytail: a rate limit, an HTTP 5xx or a fold timeout uses no retry, up to TRANSIENT_CAP times per head; after that it counts
+# like any other error, so a timeout that never stops still parks. Ceiling: no wait for the rate limit to reset, the loop cadence
+# is the only delay. Upgrade: read the reset time from the gh error and rest until then.
+TRANSIENT_WHY = re.compile(r"\bgh\b.*?(?:API rate limit|secondary rate limit|HTTP 5\d\d)|fold\.py.*?(?:subprocess\.TimeoutExpired|timed out after \d+ (?:s|seconds))|npm ci: timed out after \d+ s", re.IGNORECASE)
+TRANSIENT_STATES = ("ERROR", "FETCH-FAILED")  # the host's own call failed; CI-RED and the rest come from the PR
+TRANSIENT_CAP = 10
 
 
 def die(pr, status, why):
     log(f"#{pr} {status}: {why}")
+    if not pr:  # no PR to record on (None, or 0 from a bad argument) (a pick or resume that failed before it had one): the ledger keeps the row, no prs/None folder
+        ledger(pr=None, stage="end", status=status, why=why)
+        return status
     sp = state_path(pr)
     cur = json.loads(sp.read_text()) if sp.exists() else {}
     key = "land_tries" if status == "LAND-STOPPED" else "retries" if status in RETRYABLE else None
     extra = {}
+    h = cur.get("head") or ""
+    if key == "retries" and status in TRANSIENT_STATES and TRANSIENT_WHY.search(why or ""):  # the host failed, not the PR: no retry until TRANSIENT_CAP at this head
+        seen = (cur.get("transient") or {}).get(h, 0) + 1
+        if seen <= TRANSIENT_CAP:
+            extra["transient"] = {h: seen}
+            why = f"transient, not counted ({seen} of {TRANSIENT_CAP} at this head): {why}"
+            key = None
     if key:  # counted per head: a new head starts from zero
-        h = cur.get("head") or ""
         extra[key] = {h: (cur.get(key) or {}).get(h, 0) + 1}
     if status == "RESTING":  # models could not finish it: back after 1, 2, 4, then 8 h at one head; never parked for a person
         # Key the rest on the head GitHub shows now. STATE.head goes stale when the chain folds main in (or a fixer pushes) and
@@ -4223,9 +4253,7 @@ def doctor():
         open_prs = None
         rows.append(dict(kind="github-unreadable", what=str(e)[:120], action="none"))
     states = {}
-    for sp in (WORK / "prs").glob("*/STATE.json"):
-        if not sp.parent.name.isdigit():
-            continue
+    for sp in pr_state_files():
         n, st = int(sp.parent.name), json.loads(sp.read_text())
         s, states[n] = st.get("status"), st.get("status")
         if open_prs is not None and n not in open_prs and s not in ("MERGED", "CLOSED", "BATCH-READY"):  # resume tells merged from closed
@@ -4315,7 +4343,7 @@ def resume_all(a):
     results, later = [], []
     batch = CFG.land_mode == "batch"
     owned = tuple(s for s in RESUME_OWNED if s != "BATCH-READY" or not batch)  # batch mode: batch_step takes those
-    for sp in sorted((WORK / "prs").glob("*/STATE.json")):
+    for sp in pr_state_files():
         st = json.loads(sp.read_text())
         if st.get("status") not in owned:
             continue
@@ -4460,11 +4488,10 @@ merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's g
 def batch_ready():
     """PR number -> STATE of every PR that waits for a batch."""
     found = {}
-    for sp in (WORK / "prs").glob("*/STATE.json"):
-        if sp.parent.name.isdigit():
-            st = json.loads(sp.read_text())
-            if st.get("status") == "BATCH-READY":
-                found[int(sp.parent.name)] = st
+    for sp in pr_state_files():
+        st = json.loads(sp.read_text())
+        if st.get("status") == "BATCH-READY":
+            found[int(sp.parent.name)] = st
     return dict(sorted(found.items()))
 
 
@@ -4977,7 +5004,7 @@ def batch_step(a):
 def resume_note():
     """What `resume` prints when no PR moved: the PRs still at the human gate. It used to print "nobody is waiting on a
     person" while #766 sat there (11-13)."""
-    waiting = sorted(int(sp.parent.name) for sp in (WORK / "prs").glob("*/STATE.json") if json.loads(sp.read_text()).get("status") == "AWAIT-HUMAN")
+    waiting = sorted(int(sp.parent.name) for sp in pr_state_files() if json.loads(sp.read_text()).get("status") == "AWAIT-HUMAN")
     return f"no PR moved; still waiting on a person: {', '.join(f'#{p}' for p in waiting)}" if waiting else "nobody is waiting on a person"
 
 
@@ -5018,7 +5045,7 @@ def backup_config():
 
 
 def cmd_status(_a):
-    for p in sorted((WORK / "prs").glob("*/STATE.json"), key=lambda x: int(x.parent.name)):
+    for p in pr_state_files():
         s = json.loads(p.read_text())
         # status null = requeued by hand; `pick` treats it as free, so print it that way instead of crashing
         print(f"#{p.parent.name:>4} {s.get('status') or 'free':14} round {s.get('round') or '-'} head {str(s.get('head') or '')[:8]} "
@@ -5165,7 +5192,7 @@ def main():
                     doctor()  # every loop lap runs resume: the doctor rides along without a loop restart
                     return resume_all(a) or resume_note()
             except RuntimeError as e:
-                return die(getattr(a, "pr", 0), "ERROR", str(e)[:200])
+                return die(getattr(a, "pr", None), "ERROR", str(e)[:200])
             results = []
             for _ in range(a.count):  # auto: a free PR first, else a free issue, else scout for new issues
                 if STOPFILE.exists():
