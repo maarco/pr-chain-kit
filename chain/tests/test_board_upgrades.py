@@ -43,6 +43,7 @@ def make_archive(version="0.2.0", *, manifest=None, config_py: str | None = None
         "pr-chain.toml": "[repo]\nslug = 'owner/name'\n",
         "bin/pr-chain": "#!/bin/sh\n",
         "bin/pr-chain-loop": "#!/bin/sh\n",
+        "chain/budgets.py": (ROOT / "chain" / "budgets.py").read_text(encoding="utf-8"),
         "chain/board/config.html": "board fixture\n",
         "chain/board/wiki.html": "wiki fixture\n",
         "chain/board/spend.html": "spend fixture\n",

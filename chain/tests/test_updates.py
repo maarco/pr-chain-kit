@@ -35,6 +35,7 @@ def archive(version="0.2.0", *, complete=True, without=None):
         "chain/board/runs.js": (ROOT / "chain/board/runs.js").read_text(),
         "chain/board/repo.js": (ROOT / "chain/board/repo.js").read_text(),
         "chain/board_actions.py": (ROOT / "chain/board_actions.py").read_text(),
+        "chain/budgets.py": (ROOT / "chain" / "budgets.py").read_text(),
         "chain/config.py": """from pathlib import Path
 class C:
  work=Path('/tmp'); models_file=Path('/dev/null'); board_config=''; checkout=Path('/tmp'); worktree_root=Path('/tmp'); slug=''

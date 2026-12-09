@@ -137,12 +137,19 @@ class Cfg:
         proj = data.get("project", {})
         notify = data.get("notify", {})
         updates = data.get("updates", {})
+        budgets = data.get("budgets", {})
         tools = data.get("tools", {})
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
         board = data.get("board", {})
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
+        self.budgets = {
+            "enabled": budgets.get("enabled", False) is True,
+            "sizes": budgets.get("sizes", {}),
+            "tags": budgets.get("tags", {}),
+            "overrides": budgets.get("overrides", {}),
+        }
 
         self.slug = env.get("KIT_REPO") or repo.get("slug") or ""
         self.owner, _, self.name = self.slug.partition("/")
