@@ -269,15 +269,28 @@ def gh_cached(key, ttl, *args):
             return json.loads(path.read_text())
     except (OSError, ValueError):
         pass
-    data = gh_json(*args)
     if DRY:  # a dry run writes nothing
-        return data
+        return gh_json(*args)
     try:
         GH_CACHE.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(path, data)  # ponytail: one small file per head SHA, never pruned; a doctor sweep if it grows
+        lock = open(GH_CACHE / "cache.lock", "a")
     except OSError:
-        pass
-    return data
+        return gh_json(*args)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if ttl is None or time.time() - path.stat().st_mtime < ttl:
+                return json.loads(path.read_text())
+        except (OSError, ValueError):
+            pass
+        data = gh_json(*args)
+        try:
+            write_json_atomic(path, data)  # ponytail: one small file per head SHA, never pruned; a doctor sweep if it grows
+        except OSError:
+            pass
+        return data
+    finally:
+        lock.close()
 
 
 def ledger(**kw):
