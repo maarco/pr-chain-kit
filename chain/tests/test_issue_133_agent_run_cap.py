@@ -73,6 +73,7 @@ pc = types.SimpleNamespace(
     CHECKS=("ci/tests",),
     ci_red=lambda _pr, _head: [{"name": "ci/tests", "conclusion": "FAILURE"}],
     foreign_platform_ci_failures=lambda _bad: ["macOS tests (macOS)"] ,
+    foreign_ci_hold=lambda *_args: True,
     pr_info=lambda _pr: {},
     branch_head=lambda _info: head,
     main_flake_rerun=lambda *_args: False,
@@ -114,6 +115,7 @@ called = []
 pc = types.SimpleNamespace(
     CHECKS=("ci/tests",), DRY=True, ci_red=lambda *_args: bad,
     foreign_platform_ci_failures=module.foreign_platform_ci_failures,
+    foreign_ci_hold=lambda *_args: True,
     branch_head=lambda _info: "a" * 40, pr_info=lambda _pr: {},
     main_flake_rerun=lambda *_args: False,
     ci_findings=lambda *_args: called.append("fixer"),
