@@ -223,6 +223,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes zero and negative ledger PR IDs from PR totals; those rows are counted as non-PR keys.
+- A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
 - Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
@@ -331,6 +332,27 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
   When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
+
+### Per-issue spend budgets
+
+Budgets are opt-in with `[budgets] enabled = true`. Before an issue builder starts, the chain records an estimate using
+the acceptance bullet count, named files, and configured effort tags. The selected size and its basis are saved in the
+issue state. `[budgets.overrides]` can set an issue number to `small`, `medium`, `large`, `extra_large`, or
+`extra_extra_large`; without an override, the estimate is used. Size amounts default to $2/100k, $10/500k,
+$25/1.25M, $50/2.5M, and $100/5M (USD/tokens).
+The `sizes`, `tags`, and `overrides` tables under `[budgets]` in `pr-chain.toml` let organizations tune size amounts,
+effort steps, and issue-specific size choices.
+The built-in tags are `ui`, `tests:shallow`, `tests:normal`, `tests:deep`, `tests:extra_deep`, and
+`tests:extra_extra_large`; their estimate steps are configurable under `[budgets.tags]`. Test-depth tags also
+ask the builder for deeper or lighter regression tests. The `ui` tag asks for matching docs and screenshot proof;
+the normal UI human approval gate still applies. These are starting values; tune them from your recorded spend
+before enabling the feature.
+
+At each agent stage boundary, the chain compares accumulated issue spend with both configured limits. If either known
+total exceeds its budget, the PR ends `NEEDS-PERSON` with the spend, budget, and remaining stage in its reason. Unknown
+actual cost stays unknown and cannot trigger the dollar limit. If an active limit cannot be checked because a run's
+usage is unknown, the stage parks as `NEEDS-PERSON` for review. The `/spend` page shows issue actuals against budgets;
+the open-issue summary estimates fetched open issues before work begins.
 
 ## Stable release updates
 
