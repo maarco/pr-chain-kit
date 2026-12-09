@@ -31,6 +31,9 @@ def test_lock_status():
         assert board.lock_info(1580) == {"locked": False}
         assert (lock / "pid").read_text() == "invalid"
 
+        (lock / "pid").write_text("١")
+        assert board.lock_info(1580) == {"locked": False}
+
         (lock / "pid").write_bytes(b"\xff")
         assert board.lock_info(1580) == {"locked": False}
 
