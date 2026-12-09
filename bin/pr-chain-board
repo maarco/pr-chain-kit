@@ -2410,7 +2410,11 @@ def budget_estimate(n):
     compute_unknown = issue["compute_unknown"] + int(not issue["compute_runs"])
     model_usd = None if model_unknown else round(issue["usd"], 4)
     compute_usd = None if compute_unknown else issue["compute_usd"]
-    total_usd = None if model_unknown or compute_unknown or compute_usd is None else round(model_usd + compute_usd, 4)
+    total_usd = None
+    if not model_unknown and not compute_unknown and compute_usd is not None:
+        total = model_usd + compute_usd
+        if math.isfinite(total):
+            total_usd = round(total, 4)
     return dict(model_usd=model_usd, compute_usd=compute_usd, total_usd=total_usd,
                 model_unknown=model_unknown, compute_unknown=compute_unknown)
 
