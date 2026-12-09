@@ -40,7 +40,12 @@ def proc_cwds(own_only=False):
 
 def pid_alive(pid):
     """Return whether pid belongs to a live process, treating unreaped exits as dead."""
-    pid = int(pid)
+    if isinstance(pid, str):
+        if not pid.isascii() or not pid.isdecimal():
+            return False
+        pid = int(pid)
+    elif isinstance(pid, bool) or not isinstance(pid, int):
+        return False
     if pid <= 0:
         return False
     os.kill(pid, 0)
