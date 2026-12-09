@@ -84,7 +84,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    FAIL after it. Same head: review and audit are skipped. Head moved only by merging the base branch:
    one merge-only addendum (~3 minutes) covers the new head. No earlier PASS: the full review runs.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
-   required check sends the failing log lines to the fixer and no reviewer runs on that head. If all red
+   required check sends the failing log lines to the fixer and no reviewer runs on that head. Red checks outside
+   `[ci] checks` do not trigger a fixer or a rerun. If all red required
    checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
    job and platform instead. If a failed job ran on the host platform, including when a run-level URL
    makes its relationship to the required check ambiguous, the normal red-CI path applies. When every
@@ -408,7 +409,7 @@ without an attempt ID cannot prove an exit status and may be recreated after the
 ## Editing the code
 
 1. Edit `bin/pr-chain` on a branch; a chain already running keeps the code it started with.
-2. Run the tests (`python3 -B chain/tests/test_*.py`, scratch git repos and stubs; no agents, no `gh`).
+2. Run the tests (`python3 -B chain/tests/test_*.py`, scratch git repos; no agents, no GitHub login).
 3. `pr-chain` edits need no restart. `pr-chain-board` edits need a board restart. `pr-chain-loop` edits
    apply only after a loop restart.
 4. Prompt files are read fresh for every agent launch. Never add a new `{{NAME}}` placeholder while a
