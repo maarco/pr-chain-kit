@@ -1,0 +1,43 @@
+"""Resume approved PRs when required CI never starts before the wait limit."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+loader = importlib.machinery.SourceFileLoader("issue340_timeout_chain", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+
+
+class WaitingCiTimeout(unittest.TestCase):
+    def test_missing_required_check_after_wait_limit_restarts_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            state = {"status": "WAITING-CI", "head": "h1", "gate_head": "h1", "ci_wait": "",
+                     "ci_wait_at": {"h1": 0}}
+            path = work / "prs" / "1" / "state.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(state))
+            info = {"state": "OPEN", "author": {"login": "owner"}, "headRefOid": "h1",
+                    "mergeStateStatus": "CLEAN"}
+            rollup = {"headRefOid": "h1", "statusCheckRollup": [{"name": "dod/ready-for-review",
+                       "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+            args = types.SimpleNamespace()
+            with patch.object(pc, "WORK", work), patch.object(pc, "STOPFILE", work / "STOP"), \
+                    patch.object(pc, "OUR_AUTHORS", {"owner"}), patch.object(pc, "pr_info", return_value=info), \
+                    patch.object(pc, "branch_head", return_value="h1"), patch.object(pc, "gh_json", return_value=rollup), \
+                    patch.object(pc.kit, "CHECKS", ["required-ci"]), patch.object(pc, "LIM", dict(pc.LIM, ci_wait_max_minutes=1)), \
+                    patch.object(pc.time, "time", return_value=120), patch.object(pc, "run_chain") as run:
+                pc.resume_all(args)
+            run.assert_called_once_with(1, args, approved=state)
+
+
+if __name__ == "__main__":
+    unittest.main()
