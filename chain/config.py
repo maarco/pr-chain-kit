@@ -3,12 +3,12 @@
 Importing this module reads nothing: CFG starts unconfigured, with every folder pointing at os.devnull. One call fills it.
   configure_standalone()      the bin/ scripts and `pr-chain init`: the file, then KIT_* / PR_CHAIN_* variables win over it
                               (a test or an operator can override one value without editing anything).
-  configure(settings, data_dir)  a host (the kollab plugin): settings as a dict, every folder under data_dir; no
+  configure(settings, data_dir)  a host plugin: settings as a dict, every folder under data_dir; no
                               environment variable and no file is read.
 Everything in the file is a default.
 
 Relative paths in the file resolve against the repo root; ~ expands. The neutral pr-chain.toml ships safe
-defaults; examples/kollab/pr-chain.toml reproduces the original hard-coded setup exactly.
+defaults for new installations.
 """
 from __future__ import annotations
 
@@ -20,15 +20,17 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
 
 from atomic import write_json_atomic
+from mise_env import keep_mise_home
 
 ROOT = Path(__file__).resolve().parents[1]          # the repo root: bin/, chain/, pr-chain.toml
 CHAIN_DIR = ROOT / "chain"
-ENV_PREFIXES = ("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_")  # variables a child process never inherits
+ENV_PREFIXES = ("KIT_", "PR_CHAIN_", "GH_", "GITHUB_")  # variables a child process never inherits
 UNSET = Path(os.devnull)                            # a folder nobody configured: a write there fails, it never lands somewhere real
 TEMPLATE_SLUG = "owner/name"                        # the placeholder repo in the shipped pr-chain.toml: it names no real repo
 SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -187,7 +189,9 @@ class Cfg:
         self.changelog_forbidden = tuple(chlog.get("forbidden", []))
         self.fragment_dir = chlog.get("fragment_dir", "")
 
-        self.ui_enabled = bool(ui.get("enabled", True))
+        self.ui_enabled = ui.get("enabled", True)
+        if not isinstance(self.ui_enabled, bool):
+            raise SystemExit("pr-chain.toml [ui] enabled must be a boolean")
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")
@@ -213,7 +217,14 @@ class Cfg:
             raise SystemExit(f"pr-chain.toml [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
 
         self.gh = str(tools.get("gh") or "")  # [tools] gh: the gh binary; empty = the first gh on PATH
-        self.agent_env = dict(agent.get("env", {}))
+        deny_prefixes = agent.get("env_deny_prefixes", [])
+        if not isinstance(deny_prefixes, list) or any(not isinstance(p, str) or not p for p in deny_prefixes):
+            raise SystemExit("pr-chain.toml [agent].env_deny_prefixes must be a list of nonempty strings")
+        self.env_deny_prefixes = tuple(deny_prefixes)
+        agent_env = agent.get("env", {})
+        if not isinstance(agent_env, dict):
+            raise SystemExit("pr-chain.toml [agent].env must be a table")
+        self.agent_env = dict(agent_env)
         # [agent] env_allowlist: when set (even empty) a stage agent sees only these names plus [agent] env. None = off.
         self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
@@ -237,7 +248,7 @@ class Cfg:
         self.notify_cmd = notify.get("command", "")  # pages the operator when the loop is down; empty = no page
         self.updates_enabled = isinstance(updates, dict) and updates.get("enabled", False) is True
         raw_interval = updates.get("check_interval_hours", 6) if isinstance(updates, dict) else 6
-        if type(raw_interval) in (int, float) and math.isfinite(raw_interval) and raw_interval > 0:
+        if type(raw_interval) in (int, float) and 0 < raw_interval <= sys.float_info.max / 3600:
             self.updates_check_interval_hours = raw_interval
         else:
             self.updates_check_interval_hours = 6
@@ -274,7 +285,8 @@ def seed_prompts(dest: Path) -> None:
     """Copy each kit prompt into dest the first time that name is seen. An edited prompt is never overwritten and a
     prompt the user deleted is never copied again; a prompt a later kit version adds is copied once. Safe to call every run."""
     try:
-        done = set(json.loads((dest / SEEDED).read_text()))
+        cached = json.loads((dest / SEEDED).read_text())
+        done = set(cached) if isinstance(cached, list) and all(isinstance(name, str) for name in cached) else set()
     except (OSError, ValueError):
         done = set()
     new = [f for f in sorted(PROMPTS_BASE.glob("*.md")) if f.name not in done]
@@ -314,7 +326,7 @@ def updates_check_interval_seconds() -> int:
         if not isinstance(updates, dict):
             return default
         hours = updates.get("check_interval_hours", 6)
-        if type(hours) in (int, float) and math.isfinite(hours) and hours > 0:
+        if type(hours) in (int, float) and 0 < hours <= sys.float_info.max / 3600:
             return max(60, round(hours * 3600))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         pass
@@ -322,7 +334,7 @@ def updates_check_interval_seconds() -> int:
 
 
 def configure(settings: dict, data_dir) -> Cfg:
-    """The host's entry (the kollab plugin): settings as a dict, every folder under data_dir. Reads no environment
+    """The host plugin's entry: settings as a dict, every folder under data_dir. Reads no environment
     variable and no file, so two installs on one host never share settings or folders."""
     global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED
     CONFIGURED = True
@@ -403,10 +415,9 @@ def gh_bin() -> str:
 
 def child_env(environ=None) -> dict:
     """The environment for a child process (a stage agent, a ruff run): the parent's variables minus every KIT_,
-    PR_CHAIN_, KOLLAB_, GH_ and GITHUB_ one, so no GitHub token or host setting reaches it. HOME and PATH stay, so the
-    agent CLIs keep their logins."""
+    PR_CHAIN_, GH_, GITHUB_ or configured prefix. HOME and PATH stay unless explicitly denied."""
     src = os.environ if environ is None else environ
-    return {k: v for k, v in src.items() if not k.startswith(ENV_PREFIXES)}
+    return {k: v for k, v in src.items() if not k.startswith(ENV_PREFIXES + CFG.env_deny_prefixes)}
 
 
 TOKEN_PREFIXES = ("ghp_", "github_pat_", "gho_", "ghs_", "ghu_")  # GitHub token formats: a value like this is never passed on
@@ -414,8 +425,9 @@ TOKEN_PREFIXES = ("ghp_", "github_pat_", "gho_", "ghs_", "ghu_")  # GitHub token
 
 def stage_env(extra=None, home=None, environ=None, profile=None) -> dict:
     """The environment for one stage agent. Default: child_env() plus extra plus [agent] env. With [agent] env_allowlist
-    set: only the listed names from the parent (still without KIT_/PR_CHAIN_/KOLLAB_/GH_/GITHUB_), then extra and
-    [agent] env, and every value that starts like a GitHub token is dropped whatever its name. home replaces HOME."""
+    set: only the listed names from the parent (still without built-in and configured denied prefixes), then extra and
+    [agent] env, and every value that starts like a GitHub token is dropped whatever its name. Mise stays on the
+    original HOME so a command can safely set its own HOME. home replaces HOME."""
     src = os.environ if environ is None else environ
     allowlist = profile["env_allowlist"] if profile else CFG.env_allowlist
     if allowlist is None:
@@ -426,6 +438,7 @@ def stage_env(extra=None, home=None, environ=None, profile=None) -> dict:
     env.update(CFG.agent_env)
     if allowlist is not None:
         env = {k: v for k, v in env.items() if not str(v).startswith(TOKEN_PREFIXES)}
+    keep_mise_home(env, src)
     if home is not None:
         env["HOME"] = str(home)
     return env

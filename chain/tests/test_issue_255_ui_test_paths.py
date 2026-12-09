@@ -1,4 +1,4 @@
-"""#255: in the kollab example config, web UI test files are not UI paths; real UI files still are."""
+"""#255: in the neutral test config, web UI test files are not UI paths; real UI files still are."""
 import json
 import os
 import pathlib
@@ -8,17 +8,17 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
 src = root / "bin/pr-chain"
-cfg = root / "examples/kollab/pr-chain.toml"
+cfg = root / "chain/tests/test-config.toml"
 paths = {
-    "packages/kollabor-webui/frontend/src/plugins/tagged-text.test.ts": False,
-    "packages/kollabor-webui/frontend/src/components/Foo.spec.tsx": False,
-    "packages/kollabor-webui/frontend/src/lib/x.test.mjs": False,
-    "packages/kollabor-webui/frontend/tests/refresh-2140.test.tsx": False,
-    "packages/kollabor-webui/frontend/src/App.tsx": True,
-    "packages/kollabor-webui/frontend/src/lib/api.ts": True,
-    "packages/kollabor-webui/frontend/src/styles.css": True,
-    "packages/kollabor-webui/frontend/index.html": True,
-    "packages/kollabor-webui/frontend/src/test-utils.ts": True,
+    "packages/web/frontend/src/plugins/tagged-text.test.ts": False,
+    "packages/web/frontend/src/components/Foo.spec.tsx": False,
+    "packages/web/frontend/src/lib/x.test.mjs": False,
+    "packages/web/frontend/tests/refresh-2140.test.tsx": False,
+    "packages/web/frontend/src/App.tsx": True,
+    "packages/web/frontend/src/lib/api.ts": True,
+    "packages/web/frontend/src/styles.css": True,
+    "packages/web/frontend/index.html": True,
+    "packages/web/frontend/src/test-utils.ts": True,
 }
 probe = ("import importlib.machinery as m, importlib.util as u, json, sys; "
          f"l = m.SourceFileLoader('p', {str(src)!r}); p = u.module_from_spec(u.spec_from_loader('p', l)); l.exec_module(p); "
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="i255--prc") as tmp:
                        capture_output=True, text=True)
 if r.returncode:
     print(r.stdout, r.stderr)
-    sys.exit("FAIL: bin/pr-chain did not load with examples/kollab/pr-chain.toml")
+    sys.exit("FAIL: bin/pr-chain did not load with chain/tests/test-config.toml")
 got = json.loads(r.stdout.strip().splitlines()[-1])
 fails = [q for q, want in paths.items() if got[q] != want]
 for q, want in paths.items():

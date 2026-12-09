@@ -15,7 +15,7 @@ loader = importlib.machinery.SourceFileLoader("prchain", str(src))
 chain = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader))
 loader.exec_module(chain)
 
-CHANGELOGS = ("CHANGELOG.md", "kollabor/updates/CHANGELOG.md")
+CHANGELOGS = ("CHANGELOG.md", "app/updates/CHANGELOG.md")
 
 
 def git(*a):
@@ -70,9 +70,9 @@ assert blamed(head2, new2) == ["CHANGELOG.md"], f"a real changelog edit must sti
 
 # case 3: the nested changelog path is caught the same way
 head3 = new2
-commit("kollabor/updates/CHANGELOG.md", "notes\n", "fixer edits the nested changelog")
+commit("app/updates/CHANGELOG.md", "notes\n", "fixer edits the nested changelog")
 new3 = git("rev-parse", "HEAD")
-assert blamed(head3, new3) == ["kollabor/updates/CHANGELOG.md"], blamed(head3, new3)
+assert blamed(head3, new3) == ["app/updates/CHANGELOG.md"], blamed(head3, new3)
 
 # case 4: no origin/main ref (a worktree that never fetched): fall back to the raw range, guard stays on
 git("update-ref", "-d", "refs/remotes/origin/main")

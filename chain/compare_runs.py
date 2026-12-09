@@ -130,7 +130,7 @@ def run(*, repo: Path, worktree_root: Path, work: Path, issue: int, brief: Path,
         run_brief.write_text(brief.read_text())
         argv = [part.replace("{brief}", str(run_brief)) for part in argv]
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "KOLLAB_"))}
+               if not key.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_"))}
         start = time.monotonic()
         with (run_dir / "out.jsonl").open("w") as out, (run_dir / "err.txt").open("w") as err:
             try:

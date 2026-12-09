@@ -15,7 +15,7 @@ PYTEST_MODULES = {
     "test_project_report.py",
 }
 # These existing standalone files use dynamic dispatch to run their test functions.
-SCRIPT_HARNESSES = {"test_kollab_plugin.py", "test_pr_text_snapshot.py", "test_review_gate_routing.py"}
+SCRIPT_HARNESSES = {"test_host_plugin.py", "test_pr_text_snapshot.py", "test_review_gate_routing.py"}
 
 
 class ExecutedCalls(ast.NodeVisitor):

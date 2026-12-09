@@ -273,10 +273,10 @@ def ci_red(ctx, args):
         ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
         pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
         return "platform_hold"
-    if bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), bad):  # a test main also fails is rerun once instead
+    if required_bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), required_bad):  # a test main also fails is rerun once instead
         ctx.head = _head(ctx)
-        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, bad), "review replaced by red CI"
-        ctx.red_bad = bad
+        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, required_bad), "review replaced by red CI"
+        ctx.red_bad = required_bad
         return "dry" if _verdict(ctx) else "red"
     return "not_red"
 
@@ -495,8 +495,11 @@ def agent_fix(ctx, args):
                 ctx.prev_key = None
                 ctx.counts["rounds"] -= 1
                 return "flaky_rerun"
-            ctx.why = "a fixer disputed synthetic findings; see " + str(ctx.vp)
-            return "synthetic_dispute"
+            decision, reason = pc.judge_dispute(pr, ctx.vp, note)
+            if decision != "CONTINUE":
+                ctx.why = f"a fixer disputed synthetic findings; escalation agent: {reason}; see {ctx.vp}"
+                return "synthetic_dispute"
+            pc.log(f"#{pr} round {rnd} the escalation agent upheld the fixer's dispute ({reason}); the next round checks again")
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
     ctx.extra = ""

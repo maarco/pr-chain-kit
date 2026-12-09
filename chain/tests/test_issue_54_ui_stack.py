@@ -16,7 +16,9 @@ assert script.is_file(), "kit UI stack script is missing"
 
 with tempfile.TemporaryDirectory(prefix="issue-54-ui-stack-") as temp:
     out = pathlib.Path(temp) / "stack"
-    env = {**os.environ, "HOME": str(pathlib.Path(temp) / "home")}
+    empty_path = pathlib.Path(temp) / "empty-path"
+    empty_path.mkdir()
+    env = {**os.environ, "HOME": str(pathlib.Path(temp) / "home"), "PATH": str(empty_path)}
     up = subprocess.run([sys.executable, str(script), "up", "--wt", str(ROOT), "--dir", str(out), "--python", sys.executable],
                         check=False, env=env, capture_output=True, text=True, timeout=30)
     assert up.returncode == 0, up.stdout + up.stderr
