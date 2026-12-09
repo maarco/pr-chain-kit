@@ -1,6 +1,7 @@
 """Issue budget estimates keep model and compute costs separate."""
 import importlib.machinery
 import importlib.util
+import json
 import pathlib
 import time
 
@@ -14,12 +15,16 @@ board.spend_runs = lambda: [
      "usd": 2.0, "compute_usd": 0.25, "compute_unknown": False, "model": "fixture", "real": "fixture"},
     {"pr": 101, "ts": "2026-11-29T10:00:00", "end": False, "role": "audit", "secs": 60, "tok": 20,
      "usd": 3.0, "compute_usd": None, "compute_unknown": True, "model": "fixture", "real": "fixture"},
+    {"pr": 102, "ts": "2026-11-29T10:00:00", "end": False, "role": "review", "secs": 60, "tok": 30,
+     "usd": 1e308, "compute_usd": 1e308, "compute_unknown": False, "model": "fixture", "real": "fixture"},
 ]
 pull_requests = [
     {"number": 100, "title": "Compute estimate #84", "state": "OPEN", "headRefName": "issue-84",
      "closingIssuesReferences": [{"number": 84}]},
     {"number": 101, "title": "Compute estimate #85", "state": "OPEN", "headRefName": "issue-85",
      "closingIssuesReferences": [{"number": 85}]},
+    {"number": 102, "title": "Compute estimate #86", "state": "OPEN", "headRefName": "issue-86",
+     "closingIssuesReferences": [{"number": 86}]},
 ]
 
 
@@ -54,6 +59,11 @@ assert known == {"model_usd": 2.0, "compute_usd": 0.25, "total_usd": 2.25,
 unknown = board.issue_detail(85)["budget_estimate"]
 assert unknown == {"model_usd": 3.0, "compute_usd": None, "total_usd": None,
                    "model_unknown": False, "compute_unknown": 1}, unknown
+overflow = board.budget_estimate(86)
+assert json.loads(json.dumps(overflow, allow_nan=False)) == {
+    "model_usd": 1e308, "compute_usd": 1e308, "total_usd": None,
+    "model_unknown": False, "compute_unknown": 0,
+}, overflow
 
 issue_page = (root / "chain/board/issues.html").read_text()
 assert "Budget Estimate" in issue_page and "model" in issue_page and "compute" in issue_page
