@@ -120,16 +120,17 @@ def main():
         # 3. Retry cap on ERROR: retries 1 & 2 post no needs-person comment; retry RETRY_CAP adds label and posts reason + count.
         head3 = "c3d4e5f60718293a4b5c6d7e8f901234567890ab"
         pc.set_state(12, head=head3, round=1)
+        retry_reason = "git worktree add: missing but already registered worktree"
         for attempt in range(1, pc.RETRY_CAP + 1):
             calls.clear()
-            pc.die(12, "ERROR", "fold.py 12 --push: timed out after 900 s")
+            pc.die(12, "ERROR", retry_reason)
             pr_comments = [c for c in calls if c[:3] == ("gh", "pr", "comment")]
             if attempt < pc.RETRY_CAP:
                 assert not pr_comments, f"attempt {attempt} should not post needs-person comment"
             else:
                 assert len(pr_comments) == 1, calls
                 body12 = pr_comments[0][pr_comments[0].index("--body") + 1]
-                assert f"{pc.RETRY_CAP}/{pc.RETRY_CAP}" in body12 and "ERROR" in body12 and "timed out after 900 s" in body12
+                assert f"{pc.RETRY_CAP}/{pc.RETRY_CAP}" in body12 and "ERROR" in body12 and retry_reason in body12
 
         # 4. Failed label add must not post misleading comment; failed comment must not crash die().
         pc.set_state(13, head=head1, round=1)
