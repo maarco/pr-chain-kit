@@ -74,7 +74,7 @@ check("eight requests at once read the new row once", SEEN, [5])
 original_budgets = bd.CONF.budgets
 original_spend_runs, original_gh_json = bd.spend_runs, bd.gh_json
 del bd.CONF.budgets
-bd.spend_runs = lambda: []
+bd.spend_runs = list
 bd.gh_json = lambda *args, **kwargs: []
 bd.table_cache = {"at": 0, "data": None}
 missing_budgets_error = None
