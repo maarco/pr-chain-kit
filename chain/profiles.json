@@ -15,7 +15,7 @@
     "scout": "cmd:claude-haiku-high",
     "ui": "cmd:claude-opus-high"
   },
-  "kollab-example": {
+  "codex-build": {
     "build": "cmd:codex-luna-max",
     "fix": "cmd:codex-luna-max",
     "gate": "cmd:claude-opus-max",
