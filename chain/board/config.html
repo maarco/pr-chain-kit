@@ -28,7 +28,7 @@ input,select,textarea{background:var(--well);border:0;border-radius:6px;color:va
 input:focus,select:focus,textarea:focus{background:var(--raise)}
 input::placeholder,textarea::placeholder{color:var(--faint)}
 /* loop strip */
-.strip{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px;margin-top:14px}
+.strip{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr);gap:10px;margin-top:14px}
 .card{background:var(--card);border-radius:var(--r);padding:12px 14px;min-width:0}
 .card .lb{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);font-weight:500}
 .stats{display:flex;gap:26px;align-items:flex-end;flex-wrap:wrap;margin-top:6px}
@@ -99,6 +99,13 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
   <div class="big" id="bstate">–</div>
   <div class="act" style="margin-top:6px"><a id="blockiss"></a><span class="msg" id="bmsg"></span></div>
   <div class="note">Blocking means the chain never turns issues into PRs and never scouts, on any path. Open PRs keep flowing.</div>
+ </div>
+ <div class="card">
+  <div class="lb">Updates</div>
+  <div class="big" id="ustate">–</div>
+  <div class="note" id="uver" style="margin-top:4px">Reading update status…</div>
+  <div class="act" style="margin-top:6px"><a id="uauto"></a><a id="ucheck">Check Now</a><a id="uact" class="go" style="display:none"></a><span class="msg" id="umsg"></span></div>
+  <div class="note">Auto-updates drain running chains before upgrading non-breaking releases. Breaking releases always open the config wizard first.</div>
  </div>
 </div>
 
@@ -215,6 +222,24 @@ $('prompts').oninput=e=>{const t=e.target;if(!t.dataset.p)return;promptDraft[t.d
  const card=t.closest('.cm'),orig=(D.prompts.find(p=>p.name===t.dataset.p)||{}).text;card.querySelector('[data-psave]').setAttribute('aria-disabled',t.value===orig)};
 $('prompts').onclick=e=>{const a=e.target.closest('a[data-psave]');if(!a)return;e.preventDefault();if(a.getAttribute('aria-disabled')==='true')return;
  const n=a.dataset.psave;post({save_prompt:{name:n,text:promptDraft[n]}},$("prmsg"),()=>{delete promptDraft[n]})};
-load();setInterval(load,10000);
+let U=null;
+function paintUpdates(u){
+ U=u;if(!u)return;
+ const st=$('ustate'),ver=$('uver'),auto=$('uauto'),act=$('uact');
+ if(!u.managed){st.textContent='Unmanaged';st.className='big dim';ver.textContent=`Running ${u.running_version||'clone'} · run pr-chain updates install <dir> for managed upgrades`;auto.style.display='none';$('ucheck').style.display='none';act.style.display='none';return}
+ auto.style.display='';$('ucheck').style.display='';
+ const label={current:'Up to Date',available:'Update Ready','needs-migration':'Migration Required',draining:'Draining',activating:'Activating',updated:'Updated','no-release':'No Release',error:'Error'}[u.status]||u.status||'Unknown';
+ st.textContent=label;st.className='big '+(u.status==='current'||u.status==='updated'?'ok':u.status==='error'?'bad':u.status==='available'||u.status==='needs-migration'||u.status==='draining'?'warn':'');
+ ver.textContent=`Running ${u.running_version||u.installed_version||'?'}`+(u.available_version?` · latest ${u.available_version}`:'')+(u.status==='draining'?` · ${u.active_chains||0} active chains`:'');
+ auto.textContent=u.auto_enabled?'Disable Auto-Updates':'Enable Auto-Updates';auto.className=u.auto_enabled?'del':'go';
+ if(u.status==='available'||u.status==='needs-migration'){act.style.display='';act.textContent=u.breaking?'Configure & Upgrade':'Upgrade'}
+ else{act.style.display='none'}
+}
+async function loadUpdates(){try{const r=await(await fetch('/api/updates')).json();paintUpdates(r)}catch(e){}}
+window.__prChainUpdatesListener=paintUpdates;
+$('uauto').onclick=async()=>{if(!U||!U.managed)return;const r=window.__prChainUpgrade?await window.__prChainUpgrade.setAutoEnabled(!U.auto_enabled):null;if(r){$('umsg').textContent=r.error||r.saved||'saved';$('umsg').className='msg '+(r.error?'bad':'ok');if(!r.error)paintUpdates(r)}};
+$('ucheck').onclick=async()=>{if(!U||!U.managed)return;$('umsg').textContent='checking…';$('umsg').className='msg';const r=window.__prChainUpgrade?await window.__prChainUpgrade.checkNow():null;if(r){$('umsg').textContent=r.error||r.saved||'checked';$('umsg').className='msg '+(r.error?'bad':'ok');if(!r.error)paintUpdates(r)}};
+$('uact').onclick=()=>{if(window.__prChainUpgrade)window.__prChainUpgrade.open()};
+load();loadUpdates();setInterval(load,10000);
 </script><script src="/repo.js" defer></script>
 </body></html>

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Stage-agent environment. Default: unchanged (parent env minus KIT_/PR_CHAIN_/KOLLAB_/GH_/GITHUB_, then [agent] env).
-[agent] env_allowlist = [...]: the child gets only those names plus [agent] env, the GH_/GITHUB_ strip still applies, and
-any value that looks like a GitHub token (ghp_, github_pat_, gho_, ghs_, ghu_) is dropped whatever the name.
+"""Stage-agent environment. Default: parent env minus KIT_/PR_CHAIN_/GH_/GITHUB_, then [agent] env and mise paths
+from the original HOME. [agent] env_allowlist = [...]: the child gets only those names plus [agent] env and mise paths,
+the GH_/GITHUB_ strip still applies, and token-looking values are dropped whatever the name.
 [agent] home = "per-stage": every stage agent gets a fresh HOME under the work folder, created and removed by the kit."""
 import atexit, importlib.machinery, importlib.util, logging, os, pathlib, shutil, stat, sys, tempfile
 from unittest import mock
@@ -14,8 +14,13 @@ atexit.register(shutil.rmtree, tmp, True)
 import config  # noqa: E402
 
 PARENT = {"PATH": "/usr/bin:/bin", "HOME": "/srv/home", "LANG": "C", "TERM": "xterm", "EDITOR": "vi",
-          "GH_TOKEN": "plain", "GITHUB_TOKEN": "plain", "KIT_REPO": "x", "KOLLAB_X": "x",
+          "GH_TOKEN": "plain", "GITHUB_TOKEN": "plain", "KIT_REPO": "x", "MYAPP_X": "x",
           "MY_KEY": "ghp_aaaa", "OTHER": "github_pat_bbbb", "A": "gho_c", "B": "ghs_d", "C": "ghu_e", "KEEP": "notatoken"}
+MISE = {"MISE_GLOBAL_CONFIG_FILE": "/srv/home/.config/mise/config.toml",
+        "MISE_CONFIG_DIR": "/srv/home/.config/mise",
+        "MISE_DATA_DIR": "/srv/home/.local/share/mise",
+        "MISE_STATE_DIR": "/srv/home/.local/state/mise",
+        "MISE_CACHE_DIR": "/srv/home/.cache/mise"}
 
 
 def host(**agent):
@@ -23,26 +28,26 @@ def host(**agent):
     return config.CFG
 
 
-# 1. default: unchanged. No allowlist, so an odd-named token value is NOT filtered here (opt-in only).
-host(env={"KOLLAB_NO_KEYRING": "1"})
+# 1. default: parent env plus derived mise paths. No allowlist, so an odd-named token value is NOT filtered here (opt-in only).
+host(env={"MYAPP_NO_KEYRING": "1"})
 env = config.stage_env(environ=PARENT)
-assert env == dict(config.child_env(PARENT), KOLLAB_NO_KEYRING="1"), env
+assert env == dict(config.child_env(PARENT), MYAPP_NO_KEYRING="1", **MISE), env
 assert env["MY_KEY"] == "ghp_aaaa" and "GH_TOKEN" not in env
 
-# 2. allowlist: only those names + [agent] env; strip still applies; token-looking values go whatever the name
+# 2. allowlist: only those names + [agent] env and derived mise paths; strip still applies; token-looking values go whatever the name
 host(env_allowlist=["PATH", "LANG", "GH_TOKEN", "MY_KEY", "OTHER", "A", "B", "C", "KEEP", "NOPE"],
      env={"AGENT_VAR": "1", "BAD": "github_pat_zzz", "FINE": "ok"})
 env = config.stage_env(environ=PARENT)
-assert env == {"PATH": "/usr/bin:/bin", "LANG": "C", "KEEP": "notatoken", "AGENT_VAR": "1", "FINE": "ok"}, env
+assert env == {"PATH": "/usr/bin:/bin", "LANG": "C", "KEEP": "notatoken", "AGENT_VAR": "1", "FINE": "ok", **MISE}, env
 
-# 2b. an empty allowlist is still opt-in: nothing but [agent] env
+# 2b. an empty allowlist is still opt-in: only [agent] env and derived mise paths
 host(env_allowlist=[], env={"ONLY": "me"})
-assert config.stage_env(environ=PARENT) == {"ONLY": "me"}
+assert config.stage_env(environ=PARENT) == {"ONLY": "me", **MISE}
 
 # 2c. extra (per-call values such as GH_CONFIG_DIR) are added and survive the allowlist strip
 host(env_allowlist=["PATH"])
 env = config.stage_env(extra={"GH_CONFIG_DIR": "/x/no-gh", "GIT_TERMINAL_PROMPT": "0"}, environ=PARENT)
-assert env == {"PATH": "/usr/bin:/bin", "GH_CONFIG_DIR": "/x/no-gh", "GIT_TERMINAL_PROMPT": "0"}, env
+assert env == {"PATH": "/usr/bin:/bin", "GH_CONFIG_DIR": "/x/no-gh", "GIT_TERMINAL_PROMPT": "0", **MISE}, env
 
 # 3. per-stage HOME: fresh, distinct, under the work folder, created and removed by the kit
 cfg = host(home="per-stage")
@@ -115,7 +120,7 @@ assert config.make_stage_home() is None, "unset: no per-stage home"
 assert config.stage_env(environ=PARENT)["HOME"] == "/srv/home"
 
 # 4. run_agent uses all of it: a stub agent prints its environment and HOME
-env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_"))}
+env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 os.environ.clear(); os.environ.update(env_os)
 os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), KIT_WORK=str(tmp / "work"),
                   PR_CHAIN_WT_ROOT=str(tmp / "wt"), STRAY_SECRET="ghp_leak", LANG="C")

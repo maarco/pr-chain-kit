@@ -18,8 +18,9 @@ never the agents — pushes, posts and merges.
 4. FAIL: a NEW fixer gets the findings, works red-first (failing test first, fix second) in its own
    worktree, commits locally. The script checks (clean tree, no changelog edit, lint on added lines,
    branch not moved) and pushes with an ordinary push.
-5. A NEW reviewer reviews the new head. Loop to 3, cap `max_rounds` (4). Same files flagged twice
-   running = the chain rests instead of thrashing.
+5. A NEW reviewer reviews the new head. Loop to 3, cap `max_rounds` (4). The same finding text and
+   severity recurring across rounds rests the chain; line-number and temporary-path changes do not
+   disguise a repeat, and separate findings in one file remain distinct.
 6. PASS: a stronger AUDIT runs (cap `max_audits`, 2) — reads the verdicts and fix reports, checks each
    finding is fixed and each fix was red-first, then does its own review. Audit FAIL goes to a fixer.
 7. UI PRs (diff matches `[ui] paths_regex`): a scratch app stack, a vision review with real screenshots,
@@ -41,6 +42,7 @@ Other chains merge PRs while this one runs, so a PR goes BEHIND several times pe
 - After the audit PASS and before every landing try: fold again. If the head moved only by merging the
   base (plus changelog-only commits), a short merge-only addendum (~3 minutes) covers the new head;
   anything else reruns the full audit.
+- A landing fold conflict goes to the fixer to merge the base and resolve it; an unresolved conflict rests.
 - A base-only move after the human gate keeps the human approval; only a real push reruns the chain.
   A real push that changes no UI file keeps the approval too, once the rerun passes.
 - A UI verdict carries to the new head when the diff between the two heads lists no UI file.

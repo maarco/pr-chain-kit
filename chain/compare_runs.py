@@ -55,11 +55,13 @@ def _result(output: str) -> dict:
             continue
         if record.get("type") in ("result", "turn.completed"):
             usage = record.get("usage") or record.get("total_token_usage") or {}
-            tokens = record.get("total_tokens") or usage.get("total_tokens")
+            tokens = record.get("total_tokens")
             if tokens is None:
-                tokens = sum(usage.get(k, 0) or 0 for k in
-                             ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-            return {"cost": record.get("total_cost_usd"), "tokens": tokens or None}
+                tokens = usage.get("total_tokens")
+            fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            if tokens is None and any(usage.get(k) is not None for k in fields):
+                tokens = sum(usage.get(k, 0) or 0 for k in fields)
+            return {"cost": record.get("total_cost_usd"), "tokens": tokens}
     return {"cost": None, "tokens": None}
 
 
@@ -69,7 +71,8 @@ def _table(results: list[dict]) -> str:
     for r in results:
         rows.append((r["command"], r["model"], r["effort"],
                      f"${r['cost']:.4f}" if isinstance(r["cost"], (int, float)) else "unknown",
-                     str(r["tokens"] or "unknown"), f"{r['seconds']}s", "1", "not run", "not run", r["result"]))
+                     str(r["tokens"] if r["tokens"] is not None else "unknown"),
+                     f"{r['seconds']}s", "1", "not run", "not run", r["result"]))
     widths = [max(len(str(row[i])) for row in rows) for i in range(len(columns))]
     return "\n".join(" | ".join(str(v).ljust(widths[i]) for i, v in enumerate(row)) for row in rows)
 
@@ -127,7 +130,7 @@ def run(*, repo: Path, worktree_root: Path, work: Path, issue: int, brief: Path,
         run_brief.write_text(brief.read_text())
         argv = [part.replace("{brief}", str(run_brief)) for part in argv]
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "KOLLAB_"))}
+               if not key.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_"))}
         start = time.monotonic()
         with (run_dir / "out.jsonl").open("w") as out, (run_dir / "err.txt").open("w") as err:
             try:

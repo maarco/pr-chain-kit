@@ -48,6 +48,8 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+import errno
+import fcntl
 import hashlib
 import json
 import math
@@ -68,10 +70,12 @@ import config  # noqa: E402
 import budgets  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
+import recovery  # noqa: E402  opted-in stage agent recovery
+import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
-_hosted = config.CONFIGURED                        # a host (the kollab plugin) configured CFG before loading this file
+_hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
 config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
 if not _hosted:
     os.environ.setdefault("KIT_AGENT", "pr-chain")
@@ -87,6 +91,7 @@ if not _hosted:
 sys.path.insert(0, str(ROOT / "agent-kit"))
 import kit  # noqa: E402
 kit.configure(CFG)
+CHECKS = kit.CHECKS  # the flow engine and handwritten path share the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
 
 
@@ -273,10 +278,10 @@ SHOTS_BRANCH = "pr-chain-shots"             # orphan branch that only holds scre
 SHOTS_REPO = WORK / "shots-repo"
 HUMAN_LABEL = CFG.human_label
 FLOW = config.load_flow()  # the step graph: every node, outcome and end state; limits come from here
-LIM = {k: math.inf if v["value"] < 0 else v["value"] for k, v in FLOW["limits"].items()}  # -1 = no limit; test_flow.py keeps them in sync
+LIM = {k: math.inf if v["value"] == -1 else v["value"] for k, v in FLOW["limits"].items()}  # only -1 = no limit; test_flow.py keeps them in sync
 CAPS = {k: math.inf if v < 0 else v for k, v in FLOW["agent_calls"].items()}  # tool calls per stage, told to the agent in its brief
-_t = float(os.environ.get("CHAIN_AGENT_TIMEOUT") or LIM["agent_timeout_minutes"] * 60)
-AGENT_TIMEOUT = None if _t < 0 or math.isinf(_t) else _t  # seconds one agent may run; None = no timeout
+_timeout_minutes = LIM["agent_timeout_minutes"]
+AGENT_TIMEOUT = config.agent_timeout(-1 if math.isinf(_timeout_minutes) else _timeout_minutes, os.environ.get("CHAIN_AGENT_TIMEOUT"))
 CHAIN_LABELS = {k: v["label"] for k, v in FLOW["end_states"].items() if v.get("label")}  # a parked PR shows why on GitHub
 NEEDS_PERSON_LABEL = FLOW["needs_person_label"]
 TRUSTED = CFG.trusted          # only these accounts can approve or give feedback at the human gate
@@ -332,11 +337,36 @@ def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
         cmd = (config.gh_bin(), *cmd[1:])  # one resolver: [tools] gh, then PATH, then the old paths
     env = stage_tmp_env(cwd, env)
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, timeout=timeout)
-    except subprocess.TimeoutExpired:  # a hung git/gh/fold call ends the chain through die(), not with STATE left at running
-        raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out after {timeout} s") from None
+        proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env, start_new_session=True)
     except FileNotFoundError:  # a missing tool (gh, git, uv) is a failed call, not a crash
-        p = subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: command not found")
+        if check:
+            raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: {cmd[0]}: command not found") from None
+        return subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: command not found")
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Own a separate session so a timed-out fold cannot leave its checks running.
+        try:
+            procs.kill_group(proc.pid, signal.SIGKILL)
+        except OSError as exc:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=2)
+            proc.stdout.close()
+            proc.stderr.close()
+            raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out; process-group cleanup failed: {exc}") from exc
+        try:
+            proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            # An escaped process may still hold inherited pipes. Do not wait forever.
+            proc.stdout.close()
+            proc.stderr.close()
+            proc.wait(timeout=2)
+        raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out after {timeout} s") from None
+    p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     if check and p.returncode:
         raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: {(p.stderr or p.stdout)[-300:]}")
     return p
@@ -362,6 +392,134 @@ def ledger(**kw):
     kw["ts"] = now()
     with open(LEDGER, "a") as fh:
         fh.write(json.dumps(kw) + "\n")
+
+
+def agent_run_count(pr):
+    """Agent runs recorded for one PR across every chain run and head."""
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise SystemExit(f"agent-run cap cannot read ledger: {exc}") from exc
+    count = 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError as exc:
+            raise SystemExit("agent-run cap cannot read ledger: malformed row") from exc
+        if not isinstance(row, dict):
+            raise SystemExit("agent-run cap cannot read ledger: malformed row")
+        if row.get("stage") == "agent" and str(row.get("pr")) == str(pr):
+            count += 1
+    return count
+
+
+RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
+
+
+def agent_run_cap(pr):
+    """limits.max_agent_runs_per_pr, or the higher cap a person granted this PR from the board (its latest
+    agent-runs-granted ledger row). The grant is per PR and absolute, so every other PR keeps the global cap."""
+    cap = LIM["max_agent_runs_per_pr"]
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except OSError:
+        return cap
+    granted = None
+    for line in lines:
+        if RUNS_GRANTED not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") == RUNS_GRANTED and str(row.get("pr")) == str(pr) \
+                and isinstance(row.get("cap"), int) and not isinstance(row.get("cap"), bool):
+            granted = row["cap"]
+    return cap if granted is None else max(cap, granted)
+
+
+ESCALATE_ROLE = "escalate"
+ESCALATE_MODEL = None  # run_chain sets it to the gate model; without it the cap parks the PR as before
+
+
+def cap_stop(pr):
+    """None while pr may launch another agent, else why it parks NEEDS-PERSON. At the run cap one escalation agent reads
+    the PR's history: CONTINUE grants another max_agent_runs_per_pr runs (never past limits.agent_runs_ceiling), ESCALATE
+    parks it with the agent's reason. So a PR fighting real findings keeps going and only a stuck one waits on a person."""
+    if DRY or not str(pr).isdigit() or LIM["max_agent_runs_per_pr"] == math.inf:
+        return None
+    cap, runs = agent_run_cap(pr), agent_run_count(pr)
+    if runs < cap:
+        return None
+    findings = repeated_findings(pr)
+    why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+           f"repeated findings: {'; '.join(findings) if findings else 'none recorded'}")
+    ceiling = LIM["agent_runs_ceiling"]
+    if runs >= ceiling:
+        return f"{why}; the escalation ceiling of {ceiling:g} runs is reached"
+    if ESCALATE_MODEL is None:
+        return why
+    decision, reason = escalate(pr, runs, cap)
+    if decision == "CONTINUE":
+        used = runs + 1  # the escalation run itself
+        new = int(min(used + LIM["max_agent_runs_per_pr"], ceiling))
+        ledger(pr=pr, stage=RUNS_GRANTED, cap=new, more=new - used, used=used, by="escalation-agent", why=reason)
+        log(f"#{pr} escalation agent: CONTINUE to {new} runs: {reason}")
+        return None
+    return f"{why}; escalation agent: {reason}"
+
+
+def judge_dispute(pr, vp, note):
+    """A fixer disputed findings the chain wrote itself (red fold, red CI, a conflict, the merge gates). The escalation
+    agent reads both sides: CONTINUE runs the next round with the fixer's evidence, ESCALATE leaves it to a person."""
+    if ESCALATE_MODEL is None:
+        return "ESCALATE", "no escalation agent is set up"
+    return escalate(pr, agent_run_count(pr), agent_run_cap(pr), dispute=(vp, note))
+
+
+def escalate(pr, runs, cap, dispute=None):
+    """Run the escalation agent on pr's ledger history. Returns (CONTINUE|ESCALATE, reason); any failure escalates.
+    With dispute=(findings path, fixer note) it judges a fixer's dispute of the chain's own findings instead of the cap."""
+    d = WORK / "prs" / str(pr) / (f"esc-{runs}-dispute" if dispute else f"esc-{runs}")
+    d.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for line in (LEDGER.read_text() if LEDGER.exists() else "").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", "escalation", RUNS_GRANTED):
+            keep = ("stage", "ts", "role", "kind", "round", "verdict", "decision", "reason", "rc", "cap", "by", "why")
+            rows.append(" ".join(f"{k}={str(row[k])[:200]!r}" for k in keep if row.get(k) not in (None, "")))
+            if row.get("stage") == "fold" and str(row.get("rc")) != "0":
+                rows[-1] += f" tail={str(row.get('tail', ''))[-200:]!r}"
+    (d / "history.md").write_text("\n".join(rows[-300:]) + "\n")
+    fails = [f for f in sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"), key=lambda f: f.stat().st_mtime)
+             if f.read_text().startswith("FAIL")][-4:]
+    (d / "verdicts.md").write_text("".join(f"## {f.parent.name}\n{f.read_text()[:4000]}\n\n" for f in fails))
+    brief = d / "brief.md"
+    if dispute:
+        vp, note = dispute
+        try:
+            findings = Path(vp).read_text()[:6000]
+        except OSError:
+            findings = "(the findings file could not be read)"
+        (d / "dispute.md").write_text(f"## Findings the chain wrote\n{findings}\n\n## The fixer's dispute\n{(note or '')[:4000]}\n")
+    brief.write_text(render("escalate-dispute.md" if dispute else "escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
+    try:
+        res = run_agent(ESCALATE_ROLE, ESCALATE_MODEL, brief, d, d, pr)
+        lines = (d / "decision.md").read_text().strip().splitlines()
+    except Exception as e:  # noqa: BLE001 - an escalation that cannot run leaves the PR to a person
+        return "ESCALATE", f"the escalation agent did not decide ({type(e).__name__})"
+    decision = lines[0].strip().strip("`*").upper() if lines else ""
+    reason = " ".join(" ".join(lines[1:]).split())[:300] or "no reason given"
+    ledger(pr=pr, stage="escalation", kind="dispute" if dispute else "cap", decision=decision, reason=reason, rc=res.get("rc"),
+           runs=runs, cap=cap)
+    if decision != "CONTINUE":
+        return "ESCALATE", reason if decision == "ESCALATE" else f"the escalation agent did not decide ({decision[:40] or 'empty'})"
+    return "CONTINUE", reason
 
 
 def state_path(pr):
@@ -419,18 +577,106 @@ def die(pr, status, why):
     return status
 
 
+def _handoff_next_step(status, why, tried):
+    if status == "POLICY-HOLD":
+        return (f"Resolve the policy hold (for example, rewrite history manually or lift the declared hold), "
+                f"push if needed, then remove `{NEEDS_PERSON_LABEL}` to let the chain retry.")
+    if tried >= RETRY_CAP and status in RETRYABLE:
+        return (f"Check the failure above (hit retry cap {tried}/{RETRY_CAP} at this head). Fix the underlying issue "
+                f"or push a new commit, then remove `{NEEDS_PERSON_LABEL}` to retry.")
+    if "disputed synthetic findings" in (why or ""):
+        return f"Inspect the CI/fold failure and fixer dispute above, push a fix or rerun CI, then remove `{NEEDS_PERSON_LABEL}`."
+    if "platform" in (why or "").lower():
+        return f"Reproduce and fix the platform-specific CI failure locally, push, then remove `{NEEDS_PERSON_LABEL}`."
+    return f"Review the stop reason above and take action, then remove `{NEEDS_PERSON_LABEL}` to let the chain retry with fresh counters."
+
+
+def post_needs_person_comment(pr, prev_label, label, st):
+    """Post one scrubbed, deduplicated explanation comment on GitHub when chain/needs-person is applied."""
+    if DRY or label != NEEDS_PERSON_LABEL:
+        return
+    status = str(st.get("status") or "NEEDS-PERSON")
+    head = str(st.get("head") or "")
+    rnd = st.get("round") or 0
+    retries_map = st.get("retries") or {}
+    tried = retries_map.get(head, max(retries_map.values(), default=0)) if isinstance(retries_map, dict) else 0
+    clean_why = scrub(str(st.get("why") or "no stop reason recorded")).strip()
+    why_sig = hashlib.sha1(clean_why.encode("utf-8", errors="replace")).hexdigest()[:10]
+    key = f"needs-person@{head}@{status}@{why_sig}"
+    posted = list(st.get("posted") or [])
+    if key in posted:
+        return
+    transition = f"`{prev_label}` -> `{label}`" if prev_label and prev_label != label else (
+        f"`{label}` (unchanged)" if prev_label == label else f"`none` -> `{label}`"
+    )
+    head_bits = [f"`{head[:12]}`" if head else "unknown"]
+    if rnd:
+        head_bits.append(f"round {rnd}")
+    if tried >= RETRY_CAP and status in RETRYABLE:
+        head_bits.append(f"retries {tried}/{RETRY_CAP}")
+    next_step = _handoff_next_step(status, clean_why, tried)
+    body = scrub(
+        f"<!-- pr-chain:needs-person -->\n"
+        f"**`pr-chain` applied `{label}`**\n\n"
+        f"- **Added by:** `pr-chain` (`{status}`)\n"
+        f"- **Label change:** {transition}\n"
+        f"- **Head:** {' · '.join(head_bits)}\n"
+        f"- **Why:** {clean_why}\n"
+        f"- **Next step:** {next_step}\n"
+    )
+    res = sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body)
+    if res.returncode == 0:
+        posted.append(key)
+        set_state(pr, posted=posted)
+    ledger(pr=pr, stage="handoff-comment", ok=res.returncode == 0, status=status, label=label)
+
+
 def chain_label(pr, want):
     """Keep at most one chain/* label on the PR (written by the merger gh account); None removes it."""
     sp = state_path(pr)
-    cur = (json.loads(sp.read_text()) if sp.exists() else {}).get("chain_label") or None
-    if DRY or cur == want:
+    st = json.loads(sp.read_text()) if sp.exists() else {}
+    cur = st.get("chain_label") or None
+    if DRY:
         return
-    if cur:
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
-    if want:
-        sh("gh", "label", "create", want, "-R", REPO, "--force", "--color", "fbca04", "--description", FLOW["labels"][want][:100])
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--add-label", want)
-    set_state(pr, chain_label=want or "")
+    changed = cur != want
+    if changed:
+        removed = False
+        if cur:
+            remove = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", cur)
+            if remove.returncode != 0:
+                log(f"#{pr} remove label {cur} failed: {(remove.stderr or remove.stdout)[:120]}")
+                return
+            removed = True
+        if want:
+            sh("gh", "label", "create", want, "-R", REPO, "--force", "--color", "fbca04", "--description", FLOW["labels"][want][:100])
+            add = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--add-label", want)
+            if add.returncode != 0:
+                log(f"#{pr} add label {want} failed: {(add.stderr or add.stdout)[:120]}")
+                if not removed:
+                    return
+                want = None
+        head = str(st.get("head") or "")
+        retries_map = st.get("retries") or {}
+        tried = retries_map.get(head, max(retries_map.values(), default=0)) if isinstance(retries_map, dict) else 0
+        event = {
+            "by": "pr-chain",
+            "from": cur or "",
+            "to": want or "",
+            "status": str(st.get("status") or ""),
+            "head": head,
+            "round": st.get("round") or 0,
+            "retries": tried,
+            "retry_cap": RETRY_CAP,
+            "why": scrub(str(st.get("why") or "")).strip()[:500],
+            "at": now(),
+        }
+        history = [*(st.get("label_history") or [])[-9:], event]
+        st = set_state(pr, chain_label=want or "", label_event=event, label_history=history)
+    if want == NEEDS_PERSON_LABEL:
+        try:
+            post_needs_person_comment(pr, cur, want, st)
+        except Exception as e:  # noqa: BLE001 - a comment must never break label handling
+            log(f"#{pr} handoff comment failed: {str(e)[:120]}")
 
 
 # ---------------------------------------------------------------- ownership / pick
@@ -562,6 +808,8 @@ def owner_reason(p, ps_text):
         if st.get("status") == "AWAIT-HUMAN":  # at any head: `pr-chain resume` owns it and reruns the chain itself when the PR's own code moved
             return "waiting for the human gate (approve with the human-approved label, or comment)"
         if st.get("status") == "WAITING-CI" and not st.get("ci_settled"):  # settled: resume handed it to the next free thread
+            if st.get("ci_wait") == "review" and st.get("ci_wait_long"):
+                return "long CI wait; inspect checks while resume keeps watching"
             return ("waiting for CI before its review; resume starts the chain when the checks finish" if st.get("ci_wait") == "review"
                     else "waiting for CI; resume lands it when the checks finish")
         if st.get("status") == "RESTING" and st.get("head") == p["headRefOid"] and time.time() < (st.get("rest_until") or 0):
@@ -931,10 +1179,17 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
+class AgentRunLimit(Exception):
+    """An agent launch would exceed the PR-wide run limit."""
+
+
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     if not DRY:
         issue_budget_check(pr, role)
+    why = None if role == ESCALATE_ROLE else cap_stop(pr)
+    if why:
+        raise AgentRunLimit(why)
     def invoke():
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
@@ -952,12 +1207,41 @@ def run_agent(role, model, brief, cwd, outdir, pr):
         return invoke()
 
 
+_STAGE_RUNNER = None
+_STAGE_RUNNER_KIND = None
+
+
+def stage_runner():
+    """Build the explicitly configured stage runner once; the default stays on the controller."""
+    global _STAGE_RUNNER, _STAGE_RUNNER_KIND
+    cfg = config.CFG.runner
+    kind = str(cfg.get("type", "local"))
+    if kind in ("", "local"):
+        return None
+    if _STAGE_RUNNER is not None:
+        if kind != _STAGE_RUNNER_KIND:
+            raise RuntimeError("runner configuration changed while the chain was running")
+        return _STAGE_RUNNER
+    if kind == "ssh":
+        _STAGE_RUNNER = runners.SSHRunner(cfg.get("hosts", []), cfg.get("per_host_limit", 1))
+    elif kind == "container":
+        template = runners.RunnerTemplate(str(cfg.get("image", "")), str(cfg.get("size", "default")),
+                                          tuple(cfg.get("tools", [])), str(cfg.get("network", "default")))
+        if not template.image:
+            raise ValueError("[runner] image is required when type = 'container'")
+        _STAGE_RUNNER = runners.ContainerRunner(template, str(cfg.get("runtime", "docker")))
+    else:
+        raise ValueError(f"unknown [runner] type {kind!r}; expected local, ssh, or container")
+    _STAGE_RUNNER_KIND = kind
+    return _STAGE_RUNNER
+
+
 def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     kind, name = runner(model)
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
     nogh.mkdir(exist_ok=True)
-    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
+    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_ setting; [agent] env_allowlist and home narrow it further
     env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home,
                                                   profile=profile),
                         fresh=True)
@@ -982,39 +1266,113 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
+    recovery_lock = None
+    runner_error = None
     try:
-        with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    start_new_session=True)
-            try:
-                proc.wait(timeout=AGENT_TIMEOUT)
-                rc = proc.returncode
-            except subprocess.TimeoutExpired:
-                procs.kill_group(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-                procs.kill_group(proc.pid, signal.SIGKILL)
-                proc.wait()
-                rc = 124
+        record = None
+        action = "launch"
+        try:
+            selected_runner = stage_runner()
+        except Exception as e:
+            runner_error = str(e)
+            with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
+                err.write(f"runner failed: {runner_error}\n")
+            rc = 125
+        else:
+            if CFG.recover_runs and selected_runner is None:
+                recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
+                action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
+                if action == "complete":
+                    log(f"#{pr} {role} reused the completed agent result from the recovered stage")
+                    rc = record.get("rc", 1)
+                elif action == "attach":
+                    log(f"#{pr} {role} reattached to agent session {record['agent_session']['pid']} in the recorded environment")
+                    recovery.wait_for_agent(record)
+                    rc = recovery.recorded_rc(outdir, record)
+                    if rc is None:
+                        rc = 1  # no verified exit status: do not claim success
+                else:
+                    if record["recreated"]:
+                        log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
+                    with open(outdir / "out.jsonl", "a" if record["recreated"] else "w") as out, open(outdir / "err.txt", "a" if record["recreated"] else "w") as err:
+                        worker = [sys.executable, "-B", str(ROOT / "chain/recovery_worker.py"), str(outdir),
+                                  record["attempt_id"], str(recovery_lock.fileno()), *cmd]
+                        proc = subprocess.Popen(worker, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                                start_new_session=True, pass_fds=(recovery_lock.fileno(),))
+                        recovery.started(outdir, record, proc.pid)
+                        try:
+                            proc.wait(timeout=AGENT_TIMEOUT)
+                            rc = recovery.recorded_rc(outdir, record)
+                            if rc is None:
+                                # The supervisor may have died while its agent still runs in this session.
+                                procs.kill_group(proc.pid, signal.SIGTERM)
+                                procs.kill_group(proc.pid, signal.SIGKILL)
+                                rc = proc.returncode or 1  # a missing or invalid outcome cannot prove success
+                        except subprocess.TimeoutExpired:
+                            procs.kill_group(proc.pid, signal.SIGTERM)
+                            try:
+                                proc.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                pass
+                            procs.kill_group(proc.pid, signal.SIGKILL)
+                            proc.wait()
+                            rc = 124
+                if record is not None and rc == 0 and recovery.result_event_failed(outdir, record.get("output_start", 0)):
+                    rc = 1
+                if record is not None and action != "complete":
+                    recovery.finished(outdir, record, rc)
+            else:
+                with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
+                    try:
+                        if selected_runner is None:
+                            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                                    stderr=err, start_new_session=True)
+                            try:
+                                proc.wait(timeout=AGENT_TIMEOUT)
+                                rc = proc.returncode
+                            except subprocess.TimeoutExpired:
+                                procs.kill_group(proc.pid, signal.SIGTERM)
+                                try:
+                                    proc.wait(timeout=2)
+                                except subprocess.TimeoutExpired:
+                                    pass
+                                procs.kill_group(proc.pid, signal.SIGKILL)
+                                proc.wait()
+                                rc = 124
+                        else:
+                            env["PR_CHAIN_RUNNER_BRIEF"] = str(Path(brief).resolve())
+                            env["PR_CHAIN_RUNNER_OUTPUT_DIR"] = str(Path(outdir).resolve())
+                            rc = selected_runner.run(cmd, cwd, env, AGENT_TIMEOUT, stdout=out, stderr=err)
+                    except subprocess.TimeoutExpired:
+                        rc = 124
+                    except Exception as e:
+                        runner_error = str(e)
+                        err.write(f"runner failed: {runner_error}\n")
+                        rc = 125
         turns = cost = tokens = None
         try:
-            for line in reversed((outdir / "out.jsonl").read_text().splitlines()):
+            with (outdir / "out.jsonl").open("rb") as output:
+                output.seek(record.get("output_start", 0) if record is not None else 0)
+                lines = output.read().decode("utf-8", errors="replace").splitlines()
+            for line in reversed(lines):
                 if '"type":"result"' in line.replace(" ", ""):
                     j = json.loads(line)
                     turns, cost = j.get("num_turns"), j.get("total_cost_usd")
                     tokens = result_tokens(j)
                     break
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
         if tokens is None:
             tokens = agent_tokens(outdir, kind)
         res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        if runner_error:
+            res["runner_error"] = runner_error
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
                sandbox_profile=profile["name"] if profile else None, **res)
         return res
     finally:
+        if recovery_lock is not None:
+            recovery_lock.close()
         damage, changed = cfg_damage(before, cfg_snapshot())
         if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
             ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
@@ -1158,12 +1516,43 @@ def make_wt(path, ref, branch=None):
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
     install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
-    nm = (CHECKOUT / CFG.ui_frontend_dir / "node_modules") if CFG.ui_frontend_dir else None
-    if fe and nm and fe.exists() and not (nm / "vite").exists():  # 11-17: it was found empty and every UI review died STACK-DOWN
-        r = sh("npm", "ci", "--no-audit", "--no-fund", cwd=nm.parent, timeout=900)
-        log(f"shared frontend node_modules had no vite; npm ci rc={r.returncode}")
-    if fe and nm and fe.exists() and nm.exists() and not (fe / "node_modules").exists():
-        (fe / "node_modules").symlink_to(nm)
+    if not fe or not fe.exists() or (fe / "node_modules").exists():
+        return
+    source = CHECKOUT / CFG.ui_frontend_dir
+    stage_lock = fe / "package-lock.json"
+    source_lock = source / "package-lock.json"
+    if not stage_lock.is_file() or not source_lock.is_file() or stage_lock.read_bytes() != source_lock.read_bytes():
+        sh("npm", "ci", "--no-audit", "--no-fund", cwd=fe, timeout=900, check=True)
+        return
+
+    # Never mutate a directory already linked into a running stage. Serialize installs
+    # across chain processes and retain old generations for those stages.
+    cache = WORK / "frontend-deps" / hashlib.sha256(str(source.resolve()).encode()).hexdigest()
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_bytes = stage_lock.read_bytes()
+        generation = cache / hashlib.sha256(lock_bytes).hexdigest()
+        modules = generation / "checkout" / CFG.ui_frontend_dir / "node_modules"
+        usable = (modules / ".package-lock.json").is_file()
+        if usable:
+            resolved = sh("node", "-e", "require.resolve('vite')", cwd=modules.parent, timeout=30, check=False)
+            usable = resolved.returncode == 0
+        if not usable:  # emptied or left incomplete after it was marked complete (#292)
+            (generation / ".complete").unlink(missing_ok=True)
+        if not (generation / ".complete").is_file():
+            if generation.exists():
+                shutil.rmtree(generation)
+            try:
+                snapshot = generation / "checkout"
+                shutil.copytree(path, snapshot, ignore=shutil.ignore_patterns("node_modules", ".git"))
+                install_dir = snapshot / CFG.ui_frontend_dir
+                sh("npm", "ci", "--no-audit", "--no-fund", cwd=install_dir, timeout=900, check=True)
+                (generation / ".complete").touch()
+            except BaseException:
+                shutil.rmtree(generation, ignore_errors=True)
+                raise
+        (fe / "node_modules").symlink_to(modules)
 
 
 STAMPED = CFG.ui_stamp_file  # the UI stack stamps it for the build; stacks before 11-13 left it modified
@@ -1309,7 +1698,27 @@ def render(tpl, **kv):
 
 def scrub(text):
     """Public text: no local paths, no model names (audit 11-14: 37 of 110 comments carried paths, 7 named the model)."""
-    text = re.sub(r"(?:/Users/[^/\s]+|~)/[^\s`'\")\]]*", "<local path>", text)
+    posix_tail = r"(?:(?:(?![ ]+(?:[-/]|~/))[^\r\n/`'\")\]|&;=,:])+/)*[^\s`'\")\]|&;,:]*"
+    win_tail = r"(?:(?:(?![ ]+(?:[-/]|\\))[^\r\n\\`'\")\]|&;=,:])+\\)*[^\s`'\")\]|&;,:]*"
+    for root_dir in (WORK, WT_ROOT, CHECKOUT):
+        prefix = str(root_dir)
+        if prefix and prefix != os.devnull:
+            text = re.sub(re.escape(prefix) + posix_tail, "<local path>", text)
+    # Quoted local paths may contain spaces in their final segment; stop if a CLI flag or shell delimiter appears.
+    text = re.sub(
+        r'"(?:\b[A-Za-z]:\\|\\\\[^\\\r\n"]+?\\|/Users/|/home/|/private/var/folders/|/var/folders/|~/)'
+        r'(?:(?![ ]+(?:[-/]|\\|~/))[^"\r\n;|&=])+"',
+        '"<local path>"',
+        text,
+    )
+    text = re.sub(
+        r"'(?:\b[A-Za-z]:\\|\\\\[^\\\r\n']+?\\|/Users/|/home/|/private/var/folders/|/var/folders/|~/)"
+        r"(?:(?![ ]+(?:[-/]|\\|~/))[^'\r\n;|&=])+'",
+        "'<local path>'",
+        text,
+    )
+    text = re.sub(r"(?:\b[A-Za-z]:\\|\\\\[^\\\r\n`'\")\]|&;=,:]+\\)" + win_tail, "<local path>", text)
+    text = re.sub(r"(?:/Users/|/home/|/private/var/folders/|/var/folders/|~/)" + posix_tail, "<local path>", text)
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
     text = re.sub(r"(?im)^(\W*)(?:haiku|opus|sonnet|luna|fable|codex|gpt[-\w.]*|claude)\s+(audit|review|reviewer|verdict)\b",
                   lambda m: m.group(1) + m.group(2).capitalize(), text)
@@ -1343,6 +1752,63 @@ class FoldRed(RuntimeError):
     """fold.py merged main in but tests failed (rc 3): the fixer gets the output (#937 ended ERROR before)."""
 
 
+class FoldResource(FoldRed):
+    """A merge check failed because the host filesystem ran out of space or quota."""
+
+
+def fold_resource_error(output):
+    """Recognize OS/Git diagnostics, not arbitrary mentions in a failed assertion."""
+    return bool(re.search(
+        r"(?im)^[ \t]*(?:(?:[A-Za-z0-9_.-]+:[ \t]*)|(?:git\b[^\n]*?:[ \t]*))?(?:"
+        r"(?:fatal|error):[^\n]*(?:disk quota exceeded|no space left on device)"
+        r"|(?:E[ \t]+)?(?:OSError|IOError):[ \t]*\[Errno (?:28|122)\][^\n]*)$", output))
+
+
+def fold_timeout():
+    """Outer timeout for fold.py: never cut short configured [[merge_checks]] timeouts plus git overhead."""
+    checks = getattr(CFG, "merge_checks", None) or []
+    if not checks:
+        return 900
+    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+                        for c in checks) + 120)
+
+
+def record_fold_flakes(pr, output):
+    """Record successful single-file reruns and reuse the issue for each file."""
+    lines = output.splitlines()
+    try:
+        summary = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return
+    if (not isinstance(summary, dict)
+            or not all(isinstance(summary.get(key), str) for key in ("pr", "branch", "old", "base", "new"))):
+        return
+    for line in lines[:-1]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
+                or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
+            continue
+        test, first, retry = row["test"], row["first"], row["retry"]
+        ledger(pr=pr, stage="fold-flake", test=test, first=first, retry=retry)
+        title = f"Flaky merge check: {test}"
+        body = scrub(f"Merge check on #{pr} failed, then the file passed on rerun.\n\n"
+                     f"First: {first}\nRerun: {retry}")
+        try:
+            issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
+            existing = next((issue for issue in issues if issue.get("title") == title), None)
+            if existing:
+                result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
+            else:
+                result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
+            if result.returncode:
+                log(f"#{pr} could not record fold flake issue: {(result.stderr or result.stdout)[-200:]}")
+        except (RuntimeError, ValueError, OSError) as exc:
+            log(f"#{pr} could not record fold flake issue: {exc}")
+
+
 def fold(pr, info):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
@@ -1370,17 +1836,27 @@ def fold(pr, info):
     import fcntl
     train = fold_worktree(pr)
     lock = FOLD_LOCKS / f"{pr}.lock"
+    resource_lock = FOLD_LOCKS / "resource.lock"
     FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
-    with open(lock, "a") as lk:
+    with open(resource_lock, "a") as resource_lk, open(lock, "a") as lk:
+        fcntl.flock(resource_lk, fcntl.LOCK_EX)
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
-               timeout=900, env=env)
+               timeout=fold_timeout(), env=env)
+        if p.returncode == 0:
+            record_fold_flakes(pr, p.stdout)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
     if p.returncode == 0:
         info2 = pr_info(pr)
         return branch_head(info2)
+    if fold_resource_error(p.stdout + p.stderr):
+        try:
+            sh("git", "-C", str(train), "merge", "--abort")
+        except OSError:
+            pass  # the resource exhaustion can also prevent the cleanup command from starting
+        raise FoldResource((p.stdout + p.stderr)[-3000:])
     if p.returncode == 2:
         sh("git", "-C", str(train), "merge", "--abort")
         return None
@@ -1394,7 +1870,15 @@ def fold_or_red(pr):
     try:
         return fold(pr, pr_info(pr))
     except FoldRed as e:
-        return e
+        return FoldResource(str(e)) if fold_resource_error(str(e)) else e
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            return FoldResource(str(e))
+        raise
+    except RuntimeError as e:
+        if fold_resource_error(str(e)):
+            return FoldResource(str(e))
+        raise
 
 
 def issues_text(info):
@@ -1431,12 +1915,43 @@ def clean_stack(stack):
             shutil.rmtree(target, ignore_errors=True)
 
 
+def _normalize_finding_text(text):
+    """Normalize volatile details (temp paths, SHAs, line numbers, digits) while keeping defect identity."""
+    s = re.sub(r"/tmp/\S+|/var/folders/\S+", " ", text)
+    s = re.sub(r":\d+(?:-\d+)?", "", s)
+    s = re.sub(r"\b(?:(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{40})\b", " ", s, flags=re.IGNORECASE)
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
 def finding_key(text):
-    """Same files named in the findings two rounds running means the fix did not land (or the finding is wrong).
-    Follow-up items (review.md rule 5) are not findings."""
+    """Same blocking findings two rounds running means the fix did not land (or the finding is wrong).
+    Ignores Follow-up items (review.md rule 5) and optional P3 notes when P0-P2 findings exist."""
     body = text.split("Findings:", 1)[-1].split("Follow-up:", 1)[0]
-    files = sorted(set(re.findall(r"([\w./-]+\.[A-Za-z]{1,4}):\d+", body)))
-    return hashlib.sha1(("|".join(files) or body[-400:] or text[-400:]).encode()).hexdigest()[:10]
+    blocking, minor = [], []
+    for line in body.splitlines():
+        if not line.startswith("- "):
+            continue
+        content = line[2:].strip()
+        m = re.match(r"P([0-3])\b\s*(.*)", content)
+        level, rest = (int(m.group(1)), m.group(2)) if m else (None, content)
+        parts = re.split(r"\s+[-—–]\s+", rest, maxsplit=2)
+        if len(parts) >= 2:
+            loc = re.sub(r":\d+(?:-\d+)?", "", parts[0].strip().strip("`")).lower()
+            loc = re.sub(r"\s+", " ", loc).strip()
+            desc = _normalize_finding_text(parts[1])
+            token = f"{loc}|{desc}" if desc else loc
+        else:
+            token = _normalize_finding_text(rest)
+        if not token:
+            continue
+        (minor if level == 3 else blocking).append(token)
+    selected = blocking or minor
+    if not selected:
+        paths = sorted(set(re.findall(r"([\w./-]*[A-Za-z_][\w./-]*):\d+", body)))
+        raw = "|".join(paths) or _normalize_finding_text(body[-400:] or text[-400:])
+    else:
+        raw = "|".join(sorted(set(selected)))
+    return hashlib.sha1(raw.encode()).hexdigest()[:10]
 
 
 FOLLOWUP_PRIO = {"0": "priority/p1", "1": "priority/p1", "2": "priority/p2", "3": "priority/p3"}
@@ -1477,13 +1992,18 @@ def file_followups(pr, vp, area=None):
 
 
 def post_verdict(pr, kind, head, main, vp):
-    """One public verdict comment per stage kind and head; a rerun at the same head does not post again."""
-    sp = state_path(pr)
-    posted = (json.loads(sp.read_text()).get("posted") if sp.exists() else None) or []
-    key = f"{kind}@{head}"
-    if key in posted or not vp.exists():
+    """One public verdict comment per stage kind, head, and verdict; a rerun with the same verdict does not post again,
+    while a verdict flip at the same head posts visibly."""
+    if not vp.exists():
         return
     verdict = parse_verdict(vp)
+    if not verdict:
+        return
+    sp = state_path(pr)
+    posted = (json.loads(sp.read_text()).get("posted") if sp.exists() else None) or []
+    key = f"{kind}@{head}@{verdict}"
+    if key in posted:
+        return
     body = f"{MARK}verdict -->\nIndependent review, pinned head {head[:12]}, base {main[:12]}: {verdict}\n\n{scrub(vp.read_text())}"
     if sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body).returncode == 0:
         set_state(pr, posted=(posted + [key])[-40:])
@@ -1695,6 +2215,9 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if status.startswith("BLOCKED") or status == "NO-REPORT":
             return None, f"fixer said {status}"
         if status == "DISPUTE":
+            if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
+                    new != head or branch_head(pr_info(pr)) != head):
+                return None, "fixer disputed human feedback but the head changed"
             return "DISPUTE", rep.read_text()[-3000:]
         if dirty:
             return None, "fixer left uncommitted changes"
@@ -1725,6 +2248,30 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         drop_wt(wt)
 
 
+def has_ready_review_fix(fixed_in):
+    """True when a review-fix stage wrote a completed FIXED report ready to validate and push."""
+    if not fixed_in:
+        return False
+    rep = Path(fixed_in) / "fix-report.md"
+    if not rep.is_file():
+        return False
+    lines = [ln.strip() for ln in rep.read_text().splitlines() if ln.strip()]
+    return bool(lines) and lines[-1] == "FIXED"
+
+
+def push_ready_review_fix(pr, rnd, model, vp, head, fixed_in):
+    """Validate and push an already-committed review-fix worktree without launching a new fixer agent."""
+    if not has_ready_review_fix(fixed_in):
+        return None, ""
+    new_head, note = fix(pr, rnd, model, vp, head, None, done_in=fixed_in)
+    if new_head and new_head not in ("DISPUTE", "FETCH-FAILED"):
+        set_state(pr, head=new_head)
+        log(f"#{pr} round {rnd} same-findings pushed ready review-fix: {new_head} ({note})")
+        return new_head, note
+    log(f"#{pr} round {rnd} same-findings skipped ready review-fix ({note})")
+    return None, note or ""
+
+
 def own_delta(wt, new, changed):
     """The PR's own files among `changed`: what a merge of main brought in does not count as the agent's work.
     merge-base(origin/main, new)..new is the PR delta; a release commit's CHANGELOG.md on main is not in it."""
@@ -1740,11 +2287,7 @@ def ruff_added(wt, base, head, changed):
     py = [c for c in changed if c.endswith(".py") and (wt / c).exists()]
     if not py:
         return []
-    ruff_bin = Path(PY).with_name("ruff")
-    if not ruff_bin.is_file():
-        ruff_bin = Path(shutil.which("ruff") or "")
-    cmd = ([str(ruff_bin), "check"] if ruff_bin.is_file() else [str(PY), "-m", "ruff", "check"])
-    r = sh(*cmd, "--output-format", "json", *[str(wt / c) for c in py],
+    r = sh(str(PY), "-m", "ruff", "check", "--output-format", "json", *[str(wt / c) for c in py],
            cwd=wt, env=dict(config.child_env(), HOME=str(SCRATCH_HOME)))
     if r.returncode not in (0, 1) or (r.returncode == 1 and not r.stdout.strip()):
         detail = (r.stderr or r.stdout).strip()[-120:] or f"exit status {r.returncode} without JSON output"
@@ -1755,18 +2298,23 @@ def ruff_added(wt, base, head, changed):
         return ["ruff output unreadable: " + (r.stdout or r.stderr)[-120:]]
     added = {}
     for c in py:
-        spans = []
-        # Spans over the PR's own delta (merge-base(origin/main, head)..head), not base..head:
-        # a clean merge of main adds main's whole file set to base..head, and main's own lint
-        # debt (169 ruff errors CI never gates, --select only E9,F63,F7,F82) would be blamed
-        # on the fixer. Lines identical to main produce no hunk, so they cannot be flagged.
-        dl = sh("git", "-C", str(wt), "diff", "-U0", f"origin/main...{head}", "--", c)
-        if dl.returncode:  # no origin/main ref here: fall back to the raw range rather than skipping the guard
-            dl = sh("git", "-C", str(wt), "diff", "-U0", f"{base}..{head}", "--", c)
-        for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", dl.stdout, re.M):
-            start, n = int(m.group(1)), int(m.group(2) or 1)
-            spans.append((start, start + n - 1))
-        added[str((wt / c).resolve())] = spans
+        # Both diffs use final-head line numbers. Intersect the round's additions with
+        # the PR delta so neither earlier PR debt nor merged main debt is blamed here.
+        ranges = []
+        for rev in (f"{base}..{head}", f"origin/main...{head}"):
+            dl = sh("git", "-C", str(wt), "diff", "-U0", rev, "--", c)
+            if dl.returncode and ranges:  # Missing origin/main: retain the raw-range guard.
+                ranges.append(ranges[0])
+                break
+            spans = []
+            for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", dl.stdout, re.M):
+                start, n = int(m.group(1)), int(m.group(2) or 1)
+                spans.append((start, start + n - 1))
+            ranges.append(spans)
+        added[str((wt / c).resolve())] = [
+            (max(a, c1), min(b, d)) for a, b in ranges[0] for c1, d in ranges[1]
+            if max(a, c1) <= min(b, d)
+        ]
     out = []
     for f in found:
         spans = added.get(str(Path(f["filename"]).resolve()), [])
@@ -1828,6 +2376,58 @@ def ci_red(pr, head):
     return [c for c in bad if not (c.get("name") or c.get("context") or "").startswith("ci/tests (")]
 
 
+def _runner_platform(job):
+    """Recognize the runner OS from the labels GitHub reports for an Actions job."""
+    text = " ".join(str(value) for value in (job.get("labels") or [])).lower()
+    text += " " + str(job.get("name") or "").lower()
+    if re.search(r"\b(?:macos|osx|mac)\b", text):
+        return "macOS"
+    if re.search(r"\b(?:ubuntu|linux)\b", text):
+        return "Linux"
+    if re.search(r"\b(?:windows|win)\b", text):
+        return "Windows"
+    return None
+
+
+def foreign_platform_ci_failures(bad):
+    """Names of failed jobs if all identified failures are on foreign platforms."""
+    host = "Linux" if sys.platform.startswith("linux") else "macOS" if sys.platform == "darwin" else (
+        "Windows" if sys.platform.startswith("win") else None)
+    if not host:
+        return []
+    runs = {}
+    jobs_found = []
+    for check in bad:
+        match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or "")
+        if not match:
+            return []
+        run_id, job_id = match.groups()
+        if run_id not in runs:
+            try:
+                runs[run_id] = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100")
+            except RuntimeError:
+                return []
+        payload = runs[run_id]
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            return []
+        jobs = payload["jobs"]
+        if job_id:
+            jobs = [job for job in jobs if str(job.get("id", job.get("databaseId"))) == job_id]
+        else:
+            jobs = [job for job in jobs if (job.get("conclusion") or "").lower() in
+                    ("failure", "timed_out", "cancelled", "action_required", "startup_failure")]
+        if not jobs:
+            return []
+        for job in jobs:
+            platform = _runner_platform(job)
+            if not platform or platform == host:
+                return []
+            jobs_found.append((job.get("name") or check.get("name") or "CI job", platform))
+    if not jobs_found:
+        return []
+    return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found))
+
+
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     """The fixer said a red check is flaky (does not reproduce, not in the PR's diff): rerun the failed jobs once per head and
     wait for the result. False when this head was already rerun or nothing could be rerun, so the chain ends NEEDS-HUMAN."""
@@ -1848,16 +2448,35 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
 
 
 FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
+SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
+FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
+CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b|##\[error\](?!Process completed with exit code \d+)")
+
+
+def extract_failed_test_ids(text):
+    """Extract failing test ids from pytest (`FAILED path::node`) and direct-script (`FAIL path/test_x.py`) CI logs."""
+    ids = set()
+    for line in text.splitlines():
+        msg = re.sub(r"^.*?Z ", "", line)
+        ids.update(FAILED_RE.findall(msg))
+        ids.update(SCRIPT_FAILED_RE.findall(msg))
+        ids.update(FAILED_SCRIPT_RE.findall(msg))
+    return ids
 
 
 def failed_test_ids(bad):
-    """Test ids (`tests/x.py::name`) that failed in these checks' Actions jobs; None when a check has no job log."""
+    """Test ids (`tests/x.py::name` or `path/test_x.py`) that failed in these checks' Actions jobs; None when any check lacks them."""
     ids = set()
     for c in bad:
         m = re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         if not m:
             return None
-        ids |= set(FAILED_RE.findall(sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout))
+        found = extract_failed_test_ids(
+            sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
+        )
+        if not found:
+            return None
+        ids |= found
     return ids
 
 
@@ -1866,7 +2485,9 @@ def main_failed_tests(n=6):
     out = set()
     for r in gh_json("run", "list", "-R", REPO, "--branch", "main", "--workflow", "ci.yml", "--limit", str(n), "--json", "databaseId,conclusion"):
         if r.get("conclusion") == "failure":
-            out |= set(FAILED_RE.findall(sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout))
+            out |= extract_failed_test_ids(
+                sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout
+            )
     return out
 
 
@@ -1893,7 +2514,7 @@ def ci_findings(pr, rnd, head, bad):
         lines = []
         if m:
             log_ = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-            lines = [re.sub(r"^.*?Z ", "", ln)[:300] for ln in log_.splitlines() if re.search(r"FAILED |ERROR |Error:|\d+ failed", ln)][-25:]
+            lines = [msg[:300] for ln in log_.splitlines() if CI_FAILURE_LINE_RE.search(msg := re.sub(r"^.*?Z ", "", ln))][-25:]
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
@@ -2203,6 +2824,24 @@ def finding_history(pr, limit=15):
     return out[-limit:]
 
 
+def repeated_findings(pr, limit=5):
+    """Distinct finding lines that recur across separate FAIL verdicts for this PR."""
+    counts, display = {}, {}
+    for verdict in sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"), key=lambda f: f.stat().st_mtime):
+        text = verdict.read_text()
+        if not text.startswith("FAIL"):
+            continue
+        findings = text.split("Findings:", 1)[-1].split("Follow-up:", 1)[0].splitlines()
+        for line in findings:
+            if not line.startswith("- "):
+                continue
+            key = re.sub(r":\d+", "", line.strip())
+            counts[key] = counts.get(key, 0) + 1
+            display[key] = line.strip()[:300]
+    repeated = [f"{display[key]} (seen {count} times)" for key, count in counts.items() if count > 1]
+    return repeated[-limit:]
+
+
 def standing_approval(pr, info, st, cur):
     """A person's approval of the screenshots at gate_head still covers `cur` when cur is that head or moved from it only by
     merging main, and nothing a trusted person wrote after the approval asks for changes. So every end state keeps it:
@@ -2238,11 +2877,30 @@ def retire_head_verdicts(pr, cur):
             d.rename(d.with_name(d.name + f".old{int(time.time())}"))
 
 
+def landing_conflict(pr, a, tag, approved):
+    """Give a landing conflict to the same fixer as a review-round conflict."""
+    head = branch_head(pr_info(pr))
+    vp = WORK / "prs" / str(pr) / f"r{tag}-conflict.md"
+    vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
+                  "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
+    new_head, note = fix(pr, tag, a.fix_model, vp, head, None)
+    if new_head == "FETCH-FAILED":
+        return "FETCH-FAILED", note
+    if not new_head or new_head in ("DISPUTE", head):
+        return "RESTING", f"conflict fixer produced nothing usable: {note}"
+    if not main_only_move(head, new_head) or (approved and not standing_approval(pr, pr_info(pr), approved, new_head)):
+        set_state(pr, rest_total=0, rests={})
+        return "RESTING", "the conflict fix needs review at the new head"
+    return None, ""
+
+
 def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
-    for k in ("max_rounds", "max_audits", "max_ui"):  # --max-rounds -1 and friends: no limit, on both paths
-        if isinstance(getattr(a, k, None), int) and getattr(a, k) < 0:
+    global ESCALATE_MODEL
+    ESCALATE_MODEL = getattr(a, "gate_model", None)
+    for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit, on both paths
+        if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
     why = batch_pr_reason(pr)
     if not why:
@@ -2259,6 +2917,8 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
         return _run_chain_py(pr, a, from_gate, approved, seed)
     except IssueBudgetStop:
         return "NEEDS-PERSON"
+    except AgentRunLimit as exc:
+        return die(pr, "NEEDS-PERSON", str(exc))
 
 
 def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
@@ -2367,12 +3027,16 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                        f"nothing to do by hand, the loop runs this PR again once its head is {LIM['head_min_age_minutes']:g} min old")
         if STOPFILE.exists():
             return die(pr, "STOPPED", "STOP file")
-        fixed_in = None
+        fixed_in = red_bad = None
         if seed is not None:  # a person asked for changes: the fixer takes their comments before any new review
             verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
-            seed, src = None, "review replaced by a person's comments"
+            seed, src = None, ("human feedback" if re.search(r"(?m)^- P[0-9] human-feedback:0\b", vp.read_text())
+                               else "review replaced by a person's comments")
             log(f"#{pr} human feedback goes to the fixer first ({vp.name})")
-        elif isinstance(folded := fold_or_red(pr), FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
+        elif isinstance(folded := fold_or_red(pr), FoldResource):
+            return die(pr, "NEEDS-PERSON", "merge checks stopped by host filesystem exhaustion; free space or quota "
+                       "and retry: " + str(folded)[-250:])
+        elif isinstance(folded, FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
             head = branch_head(pr_info(pr))
             vp = WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
             vp.write_text(f"FAIL\nhead {head}\nFindings:\n- P1 fold:0 - tests fail once origin/main is merged into this branch - "
@@ -2384,7 +3048,13 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
                           "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
             verdict, head, src = "FAIL", branch_head(pr_info(pr)), "review replaced by a merge conflict"
-        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
+        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and (foreign := foreign_platform_ci_failures(
+                [check for check in bad if (check.get("name") or check.get("context")) in CHECKS])):
+            head = branch_head(pr_info(pr))
+            ledger(pr=pr, stage="ci-platform-hold", head=head, jobs=foreign)
+            return die(pr, "NEEDS-PERSON", "required CI failed only on a platform this chain host does not run: "
+                       + ", ".join(foreign))
+        elif bad and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
             # red tests go to the fixer before any model reviews the head (a test main also fails is rerun once instead)
             head = branch_head(pr_info(pr))
             verdict, vp, src = "FAIL", ci_findings(pr, rnd, head, bad), "review replaced by red CI"
@@ -2401,8 +3071,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             ledger(pr=pr, stage="gates", round=rnd, head=head, items=gbad)
         elif not DRY and ci_pending(pr, branch_head(pr_info(pr))):
             # flow.json ci_pending_wait: no agent judges a head while its required checks still run; the slot is freed
-            h = branch_head(pr_info(pr))  # ci_wait_at: when this head started waiting; resume hands it to a fixer after the limit
-            set_state(pr, ci_wait="review", head=h, ci_wait_at={h: (st0.get("ci_wait_at") or {}).get(h) or time.time()},
+            h = branch_head(pr_info(pr))  # ci_wait_at: when this head started waiting; resume rechecks it without launching an agent
+            set_state(pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (st0.get("ci_wait_at") or {}).get(h) or time.time()},
                       ci_wait_round=rnd, ci_wait_key=prev_key)  # the next run goes on from this round
             return die(pr, "WAITING-CI", "required checks still running; the review starts once none is pending")
         elif not carried and not DRY and not extra and (old := carried_pass(pr, branch_head(pr_info(pr)))):
@@ -2504,7 +3174,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 if uv != "PASS":
                     # No NOT-SHOWN here since 11-16: a reviewer that cannot get THE shot FAILs with a fix agents can
                     # make (a proof or a tmux spec that shows it), and a NOT-SHOWN file parses as no verdict (retried).
-                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "BUILD-FAILED",
+                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "STACK-DOWN",
                                f"UI review gave {uv}; see {uvp}")
                 file_followups(pr, uvp)
                 head, ui_vp = uhead or head, uvp
@@ -2526,10 +3196,13 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 if g != "FAIL":
                     return die(pr, "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
                                f"audit after the UI fixes gave {g}; see {gp}")
-                vp, verdict, head = gp, "FAIL", ghead  # a UI fix broke code: findings go to the fixer, then a full lap
+                vp, verdict, head, fixed_in = gp, "FAIL", ghead, None  # a UI fix broke code: findings go to the fixer, then a full lap
         key = finding_key(vp.read_text())
         if key == prev_key:
-            return die(pr, "RESTING", "the same findings came back two rounds in a row")
+            pushed, _ = push_ready_review_fix(pr, rnd, a.fix_model, vp, head, fixed_in)
+            why = ("the same findings came back two rounds in a row; pushed ready review-fix " + pushed[:8]
+                   if pushed else "the same findings came back two rounds in a row")
+            return die(pr, "RESTING", why)
         prev_key = key
         if fixed_in:
             new_head, note = fix(pr, rnd, a.fix_model, vp, head, None, done_in=fixed_in)
@@ -2543,6 +3216,17 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "FETCH-FAILED", note)
         log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
         if new_head == "DISPUTE":
+            if src == "human feedback":
+                dismiss_human_feedback(pr, vp)
+                return die(pr, "AWAIT-HUMAN", "fixer disputed the feedback; screenshots still await review")
+            if src.startswith("review replaced"):
+                if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
+                    prev_key, extra, rnd = None, "", rnd - 1
+                    continue
+                decision, reason = judge_dispute(pr, vp, note)
+                if decision != "CONTINUE":
+                    return die(pr, "NEEDS-PERSON", f"a fixer disputed synthetic findings; escalation agent: {reason}; see {vp}")
+                log(f"#{pr} round {rnd} the escalation agent upheld the fixer's dispute ({reason}); the next round checks again")
             extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
             continue
         extra = ""
@@ -2565,7 +3249,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
     # (up to DRIFT_TRIES): fold main in, cover the moved head (merge-only addendum, or the full audit), CI, land.
     if from_gate and not a.no_gate and not approved:  # `land`: no audit ran in this process yet
         if fold(pr, pr_info(pr)) is None:
-            return die(pr, "RESTING", "conflict with main")
+            status, why = landing_conflict(pr, a, "land-audit", None)
+            if status:
+                return die(pr, status, why)
         g, gp, head = audit_current(pr, a, "land", first_head)
         ledger(pr=pr, stage="audit", n="land", verdict=g, head=head, model=a.gate_model)
         if g == "FETCH-FAILED":  # the head is not in the clone: no landing audit ran; retried at that head (#62)
@@ -2582,7 +3268,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             return die(pr, "STOPPED", "STOP file")
         if not DRY:
             if fold(pr, pr_info(pr)) is None:
-                return die(pr, "RESTING", "conflict with main after the " + ("human approval" if approved else "audit"))
+                status, why = landing_conflict(pr, a, f"land{tries}", approved)
+                if status:
+                    return die(pr, status, why)
             cur = branch_head(pr_info(pr))
             if cur != head:  # the head moved after the audit (main folded in, or a push): the audit does not cover it
                 g, gp, covered, how = cover_moved_head(pr, a, head, f"land{tries}", first_head)
@@ -2694,10 +3382,61 @@ def issue_set(n, **kw):
     write_json_atomic(p, cur, indent=1)
 
 
+def post_issue_handoff_comment(n, prev_status, status, why, st):
+    """Post one scrubbed, deduplicated explanation comment on GitHub when the issue builder stops."""
+    if DRY or status not in ("BUILD-FAILED", "BLOCKED"):
+        return
+    clean_why = scrub(str(why or "no stop reason recorded")).strip()
+    why_sig = hashlib.sha1(clean_why.encode("utf-8", errors="replace")).hexdigest()[:10]
+    key = f"issue-handoff@{status}@{why_sig}"
+    posted = list(st.get("posted") or [])
+    if key in posted:
+        return
+    branch = str(st.get("branch") or "")
+    base = str(st.get("base") or "")
+    transition = f"`{prev_status or 'none'}` -> `{status}`"
+    lines = [
+        "<!-- pr-chain:issue-handoff -->",
+        f"**`pr-chain` stopped on this issue (`{status}`)**",
+        "",
+        f"- **Actor:** `pr-chain` issue builder (`{status}`)",
+        f"- **Status change:** {transition}",
+    ]
+    if branch:
+        lines.append(f"- **Branch:** `{branch}`" + (f" (base `{base[:12]}`)" if base else ""))
+    lines.append(f"- **Why:** {clean_why}")
+    lines.append(f"- **Next step:** Address the blocker above (or clarify the issue), then clear the stopped state or run `pr-chain issue {n}` to retry.")
+    res = sh("gh", "issue", "comment", str(n), "-R", REPO, "--body", scrub("\n".join(lines) + "\n"))
+    if res.returncode == 0:
+        posted.append(key)
+        issue_set(n, posted=posted)
+    ledger(issue=n, stage="issue-handoff-comment", ok=res.returncode == 0, status=status)
+
+
 def issue_end(n, status, why, **kw):
     log(f"issue #{n} {status}: {why}")
-    issue_set(n, status=status, why=why, **kw)
-    ledger(issue=n, stage="issue-end", status=status, why=why)
+    sp = issue_dir(n) / "STATE.json"
+    prev = json.loads(sp.read_text()) if sp.exists() else {}
+    prev_status = str(prev.get("status") or "")
+    extra = dict(kw)
+    if status in ("BUILD-FAILED", "BLOCKED"):
+        extra["handoff_event"] = {
+            "by": "pr-chain",
+            "from": prev_status,
+            "to": status,
+            "branch": str(kw.get("branch") or prev.get("branch") or ""),
+            "base": str(kw.get("base") or prev.get("base") or ""),
+            "why": scrub(str(why or "")).strip()[:500],
+            "at": now(),
+        }
+    issue_set(n, status=status, why=why, **extra)
+    if status in ("BUILD-FAILED", "BLOCKED"):
+        try:
+            cur = json.loads(sp.read_text()) if sp.exists() else {}
+            post_issue_handoff_comment(n, prev_status, status, why, cur)
+        except Exception as e:  # noqa: BLE001 - a comment must never change how issue_end finishes
+            log(f"issue #{n} handoff comment failed: {str(e)[:120]}")
+    ledger(issue=n, stage="issue-end", status=status, why=why, **({"agent_error": kw["agent_error"]} if kw.get("agent_error") else {}))
     release(f"i{n}")
     return status
 
@@ -2712,7 +3451,69 @@ def excluded_issues():
     return out
 
 
-def issue_owner_reason(i, taken, ps_text):
+# A launch failure is temporary; leave enough time for an operator to repair the agent setup.
+BUILD_ERROR_COOLDOWN = 15 * 60
+
+
+def build_history():
+    """Pair completed issue builds with their agent result, including legacy ledger rows."""
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except OSError:
+        return []
+    pending, completed = {}, []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("pr", ""))
+        if row.get("stage") == "agent" and row.get("role") == "build" and re.fullmatch(r"i[0-9]+", key):
+            pending[int(key[1:])] = row
+        elif row.get("stage") == "issue-end" and row.get("issue") in pending:
+            agent = pending.pop(row["issue"])
+            completed.append((row["issue"], agent, row))
+    return completed
+
+
+def migrate_build_failure(n, st, history):
+    if st.get("status") != "BUILD-FAILED" or st.get("why") != "builder said: NO-REPORT":
+        return st
+    match = next((entry for entry in reversed(history) if entry[0] == n), None)
+    if not match:
+        return st
+    _, agent, end = match
+    if (end.get("status") != "BUILD-FAILED" or end.get("why") != st["why"]
+            or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < 60
+            or ((issue_dir(n) / "build-report.md").exists() and (issue_dir(n) / "build-report.md").read_text().strip())):
+        return st
+    try:
+        ended = time.mktime(time.strptime(st.get("updated", ""), "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        ended = 0
+    issue_set(n, status="BUILD-ERROR", retry_at=ended + BUILD_ERROR_COOLDOWN)
+    return {**st, "status": "BUILD-ERROR", "retry_at": ended + BUILD_ERROR_COOLDOWN}
+
+
+def agent_error(outdir):
+    try:
+        lines = (outdir / "err.txt").read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    return next((scrub(line.strip())[:300] for line in lines if re.search(r"\b(error|fatal|failed)\b", line, re.I)), "")
+
+
+def agent_used_tool(outdir):
+    try:
+        output = (outdir / "out.jsonl").read_text(errors="replace")
+    except OSError:
+        return True  # missing evidence cannot establish that no tool ran
+    return bool(re.search(r'"(?:tool_use|tool_call|function_call|command_execution)"', output))
+
+
+def issue_owner_reason(i, taken, ps_text, history=None):
     n = i["number"]
     names = {lb["name"] for lb in i["labels"]}
     if n in excluded_issues():
@@ -2729,8 +3530,13 @@ def issue_owner_reason(i, taken, ps_text):
     if claim_dir.exists() and pid_alive((claim_dir / "pid").read_text().strip() if (claim_dir / "pid").exists() else ""):
         return "claimed by a live chain"
     sp = WORK / "issues" / str(n) / "STATE.json"
-    if sp.exists() and json.loads(sp.read_text()).get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED"):
-        return "chain already tried it: " + json.loads(sp.read_text()).get("why", "")[:60]
+    if sp.exists():
+        st = migrate_build_failure(n, json.loads(sp.read_text()), history if history is not None else build_history())
+        if st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED"):
+            return "chain already tried it: " + st.get("why", "")[:60]
+        if st.get("status") == "BUILD-ERROR" and st.get("retry_at", 0) > time.time():
+            return "builder launch cooldown"
+
     if re.search(rf"(lane|issue)-{n}\b", ps_text):
         return "running agent process mentions it"
     return None
@@ -2756,8 +3562,9 @@ def pick_issue(a=None):
         names = [lb["name"] for lb in i["labels"]]
         return (label_prio(names), 0 if "status/ready-for-agent" in names else 1, 0 if "bug" in names else 1, i["number"])
     rows = []
+    history = build_history()
     for i in sorted(issues, key=prio):  # every open issue until a free one turns up: a fixed window of 60 hid 66 free issues on 11-16
-        rows.append((i, issue_owner_reason(i, taken, ps_text)))
+        rows.append((i, issue_owner_reason(i, taken, ps_text, history)))
         if len(rows) >= 12 and any(not why for _, why in rows):
             break
     for i, why in rows[:12]:
@@ -2766,6 +3573,12 @@ def pick_issue(a=None):
     pick_issue.prio = label_prio(free[0]["labels"]) if free else 9
     print(f"\nnext issue: #{free[0]['number']}" if free else "\nno free issue")
     return free[0]["number"] if free else None
+
+
+def focus_full(focus):
+    """True while every prs_at_once slot holds a focus PR in flight. With room left, auto may build an issue; the old rule
+    (any focus PR in flight blocks the build) dates from prs_at_once = 1 and starved the builder at 12 (#248)."""
+    return len(focus or ()) >= LIM["prs_at_once"]
 
 
 def build_issue(n, a):
@@ -2838,6 +3651,14 @@ def build_issue(n, a):
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
     try:
         if status != "BUILT":
+            if status == "NO-REPORT":
+                head = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
+                no_commits = head == main
+                quick = isinstance(res.get("secs"), (int, float)) and 0 <= res["secs"] < 60
+                early_error = bool(agent_error(d)) and not agent_used_tool(d)
+                if no_commits and ((quick and res.get("rc") not in (None, 0)) or early_error):
+                    return issue_end(n, "BUILD-ERROR", "builder said: NO-REPORT",
+                                     retry_at=time.time() + BUILD_ERROR_COOLDOWN, agent_error=agent_error(d))
             return issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
         head = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
         if sh("git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no").stdout.strip():
@@ -3157,9 +3978,9 @@ def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
-    if not pngs:
-        return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
     if DRY:
+        if not pngs:
+            return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
         log(f"[dry] would push {len(pngs)} screenshots and post the human-gate comment on #{pr}")
         return "DRY"
     # An approval label from before this gate approved an older head and would never count (human_signal reads only
@@ -3167,7 +3988,7 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (Marco, 11-26).
+    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
     # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
@@ -3184,6 +4005,15 @@ def human_gate(pr, head, ui_vp, a):
             set_state(pr, gate_head=head)
             ledger(pr=pr, stage="approval-stands", old=old, head=head, why="no UI file changed")
         return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
+    if old == head and prev.get("gate_comment"):
+        cid = prev["gate_comment"]
+        comment = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}")
+        if comment.returncode == 0:
+            return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
+        if not re.search(r"\bHTTP 404\b", comment.stderr or comment.stdout, re.I):
+            raise RuntimeError(f"gh api comment {cid}: {(comment.stderr or comment.stdout)[-300:]}")
+    if not pngs:
+        return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
     commit, rel = push_shots(pr, head, shots)
     base = f"https://github.com/{REPO}/blob/{commit}/{rel}"
     imgs = "\n".join(f"<img src=\"{base}/{p.name}?raw=true\" width=\"320\" alt=\"{p.stem}\">" for p in pngs)
@@ -3205,11 +4035,22 @@ def human_gate(pr, head, ui_vp, a):
         raise RuntimeError("could not read the human-gate comment id from: " + c.stdout[-120:])
     cid = int(m.group(1))
     at = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}", "--jq", ".created_at", check=True).stdout.strip()
-    set_state(pr, ui_vp=str(ui_vp), gate_comment=cid, gate_at=at, gate_head=head)
+    set_state(pr, ui_vp=str(ui_vp), gate_comment=cid, gate_at=at, gate_head=head, dismissed_feedback=[])
     return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
 
 
 APPROVAL_NOTE = re.compile(r"^(?!.*\b(not|un)\s*approved\b).*\b(approved|lgtm|looks good)\b", re.I)  # read on a comment's first line
+
+
+def feedback_key(note):
+    return hashlib.sha256(json.dumps(note, ensure_ascii=False).encode()).hexdigest()
+
+
+def dismiss_human_feedback(pr, vp):
+    match = re.search(r"(?m)^Feedback-keys: ([0-9a-f,]+)$", vp.read_text())
+    if match:
+        st = json.loads(state_path(pr).read_text())
+        set_state(pr, dismissed_feedback=sorted(set(st.get("dismissed_feedback", [])) | set(match.group(1).split(","))))
 
 
 def human_signal(pr, st):
@@ -3222,19 +4063,21 @@ def human_signal(pr, st):
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], c["body"]))
     for r in gh_events(f"repos/{REPO}/pulls/{pr}/reviews"):
-        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] \
+        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] and "<!-- agent-note -->" not in r["body"] \
                 and r.get("state") in ("COMMENTED", "CHANGES_REQUESTED"):
             notes.append((r["submitted_at"], r["body"]))
     for c in gh_events(f"repos/{REPO}/pulls/{pr}/comments"):  # inline review comments
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
             notes.append((c["created_at"], f"{c.get('path', '')}:{c.get('line') or ''} {c['body']}"))
     # A comment that itself says approved is no change request (#1057, 11-14: a hub agent posted "UI GATE ...: APPROVED."
     # from a trusted account after the label, and the chain would have sent that to a fixer as feedback).
     notes = [n for n in notes if not APPROVAL_NOTE.search(next((ln for ln in n[1].splitlines() if ln.strip()), ""))]
-    if approved_at and not [n for n in notes if n[0] > approved_at]:
+    approval_notes = notes
+    notes = [n for n in notes if feedback_key(n) not in st.get("dismissed_feedback", [])]
+    if approved_at and not [n for n in approval_notes if n[0] > approved_at]:
         return "approved", approved_at
     if notes:
         return "feedback", sorted(notes)
@@ -3364,6 +4207,28 @@ def doctor():
                 continue
             sh("gh", "pr", "edit", str(n), "-R", REPO, "--remove-label", HUMAN_LABEL)
             rows.append(dict(pr=n, kind="stray-label", what=f"{HUMAN_LABEL} left on a {states[n]} PR", action="label removed"))
+    history = build_history()
+    for sp in (WORK / "issues").glob("*/STATE.json"):
+        if sp.parent.name.isdigit():
+            migrate_build_failure(int(sp.parent.name), json.loads(sp.read_text()), history)
+    recent = history[-3:]
+    broken = len(recent) == 3 and all(
+        isinstance(agent.get("secs"), (int, float)) and 0 <= agent["secs"] < 60
+        and end.get("why") == "builder said: NO-REPORT" for _, agent, end in recent)
+    build_paged = old.get("paged_build_broken")
+    if broken:
+        error = next((end.get("agent_error") or agent_error(WORK / "issues" / str(n)) for n, _, end in reversed(recent)
+                      if end.get("agent_error") or agent_error(WORK / "issues" / str(n))), "agent error unavailable")
+        rows.append(dict(kind="build-broken", what=f"last 3 builds ended quickly without a report: {error}",
+                         action="already paged" if build_paged else "operator paged" if CFG.notify_cmd else "configure notify"))
+        if not build_paged and CFG.notify_cmd:
+            result = sh(*shlex.split(CFG.notify_cmd), f"pr-chain build stage broken: {error}")
+            if result.returncode == 0:
+                build_paged = now()
+            else:
+                rows[-1]["action"] = "notification failed; will retry"
+    else:
+        build_paged = None
     paged = old.get("paged_loop_down")
     if not loop_alive():
         rows.append(dict(kind="loop-down", what="pr-chain-loop is not running", action="operator paged" if not paged else "already paged"))
@@ -3372,9 +4237,9 @@ def doctor():
             paged = now()
     else:
         paged = None
-    write_json_atomic(DOCTOR, dict(ts=now(), rows=rows, paged_loop_down=paged), indent=1)
+    write_json_atomic(DOCTOR, dict(ts=now(), rows=rows, paged_loop_down=paged, paged_build_broken=build_paged), indent=1)
     for r in rows:
-        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "loop-down") else None
+        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "loop-down", "build-broken") else None
     return rows
 
 
@@ -3415,23 +4280,33 @@ def resume_all(a):
             if st["status"] == "WAITING-CI":
                 cur = branch_head(info)
                 if st.get("ci_wait") == "review":  # parked before its review (flow.json ci_pending_wait): no gate to land on
-                    waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
                     if st.get("ci_settled"):
                         continue  # already handed to the loop's threads; pick runs it
-                    if not ci_pending(pr, cur):
+                    if st.get("head") != cur or not (st.get("ci_wait_at") or {}).get(cur):
+                        # A new head or older state needs a timer and cannot inherit another head's warning.
+                        started = time.time()
+                        set_state(pr, head=cur, ci_wait_at={cur: started}, ci_wait_long=False,
+                                  why="required checks still running; the review starts once none is pending")
+                        st.update(head=cur, ci_wait_at={cur: started}, ci_wait_long=False)
+                    waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
+                    try:
+                        pending = ci_pending(pr, cur)
+                    except Exception:
+                        # A status read failure is not evidence that required CI failed. Keep this parked for resume to retry.
+                        set_state(pr, why="required CI status is unreadable; resume retries the read")
+                        if waited > LIM["ci_wait_max_minutes"] * 60 and not st.get("ci_wait_long"):
+                            set_state(pr, ci_wait_long=True)
+                        continue
+                    if not pending:
                         # 11-17: resume ran each settled PR inline, one at a time, while 51 PRs waited and 3 threads sat idle
                         set_state(pr, ci_settled=True)
                         log(f"#{pr} CI settled before the review; the next free chain thread runs it")
                         results.append((pr, "CI settled: free for the next thread"))
-                    elif waited > LIM["ci_wait_max_minutes"] * 60 and not ci_runs_open(cur):
-                        # past the limit and GitHub has no queued or running workflow for this head: the checks never started,
-                        # which a fixer can find (a path filter, a workflow that does not trigger). A queued run is CI on its way.
-                        vp = sp.parent / f"ci-wait-{int(time.time())}.md"
-                        vp.write_text(f"FAIL\nhead {cur}\nFindings:\n- P1 ci:0 - required checks at this head have not finished after "
-                                      f"{int(waited // 60)} minutes - find why (a check that never started, a path filter, a stuck job) "
-                                      "and fix it in this PR, or end BLOCKED with the evidence\n")
-                        log(f"#{pr} required checks still pending after {int(waited // 60)} min; a fixer takes it")
-                        results.append((pr, run_chain(pr, a, seed=vp)))
+                    elif waited > LIM["ci_wait_max_minutes"] * 60:
+                        why = "required checks are still missing or pending; inspect CI; the chain retries when they settle"
+                        if st.get("why") != why or not st.get("ci_wait_long"):
+                            set_state(pr, why=why, ci_wait_long=True)
+                            log(f"#{pr} {why}")
                     continue
                 if cur != st.get("gate_head"):
                     fetch(info)
@@ -3441,9 +4316,16 @@ def resume_all(a):
                         continue
                     log(f"#{pr} head moved while it waited for CI; running the chain again from the top")
                     results.append((pr, run_chain(pr, a)))
-                elif not ci_pending(pr, st["gate_head"]):
-                    log(f"#{pr} CI finished; landing")
-                    results.append((pr, run_chain(pr, a, approved=st)))
+                else:
+                    try:
+                        pending = ci_pending(pr, st["gate_head"])
+                    except Exception:
+                        # Keep the landing hold when GitHub cannot report required-check status.
+                        set_state(pr, why="required CI status is unreadable; resume retries the read")
+                        continue
+                    if not pending:
+                        log(f"#{pr} CI finished; landing")
+                        results.append((pr, run_chain(pr, a, approved=st)))
                 continue
             if st["status"] == "LAND-STOPPED":
                 # no model runs here: the reviews stand, only fold + CI + land repeat (a moved head gets its audit there)
@@ -3468,12 +4350,22 @@ def resume_all(a):
                 results.append((pr, run_chain(pr, a, approved=st)))
             elif kind == "feedback":
                 seed = sp.parent / f"human-{int(time.time())}.md"
-                text = "\n\n".join(t for _, t in payload)[:6000]
-                seed.write_text("FAIL\n" f"head {st['gate_head']}\nFindings:\n"
+                selected, size = [], 0
+                for note in payload:
+                    if selected and (len(selected) == 20 or size + len(note[1]) + 2 > 3000):
+                        break
+                    selected.append(note)
+                    size += len(note[1]) + 2
+                text = "\n\n".join(t for _, t in selected)[:3000]
+                seed.write_text("FAIL\n" f"head {st['gate_head']}\n"
+                                f"Feedback-keys: {','.join(feedback_key(n) for n in selected)}\nFindings:\n"
                                 f"- P1 human-feedback:0 - A person reviewed the screenshots and asked for these changes. Paraphrase them; "
                                 f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
                 later.append((pr, seed))
         except RuntimeError as e:
+            if re.search(r"rate limit", str(e), re.I):
+                log(f"#{pr} GitHub rate limit; resume retries on the next pass")
+                continue
             results.append((pr, die(pr, "ERROR", str(e)[:200])))
     # A person's comments start a whole fixer chain (fix, review, audit, UI review: an hour or more). Every landing in this
     # pass goes first; #1057 (approved, CI green) waited behind #1050's comments on 11-14.
@@ -4072,6 +4964,17 @@ def cmd_clean(a):
     cleanup_pr(a.pr, force=pr_state(a.pr) in ("MERGED", "CLOSED"))
 
 
+def nonnegative_days(value):
+    """Parse a nonnegative day count for report lookbacks."""
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if days < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return days
+
+
 def main():
     global DRY
     ap = argparse.ArgumentParser(prog="pr-chain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -4105,7 +5008,7 @@ def main():
     sub.add_parser("status")
     rp = sub.add_parser("report", help="read-only: end states, review rounds, minutes, rests, reverts and fix follow-ups")
     rp.add_argument("--json", action="store_true", help="machine-readable output")
-    rp.add_argument("--since", type=int, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
+    rp.add_argument("--since", type=nonnegative_days, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default="main", metavar="BRANCH", help="branch whose first-parent history is read (default main)")
     sim = sub.add_parser("simulate-spend", help="estimate issue batch tokens, dollars, and time from recorded runs")
@@ -4212,7 +5115,7 @@ def main():
                     if pr is not None:
                         results.append((pr, run_chain(pr, a)))
                     else:
-                        if cmd_pick.focus:  # one at a time: while the focus PR waits on its CI, nothing else starts, no build
+                        if focus_full(cmd_pick.focus):  # every focus slot is taken: nothing else starts, no build (#248)
                             results.append(("focus", "skipped: " + ", ".join(f"#{k}" for k in cmd_pick.focus) + " in flight"))
                             break
                         if NO_BUILD.exists():

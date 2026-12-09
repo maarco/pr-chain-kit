@@ -1,5 +1,7 @@
 """Local comparison runs stay isolated and enforce provider budget options; no model calls are made."""
 import json
+import contextlib
+import io
 import os
 import pathlib
 import subprocess
@@ -37,6 +39,14 @@ assert compare_runs._result('{"type":"turn.completed","usage":{"input_tokens":8,
     "cost": None, "tokens": 12}
 for non_object_json in ("[1]", '"result"', "42", "null"):
     assert compare_runs._result(non_object_json) == {"cost": None, "tokens": None}
+for output, expected in (
+    ('{"type":"result","total_tokens":0,"usage":{"total_tokens":9}}', 0),
+    ('{"type":"result","usage":{"total_tokens":0}}', 0),
+    ('{"type":"result","usage":{"input_tokens":0,"output_tokens":0}}', 0),
+    ('{"type":"result"}', None),
+    ('', None),
+):
+    assert compare_runs._result(output)["tokens"] == expected, (output, expected)
 try:
     compare_runs.run(repo=pathlib.Path("."), worktree_root=pathlib.Path("."), work=pathlib.Path("."),
                      issue=74, brief=pathlib.Path("missing"), commands=["one-low", "two-high"], spend_limit=float("nan"))
@@ -44,7 +54,7 @@ try:
 except ValueError as exc:
     assert "finite" in str(exc)
 kit_root = pathlib.Path(__file__).resolve().parents[2]
-for command_file in (kit_root / "chain/commands.json", kit_root / "examples/kollab/commands.json"):
+for command_file in (kit_root / "chain/commands.json",):
     definitions = json.loads(command_file.read_text())
     for family in ("claude-haiku", "claude-sonnet", "claude-opus", "codex-luna", "codex-terra", "codex-sol"):
         assert f"{family}-low" in definitions, (command_file, family, "low")
@@ -63,7 +73,9 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     fake_bin = root / "bin"
     fake_bin.mkdir()
     fake = fake_bin / "claude"
-    fake.write_text("#!/bin/sh\nprintf '%s\\n' '{\"type\":\"result\",\"total_cost_usd\":0.25,\"usage\":{\"total_tokens\":12}}'\n")
+    fake.write_text("#!/bin/sh\ncase \"$*\" in\n"
+                    "  *'--effort low'*) printf '%s\\n' '{\"type\":\"result\",\"total_tokens\":0}' ;;\n"
+                    "  *) printf '%s\\n' '{\"type\":\"result\"}' ;;\nesac\n")
     fake.chmod(0o755)
     brief = root / "issue.md"
     brief.write_text("Implement the sample issue.\n")
@@ -75,8 +87,12 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     command_file.write_text(json.dumps(commands))
     os.environ["PR_CHAIN_COMMANDS_FILE"] = str(command_file)
     os.environ["PATH"] = str(fake_bin) + os.pathsep + os.environ["PATH"]
-    assert compare_runs.run(repo=repo, worktree_root=wtroot, work=work, issue=74, brief=brief,
-                            commands=list(commands), spend_limit=1.0) == 0
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        assert compare_runs.run(repo=repo, worktree_root=wtroot, work=work, issue=74, brief=brief,
+                                commands=list(commands), spend_limit=1.0) == 0
+    rows = [line.split("|") for line in output.getvalue().splitlines() if "|" in line]
+    assert [row[4].strip() for row in rows[1:]] == ["0", "unknown"]
     branches = git(repo, "branch", "--list", "compare/issue-74-*").splitlines()
     assert len(branches) == 2, branches
     worktrees = git(repo, "worktree", "list", "--porcelain")
@@ -86,9 +102,10 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     assert len(comparison_branches) == 2, comparison_branches
     reports = list((work / "comparisons").glob("issue-74-*/*/out.jsonl"))
     assert len(reports) == 2
-    assert all('"total_cost_usd":0.25' in report.read_text() for report in reports)
+    assert any('"total_tokens":0' in report.read_text() for report in reports)
     result_file = next((work / "comparisons").glob("issue-74-*/results.json"))
     saved = json.loads(result_file.read_text())
+    assert [run["tokens"] for run in saved["runs"]] == [0, None]
     assert [(run["model"], run["effort"], run["spend_limit_usd"]) for run in saved["runs"]] == [
         ("haiku", "low", 1.0), ("haiku", "medium", 1.0)]
 print("PASS")
