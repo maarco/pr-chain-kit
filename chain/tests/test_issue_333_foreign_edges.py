@@ -1,4 +1,5 @@
 """Foreign CI holds when evidence is missing or a pushed fix still fails."""
+import importlib
 import importlib.machinery
 import importlib.util
 import json
@@ -11,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'chain'))
-import chain_steps  # noqa: E402
+chain_steps = importlib.import_module('chain_steps')
 
 
 class ForeignEdges(unittest.TestCase):
