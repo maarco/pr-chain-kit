@@ -2285,7 +2285,8 @@ def spend_table():
                     and type(budget.get("tokens")) is int and (names.get(issue) or {}).get("state") == "OPEN"):
                 iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0, unpriced=0, runs=0))
     previews = {}
-    if CONF.budgets["enabled"]:
+    budget_settings = getattr(CONF, "budgets", {})
+    if budget_settings.get("enabled"):
         try:
             open_issues = gh_json("spend-budget-issues", 600, ["issue", "list", "--state", "open", "--limit", "500",
                                                                  "--json", "number,title,body,state"])
@@ -2293,9 +2294,9 @@ def spend_table():
             open_issues = []
         for issue_data in open_issues:
             issue = issue_data["number"]
-            planned = budgets.estimate(issue_data.get("body") or "", CONF.budgets)
-            override = CONF.budgets.get("overrides", {}).get(str(issue))
-            selected = budgets.resolve(planned["size"], override, CONF.budgets)
+            planned = budgets.estimate(issue_data.get("body") or "", budget_settings)
+            override = budget_settings.get("overrides", {}).get(str(issue))
+            selected = budgets.resolve(planned["size"], override, budget_settings)
             selected.update(basis=planned["basis"], estimate=planned)
             previews[issue] = selected
             iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0, unpriced=0, runs=0))
