@@ -45,12 +45,25 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError(key)
 
     board.gh_json = fake_gh
-    board.tok_maps = lambda: ({}, {})
-    board.usd_maps = lambda: ({}, {})
+    spend_map_calls = {'tok': 0, 'usd': 0}
+
+    def tok_maps():
+        spend_map_calls['tok'] += 1
+        return {}, {}
+
+    def usd_maps():
+        spend_map_calls['usd'] += 1
+        return {}, {}
+
+    board.tok_maps = tok_maps
+    board.usd_maps = usd_maps
     board.chain_state = lambda n: None
     board.issue_chain = lambda n: None
     assert len(board.pr_list('open')['prs']) == 320
+    assert spend_map_calls == {'tok': 1, 'usd': 1}, spend_map_calls
     assert len(board.issue_list('closed')['issues']) == 320
+    assert spend_map_calls == {'tok': 2, 'usd': 2}, spend_map_calls
     by_number = {item['n']: item for item in board.issue_list('open')['issues']}
     assert len(by_number) == 320 and by_number[320]['prs'][0]['n'] == 320
+    assert spend_map_calls == {'tok': 3, 'usd': 3}, spend_map_calls
 print('board full lists: PASS')
