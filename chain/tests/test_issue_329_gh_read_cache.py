@@ -8,6 +8,7 @@ import importlib.util
 import os
 import pathlib
 import tempfile
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -78,4 +79,24 @@ two.owner_reason(pr, "")
 assert count(("pr", "list")) == 2, calls
 assert count(("issue", "list")) == 2, calls
 assert count("commit") == 1, calls
+
+# Two processes arriving together at an empty cache should serialize the miss and share one GitHub read.
+cache_file = one.GH_CACHE / "open-prs.json"
+cache_file.unlink()
+before = count(("pr", "list"))
+start = threading.Barrier(3)
+
+def slow_gh(*args):
+    calls.append(args)
+    time.sleep(0.1)
+    return []
+
+one.gh_json = two.gh_json = slow_gh
+threads = [threading.Thread(target=lambda module=module: (start.wait(), module.list_prs())) for module in (one, two)]
+for thread in threads:
+    thread.start()
+start.wait()
+for thread in threads:
+    thread.join()
+assert count(("pr", "list")) - before == 1, "simultaneous cold picks duplicated the open-PR read"
 print("PASS")
