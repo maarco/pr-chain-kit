@@ -46,6 +46,7 @@ pending = "- regression_test: independent current-head approval required for fin
 warning = "- WARNING regression_test: red-first execution is not verified by this gate for finding id(s): F3; the independent reviewer must verify the commit order"
 dod = {"name": "dod/ready-for-review", "conclusion": "FAILURE", "detailsUrl": "https://github.com/example-org/example-repo/runs/42"}
 module.DRY = False
+module.kit.CHECKS = (*module.kit.CHECKS, "dod/ready-for-review")
 module.check_summary = lambda _url: [pending, warning]
 module.gh_json = lambda *a, **k: {"headRefOid": head, "statusCheckRollup": [dod]}
 module.main_flake_rerun = lambda *a: False
