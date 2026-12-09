@@ -203,6 +203,20 @@ def check_agent_run_without_issue_attribution_stops_issue_stage():
     assert stopped[0][1] == "NEEDS-PERSON"
 
 
+def check_unlinked_scout_agent_does_not_block_issue_budget():
+    work = SCRATCH / "unlinked-scout-budget-work"
+    issue_dir = work / "issues" / "73"
+    issue_dir.mkdir(parents=True)
+    (issue_dir / "STATE.json").write_text(json.dumps({"budget": {"usd": 10, "tokens": 1000}}))
+    (work / "ledger.jsonl").write_text(json.dumps(
+        {"stage": "agent", "pr": "scout", "cost": 1, "tokens": 100}
+    ) + "\n")
+    pc.WORK = work
+    pc.CFG.budgets["enabled"] = True
+    pc.die = lambda pr, status, why: None
+    pc.issue_budget_check("i73", "build")
+
+
 def check_missing_or_legacy_issue_budget_state_stops_stage():
     for index, state in enumerate((None, {})):
         work = SCRATCH / f"missing-budget-state-work-{index}"
@@ -256,6 +270,7 @@ check_missing_ledger_stops_issue_stage_with_unknown_spend()
 check_unreadable_issue_state_stops_issue_stage()
 check_unknown_agent_usage_stops_issue_stage()
 check_agent_run_without_issue_attribution_stops_issue_stage()
+check_unlinked_scout_agent_does_not_block_issue_budget()
 check_missing_or_legacy_issue_budget_state_stops_stage()
 check_extra_deep_testing_tag_exceeds_extra_large_ceiling()
 check_dry_run_issue_build_does_not_require_saved_budget_state()
