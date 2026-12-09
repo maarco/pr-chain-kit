@@ -434,7 +434,7 @@ The Issues and Pull Requests lists cache previously viewed details in the browse
 
 The board's pick button reads the next eligible PRs. Per-item buttons can start an issue build, run a PR chain, or invoke the landing path; landing can approve and merge, and prompts for confirmation. The action result and exit code appear in the board, with logs under `work/logs/board-actions/`. Built-in actions require a standalone configuration file; a host-configured board cannot safely pass its in-memory settings to a separate chain process.
 
-To add a custom button, add an `[[board.actions]]` table to `pr-chain.toml` with a unique `id`, human-readable `label`, `scope` (`global`, `pr`, or `issue`), and an `argv` array. Commands run in the target checkout when a person clicks and confirms the button. Arguments are passed directly, without shell expansion; a whole argument can be `{pr}` or `{issue}` for the matching scope. For example, `argv = ["./scripts/prepare-release.sh"]` runs an operator-provided release preparation script. Restart the board after changing configuration.
+To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml`, using `[[board.actions]]` tables with a unique `id`, human-readable `label`, `scope` (`global`, `pr`, or `issue`), and an `argv` array. Commands run in the target checkout when a person clicks and confirms the button. Arguments are passed directly, without shell expansion; a whole argument can be `{pr}` or `{issue}` for the matching scope. For example, `argv = ["./scripts/prepare-release.sh"]` runs an operator-provided release preparation script. Restart the board after changing configuration.
 
 ### Builder launch failures
 
