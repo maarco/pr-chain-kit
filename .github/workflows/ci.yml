@@ -17,6 +17,16 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
+    # Git identity and default branch for the tests' scratch repos, scoped to this job. Never write them into global git config:
+    # run by hand on a real machine, that step replaced the machine's own identity (#331).
+    env:
+      GIT_AUTHOR_NAME: ci
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: ci
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: init.defaultBranch
+      GIT_CONFIG_VALUE_0: main
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,9 +37,6 @@ jobs:
       - name: Tools the tests use
         run: |
           python -m pip install --quiet ruff pytest
-          git config --global user.name ci
-          git config --global user.email ci@example.invalid
-          git config --global init.defaultBranch main
       - name: Tests
         run: |
           fail=0
