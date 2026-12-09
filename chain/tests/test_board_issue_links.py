@@ -51,7 +51,9 @@ with tempfile.TemporaryDirectory() as tmp:
     detail = board.pr_detail(1)
     assert [i['n'] for i in detail['issues']] == [44, 42, 43]
     pr['closingIssuesReferences'] = []
-    pr['body'] = 'Fixed #42\nReferences #43'
+    pr['body'] = 'Fix #42; Fixed #43; Closed #44; References #45; Ref #46'
+    assert [i['n'] for i in board.pr_detail(1)['issues']] == [42, 43, 44, 45, 46], 'all gate-accepted reference forms must show their issues'
+    pr['body'] = 'Fixing #42; Relates #43'
     assert board.pr_detail(1)['issues'] == [], 'unsupported reference words must not be linked'
     pr['body'] = None
     pr['closingIssuesReferences'] = []
