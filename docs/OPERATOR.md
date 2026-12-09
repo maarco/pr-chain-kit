@@ -214,6 +214,9 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
+`status` and other PR state scans ignore nonnumeric folders under `prs/`, including stray folders left by older failures.
+Errors before a PR is selected are logged and recorded in the ledger without creating a PR state folder.
+
 `compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
 USD spend cap separately; Codex commands are rejected because Codex cannot enforce a per-run spend cap. Each run starts
 from the current clean checkout on its own local branch. The command prints available

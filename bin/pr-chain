@@ -603,6 +603,9 @@ def chain_label_lock(pr):
 
 
 def set_state(pr, **kw):
+    if not pr:
+        die(None, kw.get("status", "ERROR"), kw.get("why", "no PR number for state update"))
+        return kw
     p = state_path(pr)
     cur = json.loads(p.read_text()) if p.exists() else {}
     cur.update(kw, updated=now())
