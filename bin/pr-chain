@@ -195,6 +195,8 @@ def issue_budget_check(pr, role):
             if row.get("stage") != "agent":
                 continue
             row_pr = str(row.get("pr", ""))
+            if row_pr == "scout":
+                continue
             if not re.fullmatch(r"(?:i[1-9]\d*|[1-9]\d*)", row_pr):
                 detail = f"cannot verify whether an agent run spent against issue #{issue}'s budget because its issue attribution is missing or invalid"
                 die(pr, "NEEDS-PERSON", detail)
