@@ -40,6 +40,7 @@ class BoardHTTPServer(ThreadingHTTPServer):
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
+import budgets  # noqa: E402
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 config.ensure_standalone()
 
@@ -1551,11 +1552,20 @@ def pr_detail(n, fresh=False):
     files = sorted(d.get("files") or [], key=lambda f: -(f.get("additions", 0) + f.get("deletions", 0)))
     commits = d.get("commits") or []
     led = [r for r in ledger_rows(3000) if str(r.get("pr")) == str(n)][-14:]
+    gate = subprocess.run(["git", "-C", str(CHECKOUT), "show", "origin/main:scripts/pr_gates_dod.py"],
+                          capture_output=True, text=True, timeout=60).returncode == 0
+    issues = [dict(n=i["number"], url=i["url"]) for i in d.get("closingIssuesReferences") or []]
+    seen = {i["n"] for i in issues}
+    for match in re.finditer(r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(\d+)\b", d.get("body") or "", re.I):
+        number = int(match.group(1))
+        if number not in seen:
+            issues.append(dict(n=number, url=""))
+            seen.add(number)
     return dict(n=d["number"], title=d["title"], url=d["url"], state=d["state"], draft=d["isDraft"], author=(d.get("author") or {}).get("login", ""),
                 branch=d["headRefName"], base=d["baseRefName"], head=d["headRefOid"], created=d["createdAt"], updated=d["updatedAt"],
                 merged=d.get("mergedAt"), closed=d.get("closedAt"), mergeable=d.get("mergeable") or "", merge=d.get("mergeStateStatus") or "",
                 review=d.get("reviewDecision") or "", labels=[x["name"] for x in d.get("labels") or []],
-                issues=[dict(n=i["number"], url=i["url"]) for i in d.get("closingIssuesReferences") or []],
+                issues=issues, issue_gate=gate,
                 tok=tok_maps()[0].get(n, 0), usd=usd_maps()[0].get(n, 0),
                 add=d["additions"], rem=d["deletions"], nfiles=d["changedFiles"],
                 files=[dict(path=f["path"], add=f.get("additions", 0), rem=f.get("deletions", 0)) for f in files[:60]],
@@ -1854,6 +1864,7 @@ BOARD_SERVER = None
 _upgrade_watch_lock = threading.Lock()
 _upgrade_watch_running = False
 _restart_started = False
+_restart_target = None  # the release a worker thread asked the main thread to exec
 
 try:
     if str(ROOT) not in sys.path:
@@ -1908,13 +1919,26 @@ def _trigger_board_restart(selected: Path):
         return
     # Give polling browsers a moment to read status=updated before closing the listening socket and re-exec'ing.
     time.sleep(0.8)
+    global _restart_target
+    _restart_target = selected
     if BOARD_SERVER is not None:
-        try:
-            BOARD_SERVER.shutdown()
-            BOARD_SERVER.server_close()
-        except OSError:
-            pass
+        # This runs on a daemon thread: exec here races the main thread, which leaves serve_forever() and exits the
+        # interpreter (status 0, so Restart=on-failure never brings the board back, #327). The main thread execs instead.
+        BOARD_SERVER.shutdown()
+        return
+    _exec_release(selected)
+
+
+def _exec_release(selected: Path):
     os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-board"), *sys.argv[1:]])
+
+
+def _serve_until_restart(server):
+    """Serve until shut down; when an upgrade asked for a restart, exec the new release on this (main) thread."""
+    server.serve_forever()
+    server.server_close()
+    if _restart_target is not None:
+        _exec_release(_restart_target)
 
 
 def _drain_watcher_worker():
@@ -2257,7 +2281,7 @@ def spend_table():
         d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
                                           compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
                                           compute_unknown=0, compute_runs=0, compute_stages=[], unpriced=0,
-                                          runs=0, missing=0, last="", models={}))
+                                          runs=0, missing=0, today_missing=0, last="", models={}))
         tok, usd = r["tok"] or 0, r["usd"] or 0.0
         d["tok"] += tok
         d["usd"] += usd
@@ -2282,6 +2306,7 @@ def spend_table():
         if r["ts"].startswith(today):
             d["today"] += tok
             d["usd_today"] += usd
+            d["today_missing"] += r["tok"] is None
         m = r.get("real") or str(r["model"]).replace("codex:", "")
         for bag in (d["models"], by_model):
             e = bag.setdefault(m, [0, 0.0])
@@ -2315,7 +2340,8 @@ def spend_table():
                 e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0,
                                                     compute_sum=0.0,
                                                     compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
-                                                    compute_unknown=0, compute_runs=0, prs=[], build=0))
+                                                    compute_unknown=0, compute_runs=0, prs=[], build=0,
+                                                    missing=0, today_missing=0))
                 e["tok"] += d["tok"]
                 e["today"] += d["today"]
                 e["usd"] += d["usd"]
@@ -2333,6 +2359,8 @@ def spend_table():
                 if n in compute_overflow_today:
                     e["compute_sum_today"] = math.inf
                 e["build"] += d["tok"]
+                e["missing"] += d["missing"]
+                e["today_missing"] += d["today_missing"]
             continue
         q = idx.get(n) or {}
         links = {i["number"] for i in q.get("closingIssuesReferences") or []}
@@ -2344,7 +2372,8 @@ def spend_table():
         for i in links:
             e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, compute_sum=0.0,
                                        compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
-                                       compute_unknown=0, compute_runs=0, prs=[], build=0))
+                                       compute_unknown=0, compute_runs=0, prs=[], build=0,
+                                       missing=0, today_missing=0))
             e["tok"] += d["tok"]
             e["today"] += d["today"]
             e["usd"] += d["usd"]
@@ -2361,17 +2390,74 @@ def spend_table():
                 e["compute_sum"] = math.inf
             if n in compute_overflow_today:
                 e["compute_sum_today"] = math.inf
+            e["missing"] += d["missing"]
+            e["today_missing"] += d["today_missing"]
             e["prs"].append(n)
-    issues = [dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
-                   compute_usd=(None if e["compute_unknown"] or not e["compute_runs"] or not math.isfinite(e["compute_sum"])
-                                else round(e["compute_sum"], 4)),
-                   compute_usd_today=(None if e["compute_unknown_today"] or not e["compute_runs_today"]
-                                      or not math.isfinite(e["compute_sum_today"])
-                                      else round(e["compute_sum_today"], 4)), **e)
-              for i, e in iss.items()]
-    for issue in issues:
-        del issue["compute_sum"]
-        del issue["compute_sum_today"]
+    if WORK.joinpath("issues").exists():
+        for state_file in (WORK / "issues").glob("*/STATE.json"):
+            try:
+                issue = int(state_file.parent.name)
+                saved = json.loads(state_file.read_text())
+                if not isinstance(saved, dict):
+                    continue
+                budget = saved.get("budget")
+            except (ValueError, OSError, TypeError):
+                continue
+            if (isinstance(budget, dict) and type(budget.get("usd")) in (int, float)
+                    and type(budget.get("tokens")) is int and (names.get(issue) or {}).get("state") == "OPEN"):
+                iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                           unpriced=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
+                                           compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                           compute_unknown=0, compute_runs=0))
+    previews = {}
+    budget_preview_available = True
+    budget_settings = getattr(CONF, "budgets", {})
+    if budget_settings.get("enabled"):
+        try:
+            open_issues = gh_json("spend-budget-issues", 600, ["issue", "list", "--state", "open", "--limit", "500",
+                                                                 "--json", "number,title,body,state"])
+        except Exception:
+            open_issues = []
+            budget_preview_available = False
+        for issue_data in open_issues:
+            issue = issue_data["number"]
+            planned = budgets.estimate(issue_data.get("body") or "", budget_settings)
+            override = budget_settings.get("overrides", {}).get(str(issue))
+            selected = budgets.resolve(planned["size"], override, budget_settings)
+            selected.update(basis=planned["basis"], estimate=planned)
+            previews[issue] = selected
+            iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                       unpriced=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
+                                       compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                       compute_unknown=0, compute_runs=0))
+    issues = []
+    for i, e in iss.items():
+        try:
+            saved = json.loads((WORK / "issues" / str(i) / "STATE.json").read_text())
+            budget_state = saved.get("budget") if isinstance(saved, dict) else None
+        except (OSError, ValueError, TypeError):
+            budget_state = previews.get(i)
+        if (not isinstance(budget_state, dict) or type(budget_state.get("usd")) not in (int, float)
+                or type(budget_state.get("tokens")) is not int):
+            budget_state = previews.get(i)
+        issue_overflow = not math.isfinite(e["compute_sum"])
+        issue_overflow_today = not math.isfinite(e["compute_sum_today"])
+        e["compute_usd"] = (None if e["compute_unknown"] or not e["compute_runs"] or issue_overflow
+                             else round(e["compute_sum"], 4))
+        e["compute_usd_today"] = (None if e["compute_unknown_today"] or not e["compute_runs_today"]
+                                  or issue_overflow_today else round(e["compute_sum_today"], 4))
+        del e["compute_sum"]
+        del e["compute_sum_today"]
+        issues.append(dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
+                           actual_usd=None if e["unpriced"] else round(e["usd"], 2),
+                           actual_tokens=None if e["missing"] else e["tok"],
+                           today_actual_tokens=None if e["today_missing"] else e["today"], budget=budget_state, **e))
+    budgeted = [i for i in issues if i["budget"] and i["state"] == "OPEN"]
+    actual_total = None if any(i["actual_usd"] is None for i in budgeted) else round(sum(i["actual_usd"] for i in budgeted), 4)
+    budget_summary = {"available": budget_preview_available,
+                      "open_issues": len(budgeted) if budget_preview_available else None,
+                      "estimated_usd": round(sum(i["budget"]["usd"] for i in budgeted), 2) if budget_preview_available else None,
+                      "actual_usd": actual_total if budget_preview_available else None}
     compute_unknown = sum(d["compute_unknown"] for d in per.values())
     compute_runs = sum(d["compute_runs"] for d in per.values())
     compute_sum = sum(d["compute_usd"] or 0.0 for d in per.values())
@@ -2394,7 +2480,7 @@ def spend_table():
                 models=[dict(model=k, tok=v[0], usd=v[1]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
                 rates=dict(rate_used), rates_at=time.strftime("%Y-%m-%d %H:%M", time.localtime(table["at"])) if table["at"] else "",
                 days=[dict(day=k, tok=v, usd=dusd.get(k, 0.0)) for k, v in sorted(days.items())][-10:], since=min((r["ts"] for r in spend_runs()), default="")[:10],
-                unlinked=sum(1 for q in prs if not q["issues"]))
+                unlinked=sum(1 for q in prs if not q["issues"]), budget_summary=budget_summary)
     table_cache.update(at=time.time(), data=data)
     return data
 
@@ -2631,4 +2717,4 @@ if __name__ == "__main__":
     if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
         threading.Thread(target=_board_update_background_loop, daemon=True).start()
     threading.Thread(target=spend_runs, daemon=True).start()  # a long ledger takes a while to read the first time
-    BOARD_SERVER.serve_forever()
+    _serve_until_restart(BOARD_SERVER)

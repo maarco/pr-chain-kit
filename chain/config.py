@@ -137,6 +137,7 @@ class Cfg:
         proj = data.get("project", {})
         notify = data.get("notify", {})
         updates = data.get("updates", {})
+        budgets = data.get("budgets", {})
         tools = data.get("tools", {})
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
@@ -145,6 +146,12 @@ class Cfg:
         self.compute_enabled = compute.get("enabled", False) is True
         self.compute_instance_type = str(compute.get("instance_type") or "")
         self.compute_storage_gb = compute.get("storage_gb")
+        self.budgets = {
+            "enabled": budgets.get("enabled", False) is True,
+            "sizes": budgets.get("sizes", {}),
+            "tags": budgets.get("tags", {}),
+            "overrides": budgets.get("overrides", {}),
+        }
 
         self.slug = env.get("KIT_REPO") or repo.get("slug") or ""
         self.owner, _, self.name = self.slug.partition("/")
