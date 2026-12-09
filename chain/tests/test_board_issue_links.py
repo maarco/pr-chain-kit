@@ -50,6 +50,8 @@ with tempfile.TemporaryDirectory() as tmp:
     pr['closingIssuesReferences'] = [{'number': 44, 'url': 'https://example.invalid/issues/44'}]
     detail = board.pr_detail(1)
     assert [i['n'] for i in detail['issues']] == [44, 42, 43]
+    pr['body'] = 'Fixed #42\nReferences #43'
+    assert board.pr_detail(1)['issues'] == [], 'unsupported reference words must not be linked'
     pr['body'] = None
     pr['closingIssuesReferences'] = []
     assert board.pr_detail(1)['issues'] == []
