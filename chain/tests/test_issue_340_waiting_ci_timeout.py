@@ -22,7 +22,7 @@ class WaitingCiTimeout(unittest.TestCase):
             work = Path(tmp)
             state = {"status": "WAITING-CI", "head": "h1", "gate_head": "h1", "ci_wait": "",
                      "ci_wait_at": {"h1": 1}}
-            path = work / "prs" / "1" / "state.json"
+            path = work / "prs" / "1" / "STATE.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(state))
             info = {"state": "OPEN", "author": {"login": "owner"}, "headRefOid": "h1",
