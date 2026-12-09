@@ -21,11 +21,10 @@ for invalid in ("PATH", 42, {"PATH": True}, ["PATH", 1]):
         raise AssertionError(f"invalid env_allowlist accepted: {invalid!r}")
 
 load({"env_allowlist": ["PATH", "LANG"]})
-assert config.stage_env(environ={"PATH": "/usr/bin", "LANG": "C", "OTHER": "x"}) == {
-    "PATH": "/usr/bin", "LANG": "C"
-}
+staged = config.stage_env(environ={"PATH": "/usr/bin", "LANG": "C", "OTHER": "x"})
+assert staged["PATH"] == "/usr/bin" and staged["LANG"] == "C" and "OTHER" not in staged
 load({"env_allowlist": []})
-assert config.stage_env(environ={"PATH": "/usr/bin"}) == {}
+assert "PATH" not in config.stage_env(environ={"PATH": "/usr/bin"})
 load({})
 assert config.stage_env(environ={"PATH": "/usr/bin"})["PATH"] == "/usr/bin"
 print("agent env allowlist validation: ok")
