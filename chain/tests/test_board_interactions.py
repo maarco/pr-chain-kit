@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
@@ -57,7 +58,29 @@ with tempfile.TemporaryDirectory() as tmp:
             cache_script = response.read().decode()
         assert '__BOARD_REPO_SCOPE__' not in cache_script and json.dumps(board.CONF.slug) in cache_script
         with urllib.request.urlopen(base_url + '/actions.js', timeout=5) as response:
-            assert b'BoardActions' in response.read()
+            action_script = response.read().decode()
+        renderer = """
+const vm = require('node:vm');
+const context = {
+  window: {},
+  document: {addEventListener() {}},
+  fetch: async () => ({json: async () => [
+    {id: 'run', label: 'Run chain', scope: 'pr', help: 'Run it'},
+    {id: 'land', label: 'Land PR', scope: 'pr', help: 'Land it'},
+    {id: 'build', label: 'Build issue', scope: 'issue', help: 'Build it'}
+  ]})
+};
+vm.runInNewContext(require('node:fs').readFileSync(0, 'utf8'), context);
+context.window.BoardActions.load().then(() => {
+  console.log(context.window.BoardActions.buttons('pr', 541));
+  console.log(context.window.BoardActions.buttons('issue', 42));
+});
+"""
+        action_markup = subprocess.run(
+            ['node', '-e', renderer], input=action_script, capture_output=True, check=True, text=True
+        ).stdout
+        for label in ('Run chain', 'Land PR', 'Build issue'):
+            assert f'<span>{label}</span>' in action_markup, action_markup
         bad = urllib.request.Request(url, data=payload, headers={'Content-Type': 'application/json', 'Origin': 'https://evil.example'})
         try:
             urllib.request.urlopen(bad, timeout=5)
