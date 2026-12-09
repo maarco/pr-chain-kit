@@ -166,7 +166,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
 | `AWAIT-HUMAN` | UI screenshots are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens opens the screenshots and Approve Screens adds the label for the screenshotted head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. Retried after 1, 2, 4, then 8 hours; a new head frees it at once |
-| `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A new head gets a review before this limit applies | read `why` and the filed issue |
+| `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
 | `NEEDS-PERSON` | the PR-wide agent-run cap was reached, foreign-platform CI has no readable test failure or remains red after a fix, or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry |
 | `BATCH-READY` | `[land] mode = "batch"`: approved at the audited head | nothing: `resume` lands it in a batch PR |
@@ -175,7 +175,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `BUILD-FAILED` | the scratch UI stack did not build, or the UI reviewer answered `STACK-BROKEN` | the loop retries (3 per head); the fault is in the stack script or the app, not the PR |
 | `LAND-STOPPED` | merge refused; `why` holds the reason (example: PR body has no `Fixes #N` link) | fix the named thing on the PR; `resume` lands it again once the PR changed, 3 times per head |
 | `MAIN-MOVING` | still behind base after 3 folds | run it again later |
-| `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail |
+| `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail. A GitHub rate limit, an HTTP 5xx or a timeout is marked `transient, not counted` and uses none of the 3, up to 10 times per head |
 | `FETCH-FAILED` | the remote fetch of the PR head failed before its worktree was made: the head is not in the clone yet, or the remote did not answer | nothing: `pick` hands it out again at the same head, 3 times per head; the `fetch-failed` line in `ledger.jsonl` holds the git error |
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
