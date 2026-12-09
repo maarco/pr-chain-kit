@@ -48,6 +48,9 @@ profile_fields = next(ast.literal_eval(node.value) for node in sandbox_profiles.
 keys.update(profile_fields)
 check("found the config keys", len(keys) >= 30, True)
 check("every config key is documented", sorted(k for k in keys if not re.search(rf"`{k}`", docs)), [])
+budget_tables = ("sizes", "tags", "overrides")
+check("every issue budget table is documented",
+      sorted(name for name in budget_tables if not re.search(rf"`{name}`", docs)), [])
 
 # ---- rule 2: a feature fragment comes with a doc change
 DOC = re.compile(r"^(README\.md|docs/.+|chain/board/wiki\.html)$")
