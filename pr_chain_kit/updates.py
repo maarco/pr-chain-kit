@@ -88,6 +88,8 @@ def _extract(archive: bytes, dest: Path) -> Path:
         prefix = next(iter(roots)) + "/"
         for member in members:
             name = member.name
+            if name == prefix[:-1] and member.isdir():
+                continue  # GitHub tarballs list the top-level folder itself (#318)
             if not name.startswith(prefix) or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
                 raise RuntimeError(f"release archive contains an unsafe entry: {name!r}")
             rel = name[len(prefix):]

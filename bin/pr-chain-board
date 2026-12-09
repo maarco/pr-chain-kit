@@ -39,6 +39,7 @@ class BoardHTTPServer(ThreadingHTTPServer):
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
+import budgets  # noqa: E402
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 config.ensure_standalone()
 
@@ -1558,7 +1559,7 @@ def pr_detail(n, fresh=False):
                 files=[dict(path=f["path"], add=f.get("additions", 0), rem=f.get("deletions", 0)) for f in files[:60]],
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
-                chain=chain_state(n), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
+                chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -1713,6 +1714,36 @@ def allow_runs(n, body):
     return 200, {"saved": f"{saved}; the {chain.NEEDS_PERSON_LABEL} label is off and the next lap starts it"}
 
 
+
+def retry_capped(st, head):
+    chain = _chain_mod()
+    return bool(chain and st and head and st.get("head") == head and st.get("status") in chain.RETRYABLE
+                and (st.get("retries") or {}).get(head, 0) >= chain.RETRY_CAP)
+
+
+def reset_retries(n, body):
+    """Release a retry-capped head after the person has dealt with the cause."""
+    chain = _chain_mod()
+    if chain is None:
+        return 500, {"error": "the board could not load pr-chain"}
+    head = body.get("head") if isinstance(body, dict) else None
+    with chain.chain_label_lock(n):
+        st = chain_state(n) or {}
+        if not retry_capped(st, head):
+            return 409, {"error": "this head is not stopped at the retry cap"}
+        if st.get("chain_label") == chain.NEEDS_PERSON_LABEL or st.get("chain_label_pending") == chain.NEEDS_PERSON_LABEL:
+            try:
+                gh_write(["pr", "edit", str(n), "--remove-label", chain.NEEDS_PERSON_LABEL])
+            except Exception as e:
+                return 502, {"error": f"could not remove the needs-person label: {str(e)[:160]}"}
+        retries = dict(st.get("retries") or {})
+        retries.pop(head, None)
+        chain.set_state(n, retries=retries, chain_label="", chain_label_pending="")
+    gh_cache.pop(f"pr:{n}", None)
+    gh_save()
+    return 200, {"saved": "Retries reset for this head; the next lap can start it again"}
+
+
 def issue_chain(n):
     """What pr-chain recorded when it built this issue into a pull request (None: never tried)."""
     try:
@@ -1816,6 +1847,7 @@ BOARD_SERVER = None
 _upgrade_watch_lock = threading.Lock()
 _upgrade_watch_running = False
 _restart_started = False
+_restart_target = None  # the release a worker thread asked the main thread to exec
 
 try:
     if str(ROOT) not in sys.path:
@@ -1870,13 +1902,26 @@ def _trigger_board_restart(selected: Path):
         return
     # Give polling browsers a moment to read status=updated before closing the listening socket and re-exec'ing.
     time.sleep(0.8)
+    global _restart_target
+    _restart_target = selected
     if BOARD_SERVER is not None:
-        try:
-            BOARD_SERVER.shutdown()
-            BOARD_SERVER.server_close()
-        except OSError:
-            pass
+        # This runs on a daemon thread: exec here races the main thread, which leaves serve_forever() and exits the
+        # interpreter (status 0, so Restart=on-failure never brings the board back, #327). The main thread execs instead.
+        BOARD_SERVER.shutdown()
+        return
+    _exec_release(selected)
+
+
+def _exec_release(selected: Path):
     os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-board"), *sys.argv[1:]])
+
+
+def _serve_until_restart(server):
+    """Serve until shut down; when an upgrade asked for a restart, exec the new release on this (main) thread."""
+    server.serve_forever()
+    server.server_close()
+    if _restart_target is not None:
+        _exec_release(_restart_target)
 
 
 def _drain_watcher_worker():
@@ -2215,7 +2260,8 @@ def spend_table():
     for r in spend_runs():
         if r["end"]:
             continue
-        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, missing=0, last="", models={}))
+        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, missing=0,
+                                          today_missing=0, last="", models={}))
         tok, usd = r["tok"] or 0, r["usd"] or 0.0
         d["tok"] += tok
         d["usd"] += usd
@@ -2226,6 +2272,7 @@ def spend_table():
         if r["ts"].startswith(today):
             d["today"] += tok
             d["usd_today"] += usd
+            d["today_missing"] += r["tok"] is None
         m = r.get("real") or str(r["model"]).replace("codex:", "")
         for bag in (d["models"], by_model):
             e = bag.setdefault(m, [0, 0.0])
@@ -2246,12 +2293,17 @@ def spend_table():
     for n, d in per.items():
         if isinstance(n, str):
             if n[:1] == "i" and n[1:].isdigit():
-                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0))
+                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                                    unpriced=0, runs=0, missing=0, today_missing=0))
                 e["tok"] += d["tok"]
                 e["today"] += d["today"]
                 e["usd"] += d["usd"]
                 e["usd_today"] += d["usd_today"]
                 e["build"] += d["tok"]
+                e["unpriced"] += d["unpriced"]
+                e["runs"] += d["runs"]
+                e["missing"] += d["missing"]
+                e["today_missing"] += d["today_missing"]
             continue
         q = idx.get(n) or {}
         links = {i["number"] for i in q.get("closingIssuesReferences") or []}
@@ -2261,20 +2313,77 @@ def spend_table():
         prs.append(dict(n=n, title=q.get("title", ""), state=q.get("state", ""), chain=(chain_state(n) or {}).get("status", ""),
                         issues=sorted(links), **d))
         for i in links:
-            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0))
+            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                       unpriced=0, runs=0, missing=0, today_missing=0))
             e["tok"] += d["tok"]
             e["today"] += d["today"]
             e["usd"] += d["usd"]
             e["usd_today"] += d["usd_today"]
+            e["unpriced"] += d["unpriced"]
+            e["runs"] += d["runs"]
+            e["missing"] += d["missing"]
+            e["today_missing"] += d["today_missing"]
             e["prs"].append(n)
-    issues = [dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""), **e) for i, e in iss.items()]
+    if WORK.joinpath("issues").exists():
+        for state_file in (WORK / "issues").glob("*/STATE.json"):
+            try:
+                issue = int(state_file.parent.name)
+                saved = json.loads(state_file.read_text())
+                if not isinstance(saved, dict):
+                    continue
+                budget = saved.get("budget")
+            except (ValueError, OSError, TypeError):
+                continue
+            if (isinstance(budget, dict) and type(budget.get("usd")) in (int, float)
+                    and type(budget.get("tokens")) is int and (names.get(issue) or {}).get("state") == "OPEN"):
+                iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                           unpriced=0, runs=0, missing=0, today_missing=0))
+    previews = {}
+    budget_preview_available = True
+    budget_settings = getattr(CONF, "budgets", {})
+    if budget_settings.get("enabled"):
+        try:
+            open_issues = gh_json("spend-budget-issues", 600, ["issue", "list", "--state", "open", "--limit", "500",
+                                                                 "--json", "number,title,body,state"])
+        except Exception:
+            open_issues = []
+            budget_preview_available = False
+        for issue_data in open_issues:
+            issue = issue_data["number"]
+            planned = budgets.estimate(issue_data.get("body") or "", budget_settings)
+            override = budget_settings.get("overrides", {}).get(str(issue))
+            selected = budgets.resolve(planned["size"], override, budget_settings)
+            selected.update(basis=planned["basis"], estimate=planned)
+            previews[issue] = selected
+            iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
+                                       unpriced=0, runs=0, missing=0, today_missing=0))
+    issues = []
+    for i, e in iss.items():
+        try:
+            saved = json.loads((WORK / "issues" / str(i) / "STATE.json").read_text())
+            budget_state = saved.get("budget") if isinstance(saved, dict) else None
+        except (OSError, ValueError, TypeError):
+            budget_state = previews.get(i)
+        if (not isinstance(budget_state, dict) or type(budget_state.get("usd")) not in (int, float)
+                or type(budget_state.get("tokens")) is not int):
+            budget_state = previews.get(i)
+        issues.append(dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
+                           actual_usd=None if e["unpriced"] else round(e["usd"], 2),
+                           actual_tokens=None if e["missing"] else e["tok"],
+                           today_actual_tokens=None if e["today_missing"] else e["today"], budget=budget_state, **e))
+    budgeted = [i for i in issues if i["budget"] and i["state"] == "OPEN"]
+    actual_total = None if any(i["actual_usd"] is None for i in budgeted) else round(sum(i["actual_usd"] for i in budgeted), 4)
+    budget_summary = {"available": budget_preview_available,
+                      "open_issues": len(budgeted) if budget_preview_available else None,
+                      "estimated_usd": round(sum(i["budget"]["usd"] for i in budgeted), 2) if budget_preview_available else None,
+                      "actual_usd": actual_total if budget_preview_available else None}
     data = dict(prs=prs, issues=issues, total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
                 usd=sum(d["usd"] for d in per.values()), usd_today=dusd.get(today, 0.0),
                 unpriced=sum(d["unpriced"] for d in per.values()), runs=sum(d["runs"] for d in per.values()),
                 models=[dict(model=k, tok=v[0], usd=v[1]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
                 rates=dict(rate_used), rates_at=time.strftime("%Y-%m-%d %H:%M", time.localtime(table["at"])) if table["at"] else "",
                 days=[dict(day=k, tok=v, usd=dusd.get(k, 0.0)) for k, v in sorted(days.items())][-10:], since=min((r["ts"] for r in spend_runs()), default="")[:10],
-                unlinked=sum(1 for q in prs if not q["issues"]))
+                unlinked=sum(1 for q in prs if not q["issues"]), budget_summary=budget_summary)
     table_cache.update(at=time.time(), data=data)
     return data
 
@@ -2438,7 +2547,8 @@ class H(BaseHTTPRequestHandler):
             "/api/updates/migrate",
         )
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match:
+        retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
+        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match:
             self.send_error(404)
             return
         hosts = self.headers.get_all("Host", [])
@@ -2462,13 +2572,15 @@ class H(BaseHTTPRequestHandler):
                 status, data = handle_updates_post(route, body)
             elif runs_match:
                 status, data = allow_runs(int(runs_match.group(1)), body)
+            elif retries_match:
+                status, data = reset_retries(int(retries_match.group(1)), body)
             elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not updates_post and not runs_match:
+            if not approve_match and not updates_post and not runs_match and not retries_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:
@@ -2488,4 +2600,4 @@ if __name__ == "__main__":
     if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
         threading.Thread(target=_board_update_background_loop, daemon=True).start()
     threading.Thread(target=spend_runs, daemon=True).start()  # a long ledger takes a while to read the first time
-    BOARD_SERVER.serve_forever()
+    _serve_until_restart(BOARD_SERVER)

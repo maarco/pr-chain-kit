@@ -32,13 +32,13 @@ def _epoch(ts):
 
 
 def _pr(v):
-    """Ledger rows hold the PR as an int, or as a string of digits from some stages. Anything else is not a PR."""
+    """Ledger rows hold a positive PR number as an int or a string of digits."""
     if isinstance(v, bool):
         return None
     if isinstance(v, int):
-        return v if v >= 0 else None
+        return v if v > 0 else None
     if isinstance(v, str) and v.isascii() and v.isdigit() and len(v) <= 18:  # "²" and 5000-digit strings make int() raise
-        return int(v)
+        return int(v) or None
     return None
 
 
@@ -456,11 +456,17 @@ def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", u
     import sys
     if since_days is not None and since_days < 0:
         raise ValueError("since_days must be zero or greater")
+    since = None
+    if since_days is not None:
+        now = time.time()
+        # Leave room for the 30-day git history margin and local time zones.
+        # Ledger timestamps cannot represent dates before year 1.
+        if since_days * DAY <= now + 62135596800 - 32 * DAY:
+            since = now - since_days * DAY
     out = out or sys.stdout
     rows, bad = load_ledger(Path(work, "ledger.jsonl"))
     if export:
-        if since_days is not None:
-            since = time.time() - since_days * DAY
+        if since is not None:
             rows = [row for row in rows if (_epoch(row.get("ts")) or 0) >= since]
         project = project_rows(rows)
         if export == "csv":
@@ -470,9 +476,6 @@ def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", u
         else:
             out.write(render_project_markdown(project))
         return 0
-    since = None
-    if since_days is not None:
-        since = time.time() - since_days * DAY
     rep_commits = None
     if use_git and checkout:
         since_arg = time.strftime("%Y-%m-%d", time.localtime(since - 30 * DAY)) if since else None

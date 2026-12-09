@@ -69,7 +69,7 @@ stub = tmp / "pr.json"
 stub.write_text(json.dumps(dict(headRefName="feature", headRefOid=head, state="OPEN", baseRefName="main", closingIssuesReferences=[])))
 config_path = tmp / "pr-chain.toml"
 config_path.write_text(
-    f'''[repo]\nslug = "o/r"\ndefault_branch = "main"\ncheckout = "{train}"\nimport_guard = ""\npython = "{wrapper}"\n[changelog]\nforbidden = ["CHANGELOG.md", "other-CHANGELOG.md"]\nfragment_dir = "changes"\n'''
+    f'''[repo]\nslug = "o/r"\ndefault_branch = "main"\ncheckout = "{train}"\nimport_guard = ""\npython = "{wrapper}"\n[changelog]\nforbidden = ["CHANGELOG.md", "other-CHANGELOG.md"]\nfragment_dir = "changes"\n[agent]\nenv_deny_prefixes = ["MYAPP_"]\n'''
 )
 fold_env = {
     **env,
@@ -83,7 +83,7 @@ fold_env = {
     "GH_TOKEN": "secret-gh-token",
     "KIT_SECRET": "chain-kit-value",
     "PR_CHAIN_SECRET": "chain-config-value",
-    "KOLLAB_SECRET": "chain-agent-value",
+    "MYAPP_SECRET": "chain-agent-value",
 }
 result = subprocess.run(
     [sys.executable, "-B", str(kit / "agent-kit/land/fold.py"), "1"],
@@ -98,6 +98,6 @@ ruff_calls = [c for c in calls if c["args"][:2] == ["-m", "ruff"]]
 assert changelog_calls, f"changelog check was not run: {calls}"
 assert ruff_calls, f"default ruff was not run: {calls}"
 for call in changelog_calls + ruff_calls:
-    leaked = [key for key in call["env"] if key.startswith(("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_"))]
+    leaked = [key for key in call["env"] if key.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_", "MYAPP_"))]
     assert not leaked, f"chain variables reached {call['args']}: {leaked}"
 print("test_fold_child_env: PASS (changelog check and default ruff receive child_env)")

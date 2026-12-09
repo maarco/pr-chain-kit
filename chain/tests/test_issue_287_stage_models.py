@@ -29,10 +29,9 @@ check("the Per Stage page shows every stage", page, script_roles)
 check("no stage model is a command name fixed in the script", re.findall(r'^\w+_MODEL = "cmd:[^"]+"', SCRIPT, re.MULTILINE), [])
 check("the escalation agent does not borrow the gate model", 'getattr(a, "gate_model", None)' in SCRIPT, False)
 check("the addendum agent does not borrow the gate model", '"addendum", a.gate_model' in SCRIPT, False)
-for f in ("chain/models.json", "examples/kollab/models.json"):
-    check(f"{f} sets every stage", set(json.loads((KIT / f).read_text())) >= script_roles, True)
-for f in ("chain/models.json", "examples/kollab/models.json"):
-    check(f"{f} keeps the redesign model it had before", json.loads((KIT / f).read_text())["redesign"], "cmd:codex-sol-high")
+models = json.loads((KIT / "chain/models.json").read_text())
+check("chain/models.json sets every stage", set(models) >= script_roles, True)
+check("chain/models.json keeps the redesign model it had before", models["redesign"], "cmd:codex-sol-high")
 check("the Per Stage page copy does not count six stages", "six stage" in CONFIG_PAGE, False)
 label_col = re.search(r"\.pf dl\{[^}]*grid-template-columns:(\d+)px", CONFIG_PAGE)
 check("profile stage labels fit the longest stage name (addendum)", int(label_col.group(1)) >= 64, True)

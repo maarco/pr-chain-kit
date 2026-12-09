@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory() as tmp:
             modules = Path(cwd) / "node_modules"
             modules.mkdir(exist_ok=True)
             (modules / "vite").mkdir(exist_ok=True)
+            (modules / ".package-lock.json").write_text('{}')  # npm ci always writes it
             (modules / "marker").write_text((Path(cwd) / "package-lock.json").read_text())
         return subprocess.CompletedProcess(args, 0, "", "")
 

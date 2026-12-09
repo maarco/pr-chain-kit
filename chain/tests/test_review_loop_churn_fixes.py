@@ -140,6 +140,7 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
                         ready_review_fix_rounds=(), blocked_review_fix_rounds=(),
                         unique_keys=False):
     pc = load_pc(f"{engine}_{tag}")
+    pc.CHECKS = (*pc.CHECKS, "CodeQL")
     pr = 103
     state = {"head": "h0", "n": 0}
     info = {
