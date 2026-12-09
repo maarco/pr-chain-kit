@@ -5,8 +5,11 @@ reviewer found another case of the same kind. The findings below are ONE class o
 Your job: find the design flaw that produces this whole class and remove it, then prove it.
 - Prefer a design that cannot have the class at all (allow only known-safe inputs instead of blocking dangerous ones one by one;
   one owner of a resource instead of many checks; a narrower capability instead of a broad one).
-- If no design inside this PR can close the class, cut the risky capability out of this PR's scope, keep what is safe, and say
-  in the PR text (new-pr-body.md) what was cut and why.
+- Before making changes or commits, check the linked issue's acceptance list in issues.md against any proposed capability cut.
+  Do not cut a capability required by the linked issue. If no design inside this PR can close the class without cutting a
+  required capability, commit nothing, explain the design conflict in the report, and end `BLOCKED <reason>`.
+- If no design inside this PR can close the class and the risky capability is not required by the linked issue, cut it from
+  this PR's scope, keep what is safe, and say in the PR text (new-pr-body.md) what was cut and why.
 - Every finding below needs a test that fails before your change and passes after it.
 You do not review your own work, do not push, do not post to GitHub. The chain script pushes after you finish, and fresh
 reviewers check your redesign from scratch.
@@ -30,7 +33,8 @@ Read first, in this order (read each once):
 
 ## Rules
 - Context: `grep -n` first, read at most 120 lines per read, never print a whole file or a whole log (`| tail -30`). {{CALLS_RULE}}
-  Commit what is done and write the report before you stop. The project section's never-read-whole files stay never-read-whole.
+  Except for the required-capability conflict above, commit what is done and write the report before you stop. The project section's
+  never-read-whole files stay never-read-whole.
 - Red-first: for each bug finding commit a failing regression test ALONE first (run it, see it fail), then commit the fix in a second commit that never edits that test.
   A finding no test can reach (doc wording, PR text) says so in its fix commit.
 - Changelog: never edit a changelog file. A user-visible change adds `{{FRAG_DIR}}/<issue>.<section>.md` (read the fragment README in that folder).
