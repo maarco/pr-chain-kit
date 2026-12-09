@@ -266,13 +266,18 @@ def fold_main(ctx, args):
 
 def ci_red(ctx, args):
     pc = ctx.pc
+    ctx.foreign_ci = []
     bad = pc.ci_red(ctx.pr, _head(ctx))
     required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
     if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):
         ctx.head = _head(ctx)
-        ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
-        pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
-        return "platform_hold"
+        if pc.foreign_ci_hold(ctx.pr, ctx.head, required_bad, foreign):
+            ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
+            pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
+            return "platform_hold"
+        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, required_bad, foreign), "review replaced by red CI"
+        ctx.red_bad, ctx.foreign_ci = required_bad, foreign
+        return "dry" if _verdict(ctx) else "red"
     if required_bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), required_bad):  # a test main also fails is rerun once instead
         ctx.head = _head(ctx)
         ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, required_bad), "review replaced by red CI"
@@ -519,6 +524,8 @@ def agent_fix(ctx, args):
     if new_head is None:
         ctx.why = f"fixer produced nothing usable: {note}"
         return "nothing"
+    if ctx.src == "review replaced by red CI" and getattr(ctx, "foreign_ci", None) and new_head != ctx.head:
+        pc.set_state(pr, foreign_ci_fix={"head": new_head, "jobs": ctx.foreign_ci})
     return "fixed"
 
 
