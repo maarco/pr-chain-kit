@@ -2,8 +2,7 @@
 # Env vars always win over this file (KIT_REPO, KIT_CHECKOUT, KIT_WORK, PR_CHAIN_WT_ROOT,
 # PR_CHAIN_MODELS_FILE, PR_CHAIN_FLOW, PR_CHAIN_CONFIG — the same names the scripts already read).
 # `pr-chain init` writes a filled-in copy to ~/.config/pr-chain/pr-chain.toml. ~ expands; a relative path
-# resolves next to the config file when it exists there, else inside the kit (e.g. examples/kollab/ui_stack.py).
-# A worked example for a real repo: examples/kollab/pr-chain.toml.
+# resolves next to the config file when it exists there, else inside the kit (e.g. examples/kit_ui_stack.py).
 
 [repo]
 slug = "owner/name"            # the GitHub repo the chain works on
@@ -73,7 +72,7 @@ frontend_dir = ""                    # frontend folder inside the repo; matching
 stamp_file = ""                      # the stack stamps this file; a dirty stamp alone never blocks a worktree drop
 stack_script = "examples/kit_ui_stack.py" # seeded copy of this kit's board for UI review
 shoot_script = ""                    # screenshot helper (default: chain/ui_shoot.py)
-term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (see examples/kollab/term_shots.py)
+term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (provide your own term-shots script)
 playwright_browsers_path = ""        # browser cache for agents with a scratch HOME; empty = let playwright find it
 
 [tools]
@@ -83,7 +82,9 @@ playwright_browsers_path = ""        # browser cache for agents with a scratch H
 [agent]
 # Extra env every agent command runs with (the app's "don't touch my real config" switches).
 env = {}
-# Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_/KOLLAB_ are
+# Extra variable prefixes a stage agent never inherits, added to GH_/GITHUB_/KIT_/PR_CHAIN_ (e.g. your app's own settings).
+# env_deny_prefixes = ["MYAPP_"]
+# Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_ are
 # still stripped), and any value starting ghp_, github_pat_, gho_, ghs_ or ghu_ is dropped whatever its name. Unset = off.
 # env_allowlist = ["PATH", "LANG", "TERM", "TMPDIR", "USER", "SHELL"]
 # "per-stage": every stage agent gets a fresh empty HOME under the work folder, removed when it finishes (it will not see
@@ -140,6 +141,31 @@ field_guide = ""
 # agent_runs_ceiling = 48 # at the run cap an escalation agent may allow more runs, never past this many
 # agent_timeout_minutes = 60 # minutes before an agent process group is stopped; -1 disables the timeout
 # daily_token_cap = 500000 # tokens per local calendar day; -1 disables the cap (usage must be present in ledger.jsonl)
+
+[budgets]
+# Per-issue budgets are opt-in; when enabled, issue builds estimate a size before the builder starts.
+enabled = false
+# Customize these amounts to match recorded spend in your organization before enabling budgets.
+# [budgets.sizes.small]
+# usd = 2.0
+# tokens = 100000
+# [budgets.sizes.medium]
+# usd = 10.0
+# tokens = 500000
+# [budgets.sizes.large]
+# usd = 25.0
+# tokens = 1250000
+# [budgets.sizes.extra_large]
+# usd = 50.0
+# tokens = 2500000
+# [budgets.sizes.extra_extra_large]
+# usd = 100.0
+# tokens = 5000000
+# [budgets.tags.ui]
+# steps = 1
+# [budgets.tags."tests:deep"]
+# steps = 2
+# Per-issue size overrides: [budgets.overrides] then "123" = "large"
 
 [notify]
 command = ""                         # pages you when the loop is down (called with one message argument); empty = off

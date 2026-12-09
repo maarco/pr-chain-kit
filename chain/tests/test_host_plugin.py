@@ -1,7 +1,7 @@
-"""Kit side of the kollab plugin: the host entry point, per-install folders, seeded prompts, atomic state writes,
+"""Kit side of the host plugin: the host entry point, per-install folders, seeded prompts, atomic state writes,
 the read API, the unconfigured loop, and the child environment.
 
-Standalone and stdlib only, like the other chain/tests: CI runs `python3 -B chain/tests/test_kollab_plugin.py`.
+Standalone and stdlib only, like the other chain/tests: CI runs `python3 -B chain/tests/test_host_plugin.py`.
 Every check that loads the kit runs in a child interpreter, so one check's environment never leaks into another.
 """
 import json
@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CHAIN = ROOT / "chain"
 sys.path.insert(0, str(CHAIN))
-PREFIXES = ("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_")
+PREFIXES = ("KIT_", "PR_CHAIN_", "GH_", "GITHUB_")
 
 HOST = "import json, sys, config as c\nc.configure(json.load(open(sys.argv[1])), sys.argv[2])\n"
 REPORT = (
@@ -33,7 +33,7 @@ HOST_SETTINGS = {
 
 
 def plugin_env(data):
-    """The child's environment: no KIT_, PR_CHAIN_, KOLLAB_ or GitHub token variable from the developer's shell, and
+    """The child's environment: no KIT_, PR_CHAIN_, GitHub token variable from the developer's shell, and
     HOME and the XDG folders under the data folder, so a run never reads or writes the developer's real home."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(PREFIXES)}
     env.update(HOME=str(data), XDG_CONFIG_HOME=str(pathlib.Path(data, "config")),
@@ -203,7 +203,7 @@ def test_loop_exits_zero_with_a_repo_message_and_never_calls_gh():
 def test_child_env_strips_github_tokens_and_host_variables():
     import config  # red until config.child_env exists
     leaked = {"PATH": "/usr/bin:/bin", "HOME": "/srv/home", "GH_TOKEN": "x", "GITHUB_TOKEN": "x",
-              "GH_CONFIG_DIR": "x", "KIT_REPO": "x", "PR_CHAIN_CONFIG": "x", "KOLLAB_HOST": "x"}
+              "GH_CONFIG_DIR": "x", "KIT_REPO": "x", "PR_CHAIN_CONFIG": "x", "MYAPP_HOST": "x"}
     env = config.child_env(environ=leaked)
     left = sorted(k for k in env if k.startswith(PREFIXES))
     assert not left, f"variables that should be stripped: {left}"
@@ -307,6 +307,6 @@ if __name__ == "__main__":
         else:
             print(f"ok {t.__name__}", flush=True)
     if failed:
-        print(f"kollab plugin: {len(failed)} of {len(tests)} checks failed")
+        print(f"host plugin: {len(failed)} of {len(tests)} checks failed")
         sys.exit(1)
-    print(f"kollab plugin: {len(tests)} checks passed")
+    print(f"host plugin: {len(tests)} checks passed")

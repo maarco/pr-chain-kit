@@ -65,6 +65,18 @@ check("merge rate: one merged of two final outcomes", merge_rate_rep.get("merge_
 check("merge rate: existing merged count remains one", merge_rate_rep["merged_summary"]["count"], 1)
 check("merge rate: final outcome total remains two", merge_rate_rep["prs_with_end"], 2)
 check("merge rate rendered with counts", "Merge rate: 50% (1 of 2)" in report.render(merge_rate_rep), True)
+for zero_key in (0, "0", "000"):
+    zero_row = {"pr": zero_key, "stage": "end", "status": "MERGED", "ts": ts(1)}
+    zero_rep = report.build([zero_row], commits=None)
+    check(f"zero PR key excluded: {zero_key!r}",
+          (zero_rep["prs_seen"], zero_rep["prs_with_end"], zero_rep["merge_rate"], zero_rep["merged"],
+           zero_rep["data_checks"]["rows_on_non_pr_keys"]), (0, 0, None, [], 1))
+    mixed = report.build(merge_rate_rows + [zero_row], commits=None)
+    check(f"zero PR key does not affect merge rate: {zero_key!r}",
+          (mixed["prs_seen"], mixed["prs_with_end"], mixed["merge_rate"]), (2, 2, 0.5))
+    project = report.project_rows([{"pr": zero_key, "stage": "agent"}, zero_row])
+    check(f"zero PR key has unknown project outcome: {zero_key!r}",
+          (project[0]["pr"], project[0]["outcome"]), ("unknown", "unknown"))
 negative_pr = report.build([{"pr": -7, "stage": "end", "status": "MERGED", "ts": ts(1)}])
 check("negative integer PR key is ignored",
       (negative_pr["prs_seen"], negative_pr["prs_with_end"], negative_pr["end_mix"], negative_pr["merged"]),

@@ -54,8 +54,15 @@ def results(s):
 def required_checks(s):
     """Required status contexts from rulesets and classic protection for this PR's base."""
     branch = quote(s["baseRefName"], safe="")
-    raw = gh(approver, "api", f"repos/{REPO}/rules/branches/{branch}")
-    rules = json.loads(raw)
+    endpoint = f"repos/{REPO}/rules/branches/{branch}"
+    response = gh(approver, "api", endpoint, check=False)
+    if response.returncode:
+        plan_message = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+        if "HTTP 403" not in response.stderr or plan_message not in response.stderr:
+            sys.exit(f"STOP: gh api {endpoint} failed: {response.stderr[:300]}")
+        rules = []
+    else:
+        rules = json.loads(response.stdout)
     if not isinstance(rules, list):
         sys.exit(f"STOP: required checks for base {s['baseRefName']} returned an invalid rules response")
     required = {
