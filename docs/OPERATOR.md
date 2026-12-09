@@ -86,8 +86,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
    required check sends the failing log lines to the fixer and no reviewer runs on that head. Red checks outside
    `[ci] checks` do not trigger a fixer or a rerun. If all red required
-   checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
-   job and platform instead. If a failed job ran on the host platform, including when a run-level URL
+   checks are confined to a platform the chain host does not run, a readable test failure and traceback go
+   to a fixer with the log and an instruction to explain the platform difference. If the log has no readable
+   test failure, or the same platform job is still red after the fixer pushes, it stops as `NEEDS-PERSON`.
+   If a failed job ran on the host platform, including when a run-level URL
    makes its relationship to the required check ambiguous, the normal red-CI path applies. When every
    failing test also failed in the base's recent CI runs, the script reruns the failed jobs once instead
    of calling a fixer (`main_flake_rerun`). Missing or pending required checks keep the PR in `WAITING-CI`;
@@ -165,7 +167,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `AWAIT-HUMAN` | UI screenshots are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens opens the screenshots and Approve Screens adds the label for the screenshotted head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. Retried after 1, 2, 4, then 8 hours; a new head frees it at once |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A new head gets a review before this limit applies | read `why` and the filed issue |
-| `NEEDS-PERSON` | the PR-wide agent-run cap was reached, red CI only ran on a platform this host does not run, or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
+| `NEEDS-PERSON` | the PR-wide agent-run cap was reached, foreign-platform CI has no readable test failure or remains red after a fix, or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry |
 | `BATCH-READY` | `[land] mode = "batch"`: approved at the audited head | nothing: `resume` lands it in a batch PR |
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
@@ -220,7 +222,7 @@ Test and review results say `not run` in this build slice. The command does not 
 retained worktrees with `git worktree remove` and branches with `git branch -d` when finished.
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
-- The report excludes negative integer ledger IDs from PR totals; those rows are counted as non-PR keys.
+- The report excludes zero and negative ledger PR IDs from PR totals; those rows are counted as non-PR keys.
 - Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. A `NO-BUILD` file in the work folder switches issue building off.
@@ -387,8 +389,9 @@ migration schema, recovery, and unsupported-platform details.
   recorded. Compare the TRIPWIRE ledger row with `<work>/backup/` before removing STOP.
 - Agents get no GitHub credentials and a scratch HOME. No force push, no rebase, no admin merge, never
   `gpt-6-astra`.
-- Agents and commands run from a stage worktree use a private temp folder beside that worktree. Removing the worktree removes
-  the temp folder too; `pr-chain doctor` reports when system temp usage is above 80%.
+- Agents and commands run from a stage worktree use a private temp folder beside that worktree. An existing symlink at that
+  temp folder is rejected; fresh stage setup removes the link itself. Removing the worktree removes the temp folder too;
+  `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs `pick` must skip, one per line as `<pr> <reason>`.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 
@@ -430,3 +433,5 @@ without an attempt ID cannot prove an exit status and may be recreated after the
 A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way. Builds that actually run and fail remain `BUILD-FAILED` and need operator attention.
 
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
+
+When a retryable error reaches the per-head retry cap, investigate the stop reason and use **Reset Retries** on the pull request’s `/prs` page to let that head run again. The board removes `chain/needs-person` when necessary. If applying the label failed, the chain retries it on a later lap; the board action remains available in the meantime. This retry counter is separate from the PR-wide agent-run limit and **Allow More Runs**.
