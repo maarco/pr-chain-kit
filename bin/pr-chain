@@ -68,6 +68,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
+import budgets  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import recovery  # noqa: E402  opted-in stage agent recovery
@@ -93,6 +94,146 @@ import kit  # noqa: E402
 kit.configure(CFG)
 CHECKS = kit.CHECKS  # the flow engine and handwritten path share the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
+
+
+class IssueBudgetStop(Exception):
+    """A stage boundary found that an enabled issue budget was exceeded."""
+
+
+def valid_budget_usd(value):
+    if type(value) not in (int, float) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def issue_budget_check(pr, role):
+    if not CFG.budgets["enabled"]:
+        return
+    run_id = str(pr)
+    issue_run = re.fullmatch(r"i([1-9]\d*)", run_id)
+    if issue_run:
+        issues = {int(issue_run.group(1))}
+    elif run_id.isdigit():
+        try:
+            issues = linked_issues(pr_info(int(run_id)))
+        except Exception:  # noqa: BLE001 - unknown links cannot safely bypass an enabled budget
+            detail = f"cannot verify issue budgets for PR #{run_id} at the {role} stage boundary"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+    elif run_id == "scout":
+        return
+    else:
+        detail = f"cannot verify issue budgets for agent run {run_id!r} at the {role} stage boundary"
+        die(pr, "NEEDS-PERSON", detail)
+        raise IssueBudgetStop(detail)
+    for issue in sorted(issues):
+        state_path = WORK / "issues" / str(issue) / "STATE.json"
+        try:
+            state_text = state_path.read_text()
+        except FileNotFoundError:
+            detail = f"cannot verify issue #{issue}'s budget because its state is missing"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        except OSError as exc:
+            detail = f"cannot verify issue #{issue}'s budget because its state is unreadable"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail) from exc
+        try:
+            state = json.loads(state_text)
+        except (ValueError, TypeError) as exc:
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail) from exc
+        if not isinstance(state, dict):
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        issue_budget = state.get("budget")
+        if not isinstance(issue_budget, dict):
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        budget = issue_budget.get("usd")
+        token_budget = issue_budget.get("tokens")
+        invalid_usd = budget is not None and not valid_budget_usd(budget)
+        invalid_tokens = token_budget is not None and (type(token_budget) is not int or token_budget < 0)
+        if invalid_usd or invalid_tokens:
+            detail = f"cannot verify issue #{issue}'s budget because its state is malformed"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        if budget is None and token_budget is None:
+            detail = f"cannot verify issue #{issue}'s budget because its state has no active budget"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        costs, token_counts = [], []
+        try:
+            rows = (WORK / "ledger.jsonl").read_text(errors="replace").splitlines()
+        except FileNotFoundError as exc:
+            detail = f"cannot verify issue #{issue}'s budget because spend history is missing"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail) from exc
+        except OSError:
+            detail = f"cannot verify issue #{issue}'s budget because spend history is unreadable"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        for line in rows:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                detail = f"cannot verify issue #{issue}'s budget because spend history is malformed"
+                die(pr, "NEEDS-PERSON", detail)
+                raise IssueBudgetStop(detail)
+            if not isinstance(row, dict):
+                detail = f"cannot verify issue #{issue}'s budget because spend history is malformed"
+                die(pr, "NEEDS-PERSON", detail)
+                raise IssueBudgetStop(detail)
+            if row.get("stage") != "agent":
+                continue
+            row_pr = str(row.get("pr", ""))
+            if row_pr == "scout":
+                continue
+            if not re.fullmatch(r"(?:i[1-9]\d*|[1-9]\d*)", row_pr):
+                detail = f"cannot verify whether an agent run spent against issue #{issue}'s budget because its issue attribution is missing or invalid"
+                die(pr, "NEEDS-PERSON", detail)
+                raise IssueBudgetStop(detail)
+            if row_pr == f"i{issue}":
+                costs.append(row.get("cost"))
+                token_counts.append(row.get("tokens"))
+            elif row_pr.isdigit():
+                try:
+                    if issue in linked_issues(pr_info(int(row_pr))):
+                        costs.append(row.get("cost"))
+                        token_counts.append(row.get("tokens"))
+                except Exception:  # noqa: BLE001 - unknown links cannot safely bypass an enabled budget
+                    detail = f"cannot verify whether PR #{row_pr} spent against issue #{issue}'s budget"
+                    die(pr, "NEEDS-PERSON", detail)
+                    raise IssueBudgetStop(detail)
+        unknown_usd = budget is not None and any(
+            not valid_budget_usd(value) for value in costs
+        )
+        unknown_tokens = token_budget is not None and any(type(value) is not int or value < 0 for value in token_counts)
+        if unknown_usd or unknown_tokens:
+            detail = f"cannot verify issue #{issue}'s budget because an agent run has unknown spend"
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
+        spent = budgets.actual_cost(costs)
+        spent_tokens = sum(token_counts) if token_budget is not None and token_counts else None
+        over_usd = budgets.at_boundary(spent, budget, role)
+        over_tokens = budgets.at_boundary(spent_tokens, token_budget, role)
+        if over_usd or over_tokens:
+            actual = "unknown" if spent is None else f"${spent:.2f}"
+            token_actual = "unknown" if spent_tokens is None else f"{spent_tokens:,} tokens"
+            usd_limit = "unknown" if budget is None else f"${budget:.2f}"
+            token_limit = "unknown" if token_budget is None else f"{token_budget:,} tokens"
+            detail = (f"issue #{issue} spend exceeded its budget at the {role} stage boundary: spent {actual} / "
+                      f"{token_actual}, budget {usd_limit} / {token_limit}, remaining work: {role}")
+            die(pr, "NEEDS-PERSON", detail)
+            raise IssueBudgetStop(detail)
 
 CHAIN = ROOT / "chain"                          # the engine folder: flow.json, prompts/, models.json, ...
 PROMPTS = config.PROMPTS_BASE  # read prompts through config.prompt_file(): a user-edited copy wins
@@ -252,6 +393,45 @@ def gh_json(*args):
             if wait is None or not GH_TRANSIENT.search(str(e)):
                 raise
             time.sleep(wait)
+
+
+GH_CACHE = WORK / "gh-cache"
+GH_LIST_TTL = 60  # ponytail: one fixed window; per-call windows if a list ever needs to be fresher
+
+
+def gh_cached(key, ttl, *args):
+    """gh_json shared through a file under WORK by every pr-chain process of this repo (pick, auto, resume, run).
+    ttl None: the answer can never change (a commit by SHA), so it is read once. The loop picks every 10 s while
+    chains are out; uncached, each pick read all open PRs, 500 issues and one commit per PR again (#329: 1,221 gh calls
+    in 15 minutes on one host). A failed read is never cached."""
+    path = GH_CACHE / (re.sub(r"[^A-Za-z0-9_.-]", "_", key) + ".json")
+    try:
+        if ttl is None or time.time() - path.stat().st_mtime < ttl:
+            return json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    if DRY:  # a dry run writes nothing
+        return gh_json(*args)
+    try:
+        GH_CACHE.mkdir(parents=True, exist_ok=True)
+        lock = open(GH_CACHE / "cache.lock", "a")
+    except OSError:
+        return gh_json(*args)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if ttl is None or time.time() - path.stat().st_mtime < ttl:
+                return json.loads(path.read_text())
+        except (OSError, ValueError):
+            pass
+        data = gh_json(*args)
+        try:
+            write_json_atomic(path, data)  # ponytail: one small file per head SHA, never pruned; a doctor sweep if it grows
+        except OSError:
+            pass
+        return data
+    finally:
+        lock.close()
 
 
 def ledger(**kw):
@@ -773,7 +953,8 @@ def owner_reason(p, ps_text):
         if fresh and not re.search(r"LANE (DONE|BLOCKED)", last[0]):
             return f"lane {status.parent.name} STATUS does not say DONE/BLOCKED"
     try:
-        c = gh_json("api", f"repos/{REPO}/commits/{p['headRefOid']}")
+        c = gh_cached(f"commit-{p['headRefOid']}", None, "api", f"repos/{REPO}/commits/{p['headRefOid']}",
+                      "--jq", "{commit: {committer: {date: .commit.committer.date}}}")
         age = time.time() - calendar.timegm(time.strptime(c["commit"]["committer"]["date"], "%Y-%m-%dT%H:%M:%SZ"))
         if age < LIM["head_min_age_minutes"] * 60 and not chain_pushed(p["headRefOid"]):  # the chain's own fixer push never blocks the chain
             return f"head pushed less than {LIM['head_min_age_minutes']:g} min ago"
@@ -785,7 +966,13 @@ def owner_reason(p, ps_text):
 def list_prs():
     fields = ("number,title,isDraft,headRefName,headRefOid,mergeStateStatus,author,isCrossRepository,additions,deletions,files,"
               "body,labels,closingIssuesReferences,baseRefName")
-    return gh_json("pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json", fields)
+    return gh_cached("open-prs", GH_LIST_TTL, "pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json", fields)
+
+
+def open_issues():
+    """Open issues with what issue_prios and pick_issue need, read once per window for every process (#329)."""
+    return gh_cached("open-issues", GH_LIST_TTL, "issue", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json",
+                     "number,title,labels,assignees")
 
 
 def linked_issues(p):
@@ -805,8 +992,7 @@ def label_prio(labels):
 
 def issue_prios():
     """Open issue number -> 0-3 priority (9 = no label)."""
-    rows = gh_json("issue", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json", "number,labels")
-    return {i["number"]: label_prio(i["labels"]) for i in rows}
+    return {i["number"]: label_prio(i["labels"]) for i in open_issues()}
 
 
 def rank(prs, prios=None):
@@ -1140,6 +1326,8 @@ class AgentRunLimit(Exception):
 
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
+    if not DRY:
+        issue_budget_check(pr, role)
     why = None if role == ESCALATE_ROLE else cap_stop(pr)
     if why:
         raise AgentRunLimit(why)
@@ -1354,6 +1542,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         provider_name, _provider = provider_for_model(model)
+        if tokens is None:
+            tokens = agent_tokens(outdir, kind)
         res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens,
                "provider": provider_name, "sandbox_profile": profile["name"] if profile else None}
         if runner_error:
@@ -1420,6 +1610,29 @@ def check_daily_token_cap():
     if used >= cap:
         raise SystemExit(f"daily token cap reached ({used} of {cap}); no new agent run started")
     return True
+
+
+
+def agent_tokens(outdir, kind):
+    """Token usage from the completed agent log, or None when its log has no usage record."""
+    codex = kind == "codex"
+    name = "err.txt" if codex else "out.jsonl"
+    try:
+        content = (Path(outdir) / name).read_text(errors="replace")
+    except OSError:
+        return None
+    if codex:
+        found = re.findall(r"tokens used\s*([\d,]+)", content, re.I)
+        return int(found[-1].replace(",", "")) if found else None
+    for line in reversed(content.splitlines()):
+        if '"type":"result"' not in line.replace(" ", ""):
+            continue
+        try:
+            event = json.loads(line)
+            return result_tokens(event) if isinstance(event, dict) else None
+        except (ValueError, TypeError):
+            return None
+    return None
 
 
 # ---------------------------------------------------------------- git helpers
@@ -2901,6 +3114,8 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
         if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
             return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
         return _run_chain_py(pr, a, from_gate, approved, seed)
+    except IssueBudgetStop:
+        return "NEEDS-PERSON"
     except AgentRunLimit as exc:
         return die(pr, "NEEDS-PERSON", str(exc))
 
@@ -3331,7 +3546,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         if not a.land:
             return die(pr, "READY", f"review PASS + audit PASS at {head[:8]}; rerun with --land to approve and merge")
         if not DRY and ci_pending(pr, head):  # watching CI is no work for a slot: resume lands it once CI finishes
-            set_state(pr, gate_head=head, reviewer=reviewer)
+            set_state(pr, gate_head=head, reviewer=reviewer,
+                      ci_wait_at={head: (st0.get("ci_wait_at") or {}).get(head) or time.time()})
             return die(pr, "WAITING-CI", f"required checks still running at {head[:8]}; the slot is free, resume lands it after CI")
         ci = wait_ci(pr, head)
         log(f"#{pr} CI: {ci}")
@@ -3533,10 +3749,8 @@ def issue_owner_reason(i, taken, ps_text, history=None):
 
 def pick_issue(a=None):
     """The next open issue nobody is working on (no open PR, no branch, no agent), or None."""
-    issues = gh_json("issue", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json",
-                     "number,title,labels,assignees")
-    prs = gh_json("pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json",
-                  "number,title,body,headRefName,closingIssuesReferences")
+    issues = open_issues()
+    prs = list_prs()  # the same shared lists pick reads (#329); list_prs carries every field linked_issues needs
     taken = {}
     for p in prs:
         for n in linked_issues(p):
@@ -3587,6 +3801,15 @@ def build_issue(n, a):
     info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state")
     if info["state"] != "OPEN":
         return issue_end(n, "CLOSED", f"issue is {info['state']}")
+    if CFG.budgets["enabled"] and not DRY:
+        state_existed = (d / "STATE.json").exists()
+        planned = budgets.estimate(info.get("body") or "", CFG.budgets)
+        override = CFG.budgets.get("overrides", {}).get(str(n))
+        selected = budgets.resolve(planned["size"], override, CFG.budgets)
+        selected.update(basis=planned["basis"], estimate=planned)
+        issue_set(n, budget=selected)
+        if not state_existed and not LEDGER.exists():
+            ledger(stage="budget-plan", pr=f"i{n}")
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", "main", check=True)
     main = sh("git", "-C", str(CHECKOUT), "rev-parse", "origin/main", check=True).stdout.strip()
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
@@ -3612,9 +3835,19 @@ def build_issue(n, a):
     issue_set(n, status="building", branch=branch, base=main)
     (d / "issue.md").write_text(f"# #{n}: {info['title']}\n\n{info['body'] or ''}\n")
     brief = d / "brief.md"
-    brief.write_text(render("build.md", ISSUE=n, DIR=d, WT=wt, BRANCH=branch, MAIN=main, SCRATCH_HOME=SCRATCH_HOME, PY=PY,
-                            RUFF_GATE=ROOT / "chain/ruff_gate.py",
-                            SRC=src_path(wt), CALLS=CAPS["build"], CALLS_SOFT=CAPS["build"] - 10))
+    brief_text = render("build.md", ISSUE=n, DIR=d, WT=wt, BRANCH=branch, MAIN=main, SCRATCH_HOME=SCRATCH_HOME, PY=PY,
+                        RUFF_GATE=ROOT / "chain/ruff_gate.py",
+                        SRC=src_path(wt), CALLS=CAPS["build"], CALLS_SOFT=CAPS["build"] - 10)
+    if CFG.budgets["enabled"]:
+        tags = selected["basis"]["tags"]
+        guidance = []
+        if any(tag.startswith("tests:") for tag in tags):
+            guidance.append("Effort tag: deepen regression tests to the requested test depth; test user-visible behavior and relevant edge cases.")
+        if "ui" in tags:
+            guidance.append("Effort tag: include matching user documentation and a screenshot proof, and preserve the human approval step for the UI change.")
+        if guidance:
+            brief_text += "\n\n## Effort tags\n\n" + "\n".join(f"- {line}" for line in guidance) + "\n"
+    brief.write_text(brief_text)
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
     text = rep.read_text().strip() if rep.exists() else ""
@@ -4285,6 +4518,10 @@ def resume_all(a):
                     log(f"#{pr} head moved while it waited for CI; running the chain again from the top")
                     results.append((pr, run_chain(pr, a)))
                 else:
+                    if info.get("mergeStateStatus") == "DIRTY":
+                        log(f"#{pr} conflicts with its base while waiting for CI; landing folds the base in")
+                        results.append((pr, run_chain(pr, a, approved=st)))
+                        continue
                     try:
                         pending = ci_pending(pr, st["gate_head"])
                     except Exception:
@@ -4294,6 +4531,11 @@ def resume_all(a):
                     if not pending:
                         log(f"#{pr} CI finished; landing")
                         results.append((pr, run_chain(pr, a, approved=st)))
+                    else:
+                        waited = time.time() - ((st.get("ci_wait_at") or {}).get(st["gate_head"]) or sp.stat().st_mtime)
+                        if waited > LIM["ci_wait_max_minutes"] * 60:
+                            log(f"#{pr} required CI is still missing or pending past the wait limit; running the chain again")
+                            results.append((pr, run_chain(pr, a, approved=st)))
                 continue
             if st["status"] == "LAND-STOPPED":
                 # no model runs here: the reviews stand, only fold + CI + land repeat (a moved head gets its audit there)
