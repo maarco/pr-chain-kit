@@ -1551,7 +1551,7 @@ def pr_detail(n, fresh=False):
                           capture_output=True, text=True, timeout=60).returncode == 0
     issues = [dict(n=i["number"], url=i["url"]) for i in d.get("closingIssuesReferences") or []]
     seen = {i["n"] for i in issues}
-    for match in re.finditer(r"\b(?:fixes|closes|resolves|refs)\s+#(\d+)\b", d.get("body") or "", re.I):
+    for match in re.finditer(r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(\d+)\b", d.get("body") or "", re.I):
         number = int(match.group(1))
         if number not in seen:
             issues.append(dict(n=number, url=""))
