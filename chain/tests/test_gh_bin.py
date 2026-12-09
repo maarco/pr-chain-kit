@@ -18,7 +18,7 @@ shim.write_text('#!/bin/sh\necho "shim-gh $*"\n')
 shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
 emptydir = d / "empty"
 emptydir.mkdir()
-env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "KOLLAB_", "GH_", "GITHUB_"))}
+env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 cfgfile = str(root / "chain/tests/test-config.toml")
 
 
@@ -51,7 +51,7 @@ got = child(CH + "config.configure_standalone()\nprint(config.gh_bin())", str(em
 assert got.endswith("gh"), got
 
 # 4. the board finds gh on every call: a gh removed or moved after the board started is found again, never a stale path
-#    (11-30 to 12-02: every omarchy board kept ~/.local/bin/gh from its start after that file was removed)
+#    (11-30 to 12-02: every Linux board kept ~/.local/bin/gh from its start after that file was removed)
 moved = d / "moved"
 moved.mkdir()
 code = (LOAD + CH + "import os, shutil\nconfig.configure_standalone()\n"

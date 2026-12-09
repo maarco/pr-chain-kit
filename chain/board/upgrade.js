@@ -1,6 +1,10 @@
 // Managed release upgrade banner, confirmation dialog, and breaking-change config migration wizard.
 (() => {
   if (window.__prChainUpgrade) return;
+  // "updated" stays as the status after every finished upgrade, so it means "still restarting" only while this board
+  // runs an older release than the installed one (#323).
+  const awaitingRestart = d => Boolean(d && (d.restart_pending || d.status === 'activating'
+    || (d.status === 'updated' && d.running_version && d.installed_version && d.running_version !== d.installed_version)));
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const style = document.createElement('style');
@@ -116,7 +120,7 @@
     const cur = d.running_version || d.installed_version || '';
     const dismissed = ver && sessionStorage.getItem(dismissKey(ver)) === '1';
 
-    if (d.restart_pending || st === 'updated' || st === 'activating') {
+    if (awaitingRestart(d)) {
       banner.className = 'show';
       banner.innerHTML = `<div class="ub-txt"><span class="ub-tag">Upgrading</span><span>${st === 'activating' ? `Activating ${esc(ver)}` : `Upgraded to ${esc(d.installed_version || ver)}`}</span><span class="ub-sub">Waiting for board restart…</span></div>`;
       return;
@@ -427,7 +431,7 @@
       try { window.__prChainUpdatesListener(d); } catch (e) {}
     }
     const active = d && (d.status === 'draining' || d.status === 'activating' || d.restart_pending);
-    if (d && (d.restart_pending || d.status === 'updated' || d.status === 'activating')) sawRestart = true;
+    if (awaitingRestart(d)) sawRestart = true;
     if (sawRestart && prevRunning && d && d.running_version && d.running_version !== prevRunning) {
       location.reload();
       return;

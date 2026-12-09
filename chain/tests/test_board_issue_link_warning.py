@@ -1,5 +1,5 @@
 """The PR detail does not claim landing needs an issue link: the chain has no such rule, and a target repo's own gate
-(for example kollab's DoD check) already shows as a failing check. When landing really refuses, the chain's stop
+(for example sample app's DoD check) already shows as a failing check. When landing really refuses, the chain's stop
 reason carries it and the page shows that step. Stub-only: reads the page source."""
 import pathlib
 import sys

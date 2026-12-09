@@ -76,8 +76,8 @@ Edit your config using [the commented template](pr-chain.toml) as a reference:
   `run_prefix`, source paths and `[[merge_checks]]` as appropriate for its actual local tests.
 - Set `[accounts] authors`, `trusted`, `merger`, `approver_of`, and `checks` for your workflow. Only PRs from listed
   authors are picked. Check names must match GitHub exactly. Each author needs a non-author approver with access.
-- Write a project field guide with the repo map, local test commands, and paths agents must not touch; use
-  [the example](examples/kollab/field-guide-project.md) as a starting point and set `[project] field_guide` to its path.
+- Write a project field guide with the repo map, local test commands, and paths agents must not touch;
+  set `[project] field_guide` to its path.
 - The shipped `models.json` selects Claude commands for every stage. To use Codex, edit the stage entries in the
   copied `models.json` to `cmd:` names from the adjacent `commands.json`, or use the board. Check the command, model,
   shell and CLI login work in your environment. See [model settings](docs/OPERATOR.md#commands).
@@ -208,7 +208,6 @@ pr_chain_kit/        the `pr-chain` command (init, board, loop, path; everything
 bin/                 pr-chain, pr-chain-loop, pr-chain-board, worktree-janitor
 chain/               flow.json, prompts/, models.json, commands.json, board pages, tests/
 agent-kit/           helpers the chain imports: kit.py, land/ (fold, land_pr, changelog_merge)
-examples/kollab/     a full working setup for a public Python monorepo
 starter-pack/        CI workflows, DoD gate, branch protection, changelog-fragment rule
 vendor/three/        three.js r186 (MIT) for the board's loop drawing
 docs/                OPERATOR.md (running it), design.md (why it is built this way), PROOF.md
@@ -220,8 +219,7 @@ docs/                OPERATOR.md (running it), design.md (why it is built this w
 for t in chain/tests/test_*.py; do python3 -B "$t"; done
 ```
 
-Scratch git repos and stubs only: no `gh`, no agents, no network. Checks that need a real kollab
-checkout skip themselves unless `KOLLAB_CHECKOUT` points at one.
+The suite uses scratch repositories; tests may run real tools, downloads and a browser, but never need a GitHub login.
 
 ## Contributing
 
