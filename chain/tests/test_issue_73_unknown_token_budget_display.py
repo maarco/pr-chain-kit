@@ -14,11 +14,28 @@ loader = importlib.machinery.SourceFileLoader("board_unknown_tokens", str(ROOT /
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board_unknown_tokens", loader))
 loader.exec_module(board)
 board.WORK = WORK
-board.rates = lambda: {}
-board.run_usage = lambda row: (None, 1.0, "")
-board.gh_json = lambda key, *args: ([{"number": 73, "title": "Issue", "state": "OPEN"}]
-                                   if key == "spendiss" else [])
-board.chain_state = lambda number: {}
+
+
+def rates():
+    return {}
+
+
+def run_usage(row):
+    return None, 1.0, ""
+
+
+def gh_json(key, *args):
+    return [{"number": 73, "title": "Issue", "state": "OPEN"}] if key == "spendiss" else []
+
+
+def chain_state(number):
+    return {}
+
+
+board.rates = rates
+board.run_usage = run_usage
+board.gh_json = gh_json
+board.chain_state = chain_state
 issue_state = WORK / "issues/73/STATE.json"
 issue_state.parent.mkdir(parents=True)
 issue_state.write_text(json.dumps({"budget": {"size": "small", "kind": "estimate", "usd": 2, "tokens": 100000}}))
