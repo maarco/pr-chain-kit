@@ -28,7 +28,7 @@ class Live:
 def limit_of(ctx, key):
     v = getattr(ctx.a, key, None)  # --max-rounds and friends override flow.json for one run; -1 = no limit
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return float("inf") if v < 0 else v
+        return float("inf") if v == -1 else v
     return ctx.pc.LIM[key]
 
 
@@ -41,6 +41,84 @@ def check(flow):
             and v["on_limit"] not in ends]
     if flow["start"] not in nodes:
         bad.append(f"start {flow['start']!r} is not a node")
+    return bad
+
+
+def _cycles(out, keep):
+    """Strongly connected groups of `keep` that contain a cycle."""
+    vertices = [v for v in out if v in keep]
+    reverse = {v: [] for v in vertices}
+    for v in vertices:
+        for w in out[v]:
+            if w in reverse:
+                reverse[w].append(v)
+
+    seen, finished = set(), []
+    for root in vertices:
+        if root in seen:
+            continue
+        seen.add(root)
+        stack = [(root, iter(w for w in out[root] if w in reverse))]
+        while stack:
+            v, children = stack[-1]
+            w = next(children, None)
+            if w is None:
+                finished.append(v)
+                stack.pop()
+            elif w not in seen:
+                seen.add(w)
+                stack.append((w, iter(t for t in out[w] if t in reverse)))
+
+    seen, groups = set(), []
+    for root in reversed(finished):
+        if root in seen:
+            continue
+        group, stack = [], [root]
+        seen.add(root)
+        while stack:
+            v = stack.pop()
+            group.append(v)
+            for w in reverse[v]:
+                if w not in seen:
+                    seen.add(w)
+                    stack.append(w)
+        groups.append(group)
+
+    order = {v: i for i, v in enumerate(vertices)}
+    groups.sort(key=lambda group: min(order[v] for v in group))
+    return [g for g in groups if len(g) > 1 or g[0] in out[g[0]]]
+
+
+def dead_ends(flow):
+    """Places a run can get stuck that the graph itself shows: a node with no path to an end state, a loop with no
+    counted node to bound it (only max_steps would stop it, as STOPPED), and a waiting or parked end state that names
+    no way out (resume edges, retryable, a label a person acts on, or exit_by: what moves it on outside the graph)."""
+    nodes, ends = flow["nodes"], flow["end_states"]
+    out = {k: [t for t in [*v["next"].values(), v.get("on_limit")] if t] for k, v in nodes.items()}
+    finishes = set(ends)
+    changed = True
+    while changed:
+        changed = False
+        for k, ts in out.items():
+            if k not in finishes and any(t in finishes for t in ts):
+                finishes.add(k)
+                changed = True
+    bad = [f"{k}: no path to an end state" for k in nodes if k not in finishes]
+    # loops: with every counted, limited node taken out, no cycle may remain (each loop must pass a bound), and a
+    # limit's on_limit edge must leave the loop it guards
+    order = {k: i for i, k in enumerate(nodes)}
+    limited = {k for k, v in nodes.items() if v.get("count") and v.get("limit")}
+    for group in _cycles(out, set(nodes) - limited):
+        bad.append("loop " + " -> ".join(sorted(group, key=order.get)) + " has no counted node with a limit")
+    home = {k: frozenset(g) for g in _cycles(out, set(nodes)) for k in g}
+    for k in sorted(limited, key=order.get):
+        t = nodes[k].get("on_limit")
+        if t in nodes and k in home and t in home[k]:
+            bad.append(f"{k}: on_limit stays inside its own loop")
+    for k, v in ends.items():
+        if v.get("group") in ("waiting", "parked") and not (v.get("resume") or v.get("retryable") or v.get("label")
+                                                            or v.get("exit_by")):
+            bad.append(f"{k}: {v['group']} with no way out (resume, retryable, label or exit_by)")
     return bad
 
 
@@ -65,6 +143,11 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
             continue
         node, ctx.node = nodes[at], at
+        if node.get("kind") == "agent":
+            why = pc.cap_stop(pr)
+            if why:
+                ctx.why = why
+                return pc.die(pr, "NEEDS-PERSON", ctx.why)
         if node.get("uncount"):
             ctx.counts[node["uncount"]] -= 1
         if node.get("count"):

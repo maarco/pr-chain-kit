@@ -19,6 +19,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # test_docs_coverage diffs the PR against its base branch
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -35,6 +37,14 @@ jobs:
             if python -B "$t" > "$t.log" 2>&1; then echo "ok   $t"; else echo "FAIL $t"; tail -40 "$t.log"; fail=1; fi
           done
           exit $fail
+      # Most chain tests are standalone scripts. Pytest-only modules must be listed
+      # here because running their files with Python merely defines their tests.
+      - name: Pytest tests
+        run: |
+          targets_text=$(python -B chain/check_test_discovery.py)
+          targets=($targets_text)
+          if [ -d starter-pack/tests ]; then targets+=(starter-pack/tests); fi
+          python -m pytest -q "${targets[@]}"
 
   package:
     runs-on: ubuntu-latest

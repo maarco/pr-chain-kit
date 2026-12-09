@@ -30,6 +30,10 @@ with tempfile.TemporaryDirectory() as tmp:
     references = [{'number': n, 'body': f'Refs #{n}'} for n in range(1, 321)]
 
     def fake_gh(key, ttl, args, fresh=False):
+        if key == 'repocounts':
+            data = {'data': {'repository': {'issues': {'totalCount': 320}, 'pullRequests': {'totalCount': 320}}}}
+            board.gh_cache[key] = (time.time(), data)
+            return data
         board.gh_cache[key] = (time.time(), [])
         limit = int(args[args.index('--limit') + 1])
         if key.startswith('list:'):

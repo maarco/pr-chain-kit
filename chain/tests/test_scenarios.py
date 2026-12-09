@@ -28,7 +28,7 @@ def check(name, got, want):
 
 # what `pick` does with a PR whose chain ended in this state, head unchanged
 POLICY = {
-    "retry":  ["ERROR", "FETCH-FAILED", "NO-VERDICT", "UI-NO-VERDICT", "MAIN-MOVING", "CI-TIMEOUT", "BUILD-FAILED", "HOLD-UI", "CI-RED"],  # machinery failed
+    "retry":  ["ERROR", "FETCH-FAILED", "NO-VERDICT", "UI-NO-VERDICT", "MAIN-MOVING", "CI-TIMEOUT", "BUILD-FAILED", "STACK-DOWN", "HOLD-UI", "CI-RED"],  # machinery failed
     "free":   ["CLAIMED", "STOPPED"],                                   # always free again
     "rest":   ["RESTING"],                                              # models could not finish it: back after a timed rest
     "parked": ["POLICY-HOLD", "STUCK", "NEEDS-PERSON", "READY", "MERGED", "CLOSED", "NOT-OURS",  # a person or a new head
@@ -86,7 +86,7 @@ EXTRAS = []  # the `extra` text each review stage was handed, in order (last sce
 def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(), uis=(), ci="GREEN", land="MERGED", ui=False,
              author="owner", prstate="OPEN", claim=True, stop=False, fold=True, cover=None, heads=None, red=(), rerun=(), **flags):
     st = dict(head=flags.pop("start_head", "h0"), n=0)
-    info = dict(number=1, state=prstate, files=[{"path": "packages/kollabor-webui/frontend/src/App.tsx" if ui else "kollabor/x.py"}],
+    info = dict(number=1, state=prstate, files=[{"path": "packages/web/frontend/src/App.tsx" if ui else "myapp/x.py"}],
                 author={"login": author}, isCrossRepository=False, headRefName="pr", title="t", body="")
     shutil.rmtree(pc.WORK / "prs" / "1", ignore_errors=True)
     if "pre_state" in flags:
@@ -109,7 +109,7 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     def vfile(v, body="- P1 x.py:1 - x - y"):
         k[0] += 1; vp = tmp / f"v{k[0]}.md"; vp.write_text(f"{v}\nhead {st['head']}\nFindings:\n{body}\n"); return vp
     rs, fs, us, cs, ls = list(reviews), list(fixes), list(uis), [ci] if isinstance(ci, str) else list(ci), [land] if isinstance(land, str) else list(land)
-    cvs = list(flags.pop("covers", ()))  # per-lap landing-audit verdicts (kollab#1214); falls back to the one `cover` tuple
+    cvs = list(flags.pop("covers", ()))  # per-lap landing-audit verdicts; falls back to the one `cover` tuple
     EXTRAS.clear(); FIXKW.clear()
     fred = [flags.pop("fold_red", False)]
     def review(pr, rnd, kind, model, post, old=None, extra="", **kw):
@@ -121,7 +121,7 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
         if r == "FETCH": return "FETCH-FAILED", "the remote fetch of the PR head failed; retried at this head"
         if r == "OK": st["n"] += 1; st["head"] = f"h{st['n']}"; return st["head"], "pushed"
         if r == "MAIN": st["n"] += 1; st["head"] = f"hm{st['n']}"; return st["head"], "pushed"  # the fixer's push only merged main (#1101, 11-16: the head was behind when it started)
-        if r == "BODY": return head, "body-only fix posted"  # new-pr-body.md applied, no push: the head stands (kollab#1214)
+        if r == "BODY": return head, "body-only fix posted"  # new-pr-body.md applied, no push: the head stands
         return ("DISPUTE", "no") if r == "DISPUTE" else (None, r)
     pc.review, pc.fix = review, fix
     reds = list(red)
@@ -142,7 +142,7 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     pc.cover_moved_head = lambda pr, a, old, tag, first: (cvs.pop(0) if cvs else cover)
     a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True,
                               max_ui=3, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix")
-    kw = {x: flags.pop(x) for x in ("from_gate", "approved") if x in flags}
+    kw = {x: flags.pop(x) for x in ("from_gate", "approved", "seed") if x in flags}
     a.land = not flags.pop("no_land", False)
     a.__dict__.update(flags)
     got = scenario.got = pc.run_chain(1, a, **kw)
@@ -156,6 +156,16 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
         check(name + " (state file agrees)", json.loads(pc.state_path(1).read_text()).get("status"), want)
     pc.STOPFILE.unlink(missing_ok=True)
     return dict(reviews_left=len(rs), fixes_left=len(fs), covers_left=len(cvs))
+
+# Human feedback disputes return to the screenshot gate in both engines.
+human_seed = tmp / "human-feedback.md"
+human_seed.write_text("FAIL\nhead h0\nFindings:\n- P1 human-feedback:0 - change requested\n")
+for engine in ("py", "flow"):
+    os.environ["PR_CHAIN_ENGINE"] = engine
+    scenario(f"{engine}: disputed human feedback returns to gate", "AWAIT-HUMAN",
+             fixes=["DISPUTE"], seed=human_seed, ui=True,
+             pre_state={"status": "AWAIT-HUMAN", "head": "h0", "gate_head": "h0", "gate_at": "t"})
+os.environ.pop("PR_CHAIN_ENGINE", None)
 
 R, G = ("review", "PASS"), ("gate", "PASS")
 DOD = ("LAND-FAILED: STOP: dod/ready-for-review failed after ready: pr-gates DoD: 1 failed item(s):\n"
@@ -216,7 +226,7 @@ scenario("outside contributor PR", "NOT-OURS", author="stranger")
 scenario("another chain holds the PR", "CLAIMED", claim=False)
 scenario("STOP file present", "STOPPED", stop=True)
 scenario("UI PR: screenshots posted, waits for a person", "AWAIT-HUMAN", ui=True, uis=["PASS"])
-scenario("UI PR: scratch stack would not start", "BUILD-FAILED", ui=True, uis=["STACK-DOWN"])
+scenario("UI PR: scratch stack would not start", "STACK-DOWN", ui=True, uis=["STACK-DOWN"])
 scenario("UI PR: vision reviewer gave no verdict", "UI-NO-VERDICT", ui=True, uis=[None])
 scenario("UI PR: a NOT-SHOWN answer is no verdict (11-16): no human gate, retried like any missing verdict", "UI-NO-VERDICT", ui=True, uis=["NOT-SHOWN"])
 scenario("UI PR: vision review fails past --max-ui", "RESTING", ui=True, uis=["FAIL"] * 4, fixes=["OK"] * 3)
@@ -240,7 +250,7 @@ scenario("final UI review: the PR head is not in the clone: FETCH-FAILED", "FETC
          reviews=[("gate", "PASS")], uis=["FETCH-FAILED"])
 scenario("approved by a person: straight to CI and merge", "MERGED", reviews=[], ui=True, approved={"gate_head": "h0"})
 
-# kollab#1214: an approved PR whose landing audit fails had no fixer (it rested and replayed the same FAIL at the
+# landing audit: an approved PR whose landing audit fails had no fixer (it rested and replayed the same FAIL at the
 # same head forever, #1055 11-16: three rests on one stale test count). The findings now go to one landing fixer.
 left = scenario("approved PR: landing audit FAIL, text-only fix, audit runs again, lands", "MERGED", reviews=[], ui=True,
                 approved={"gate_head": "h0"}, heads="h9", fixes=["BODY"],
@@ -352,6 +362,7 @@ scenario("max_audits 1, the gate always fails: RESTING after one gate", "RESTING
 check("max_audits 1: why names the audit cap", json.loads(pc.state_path(1).read_text())["why"], "the audit failed 1 times")
 scenario("max_ui 1, the UI review always fails: RESTING after one UI fix", "RESTING", ui=True, uis=["FAIL", "FAIL"], fixes=["OK"], max_ui=1)
 scenario("max_rounds 0: not even one review runs", "RESTING", reviews=[], max_rounds=0)
+scenario("max_rounds -2 does not disable the round cap", "RESTING", reviews=[("review", "PASS"), ("gate", "PASS")], max_rounds=-2)
 dt = pc.LIM["drift_tries"]; pc.LIM["drift_tries"] = pc.DRIFT_TRIES = 1
 scenario("drift_tries 1, main always moving: MAIN-MOVING after one fold", "MAIN-MOVING", reviews=[("review", "BEHIND")] * 2)
 pc.LIM["drift_tries"] = pc.DRIFT_TRIES = dt
@@ -414,7 +425,7 @@ left = scenario("fixer says the red test is flaky, rerun is allowed: round is no
 check("flaky rerun: no PR fix was applied, review and audit ran", left, dict(reviews_left=0, fixes_left=0, covers_left=0))
 left = scenario("flaky rerun already used on this head: rests", "RESTING", red=[True], fixes=["fixer said BLOCKED flaky"], rerun=[False])
 check("CI-RED at the merge step is retried by the loop", "CI-RED" in pc.RETRYABLE, True)
-left = scenario("UI stack broken (replay #998): machinery state, no PR fixer", "BUILD-FAILED", ui=True, uis=["STACK-DOWN"], fixes=["OK"])
+left = scenario("UI stack broken (replay #998): machinery state, no PR fixer", "STACK-DOWN", ui=True, uis=["STACK-DOWN"], fixes=["OK"])
 check("stack broken: the PR fixer never ran", left["fixes_left"], 1)
 
 # the real ui_review: a STACK-BROKEN first line becomes STACK-DOWN, posts nothing, and is judged again on the next run
@@ -422,7 +433,7 @@ ucalls = []
 real = importlib.machinery.SourceFileLoader("pc2", str(pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain")).load_module()
 _real_sh0 = real.sh
 real.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="") if c[:1] == ("gh",) else _real_sh0(*c, **k)  # tests never reach GitHub: every gh call is a no-op success unless a check stubs sh itself
-real.pr_info = lambda pr: dict(title="t", body="", author={"login": "owner"}, files=[{"path": "packages/kollabor-webui/frontend/src/App.tsx"}])
+real.pr_info = lambda pr: dict(title="t", body="", author={"login": "owner"}, files=[{"path": "packages/web/frontend/src/App.tsx"}])
 real.fetch = lambda i: "m"
 real.make_wt = lambda wt, head: wt.mkdir(parents=True, exist_ok=True)
 real.drop_wt = lambda wt: None
@@ -479,7 +490,7 @@ check("ci_red: timed out is red", len(real.ci_red(5, H)), 1)
 rollup(("ci/tests", "FAILURE", ""), head="b" * 40)
 check("ci_red: a moved head is not judged on the old head's checks", real.ci_red(5, H), [])
 rollup(("some/other-check", "FAILURE", ""))
-check("ci_red: a non-required check failing is red (the merge step refuses it too, #1047)", [c["name"] for c in real.ci_red(5, H)], ["some/other-check"])
+check("ci_red: a non-required check failing is not red", real.ci_red(5, H), [])
 shutil.rmtree(real.WORK / "prs" / "5", ignore_errors=True)
 real.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stderr="", stdout=
     "job\tstep\t2026-11-13T01:00:00.0Z FAILED packages/x/tests/test_a.py::test_one - KeyError: 'failed'\n"
@@ -509,6 +520,8 @@ check("ci_findings: CodeQL's open alerts reach the fixer with file and line", "p
 check("ci_findings: the check run's own summary reaches the fixer", "CodeQL found 3 alerts" in txt, True)
 check("ci_findings: a CodeQL false positive is disputed, not called flaky", "DISPUTE" in txt and "flaky" not in txt, True)
 DOD = "dod/ready-for-review"
+saved_checks = real.kit.CHECKS
+real.kit.CHECKS = (*saved_checks, DOD, "CodeQL")
 real.sh = gh_api("Definition of done: 1 item(s) missing\npr-gates DoD: 1 failed item(s):\n- threads_resolved: 3 unresolved review thread(s)\n", "")
 rollup((DOD, "FAILURE", "https://github.com/o/r/runs/988"))
 check("ci_red: a dod check red only on land-step items (threads, base) is not the fixer's", real.ci_red(5, H), [])
@@ -520,6 +533,8 @@ check("ci_red: a dod check with any other failed item stays red", [c["name"] for
 real.sh = gh_api("", "")
 rollup((DOD, "FAILURE", "https://github.com/o/r/runs/988"))
 check("ci_red: a dod check whose summary cannot be read stays red", [c["name"] for c in real.ci_red(5, H)], [DOD])
+
+real.kit.CHECKS = saved_checks
 
 # real ci_rerun: one rerun of the failed jobs per head, never a second
 reran = []
@@ -582,10 +597,10 @@ real.gh_json = lambda *a, **k: {"labels": [{"name": real.HUMAN_LABEL}]}
 real.state_path(9).parent.mkdir(parents=True, exist_ok=True)
 saved = (real.main_only_move, real.fetch, real.human_signal, real.carried_pass)
 real.carried_pass = lambda pr, cur, review=False: None if cur.startswith("u") else "o" * 40 if cur.startswith("w") else cur  # "u...": never audited; "w...": only an older head was
-# Marco 11-26: the approval is of the screens, so a push that changes no UI file (UI_RE) keeps it: the gate points at the
+# 11-26: the approval is of the screens, so a push that changes no UI file (UI_RE) keeps it: the gate points at the
 # new head (gate_at kept, so the label still counts), says so on the PR, and resume lands it. A UI file changed, or a diff
 # git cannot compute: the label is dropped and the new screens are posted.
-ui_file = "packages/kollabor-webui/frontend/src/App.tsx"
+ui_file = "packages/web/frontend/src/App.tsx"
 for name, gh, move, signal, want, diff in (
         ("same head, approved after the last gate: no new gate, label kept", "h" * 40, None, "approved", [], (0, "")),
         ("main-only move, approved: no new gate, label kept", "m" * 40, True, "approved", [], (0, "")),
@@ -842,15 +857,75 @@ for pending in (True, False):
     check(f"pick: WAITING-CI with CI {'pending' if pending else 'settled'} is {'held' if pending else 'free'}", g9.owner_reason(p19, "") is None, not pending)
 g9.resume_all(types.SimpleNamespace())
 check("resume: a settled PR stays the threads' job (no second look, no inline run)", runs, [])
-g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review", ci_wait_at={"h1": time.time() - 2 * 3600})))
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "ci_wait": "review",
+                                        "ci_wait_at": {"h1": time.time() - 2 * 3600}}))
 runs.clear(); g9.ci_pending = lambda pr, h: True; g9.ci_runs_open = lambda h: False
 g9.resume_all(types.SimpleNamespace())
-check("resume: required checks never finished before the review -> a fixer gets it", bool(runs and runs[0].get("seed")), True)
+check("resume: missing checks past the limit keep waiting without a fixer", runs, [])
+check("resume: long CI wait tells an operator what to inspect", "inspect CI" in json.loads(g9.state_path(19).read_text()).get("why", ""), True)
+g9.FOCUS = tmp / "focus-long-ci.json"
+g9.FOCUS.write_text("[19]")
+g9.LIM["prs_at_once"] = 1
+long_owner = g9.owner_reason(p19, "")
+check("long CI wait releases the focus slot for another PR", g9.focus([{"number": 19, "owner": long_owner}, {"number": 20, "owner": None}]), [20])
+# A new head gets a fresh, persistent timer; its predecessor's long-wait warning does not carry over.
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h0", "ci_wait": "review", "ci_wait_long": True,
+                                            "ci_wait_at": {"h0": time.time() - 2 * 3600}, "why": "old warning"}))
+g9.resume_all(types.SimpleNamespace())
+moved_wait = json.loads(g9.state_path(19).read_text())
+check("resume: new head records its own CI wait start", "h1" in moved_wait.get("ci_wait_at", {}), True)
+check("resume: new head clears the previous long-wait flag", bool(moved_wait.get("ci_wait_long")), False)
+moved_wait["ci_wait_at"] = {"h1": time.time() - 2 * 3600}
+g9.state_path(19).write_text(json.dumps(moved_wait))
+g9.resume_all(types.SimpleNamespace())
+check("resume: new head eventually gets its own long-wait warning", bool(json.loads(g9.state_path(19).read_text()).get("ci_wait_long")), True)
 # a run GitHub has queued (or is still running) is CI on its way, not a PR fault (replay #1244 11-17: CI queued 40+ min)
 g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h1", ci_wait="review", ci_wait_at={"h1": time.time() - 2 * 3600})))
 runs.clear(); g9.ci_runs_open = lambda h: True
 g9.resume_all(types.SimpleNamespace())
 check("resume: CI queued on GitHub past the limit -> keep waiting, no fixer", runs, [])
+g9.ci_pending = lambda pr, h: False
+g9.resume_all(types.SimpleNamespace())
+check("resume: CI later settles and becomes eligible for review", bool(json.loads(g9.state_path(19).read_text()).get("ci_settled")), True)
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "ci_wait": "review"}))
+g9.ci_pending = lambda pr, h: (_ for _ in ()).throw(RuntimeError("required-check status unreadable"))
+g9.resume_all(types.SimpleNamespace())
+unreadable_wait = json.loads(g9.state_path(19).read_text())
+check("resume: unreadable required checks preserve the CI hold", unreadable_wait.get("status"), "WAITING-CI")
+check("resume: unreadable required checks record a retry reason", "unreadable" in unreadable_wait.get("why", ""), True)
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "ci_wait": "review",
+                                        "ci_wait_at": {"h1": time.time() - 2 * 3600}}))
+runs.clear()
+g9.resume_all(types.SimpleNamespace())
+timed_out_unreadable = json.loads(g9.state_path(19).read_text())
+check("resume: timed-out unreadable required checks remain held", timed_out_unreadable.get("status"), "WAITING-CI")
+check("resume: timed-out unreadable required checks keep a retry reason", "unreadable" in timed_out_unreadable.get("why", ""), True)
+check("resume: timed-out unreadable checks set the long-wait flag", bool(timed_out_unreadable.get("ci_wait_long")), True)
+long_owner = g9.owner_reason(p19, "")
+check("resume: timed-out unreadable checks release the focus slot for another PR",
+      g9.focus([{"number": 19, "owner": long_owner}, {"number": 20, "owner": None}]), [20])
+check("resume: timed-out unreadable checks launch no fixer", runs, [])
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "ci_wait": "review"}))
+g9.ci_pending = lambda pr, h: json.loads("not json")
+try:
+    g9.resume_all(types.SimpleNamespace())
+    malformed_error = None
+except ValueError as exc:
+    malformed_error = exc
+check("resume: malformed required-check status does not escape", malformed_error, None)
+unreadable_wait = json.loads(g9.state_path(19).read_text())
+check("resume: malformed required-check status remains held", unreadable_wait.get("status"), "WAITING-CI")
+check("resume: malformed required-check status records a retry reason", "unreadable" in unreadable_wait.get("why", ""), True)
+g9.state_path(19).write_text(json.dumps({"status": "WAITING-CI", "head": "h1", "gate_head": "h1"}))
+try:
+    g9.resume_all(types.SimpleNamespace())
+    malformed_error = None
+except ValueError as exc:
+    malformed_error = exc
+check("resume: malformed landing-check status does not escape", malformed_error, None)
+landing_wait = json.loads(g9.state_path(19).read_text())
+check("resume: malformed landing-check status remains held", landing_wait.get("status"), "WAITING-CI")
+check("resume: malformed landing-check status records a retry reason", "unreadable" in landing_wait.get("why", ""), True)
 
 # resume: landings go before a person's comments, which start a whole fixer chain (replay 11-14 21:02: #1057 behind #1050)
 g10 = importlib.machinery.SourceFileLoader("pc10", str(src)).load_module()
@@ -987,10 +1062,10 @@ check("LAND-STOPPED puts the PR back to draft", any(c[:3] == ("gh", "pr", "ready
 dc.clear(); g6.die(77, "RESTING", "x")
 check("other end states leave draft status alone", any(c[:3] == ("gh", "pr", "ready") for c in dc), False)
 
-# the config tripwire stops only on damage (15 stops on 11-14 were live kollab sessions saving their own settings, none an agent's)
+# the config tripwire stops only on damage (15 stops on 11-14 were live sample app sessions saving their own settings, none an agent's)
 g7 = importlib.machinery.SourceFileLoader("pc7", str(src)).load_module()
 cf = tmp / "cfg.json"; g7.TRIPWIRE_CFG = cf
-base = {"kollabor": {"updates": {"last_check_timestamp": 1, "github_repo": "o/r", "check_enabled": True},
+base = {"myapp": {"updates": {"last_check_timestamp": 1, "github_repo": "o/r", "check_enabled": True},
                      "permissions": {"approval_mode": "trust_all"},
                      "llm": {"profiles": {"a": {"model": "m", "api_key": "k1", "base_url": "u", "max_tokens": 5}}}},
         "config_version": "1"}
@@ -1006,20 +1081,20 @@ def setp(*path_val):
             n = n[k]
         n[path[-1]] = val
     return f
-check("tripwire: the update-check stamp is recorded, not a stop", trip(setp("kollabor", "updates", "last_check_timestamp", 2)),
-      ([], ["kollabor.updates.last_check_timestamp"]))
+check("tripwire: the update-check stamp is recorded, not a stop", trip(setp("myapp", "updates", "last_check_timestamp", 2)),
+      ([], ["myapp.updates.last_check_timestamp"]))
 check("tripwire: a session saving its approval mode is recorded, not a stop (replay 20:14)",
-      trip(setp("kollabor", "permissions", "approval_mode", "default"))[0], [])
+      trip(setp("myapp", "permissions", "approval_mode", "default"))[0], [])
 check("tripwire: a changed model, version stamp or token budget is not a stop",
-      trip(lambda d: (setp("kollabor", "llm", "profiles", "a", "model", "n")(d), setp("config_version", "2")(d),
-                      setp("kollabor", "llm", "profiles", "a", "max_tokens", 9)(d)))[0], [])
+      trip(lambda d: (setp("myapp", "llm", "profiles", "a", "model", "n")(d), setp("config_version", "2")(d),
+                      setp("myapp", "llm", "profiles", "a", "max_tokens", 9)(d)))[0], [])
 check("tripwire: a profile a person adds (with its own key) is not a stop",
-      trip(setp("kollabor", "llm", "profiles", "b", {"model": "x", "api_key": "k2"})),
-      ([], ["kollabor.llm.profiles.b.model", "kollabor.llm.profiles.b.api_key"]))
-check("tripwire: a changed api key stops", trip(setp("kollabor", "llm", "profiles", "a", "api_key", "k9"))[0], ["kollabor.llm.profiles.a.api_key"])
-check("tripwire: a changed endpoint stops", trip(setp("kollabor", "llm", "profiles", "a", "base_url", "evil"))[0], ["kollabor.llm.profiles.a.base_url"])
-check("tripwire: a changed update repo stops", trip(setp("kollabor", "updates", "github_repo", "x/y"))[0], ["kollabor.updates.github_repo"])
-check("tripwire: a removed setting stops", trip(lambda d: d["kollabor"]["llm"]["profiles"].pop("a"))[0][:1], ["kollabor.llm.profiles.a.model"])
+      trip(setp("myapp", "llm", "profiles", "b", {"model": "x", "api_key": "k2"})),
+      ([], ["myapp.llm.profiles.b.model", "myapp.llm.profiles.b.api_key"]))
+check("tripwire: a changed api key stops", trip(setp("myapp", "llm", "profiles", "a", "api_key", "k9"))[0], ["myapp.llm.profiles.a.api_key"])
+check("tripwire: a changed endpoint stops", trip(setp("myapp", "llm", "profiles", "a", "base_url", "evil"))[0], ["myapp.llm.profiles.a.base_url"])
+check("tripwire: a changed update repo stops", trip(setp("myapp", "updates", "github_repo", "x/y"))[0], ["myapp.updates.github_repo"])
+check("tripwire: a removed setting stops", trip(lambda d: d["myapp"]["llm"]["profiles"].pop("a"))[0][:1], ["myapp.llm.profiles.a.model"])
 check("tripwire: a wiped file stops (replay 11-08)", len(trip(lambda d: d.clear())[0]) > 0, True)
 cf.unlink(); check("tripwire: a deleted file stops", g7.cfg_damage({"a": "1"}, g7.cfg_snapshot())[0], ["the file is absent"])
 cf.write_text("{not json"); check("tripwire: an unreadable file stops", g7.cfg_damage({"a": "1"}, g7.cfg_snapshot())[0], ["the file is unreadable"])
@@ -1045,7 +1120,7 @@ check("doctor: running with a live chain stays running", json.loads(g9.state_pat
 
 # public text: no local paths, no model names (audit 11-14: 37 of 110 comments had paths, 7 named the model)
 g11 = importlib.machinery.SourceFileLoader("pc11", str(src)).load_module()
-out = g11.scrub("Haiku audit: ran `HOME=/Users/someone/backups/pr-chain/scratch-home KOLLAB_NO_KEYRING=1 /Users/someone/dev/kollab/.venv/bin/python -m pytest` in ~/backups/pr-chain/prs/5/r1-review/wt; the review found it (codex:gpt-6-luna)\nOpus audit: none")
+out = g11.scrub("Haiku audit: ran `HOME=~/scratch-home MYAPP_NO_KEYRING=1 ~/project/.venv/bin/python -m pytest` in ~/backups/pr-chain/prs/5/r1-review/wt; the review found it (codex:gpt-6-luna)\nOpus audit: none")
 check("scrub: no home paths", "/Users/" in out or "~/" in out, False)
 check("scrub: no model names", any(m in out.lower() for m in ("haiku", "opus", "luna", "codex", "sonnet")), False)
 check("scrub: the finding text survives", "pytest" in out and "found it" in out, True)
@@ -1070,9 +1145,9 @@ g12.run_chain(41, types.SimpleNamespace())
 check("CLAIMED: the live chain's claim is kept", (g12.CLAIMS / "41" / "pid").exists(), True)
 check("CLAIMED: the live chain's state is not overwritten", json.loads(g12.state_path(41).read_text())["status"], "running")
 
-# any failing check blocks the merge step (land_pr wants all green), so it must reach the fixer (replay #1047: import-smoke)
+# A non-required failing check does not block the PR.
 rollup(("ci/tests", "SUCCESS", ""), ("import-smoke", "FAILURE", ""))
-check("ci_red: a failing non-required check outside ci/tests is red", [c["name"] for c in real.ci_red(5, H)], ["import-smoke"])
+check("ci_red: a failing non-required check outside ci/tests is not red", real.ci_red(5, H), [])
 rollup(("ci/tests (amber)", "FAILURE", ""), ("ci/tests", "SUCCESS", ""))
 check("ci_red: a ci/tests shard alone still does not count", real.ci_red(5, H), [])
 
@@ -1080,12 +1155,12 @@ check("ci_red: a ci/tests shard alone still does not count", real.ci_red(5, H), 
 g13 = importlib.machinery.SourceFileLoader("pc13", str(src)).load_module()
 stk = tmp / "stk"; [(stk / n).mkdir(parents=True, exist_ok=True) for n in ("dist", "home", "project", "shim")]
 (stk / "engine.log").write_text("x"); (stk / "stack.json").write_text("{}")
-(stk / "home" / ".kollab" / "logs").mkdir(parents=True, exist_ok=True); (stk / "home" / ".kollab" / "logs" / "kollab.log").write_text("daemon said why")
+(stk / "home" / ".myapp" / "logs").mkdir(parents=True, exist_ok=True); (stk / "home" / ".myapp" / "logs" / "myapp.log").write_text("daemon said why")
 g13.clean_stack(stk)
 check("clean_stack: build and scratch dirs gone, logs kept", sorted(x.name for x in stk.iterdir()), ["engine.log", "home-logs", "stack.json"])
-check("clean_stack: the daemon log from the scratch HOME survives", (stk / "home-logs" / ".kollab" / "logs" / "kollab.log").read_text(), "daemon said why")
+check("clean_stack: the daemon log from the scratch HOME survives", (stk / "home-logs" / ".myapp" / "logs" / "myapp.log").read_text(), "daemon said why")
 
-# a process an agent left running inside its worktree is stopped before the worktree goes (leaked kollab daemons, 11-14)
+# a process an agent left running inside its worktree is stopped before the worktree goes (leaked sample app daemons, 11-14)
 import subprocess as _sp
 g14 = importlib.machinery.SourceFileLoader("pc14", str(src)).load_module()
 wtd = tmp / "leakwt"; wtd.mkdir(exist_ok=True)
@@ -1143,6 +1218,101 @@ check("cancelled CI: a PR outside the focus is not rerun (it would refill the qu
 g17.FOCUS.write_text("[40]")
 check("cancelled CI: first look reruns it and waits", (g17.ci_pending(40, "h40"), reruns17), (True, ["77"]))
 check("cancelled CI: a second look at the same head does not rerun again", (g17.ci_pending(40, "h40"), reruns17), (False, ["77"]))
+roll = []
+check("missing required CI stays pending", g17.ci_pending(40, "h40"), True)
+roll = [{"name": name, "conclusion": "SUCCESS"} for name in g17.kit.CHECKS]
+roll[0]["conclusion"] = None
+check("unfinished required CI stays pending", g17.ci_pending(40, "h40"), True)
+roll[0]["conclusion"] = "FAILURE"
+check("a genuine required failure settles for normal failure routing", g17.ci_pending(40, "h40"), False)
+roll[0]["conclusion"] = "SUCCESS"
+check("green required CI settles for review", g17.ci_pending(40, "h40"), False)
+
+# issue #178: finding identity includes severity and finding text, while volatile temp paths do not.
+g18 = importlib.machinery.SourceFileLoader("pc18", str(src)).load_module()
+check("finding_key: separate same-file findings remain distinct",
+      g18.finding_key("FAIL\nFindings:\n- P3 a.py:1 - style note\n") !=
+      g18.finding_key("FAIL\nFindings:\n- P1 a.py:1 - broken behavior\n"), True)
+check("finding_key: extensionless synthetic findings match despite temp paths",
+      g18.finding_key("FAIL\nFindings:\n- P1 ci:0 - failed /tmp/one/output\n") ==
+      g18.finding_key("FAIL\nFindings:\n- P1 ci:0 - failed /tmp/two/output\n"), True)
+
+# Direct-script test logs contribute failed test ids and useful CI findings.
+g18.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="FAIL chain/tests/test_direct.py\nFAILED: chain/tests/test_other.py::test_case\n", stderr="")
+bad18 = [{"name": "ci/one", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/1"},
+         {"name": "ci/two", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/2"}]
+check("failed_test_ids: parses direct-script and pytest failure formats",
+      g18.failed_test_ids(bad18), {"chain/tests/test_direct.py", "chain/tests/test_other.py::test_case"})
+vp18 = g18.ci_findings(18, 1, "head", bad18)
+check("ci_findings: direct-script failures reach the fixer", "FAIL chain/tests/test_direct.py" in vp18.read_text(), True)
+
+# A later verdict kind at the same head is a new public result.
+g18.DRY = False
+g18.state_path = lambda pr: tmp / "state18.json"
+(tmp / "state18.json").write_text(json.dumps({"posted": ["review@head@FAIL"]}))
+posted18 = []
+g18.sh = lambda *c, **k: (posted18.append(c), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+(tmp / "verdict18.md").write_text("PASS\nhead head\n")
+g18.post_verdict(18, "review", "head", "main", tmp / "verdict18.md")
+check("post_verdict: a verdict flip at one head is posted", len(posted18), 1)
+
+# A reviewer fix that is already committed must proceed to validation and push on a repeated finding.
+steps18 = importlib.machinery.SourceFileLoader("steps18", str(src.parents[1] / "chain" / "chain_steps.py")).load_module()
+fixdir18 = tmp / "review-fix18"
+fixdir18.mkdir()
+(fixdir18 / "fix-report.md").write_text("completed cleanly\nFIXED\n")
+pushes18 = []
+pc18 = types.SimpleNamespace(finding_key=g18.finding_key,
+                              push_ready_review_fix=lambda *args: (pushes18.append(args), ("h2", "pushed"))[1])
+ctx18 = types.SimpleNamespace(pc=pc18, pr=18, a=types.SimpleNamespace(fix_model="model"),
+                              counts={"rounds": 2}, vp=tmp / "verdict18.md",
+                              prev_key=g18.finding_key("PASS\nhead head\n"), head="head", fixed_in=fixdir18, why="")
+check("same_findings: a completed review-fix is validated and ends the repeated-finding lap",
+      (steps18.same_findings(ctx18, {}), pushes18, ctx18.why.startswith("the same findings came back")),
+      ("same", [(18, 2, "model", ctx18.vp, "head", fixdir18)], True))
+
+# Synthetic disputes stop at the human gate instead of launching another fixer lap.
+class PC18:
+    def fix(self, *args, **kwargs):
+        return "DISPUTE", "synthetic evidence"
+
+    def main_flake_rerun(self, *args):
+        return False
+
+    def judge_dispute(self, *args):
+        return "ESCALATE", "the failure is in code this PR changes"
+
+    def log(self, *args):
+        pass
+
+dispute18 = types.SimpleNamespace(pc=PC18(), pr=18, a=types.SimpleNamespace(fix_model="model"),
+                                  src="review replaced by merge gates", vp=tmp / "verdict18.md",
+                                  head="head", red_bad=None, fixed_in=None, extra="", why="", counts={"rounds": 1})
+check("agent_fix: synthetic disputes stop instead of retrying a fixer",
+      steps18.agent_fix(dispute18, {"role": "fix"}), "synthetic_dispute")
+PC18.judge_dispute = lambda self, *args: ("CONTINUE", "the startup test is timing-sensitive and passed on rerun")
+check("agent_fix: an upheld synthetic dispute runs the next round with the fixer's evidence",
+      (steps18.agent_fix(dispute18, {"role": "fix"}), "synthetic evidence" in dispute18.extra), ("disputed", True))
+
+# The outer fold timeout must cover every configured merge check.
+g18.CFG = types.SimpleNamespace(merge_checks=[{"timeout": 1800}])
+g18.DRY = False
+g18.fetch, g18.needs_main, g18.branch_head = lambda info: "main", lambda *args: True, lambda info: "head"
+g18.fold_worktree, g18.heal_train = lambda pr: tmp, lambda train: None
+g18.FOLD_LOCKS = tmp / "fold-locks18"
+g18.pr_info = lambda pr: {}
+fold_timeouts18 = []
+g18.sh = lambda *c, **k: (fold_timeouts18.append(k.get("timeout")), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+g18.fold(18, {"isCrossRepository": False, "headRefOid": "head"})
+check("fold: outer timeout covers configured merge checks plus overhead", fold_timeouts18, [1920])
+
+# A failure without parsed test ids cannot be excused by another job's known flake.
+g18.sh = lambda *c, **k: types.SimpleNamespace(returncode=0,
+    stdout="FAILED chain/tests/test_direct.py::test_case\n" if c[5] == "1" else "lint failed without test ids\n", stderr="")
+bad_no_ids18 = [{"name": "ci/one", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/1"},
+                {"name": "ci/two", "detailsUrl": "https://github.com/o/r/actions/runs/88/job/2"}]
+check("failed_test_ids: unidentified failed jobs prevent flake classification",
+      g18.failed_test_ids(bad_no_ids18), None)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall scenario checks passed")
 sys.exit(1 if fails else 0)

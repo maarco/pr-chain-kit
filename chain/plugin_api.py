@@ -1,4 +1,4 @@
-"""Read functions a host (the kollab plugin) calls to show the chain: state, PRs, issues, spend, config and a badge.
+"""Read functions a host plugin calls to show the chain: state, PRs, issues, spend, config and a badge.
 
 Plain functions that return JSON-ready dicts and lists. No web framework is imported here: the host wraps each one in
 whatever routes it serves. The data comes from bin/pr-chain-board's readers, loaded on first use, after the host has

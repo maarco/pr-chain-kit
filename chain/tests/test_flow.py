@@ -1,7 +1,18 @@
 """flow.json is the chain's program (ENGINE.md). This test fails when it cannot run: an unknown step, an outcome a step can
 return with no edge, an edge to nowhere, an unreachable node, a limit nobody reads, an end state the code sets that the graph
 lacks, or labels that disagree with the code. No gh, no agents."""
-import ast, atexit, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile
+import ast
+import atexit
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="flow--prc"))
 atexit.register(shutil.rmtree, tmp, True)
@@ -67,6 +78,38 @@ reach_by_code = {"ERROR", "STOPPED"}  # the engine itself routes here (exception
 check("every end state is reachable", sorted(k for k in ends if k not in seen | reach_by_code and not ends[k].get("unused")), [])
 check("every resume edge lands on a node", [(s, t) for s, v in ends.items() for t in v.get("resume", {}).values() if t not in nodes], [])
 
+# ---- dead ends: a node that cannot finish, a loop nothing bounds, a parked state with no way out
+check("flow.json has no dead ends", chain_engine.dead_ends(flow), [])
+def _flow(nodes_, ends_):
+    return {"start": "a", "nodes": nodes_, "end_states": ends_}
+_done = {"DONE": {"group": "finished"}}
+check("dead ends: a node that cannot reach an end state is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "b"}}, "b": {"do": "x", "next": {"ok": "a"}},
+                                    "c": {"do": "x", "next": {"ok": "DONE"}}}, _done)),
+      ["a: no path to an end state", "b: no path to an end state", "loop a -> b has no counted node with a limit"])
+check("dead ends: a loop with a counted, limited node passes",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "count": "r", "limit": "max_rounds", "on_limit": "DONE", "next": {"again": "b", "ok": "DONE"}},
+                                    "b": {"do": "x", "next": {"ok": "a"}}}, _done)), [])
+check("dead ends: a loop without a counted node is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"again": "b", "ok": "DONE"}},
+                                    "b": {"do": "x", "next": {"ok": "a"}}}, _done)),
+      ["loop a -> b has no counted node with a limit"])
+check("dead ends: an inner loop that avoids the limited node is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "count": "n", "limit": "max_rounds", "on_limit": "DONE", "next": {"ok": "DONE", "go": "b"}},
+                                    "b": {"do": "x", "next": {"stay": "b", "back": "a"}}}, _done)),
+      ["loop b has no counted node with a limit"])
+check("dead ends: an on_limit edge back into its own loop is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "count": "n", "limit": "max_rounds", "on_limit": "a", "next": {"ok": "DONE", "go": "a"}}}, _done)),
+      ["a: on_limit stays inside its own loop"])
+check("dead ends: a waiting state with no resume, retry, label or exit_by is found",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "HELD"}}}, {"HELD": {"group": "waiting"}})),
+      ["HELD: waiting with no way out (resume, retryable, label or exit_by)"])
+check("dead ends: exit_by names who moves a held state on",
+      chain_engine.dead_ends(_flow({"a": {"do": "x", "next": {"ok": "HELD"}}}, {"HELD": {"group": "parked", "exit_by": "a new push"}})), [])
+_long_flow = {f"n{i}": {"do": "x", "next": {"go": f"n{i + 1}"}} for i in range(1200)}
+_long_flow["n1199"]["next"] = {"go": "DONE"}
+check("dead ends: a long acyclic flow is classified", chain_engine.dead_ends(_flow(_long_flow, _done)), [])
+
 # ---- end states: everything the code can set is in the graph
 not_status = {"FAIL", "PASS", "BEHIND", "CONFLICT", "STACK-DOWN", "GREEN", "DISPUTE", "FIXED", "BLOCKED", "OPEN", "BLOCKED POLICY", "DRY"}
 emitted = set()
@@ -81,6 +124,13 @@ check("retryable states come from flow.json", sorted(pc.RETRYABLE), sorted(k for
 used = set(re.findall(r'LIM\["([a-z_]+)"\]', text)) | {v["limit"] for v in nodes.values() if v.get("limit")}
 check("every limit in flow.json is read", sorted(set(limits) - used), [])
 check("nothing reads a limit flow.json lacks", sorted(used - set(limits)), [])
+check("default per-PR agent-run cap is 24", limits["max_agent_runs_per_pr"]["value"], 24)
+check("default escalation ceiling is 48", limits["agent_runs_ceiling"]["value"], 48)
+operator_docs = (root / "docs/OPERATOR.md").read_text()
+example_config = (root / "pr-chain.toml").read_text()
+check("operator docs state the agent-run defaults", "24 by default" in operator_docs and "48 by default" in operator_docs, True)
+check("example config states the agent-run defaults",
+      "# max_agent_runs_per_pr = 24" in example_config and "# agent_runs_ceiling = 48" in example_config, True)
 for const, key in (("RETRY_CAP", "retry_cap"), ("LAND_TRIES", "land_tries"), ("DRIFT_TRIES", "drift_tries"),
                    ("LAND_FIX_CAP", "land_fix_cap"), ("REDESIGN_TRIES", "redesign_tries"), ("REST_STOP", "rest_stop")):
     check(f"{const} equals flow.json {key}", getattr(pc, const), limits[key]["value"])
@@ -102,10 +152,79 @@ check("every counter in the docs names a real limit", [k for k, v in flow["count
 import math, types  # noqa: E401,E402
 check("agent_calls covers every stage the code budgets", sorted(flow.get("agent_calls", {})),
       ["addendum", "build", "fix", "gate", "redesign", "review", "scout", "ui"])
+
+# The flow engine must park before any agent when required CI is pending, and unreadable status must remain retryable.
+ci_flow = {
+    "start": "start_run",
+    "nodes": {
+        "start_run": {"do": "start_run", "next": {"ok": "pr_open"}},
+        "pr_open": {"do": "pr_open", "next": {"closed": "CLOSED", "not_ours": "NOT-OURS", "ok": "ci_pending"}},
+        "ci_pending": {"do": "ci_pending_review", "next": {"pending": "WAITING-CI", "settled": "READY"}},
+    },
+    "end_states": {s: {"means": s} for s in ("CLOSED", "NOT-OURS", "WAITING-CI", "READY")},
+    "limits": {},
+}
+saved_ci = {k: getattr(pc, k) for k in ("DRY", "ci_pending", "pr_info", "branch_head", "chain_label", "log", "ledger",
+                                       "release", "cleanup_pr", "run_agent", "run_chain")}
+pc.DRY = False
+pc.pr_info = lambda pr: {"state": "OPEN", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "files": [], "headRefOid": "flow-head"}
+pc.branch_head = lambda info: "flow-head"
+pc.chain_label = pc.log = pc.ledger = lambda *a, **k: None
+pc.release = pc.cleanup_pr = lambda *a, **k: None
+agent_calls, chain_calls = [], []
+pc.run_agent = lambda *a, **k: (agent_calls.append(a), {})[1]
+pc.run_chain = lambda *a, **k: (chain_calls.append(a), "ran")[1]
+def flow_ci_case(pr, reader):
+    pc.state_path(pr).unlink(missing_ok=True)
+    pc.ci_pending = reader
+    error = None
+    try:
+        result = chain_engine.run(vars(pc), pr, types.SimpleNamespace(), flow=ci_flow)
+    except RuntimeError as exc:  # the test checks unreadable status becomes a wait, not an engine failure
+        result, error = None, exc
+    state_path = pc.state_path(pr)
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    return result, error, state
+
+wait_result, wait_error, wait_state = flow_ci_case(601, lambda pr, head: True)
+check("flow CI wait: pending checks park at WAITING-CI", (wait_result, wait_error is None, wait_state.get("status")),
+      ("WAITING-CI", True, "WAITING-CI"))
+check("flow CI wait: pending checks persist the head timer", (wait_state.get("ci_wait"), wait_state.get("head"),
+      "flow-head" in wait_state.get("ci_wait_at", {}), wait_state.get("ci_wait_long")), ("review", "flow-head", True, False))
+check("flow CI wait: pending checks launch no agent", agent_calls, [])
+pc.ci_pending = lambda pr, head: False
+pc.resume_all(types.SimpleNamespace())
+wait_state = json.loads(pc.state_path(601).read_text())
+flow_row = {"number": 601, "headRefOid": "flow-head", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "labels": []}
+check("flow CI wait: later completion hands it to a free chain thread",
+      (wait_state.get("status"), wait_state.get("ci_settled"), pc.owner_reason(flow_row, "")), ("WAITING-CI", True, None))
+check("flow CI wait: resume launches no fixer", chain_calls, [])
+
+def unreadable_flow_status(pr, head):
+    raise RuntimeError("required-check status unreadable")
+
+unreadable_result, unreadable_error, unreadable_state = flow_ci_case(602, unreadable_flow_status)
+check("flow CI wait: unreadable status stays held with a retry reason",
+      (unreadable_result, unreadable_error is None, unreadable_state.get("status"), unreadable_state.get("ci_wait"),
+       "unreadable" in unreadable_state.get("why", "")), ("WAITING-CI", True, "WAITING-CI", "review", True))
+pc.ci_pending = lambda pr, head: False
+pc.resume_all(types.SimpleNamespace())
+unreadable_state = json.loads(pc.state_path(602).read_text())
+flow_row["number"] = 602
+check("flow CI wait: unreadable status retries and becomes eligible after completion",
+      (unreadable_state.get("ci_settled"), pc.owner_reason(flow_row, "")), (True, None))
+
+settled_result, settled_error, settled_state = flow_ci_case(603, lambda pr, head: False)
+check("flow CI wait: completed checks continue into review", (settled_result, settled_error is None, settled_state.get("status")),
+      ("READY", True, "READY"))
+for k, v in saved_ci.items():
+    setattr(pc, k, v)
+
 check("a -1 call budget is no limit", all(pc.CAPS[k] == math.inf for k, v in flow.get("agent_calls", {}).items() if v < 0), True)
 check("limits: -1 reads as no limit", [k for k, v in limits.items() if v["value"] < 0 and pc.LIM[k] != math.inf], [])
 check("agent timeout defaults to 60 minutes", (limits.get("agent_timeout_minutes", {}).get("value"), getattr(pc, "AGENT_TIMEOUT", "missing")), (60, 3600))
 check("engine: --max-rounds -1 is no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-1), pc=pc), "max_rounds"), math.inf)
+check("engine: --max-rounds -2 does not mean no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-2), pc=pc), "max_rounds"), -2)
 (tmp / "p").mkdir(); (tmp / "p" / "t.md").write_text("{{CALLS_RULE}}")
 pc.config.PROMPTS_BASE = pc.config.PROMPTS_USER = tmp / "p"
 check("brief: no limit says so, never 'inf tool calls'", pc.render("t.md", CALLS=math.inf, CALLS_SOFT=math.inf).startswith("No tool-call limit"), True)
@@ -143,6 +262,22 @@ pc.ci_red = lambda pr, head: []
 check("approval: green or pending CI keeps it", pc.standing_approval(1, {}, st_ok, "a" * 40), st_ok)
 for k, v in saved.items():
     setattr(pc, k, v)
+
+# Load the entry point with a configured -2 round cap, as opposed to a CLI override.
+configured_config = tmp / "round-cap.toml"
+configured_config.write_text((root / "chain/tests/test-config.toml").read_text() + "\n[limits]\nmax_rounds = -2\n")
+configured_env = os.environ.copy()
+configured_env.update(PR_CHAIN_CONFIG=str(configured_config), KIT_WORK=str(tmp / "configured-work"),
+                      PR_CHAIN_WT_ROOT=str(tmp / "configured-wt"))
+configured_load = (
+    "import importlib.machinery, importlib.util; "
+    f"loader = importlib.machinery.SourceFileLoader('configured_prchain', {str(src)!r}); "
+    "module = importlib.util.module_from_spec(importlib.util.spec_from_loader('configured_prchain', loader)); "
+    "loader.exec_module(module); print(module.LIM['max_rounds'])"
+)
+configured_result = subprocess.run([sys.executable, "-B", "-c", configured_load], cwd=root, env=configured_env,
+                                   capture_output=True, text=True, check=False)
+check("configured max_rounds -2 stays finite", (configured_result.returncode, configured_result.stdout.strip()), (0, "-2"))
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall flow checks passed")
 sys.exit(1 if fails else 0)

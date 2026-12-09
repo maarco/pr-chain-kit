@@ -3,7 +3,7 @@
 
 Shows the PR in flight, which step it is on, the agent's latest lines, the queue of PRs that come next and the last
 results. Reads only: the work folder (claims, prs/<n>/STATE.json, stage folders, ledger.jsonl, logs/loop.log) and
-`pr-chain pick` (cached 3 minutes). POST /api/loop {"action":"start"} starts pr-chain-loop when it is down (the Start Loop button). The other writing surface is /config (2026-11-13): it edits
+`pr-chain pick` (cached 3 minutes). POST /api/loop {"action":"start"} starts pr-chain-loop when it is down (the Start Loop button); POST /api/pr/<n>/runs {"more": 6|12|24} lets a PR parked at the agent-run cap run more agents (Allow More Runs). The other writing surface is /config (2026-11-13): it edits
 chain/models.json (backup beside it), the loop thread count (board-config.json) and the
 NO-BUILD issue-building block, and saves/applies named model profiles (profiles.json); every other route is read-only.
 The /config model rows render the real per-stage command through agent_cmd() loaded from the pr-chain script itself.
@@ -617,7 +617,8 @@ def ledger_rows(n=400):
 
 TOK_CODEX = re.compile(r"tokens used\s*\n?\s*([\d,]+)")
 tok_cache = {}
-spend_cache = {"key": None, "runs": []}
+spend_cache = {"key": None, "runs": [], "pos": 0, "ino": None, "gen": 0}
+spend_lock = threading.Lock()  # one thread reads the ledger; the rest wait for its result
 
 
 RATES_FILE = next((f for f in (config.PROMPTS_USER.parent / "rates.json",) if config.PROMPTS_USER != config.PROMPTS_BASE and f.exists()), ROOT / "chain" / "rates.json")  # your copy beside the config wins
@@ -699,7 +700,7 @@ def rates():
         if changed:
             tok_cache.clear()
             rate_used.clear()
-            spend_cache["key"] = None
+            spend_reset()
     return rates_cache["data"]
 
 
@@ -821,6 +822,12 @@ def run_usage(row):
     return tok_cache[key]
 
 
+def spend_reset():
+    """Price everything again on the next read (the rates changed). A read already under way notices and does not keep its key."""
+    spend_cache["key"] = None
+    spend_cache["gen"] += 1
+
+
 def spend_runs():
     """Every ledger row that is an agent run or a chain end, each agent run with its token count. Rebuilt when the ledger grows."""
     f = WORK / "ledger.jsonl"
@@ -830,20 +837,31 @@ def spend_runs():
         return []
     key = (st.st_mtime_ns, st.st_size)
     rates()
-    if spend_cache["key"] != key:
-        runs = []
-        for ln in f.read_text(errors="replace").splitlines():
-            try:
-                r = json.loads(ln)
-            except ValueError:
-                continue
-            if r.get("stage") == "agent":
-                runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
-                                 **dict(zip(("tok", "usd", "real"), run_usage(r)))))
-            elif r.get("stage") == "end":
-                runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
-        spend_cache.update(key=key, runs=runs)
-    return spend_cache["runs"]
+    with spend_lock:
+        if spend_cache["key"] != key:
+            # The ledger only grows: read just the lines added since the last read. A new file, a shorter one or a
+            # cleared cache (rates changed) reads it all again.
+            gen = spend_cache["gen"]
+            pos = spend_cache["pos"] if spend_cache["key"] and spend_cache["ino"] == st.st_ino and st.st_size >= spend_cache["pos"] else 0
+            with f.open("rb") as fh:
+                fh.seek(pos)
+                data = fh.read()
+            whole = data.rfind(b"\n") + 1  # a half-written last line waits for the next read
+            runs = []
+            for ln in data[:whole].decode(errors="replace").splitlines():
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if r.get("stage") == "agent":
+                    runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
+                                     **dict(zip(("tok", "usd", "real"), run_usage(r)))))
+                elif r.get("stage") == "end":
+                    runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
+            spend_cache.update(key=key, runs=(spend_cache["runs"] if pos else []) + runs, pos=pos + whole, ino=st.st_ino)
+            if spend_cache["gen"] != gen:  # the rates changed during this read: read it all again next time
+                spend_cache["key"] = None
+        return spend_cache["runs"]
 
 
 def spend(cur=None, started=""):
@@ -1332,7 +1350,6 @@ PRS_PAGE = PC / "board" / "prs.html"
 ISSUES_PAGE = PRS_PAGE.with_name("issues.html")
 ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt,createdAt,closedAt,closedByPullRequestsReferences"
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
-GH = config.gh_bin()  # [tools] gh, else gh on PATH, else the old fixed paths
 gh_cache = {}
 gh_errors = set()
 # gh paginates until the list ends; this limit exceeds GitHub repository item counts.
@@ -1371,7 +1388,7 @@ def gh_save():
 
 def gh_fetch(key, args):
     list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
-    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=300 if list_read else 60)
+    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=300 if list_read else 60)
     if p.returncode:
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     data = json.loads(p.stdout or "null")
@@ -1431,7 +1448,7 @@ def pr_diff(n, fresh=False):
     hit = gh_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < 60:
         return hit[1]
-    p = subprocess.run([GH, "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
+    p = subprocess.run([config.gh_bin(), "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
     if p.returncode:
         if hit:
             return hit[1]
@@ -1602,7 +1619,7 @@ def pr_detail(n, fresh=False):
                 files=[dict(path=f["path"], add=f.get("additions", 0), rem=f.get("deletions", 0)) for f in files[:60]],
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
-                chain=chain_state(n), ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
+                chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -1643,7 +1660,7 @@ def shot_file(n, round_name, file_name):
 
 def gh_write(args):
     """Run a board-owned GitHub write, raising with the command's failure reason."""
-    p = subprocess.run([GH, *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
+    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise RuntimeError((p.stderr or "gh failed").strip()[:300])
     return p.stdout
@@ -1691,11 +1708,115 @@ def approve(n, body, origin=None, host=None):
     return 200, {"saved": saved}
 
 
+RUN_GRANTS = (6, 12, 24)  # the Allow More Runs choices on /prs
+
+
+def capped(st):
+    """True when the chain parked this PR at the PR-wide agent-run cap (max_agent_runs_per_pr)."""
+    return isinstance(st, dict) and st.get("status") == "NEEDS-PERSON" and str(st.get("why") or "").startswith("total agent-run cap reached")
+
+
+def run_use(n):
+    """Agent runs this PR used, by role, and the cap the chain applies to it now (the global cap or a board grant)."""
+    chain = _chain_mod()
+    if chain is None:
+        return None
+    roles = {}
+    try:
+        lines = (WORK / "ledger.jsonl").read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        if '"agent"' not in line:
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("stage") == "agent" and str(r.get("pr")) == str(n):
+            role = str(r.get("role") or "agent")
+            roles[role] = roles.get(role, 0) + 1
+    cap = chain.agent_run_cap(n)
+    return dict(used=sum(roles.values()), cap=None if cap == float("inf") else int(cap), roles=roles, grants=list(RUN_GRANTS))
+
+
+def allow_runs(n, body):
+    """Allow a PR parked at the agent-run cap `more` further runs: one agent-runs-granted ledger row (the chain reads it
+    through agent_run_cap), then the needs-person label comes off so the next lap takes the PR again."""
+    chain = _chain_mod()
+    if chain is None:
+        return 500, {"error": "the board could not load pr-chain, so it cannot read the run count"}
+    more = body.get("more") if isinstance(body, dict) else None
+    if type(more) is not int or more not in RUN_GRANTS:  # 6.0 == 6: a float cap would be written and then ignored
+        return 400, {"error": "more must be one of " + ", ".join(map(str, RUN_GRANTS))}
+    st = chain_state(n)
+    if not capped(st):
+        return 409, {"error": "the chain did not stop this pull request at the agent-run cap"}
+    try:
+        used = chain.agent_run_count(n)
+    except SystemExit as e:  # an unreadable ledger: answer instead of dropping the request
+        return 500, {"error": str(e)[:160]}
+    cap = used + more
+    row = {"pr": n, "stage": chain.RUNS_GRANTED, "cap": cap, "more": more, "used": used, "by": "board",
+           "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    try:
+        with (WORK / "ledger.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError as e:
+        return 500, {"error": f"could not record the grant: {type(e).__name__}"}
+    saved = f"{more} more runs allowed: it stops again at {cap} runs"
+    try:
+        gh_write(["pr", "edit", str(n), "--remove-label", chain.NEEDS_PERSON_LABEL])
+    except Exception as e:
+        return 200, {"saved": f"{saved}, but the {chain.NEEDS_PERSON_LABEL} label is still on: {str(e)[:160]}; remove it on GitHub"}
+    gh_cache.pop(f"pr:{n}", None)
+    gh_save()
+    return 200, {"saved": f"{saved}; the {chain.NEEDS_PERSON_LABEL} label is off and the next lap starts it"}
+
+
+
+def retry_capped(st, head):
+    chain = _chain_mod()
+    return bool(chain and st and head and st.get("head") == head and st.get("status") in chain.RETRYABLE
+                and (st.get("retries") or {}).get(head, 0) >= chain.RETRY_CAP)
+
+
+def reset_retries(n, body):
+    """Release a retry-capped head after the person has dealt with the cause."""
+    chain = _chain_mod()
+    if chain is None:
+        return 500, {"error": "the board could not load pr-chain"}
+    head = body.get("head") if isinstance(body, dict) else None
+    with chain.chain_label_lock(n):
+        st = chain_state(n) or {}
+        if not retry_capped(st, head):
+            return 409, {"error": "this head is not stopped at the retry cap"}
+        if st.get("chain_label") == chain.NEEDS_PERSON_LABEL or st.get("chain_label_pending") == chain.NEEDS_PERSON_LABEL:
+            try:
+                gh_write(["pr", "edit", str(n), "--remove-label", chain.NEEDS_PERSON_LABEL])
+            except Exception as e:
+                return 502, {"error": f"could not remove the needs-person label: {str(e)[:160]}"}
+        retries = dict(st.get("retries") or {})
+        retries.pop(head, None)
+        chain.set_state(n, retries=retries, chain_label="", chain_label_pending="")
+    gh_cache.pop(f"pr:{n}", None)
+    gh_save()
+    return 200, {"saved": "Retries reset for this head; the next lap can start it again"}
+
+
 def issue_chain(n):
     """What pr-chain recorded when it built this issue into a pull request (None: never tried)."""
     try:
         st = json.loads((WORK / "issues" / str(n) / "STATE.json").read_text())
-        return dict(status=str(st.get("status") or ""), why=str(st.get("why") or "")[:300], pr=st.get("pr"))
+        return {
+            "status": str(st.get("status") or ""),
+            "why": str(st.get("why") or "")[:300],
+            "pr": st.get("pr"),
+            "updated": st.get("updated") or "",
+            "branch": str(st.get("branch") or ""),
+            "base": str(st.get("base") or ""),
+            "handoff_event": st.get("handoff_event") if isinstance(st.get("handoff_event"), dict) else None,
+        }
     except Exception:
         return None
 
@@ -1703,14 +1824,31 @@ def issue_chain(n):
 def issue_pr_references(fresh=False):
     """Open PRs explicitly referencing issues in their bodies, including non-closing Refs lines."""
     try:
-        prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", ALL_ITEMS,
-                                                    "--json", "number,body"], fresh)
+        cached_counts = gh_cache.get("repocounts")
+        stale_counts = bool(cached_counts and time.time() - cached_counts[0] >= 60)
+        limit = repo_view().get("prs")
+        cached_counts = gh_cache.get("repocounts")
+        stale_counts = stale_counts or not cached_counts or time.time() - cached_counts[0] >= 60
+        if isinstance(limit, int) and limit > 0 and not stale_counts:
+            prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", str(limit),
+                                                        "--json", "number,body"], fresh)
+        else:
+            prs = gh_json("issue-pr-references", 90, ["api", "--paginate", "--slurp",
+                                                        f"repos/{CONF.slug}/pulls?state=open&per_page=100"], fresh)
     except Exception:
         return {}
+    if prs and isinstance(prs[0], list):
+        prs = [pr for page in prs if isinstance(page, list) for pr in page]
     refs = {}
     for pr in prs:
-        for issue in re.findall(r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es)?|clos(?:es|ed)|resolv(?:es|ed))\s+#(\d+)\b", pr.get("body") or ""):
-            refs.setdefault(int(issue), set()).add(pr["number"])
+        issue_lists = re.findall(
+            r"(?im)^\s*(?:[-*]\s*)?(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+"
+            r"(#\d+\b(?:\s*(?:,|and)\s*(?:(?:refs?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s+)?#\d+\b)*)",
+            pr.get("body") or "",
+        )
+        for issue_list in issue_lists:
+            for issue in re.findall(r"#(\d+)\b", issue_list):
+                refs.setdefault(int(issue), set()).add(pr["number"])
     return refs
 
 
@@ -1761,6 +1899,270 @@ from datetime import datetime
 
 RUNS_JS = PC / "board" / "runs.js"
 REPO_JS = RUNS_JS.with_name("repo.js")  # the repo title on every page
+UPGRADE_JS = RUNS_JS.with_name("upgrade.js")  # managed upgrade banner and config migration dialog
+BOARD_RELEASE = ROOT
+UPDATE_MODULE = None
+MIGRATIONS_MODULE = None
+UPDATE_ROOT = None
+RESTART_BOARD_FN = None  # testable hook; defaults to shutting down the server and exec'ing the new release
+BOARD_SERVER = None
+_upgrade_watch_lock = threading.Lock()
+_upgrade_watch_running = False
+_restart_started = False
+
+try:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from pr_chain_kit import migrations as MIGRATIONS_MODULE
+    from pr_chain_kit import updates as UPDATE_MODULE
+    UPDATE_ROOT = UPDATE_MODULE.root_for(ROOT / "pr_chain_kit")
+except Exception:  # noqa: BLE001  minimal test fixtures may not ship pr_chain_kit
+    UPDATE_MODULE = None
+    MIGRATIONS_MODULE = None
+    UPDATE_ROOT = None
+
+
+def _updates_config_path():
+    cfg_path = getattr(config, "CFG_PATH", None)
+    if cfg_path is not None and str(cfg_path) != os.devnull:
+        return Path(cfg_path)
+    if UPDATE_MODULE is not None and hasattr(UPDATE_MODULE, "default_config_path"):
+        return UPDATE_MODULE.default_config_path()
+    return None
+
+
+def _auto_updates_enabled():
+    fn = getattr(config, "updates_enabled", None)
+    return bool(fn()) if callable(fn) else False
+
+
+def _updates_interval_hours():
+    fn = getattr(config, "updates_check_interval_seconds", None)
+    if callable(fn):
+        return round(fn() / 3600, 2)
+    return getattr(CONF, "updates_check_interval_hours", 6)
+
+
+def _running_version():
+    if UPDATE_MODULE is not None:
+        try:
+            return "v" + UPDATE_MODULE._version(BOARD_RELEASE)
+        except (OSError, ValueError, RuntimeError, SyntaxError):
+            return BOARD_RELEASE.name
+    return BOARD_RELEASE.name
+
+
+def _trigger_board_restart(selected: Path):
+    global _restart_started
+    with _upgrade_watch_lock:
+        if _restart_started and RESTART_BOARD_FN is None:
+            return
+        _restart_started = True
+    if RESTART_BOARD_FN is not None:
+        RESTART_BOARD_FN(selected)
+        return
+    # Give polling browsers a moment to read status=updated before closing the listening socket and re-exec'ing.
+    time.sleep(0.8)
+    if BOARD_SERVER is not None:
+        try:
+            BOARD_SERVER.shutdown()
+            BOARD_SERVER.server_close()
+        except OSError:
+            pass
+    os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-board"), *sys.argv[1:]])
+
+
+def _drain_watcher_worker():
+    global _upgrade_watch_running
+    try:
+        while UPDATE_ROOT is not None and UPDATE_MODULE is not None:
+            cfg_path = _updates_config_path()
+            selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+            if selected is not None:
+                _trigger_board_restart(selected)
+                return
+            draining = UPDATE_MODULE.is_draining(UPDATE_ROOT)
+            if draining is None:
+                return
+            done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+            if done and done.get("state") == "done":
+                selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+                if selected is not None:
+                    _trigger_board_restart(selected)
+                return
+            if done and done.get("state") == "failed":
+                return
+            time.sleep(0.25)
+    finally:
+        with _upgrade_watch_lock:
+            _upgrade_watch_running = False
+
+
+def _kick_upgrade_watcher():
+    global _upgrade_watch_running
+    with _upgrade_watch_lock:
+        if _upgrade_watch_running:
+            return
+        _upgrade_watch_running = True
+    threading.Thread(target=_drain_watcher_worker, daemon=True).start()
+
+
+def _board_update_background_loop():
+    while True:
+        time.sleep(5)
+        if UPDATE_ROOT is None or UPDATE_MODULE is None:
+            continue
+        try:
+            cfg_path = _updates_config_path()
+            selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+            if selected is not None:
+                _trigger_board_restart(selected)
+                return
+            if UPDATE_MODULE.is_draining(UPDATE_ROOT) is not None:
+                done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+                if done and done.get("state") == "done":
+                    selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+                    if selected is not None:
+                        _trigger_board_restart(selected)
+                    return
+                continue
+            interval_fn = getattr(config, "updates_check_interval_seconds", None)
+            interval = interval_fn() if callable(interval_fn) else 6 * 3600
+            UPDATE_MODULE.maybe_check(UPDATE_ROOT, interval=interval, config_path=cfg_path)
+        except (OSError, ValueError, RuntimeError):
+            pass
+
+
+def updates_view():
+    """Return upgrade status, migration metadata, and drain progress for the board UI."""
+    running_ver = _running_version()
+    cfg_path = _updates_config_path()
+    auto_on = _auto_updates_enabled()
+    if UPDATE_ROOT is None or UPDATE_MODULE is None:
+        return {
+            "managed": False,
+            "running_version": running_ver,
+            "installed_version": running_ver,
+            "available_version": None,
+            "staged_version": None,
+            "status": "unmanaged",
+            "breaking": False,
+            "auto_enabled": auto_on,
+            "check_interval_hours": _updates_interval_hours(),
+            "checked_at": None,
+            "error": None,
+            "summary": "",
+            "notes": [],
+            "migration": None,
+            "upgrade_request": None,
+            "loops": [],
+            "active_chains": 0,
+            "restart_pending": False,
+            "config_path": str(cfg_path) if cfg_path else None,
+        }
+    st = UPDATE_MODULE.status(UPDATE_ROOT, auto_enabled=auto_on)
+    selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
+    st.update(
+        managed=True,
+        running_version=running_ver,
+        check_interval_hours=_updates_interval_hours(),
+        restart_pending=selected is not None,
+        config_path=str(cfg_path) if cfg_path else None,
+    )
+    return st
+
+
+def handle_updates_post(route: str, body: dict):
+    """Handle POST /api/updates/* requests cleanly; returns (http_status, response_dict)."""
+    if UPDATE_ROOT is None or UPDATE_MODULE is None or MIGRATIONS_MODULE is None:
+        return 400, {"error": "release updates require a managed installation (`pr-chain updates install <dir>`)"}
+    cfg_path = _updates_config_path()
+    if route == "/api/updates/check":
+        UPDATE_MODULE.check(UPDATE_ROOT, min_interval=0, config_path=cfg_path, activate=False)
+        data = updates_view()
+        data["saved"] = f"checked: {data.get('status', 'ok')}"
+        return 200, data
+    if route == "/api/updates/settings":
+        enabled = body.get("enabled")
+        if type(enabled) is not bool:
+            return 400, {"error": "enabled must be true or false"}
+        old_env = os.environ.get("PR_CHAIN_CONFIG")
+        try:
+            if cfg_path is not None:
+                os.environ["PR_CHAIN_CONFIG"] = str(cfg_path)
+            UPDATE_MODULE.set_enabled(enabled)
+        except (OSError, ValueError) as exc:
+            return 400, {"error": str(exc)}
+        finally:
+            if old_env is None:
+                os.environ.pop("PR_CHAIN_CONFIG", None)
+            else:
+                os.environ["PR_CHAIN_CONFIG"] = old_env
+        data = updates_view()
+        data["saved"] = "auto-updates enabled" if enabled else "auto-updates disabled"
+        return 200, data
+    if route == "/api/updates/upgrade":
+        try:
+            UPDATE_MODULE.request_upgrade(
+                UPDATE_ROOT,
+                body.get("version"),
+                requested_by="board",
+                config_path=cfg_path,
+                config_migrated=False,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            return 400, {"error": str(exc)}
+        _kick_upgrade_watcher()
+        data = updates_view()
+        data["saved"] = f"draining for upgrade to {data.get('available_version') or body.get('version')}"
+        return 200, data
+    if route == "/api/updates/cancel":
+        try:
+            UPDATE_MODULE.cancel_upgrade(UPDATE_ROOT)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return 400, {"error": str(exc)}
+        data = updates_view()
+        data["saved"] = "upgrade drain cancelled"
+        return 200, data
+    if route in ("/api/updates/preview", "/api/updates/migrate"):
+        st = UPDATE_MODULE.status(UPDATE_ROOT)
+        installed = st.get("installed_version") or _running_version()
+        target = str(body.get("version") or st.get("staged_version") or st.get("available_version") or "").strip()
+        if not target or not UPDATE_MODULE._tag_version(target):
+            return 400, {"error": "invalid or missing staged release version"}
+        releases_root = (UPDATE_ROOT / "releases").resolve()
+        release_dir = (releases_root / target).resolve()
+        if release_dir.parent != releases_root or not release_dir.is_dir():
+            return 400, {"error": f"release {target} is not staged"}
+        answers = body.get("answers")
+        if answers is not None and not isinstance(answers, dict):
+            return 400, {"error": "answers must be a JSON object"}
+        raw_toml = body.get("raw_toml")
+        if raw_toml is not None and not isinstance(raw_toml, str):
+            return 400, {"error": "raw_toml must be a string"}
+        if route == "/api/updates/preview":
+            preview = MIGRATIONS_MODULE.preview_migration(
+                installed, target, release_dir, cfg_path, answers or {}, raw_toml=raw_toml
+            )
+            return 200, preview
+        if cfg_path is None:
+            return 400, {"error": "no writable pr-chain.toml path is configured"}
+        try:
+            applied = UPDATE_MODULE.migrate_and_request_upgrade(
+                UPDATE_ROOT,
+                target,
+                config_path=cfg_path,
+                answers=answers or {},
+                raw_toml=raw_toml,
+                requested_by="board-migration",
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            return 400, {"error": str(exc)}
+        _kick_upgrade_watcher()
+        data = updates_view()
+        data.update(backup=applied["backup"], diff=applied["diff"], saved=f"config migrated; draining for {target}")
+        return 200, data
+    return 404, {"error": "unknown updates route"}
 RUN_RESULT = {"review": "verdict.md", "gate": "verdict.md", "ui": "ui-verdict.md", "fix": "fix-report.md", "build": "build-report.md"}
 RUN_ID = re.compile(r"p(\d+)/([A-Za-z0-9][A-Za-z0-9._-]*)|i(\d+)")
 BRIEF_HEAD = re.compile(r"[Pp]inned head:?\s*`?([0-9a-f]{12,40})|^head ([0-9a-f]{12,40})", re.M)
@@ -2097,6 +2499,19 @@ class H(BaseHTTPRequestHandler):
             body, ctype = json.dumps(repo_view()).encode(), "application/json"
         elif path == "/api/activity":
             body, ctype = json.dumps(activity_view()).encode(), "application/json"
+        elif path == "/upgrade.js":
+            if not UPGRADE_JS.is_file():
+                self.send_error(404)
+                return
+            body, ctype = UPGRADE_JS.read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/api/repo":
+            body, ctype = json.dumps(repo_view()).encode(), "application/json"
+        elif path == "/api/updates":
+            try:
+                data = updates_view()
+            except Exception as e:  # noqa: BLE001
+                data = {"managed": False, "status": "error", "error": str(e)[:300]}
+            body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.startswith("/api/state"):
             try:
                 body, ctype = json.dumps({**state(int(m.group(1)) if (m := re.search(r"[?&]pr=(\d+)", self.path)) else None), "build": BUILD}).encode(), "application/json"
@@ -2186,8 +2601,23 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         route = self.path.split("?")[0].rstrip("/")
         approve_match = re.fullmatch(r"/api/pr/(\d+)/approve", route)
-        if route not in ("/api/config", "/api/loop", "/api/actions") and not approve_match:
+        updates_post = route in (
+            "/api/updates/check",
+            "/api/updates/settings",
+            "/api/updates/upgrade",
+            "/api/updates/cancel",
+            "/api/updates/preview",
+            "/api/updates/migrate",
+        )
+        runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
+        retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
+        if route not in ("/api/config", "/api/loop", "/api/actions") and not approve_match and not updates_post and not runs_match and not retries_match:
             self.send_error(404)
+            return
+        hosts = self.headers.get_all("Host", [])
+        allowed_hosts = (f"127.0.0.1:{self.server.server_port}", *CONF.board_allowed_hosts)
+        if len(hosts) != 1 or hosts[0].lower() not in allowed_hosts:
+            self.send_error(403, "untrusted Host")
             return
         origin = self.headers.get("Origin")
         if not (self.headers.get("Content-Type") or "").startswith("application/json") or (
@@ -2204,13 +2634,19 @@ class H(BaseHTTPRequestHandler):
             elif route == "/api/actions":
                 data = start_action(body.get('action'), body.get('number'))
                 ok, msg = True, 'action started'
+            elif updates_post:
+                status, data = handle_updates_post(route, body)
+            elif runs_match:
+                status, data = allow_runs(int(runs_match.group(1)), body)
+            elif retries_match:
+                status, data = reset_retries(int(retries_match.group(1)), body)
             elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match:
+            if not approve_match and not updates_post and not runs_match and not retries_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:
@@ -2226,4 +2662,8 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8790
-    BoardHTTPServer(("127.0.0.1", port), H).serve_forever()
+    BOARD_SERVER = BoardHTTPServer(("127.0.0.1", port), H)
+    if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
+        threading.Thread(target=_board_update_background_loop, daemon=True).start()
+    threading.Thread(target=spend_runs, daemon=True).start()  # a long ledger takes a while to read the first time
+    BOARD_SERVER.serve_forever()

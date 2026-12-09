@@ -33,8 +33,14 @@ data = {
 config.configure(data, tmp / "data")
 profile = config.profile_for_stage("review")
 assert profile["name"] == "locked"
-env = config.stage_env(environ={"PATH": "/bin", "LANG": "C", "SECRET": "private"}, profile=profile)
-assert env == {"PATH": "/bin", "LANG": "C"}, env
+env = config.stage_env(environ={"PATH": "/bin", "LANG": "C", "SECRET": "private", "HOME": "/srv/home"},
+                       profile=profile)
+assert env == {"PATH": "/bin", "LANG": "C",
+               "MISE_GLOBAL_CONFIG_FILE": "/srv/home/.config/mise/config.toml",
+               "MISE_CONFIG_DIR": "/srv/home/.config/mise",
+               "MISE_DATA_DIR": "/srv/home/.local/share/mise",
+               "MISE_STATE_DIR": "/srv/home/.local/state/mise",
+               "MISE_CACHE_DIR": "/srv/home/.cache/mise"}, env
 home = config.make_stage_home(profile=profile)
 assert home is not None and home.is_dir()
 assert config.stage_env(home=home, profile=profile, environ={})["HOME"] == str(home)

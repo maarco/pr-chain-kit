@@ -1,5 +1,5 @@
 {
- "about": "The chain's program. bin/pr-chain loads this file and runs it (pr-chain/chain_engine.py): start at `start`, run each node's `do` step, follow `next[outcome]` to the next node or an end state. Change the order, the routing, a limit, a label or a role here and the chain changes; a new kind of step needs one function in pr-chain/chain_steps.py. See ENGINE.md. Any limit or budget set to -1 means no limit.",
+ "about": "The chain's program. bin/pr-chain loads this file and runs it (pr-chain/chain_engine.py): start at `start`, run each node's `do` step, follow `next[outcome]` to the next node or an end state. Change the order, the routing, a limit, a label or a role here and the chain changes; a new kind of step needs one function in pr-chain/chain_steps.py. See ENGINE.md. Only -1 means no limit for a flow limit; agent_calls values must be finite nonnegative numbers or -1 for no tool-call limit.",
  "start": "stop_check",
  "needs_person_label": "chain/needs-person",
  "labels": {
@@ -27,6 +27,14 @@
   "land_fix_cap": {
    "value": 2,
    "what": "landing fixes per head on an approved PR"
+  },
+  "max_round_laps": {
+   "value": 12,
+   "what": "entries to round_stop in one run, fix rounds plus flaky-CI reruns, before it rests; a backstop so a rerun loop that skips the round counter still ends"
+  },
+  "max_land_laps": {
+   "value": 6,
+   "what": "laps of the landing loop in one run before it rests; a backstop above drift_tries plus land_fix_cap, which the steps check themselves"
   },
   "land_tries": {
    "value": 3,
@@ -66,12 +74,17 @@
   },
   "ci_wait_max_minutes": {
    "value": 60,
-   "what": "minutes a head may wait for CI before the review; then a fixer gets it"
+   "what": "minutes before a pre-review CI wait asks an operator to inspect it; batch waits use this as a timeout"
   },
   "max_steps": {
    "value": 400,
    "what": "nodes one run may enter before it ends as ERROR (no flow can loop forever)"
   },
+  "max_agent_runs_per_pr": {
+   "value": 24,
+   "what": "agent runs across every run and head of one PR before NEEDS-PERSON"
+  },
+  "agent_runs_ceiling": {"value": 48, "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"},
   "agent_timeout_minutes": {
    "value": 60,
    "what": "minutes one agent may run before its process group is killed; -1 = no timeout"
@@ -192,6 +205,9 @@
   },
   "round_stop": {
    "do": "stop_file",
+   "count": "round_laps",
+   "limit": "max_round_laps",
+   "on_limit": "RESTING",
    "next": {
     "stop": "STOPPED",
     "go": "seed_check"
@@ -210,6 +226,7 @@
    "next": {
     "clean": "ci_red",
     "tests_red": "same_findings",
+    "resource_hold": "NEEDS-PERSON",
     "conflict": "same_findings",
     "dry": "DRY"
    }
@@ -218,6 +235,7 @@
    "do": "ci_red",
    "next": {
     "red": "same_findings",
+    "platform_hold": "NEEDS-PERSON",
     "not_red": "merge_gates",
     "dry": "DRY"
    }
@@ -340,7 +358,7 @@
    "next": {
     "pass": "ui_pass",
     "fail": "ui_fix",
-    "stack_down": "BUILD-FAILED",
+    "stack_down": "STACK-DOWN",
     "no_verdict": "UI-NO-VERDICT",
     "fetch_failed": "FETCH-FAILED"
    }
@@ -398,6 +416,8 @@
    "next": {
     "fixed": "round",
     "disputed": "round",
+    "synthetic_dispute": "NEEDS-PERSON",
+    "human_dispute": "AWAIT-HUMAN",
     "evidence": "round",
     "flaky_rerun": "round_stop",
     "blocked_policy": "POLICY-HOLD",
@@ -430,9 +450,12 @@
   "land_try": {
    "do": "land_try",
    "count": "land_laps",
+   "limit": "max_land_laps",
+   "on_limit": "RESTING",
    "next": {
     "stop": "STOPPED",
     "conflict": "RESTING",
+    "fetch_failed": "FETCH-FAILED",
     "moved": "land_cover",
     "same": "ui_final_check"
    }
@@ -553,7 +576,8 @@
   "BATCH-READY": {
    "group": "waiting",
    "means": "approved at the audited head; waits for a merge-flow batch",
-   "then": "resume lands it in a batch PR; a new push runs the chain again"
+   "then": "resume lands it in a batch PR; a new push runs the chain again",
+   "exit_by": "the merge-flow batch lander, or a new push"
   },
   "AWAIT-HUMAN": {
    "group": "waiting",
@@ -603,7 +627,14 @@
   "BUILD-FAILED": {
    "group": "parked",
    "retryable": true,
-   "means": "builder or UI stack failed",
+   "unused": true,
+   "means": "builder failed",
+   "then": "retried at the same head"
+  },
+  "STACK-DOWN": {
+   "group": "parked",
+   "retryable": true,
+   "means": "UI stack infrastructure failed",
    "then": "retried at the same head"
   },
   "ERROR": {
@@ -633,7 +664,8 @@
   "CI-HEAD-MOVED": {
    "group": "parked",
    "means": "the head kept moving while CI ran",
-   "then": "parked until the head moves again"
+   "then": "parked until the head moves again",
+   "exit_by": "a new push to the PR starts a new run"
   },
   "HOLD-UI": {
    "group": "parked",
@@ -659,13 +691,14 @@
   "NEEDS-PERSON": {
    "group": "stopped",
    "label": "chain/needs-person",
-   "means": "STUCK was lifted stuck_lifts_max times and came back each time",
-   "then": "waits until a person removes the label"
+   "means": "the PR-wide agent-run cap was reached, CI failed only on an unsupported host platform, or STUCK was lifted stuck_lifts_max times and came back each time",
+   "then": "waits until a person removes the label; the end reason records the cap or CI platform evidence"
   },
   "POLICY-HOLD": {
    "group": "stopped",
+   "label": "chain/needs-person",
    "means": "only fix breaks a project rule, or the PR declares a hold",
-   "then": "parked until the head moves"
+   "then": "labels chain/needs-person with an explanation comment; parked until a person removes the label or pushes a new head"
   },
   "CLOSED": {
    "group": "stopped",
@@ -818,9 +851,9 @@
    "scope": "per head",
    "limit": "ci_wait_max_minutes",
    "when_hit": {
-    "status": "a fixer gets 'required checks never finished'",
-    "github": "the fixer's push if it finds the cause",
-    "comes_back": "the fixer's new head waits for CI again; a fixer that cannot fix it rests"
+    "status": "WAITING-CI with an operator-facing reason; focus slot released",
+    "github": "nothing",
+    "comes_back": "resume rechecks until required CI settles"
    }
   },
   "ci_reruns": {
