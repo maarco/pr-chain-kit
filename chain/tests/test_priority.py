@@ -36,6 +36,7 @@ issues = [
 def fake_gh(*a):
     return issues if a[0] == "issue" else []
 pc.gh_json = fake_gh
+pc.GH_LIST_TTL = 0  # each case changes the stubbed issues; the shared read window (#329) would replay the first answer
 pc.sh = lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0)
 check("pick_issue takes p0 over a ready p3", pc.pick_issue(), 20)
 issues.pop(1)
