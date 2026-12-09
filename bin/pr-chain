@@ -74,7 +74,7 @@ import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
-_hosted = config.CONFIGURED                        # a host (the kollab plugin) configured CFG before loading this file
+_hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
 config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
 if not _hosted:
     os.environ.setdefault("KIT_AGENT", "pr-chain")
@@ -336,18 +336,27 @@ def cap_stop(pr):
     return f"{why}; escalation agent: {reason}"
 
 
-def escalate(pr, runs, cap):
-    """Run the escalation agent on pr's ledger history. Returns (CONTINUE|ESCALATE, reason); any failure escalates."""
-    d = WORK / "prs" / str(pr) / f"esc-{runs}"
+def judge_dispute(pr, vp, note):
+    """A fixer disputed findings the chain wrote itself (red fold, red CI, a conflict, the merge gates). The escalation
+    agent reads both sides: CONTINUE runs the next round with the fixer's evidence, ESCALATE leaves it to a person."""
+    if ESCALATE_MODEL is None:
+        return "ESCALATE", "no escalation agent is set up"
+    return escalate(pr, agent_run_count(pr), agent_run_cap(pr), dispute=(vp, note))
+
+
+def escalate(pr, runs, cap, dispute=None):
+    """Run the escalation agent on pr's ledger history. Returns (CONTINUE|ESCALATE, reason); any failure escalates.
+    With dispute=(findings path, fixer note) it judges a fixer's dispute of the chain's own findings instead of the cap."""
+    d = WORK / "prs" / str(pr) / (f"esc-{runs}-dispute" if dispute else f"esc-{runs}")
     d.mkdir(parents=True, exist_ok=True)
     rows = []
-    for line in LEDGER.read_text().splitlines():
+    for line in (LEDGER.read_text() if LEDGER.exists() else "").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", RUNS_GRANTED):
-            keep = ("stage", "ts", "role", "kind", "round", "verdict", "rc", "cap", "by", "why")
+        if isinstance(row, dict) and str(row.get("pr")) == str(pr) and row.get("stage") in ("agent", "verdict", "fold", "escalation", RUNS_GRANTED):
+            keep = ("stage", "ts", "role", "kind", "round", "verdict", "decision", "reason", "rc", "cap", "by", "why")
             rows.append(" ".join(f"{k}={str(row[k])[:200]!r}" for k in keep if row.get(k) not in (None, "")))
             if row.get("stage") == "fold" and str(row.get("rc")) != "0":
                 rows[-1] += f" tail={str(row.get('tail', ''))[-200:]!r}"
@@ -356,7 +365,14 @@ def escalate(pr, runs, cap):
              if f.read_text().startswith("FAIL")][-4:]
     (d / "verdicts.md").write_text("".join(f"## {f.parent.name}\n{f.read_text()[:4000]}\n\n" for f in fails))
     brief = d / "brief.md"
-    brief.write_text(render("escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
+    if dispute:
+        vp, note = dispute
+        try:
+            findings = Path(vp).read_text()[:6000]
+        except OSError:
+            findings = "(the findings file could not be read)"
+        (d / "dispute.md").write_text(f"## Findings the chain wrote\n{findings}\n\n## The fixer's dispute\n{(note or '')[:4000]}\n")
+    brief.write_text(render("escalate-dispute.md" if dispute else "escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
     try:
         res = run_agent(ESCALATE_ROLE, ESCALATE_MODEL, brief, d, d, pr)
         lines = (d / "decision.md").read_text().strip().splitlines()
@@ -364,7 +380,8 @@ def escalate(pr, runs, cap):
         return "ESCALATE", f"the escalation agent did not decide ({type(e).__name__})"
     decision = lines[0].strip().strip("`*").upper() if lines else ""
     reason = " ".join(" ".join(lines[1:]).split())[:300] or "no reason given"
-    ledger(pr=pr, stage="escalation", decision=decision, reason=reason, rc=res.get("rc"), runs=runs, cap=cap)
+    ledger(pr=pr, stage="escalation", kind="dispute" if dispute else "cap", decision=decision, reason=reason, rc=res.get("rc"),
+           runs=runs, cap=cap)
     if decision != "CONTINUE":
         return "ESCALATE", reason if decision == "ESCALATE" else f"the escalation agent did not decide ({decision[:40] or 'empty'})"
     return "CONTINUE", reason
@@ -1146,7 +1163,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
     nogh.mkdir(exist_ok=True)
-    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
+    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_ setting; [agent] env_allowlist and home narrow it further
     env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home,
                                                   profile=profile),
                         fresh=True)
@@ -1415,6 +1432,13 @@ def make_wt(path, ref, branch=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         lock_bytes = stage_lock.read_bytes()
         generation = cache / hashlib.sha256(lock_bytes).hexdigest()
+        modules = generation / "checkout" / CFG.ui_frontend_dir / "node_modules"
+        usable = (modules / ".package-lock.json").is_file()
+        if usable:
+            resolved = sh("node", "-e", "require.resolve('vite')", cwd=modules.parent, timeout=30, check=False)
+            usable = resolved.returncode == 0
+        if not usable:  # emptied or left incomplete after it was marked complete (#292)
+            (generation / ".complete").unlink(missing_ok=True)
         if not (generation / ".complete").is_file():
             if generation.exists():
                 shutil.rmtree(generation)
@@ -1427,7 +1451,7 @@ def make_wt(path, ref, branch=None):
             except BaseException:
                 shutil.rmtree(generation, ignore_errors=True)
                 raise
-        (fe / "node_modules").symlink_to(generation / "checkout" / CFG.ui_frontend_dir / "node_modules")
+        (fe / "node_modules").symlink_to(modules)
 
 
 STAMPED = CFG.ui_stamp_file  # the UI stack stamps it for the build; stacks before 11-13 left it modified
@@ -2325,7 +2349,7 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
 FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
 SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
 FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
-CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b")
+CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b|##\[error\](?!Process completed with exit code \d+)")
 
 
 def extract_failed_test_ids(text):
@@ -3047,7 +3071,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 if uv != "PASS":
                     # No NOT-SHOWN here since 11-16: a reviewer that cannot get THE shot FAILs with a fix agents can
                     # make (a proof or a tmux spec that shows it), and a NOT-SHOWN file parses as no verdict (retried).
-                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "BUILD-FAILED",
+                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "STACK-DOWN",
                                f"UI review gave {uv}; see {uvp}")
                 file_followups(pr, uvp)
                 head, ui_vp = uhead or head, uvp
@@ -3096,7 +3120,10 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
                     prev_key, extra, rnd = None, "", rnd - 1
                     continue
-                return die(pr, "NEEDS-PERSON", "a fixer disputed synthetic findings; see " + str(vp))
+                decision, reason = judge_dispute(pr, vp, note)
+                if decision != "CONTINUE":
+                    return die(pr, "NEEDS-PERSON", f"a fixer disputed synthetic findings; escalation agent: {reason}; see {vp}")
+                log(f"#{pr} round {rnd} the escalation agent upheld the fixer's dispute ({reason}); the next round checks again")
             extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
             continue
         extra = ""
@@ -3839,7 +3866,7 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (Marco, 11-26).
+    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
     # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}

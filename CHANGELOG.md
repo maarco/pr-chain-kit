@@ -15,11 +15,11 @@ change to `pr-chain.toml`, the `pr-chain` command or the work-folder layout bump
 - `[agent] env_allowlist` (opt-in) limits a stage agent's environment to the listed names plus `[agent] env`, and drops any
   value that starts like a GitHub token. `[agent] home = "per-stage"` gives each stage agent a fresh HOME that the kit removes.
 - `plugin_api.pr_diff`, `runs`, `run` and `save_config` for hosts, so they no longer reach into `plugin_api._readers()`.
-- The kit can be driven as a library by a host (the kollab plugin). `chain/config.py` reads nothing on import; a host calls
+- The kit can be driven as a library by a host plugin. `chain/config.py` reads nothing on import; a host calls
   `configure(settings, data_dir)` and every folder (work, worktrees, claims, prompts, fold worktree) sits under `data_dir`,
   so two installs on one host never collide. Prompts are seeded into `data_dir/prompts` once and never overwritten.
   `chain/plugin_api.py` has plain read functions (state, PRs, issues, spend, config, badge); `chain/atomic.py` writes state
-  JSON whole or not at all. Stage agents no longer inherit `GH_*`, `GITHUB_*`, `KIT_*`, `PR_CHAIN_*` or `KOLLAB_*` variables.
+  JSON whole or not at all. Stage agents no longer inherit `GH_*`, `GITHUB_*`, `KIT_*`, or `PR_CHAIN_*` variables.
   Standalone use is unchanged: the `bin/` scripts call `configure_standalone()`.
 - `[[merge_checks]]` in `pr-chain.toml`: the lint and test commands the fold runs on a PR merged with main, so a
   non-Python repo (Rust, TypeScript) can use the chain. None configured keeps the Python default (ruff + pytest).

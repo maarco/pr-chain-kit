@@ -2,8 +2,7 @@
 # Env vars always win over this file (KIT_REPO, KIT_CHECKOUT, KIT_WORK, PR_CHAIN_WT_ROOT,
 # PR_CHAIN_MODELS_FILE, PR_CHAIN_FLOW, PR_CHAIN_CONFIG — the same names the scripts already read).
 # `pr-chain init` writes a filled-in copy to ~/.config/pr-chain/pr-chain.toml. ~ expands; a relative path
-# resolves next to the config file when it exists there, else inside the kit (e.g. examples/kollab/ui_stack.py).
-# A worked example for a real repo: examples/kollab/pr-chain.toml.
+# resolves next to the config file when it exists there, else inside the kit (e.g. examples/kit_ui_stack.py).
 
 [repo]
 slug = "owner/name"            # the GitHub repo the chain works on
@@ -73,7 +72,7 @@ frontend_dir = ""                    # frontend folder inside the repo; matching
 stamp_file = ""                      # the stack stamps this file; a dirty stamp alone never blocks a worktree drop
 stack_script = "examples/kit_ui_stack.py" # seeded copy of this kit's board for UI review
 shoot_script = ""                    # screenshot helper (default: chain/ui_shoot.py)
-term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (see examples/kollab/term_shots.py)
+term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (provide your own term-shots script)
 playwright_browsers_path = ""        # browser cache for agents with a scratch HOME; empty = let playwright find it
 
 [tools]
@@ -83,7 +82,9 @@ playwright_browsers_path = ""        # browser cache for agents with a scratch H
 [agent]
 # Extra env every agent command runs with (the app's "don't touch my real config" switches).
 env = {}
-# Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_/KOLLAB_ are
+# Extra variable prefixes a stage agent never inherits, added to GH_/GITHUB_/KIT_/PR_CHAIN_ (e.g. your app's own settings).
+# env_deny_prefixes = ["MYAPP_"]
+# Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_ are
 # still stripped), and any value starting ghp_, github_pat_, gho_, ghs_ or ghu_ is dropped whatever its name. Unset = off.
 # env_allowlist = ["PATH", "LANG", "TERM", "TMPDIR", "USER", "SHELL"]
 # "per-stage": every stage agent gets a fresh empty HOME under the work folder, removed when it finishes (it will not see

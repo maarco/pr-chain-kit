@@ -495,8 +495,11 @@ def agent_fix(ctx, args):
                 ctx.prev_key = None
                 ctx.counts["rounds"] -= 1
                 return "flaky_rerun"
-            ctx.why = "a fixer disputed synthetic findings; see " + str(ctx.vp)
-            return "synthetic_dispute"
+            decision, reason = pc.judge_dispute(pr, ctx.vp, note)
+            if decision != "CONTINUE":
+                ctx.why = f"a fixer disputed synthetic findings; escalation agent: {reason}; see {ctx.vp}"
+                return "synthetic_dispute"
+            pc.log(f"#{pr} round {rnd} the escalation agent upheld the fixer's dispute ({reason}); the next round checks again")
         ctx.extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
         return "disputed"
     ctx.extra = ""
