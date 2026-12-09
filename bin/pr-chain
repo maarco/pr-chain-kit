@@ -570,7 +570,8 @@ def escalate(pr, runs, cap, dispute=None):
 
 def state_path(pr):
     d = WORK / "prs" / str(pr)
-    d.mkdir(parents=True, exist_ok=True)
+    if pr:  # no PR (None or 0) has no folder, so no prs/None (#348)
+        d.mkdir(parents=True, exist_ok=True)
     return d / "STATE.json"
 
 
@@ -603,6 +604,8 @@ def chain_label_lock(pr):
 
 
 def set_state(pr, **kw):
+    if not pr:  # no PR to record on (#348): nothing is written
+        return {}
     p = state_path(pr)
     cur = json.loads(p.read_text()) if p.exists() else {}
     cur.update(kw, updated=now())
@@ -4349,7 +4352,7 @@ def doctor():
             rows.append(dict(pr=n, kind="stray-label", what=f"{HUMAN_LABEL} left on a {states[n]} PR", action="label removed"))
     history = build_history()
     for sp in (WORK / "issues").glob("*/STATE.json"):
-        if sp.parent.name.isdigit():
+        if sp.parent.name.isascii() and sp.parent.name.isdigit():
             migrate_build_failure(int(sp.parent.name), json.loads(sp.read_text()), history)
     recent = history[-3:]
     broken = len(recent) == 3 and all(
