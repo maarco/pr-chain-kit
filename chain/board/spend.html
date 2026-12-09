@@ -48,7 +48,7 @@ function paint(){if(!D)return;const f=P.win==='today'?'today':'tok',g=f==='today
  const ord=(a,b)=>by?(a.last<b.last?1:-1):byc?b[g]-a[g]:b[f]-a[f];
  $('meta').innerHTML=`<span>Today <b>${tk(D.today)}</b> ~${usd(D.usd_today)}</span><span>Since ${esc(D.since)} <b>${tk(D.total)}</b> ~${usd(D.usd)}</span>`;
  const bs=D.budget_summary||{open_issues:0,estimated_usd:0,actual_usd:0};
- $('meta').innerHTML+=`<span>Open issue budgets <b>${bs.open_issues}</b> · estimate ${usd(bs.estimated_usd)} · actual ${bs.actual_usd==null?'unknown':usd(bs.actual_usd)}</span>`;
+ $('meta').innerHTML+=bs.available===false?'<span>Open issue budgets unavailable</span>':`<span>Open issue budgets <b>${bs.open_issues}</b> · estimate ${usd(bs.estimated_usd)} · actual ${bs.actual_usd==null?'unknown':usd(bs.actual_usd)}</span>`;
  $('sw').innerHTML=`<a data-w="all"${f==='tok'?' class="on"':''}>All Time</a><a data-w="today"${f==='today'?' class="on"':''}>Today</a><span>·</span><a data-s="tok"${by||byc?'':' class="on"'}>Most Tokens First</a><a data-s="cost"${byc?' class="on"':''}>Highest Cost First</a><a data-s="recent"${by?' class="on"':''}>Latest Run First</a>`;
  $('days').innerHTML=D.days.map(d=>`<span>${esc(d.day.slice(5))} <b>${tk(d.tok)}</b> <i>${usd(d.usd)}</i></span>`).join('');
  $('mods').innerHTML=D.models.filter(m=>m.tok||m.usd).map(m=>`<span>${esc(m.model)} <b>${tk(m.tok)}</b> <i>${usd(m.usd)}</i></span>`).join('');

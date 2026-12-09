@@ -2324,6 +2324,7 @@ def spend_table():
                 iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
                                            unpriced=0, runs=0, missing=0, today_missing=0))
     previews = {}
+    budget_preview_available = True
     budget_settings = getattr(CONF, "budgets", {})
     if budget_settings.get("enabled"):
         try:
@@ -2331,6 +2332,7 @@ def spend_table():
                                                                  "--json", "number,title,body,state"])
         except Exception:
             open_issues = []
+            budget_preview_available = False
         for issue_data in open_issues:
             issue = issue_data["number"]
             planned = budgets.estimate(issue_data.get("body") or "", budget_settings)
@@ -2356,8 +2358,10 @@ def spend_table():
                            today_actual_tokens=None if e["today_missing"] else e["today"], budget=budget_state, **e))
     budgeted = [i for i in issues if i["budget"] and i["state"] == "OPEN"]
     actual_total = None if any(i["actual_usd"] is None for i in budgeted) else round(sum(i["actual_usd"] for i in budgeted), 4)
-    budget_summary = {"open_issues": len(budgeted), "estimated_usd": round(sum(i["budget"]["usd"] for i in budgeted), 2),
-                      "actual_usd": actual_total}
+    budget_summary = {"available": budget_preview_available,
+                      "open_issues": len(budgeted) if budget_preview_available else None,
+                      "estimated_usd": round(sum(i["budget"]["usd"] for i in budgeted), 2) if budget_preview_available else None,
+                      "actual_usd": actual_total if budget_preview_available else None}
     data = dict(prs=prs, issues=issues, total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
                 usd=sum(d["usd"] for d in per.values()), usd_today=dusd.get(today, 0.0),
                 unpriced=sum(d["unpriced"] for d in per.values()), runs=sum(d["runs"] for d in per.values()),
