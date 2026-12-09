@@ -220,7 +220,7 @@ def issue_budget_check(pr, role):
             die(pr, "NEEDS-PERSON", detail)
             raise IssueBudgetStop(detail)
         spent = budgets.actual_cost(costs)
-        spent_tokens = sum(token_counts) if token_counts else None
+        spent_tokens = sum(token_counts) if token_budget is not None and token_counts else None
         over_usd = budgets.at_boundary(spent, budget, role)
         over_tokens = budgets.at_boundary(spent_tokens, token_budget, role)
         if over_usd or over_tokens:
