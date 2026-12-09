@@ -32,13 +32,13 @@ def _epoch(ts):
 
 
 def _pr(v):
-    """Ledger rows hold the PR as an int, or as a string of digits from some stages. Anything else is not a PR."""
+    """Ledger rows hold a positive PR number as an int or a string of digits."""
     if isinstance(v, bool):
         return None
     if isinstance(v, int):
-        return v if v >= 0 else None
+        return v if v > 0 else None
     if isinstance(v, str) and v.isascii() and v.isdigit() and len(v) <= 18:  # "²" and 5000-digit strings make int() raise
-        return int(v)
+        return int(v) or None
     return None
 
 
