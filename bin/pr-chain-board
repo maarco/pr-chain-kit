@@ -2367,7 +2367,7 @@ def spend_table():
                 or type(budget_state.get("tokens")) is not int):
             budget_state = previews.get(i)
         issues.append(dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
-                           actual_usd=None if e["unpriced"] or not e.get("runs") else round(e["usd"], 2),
+                           actual_usd=None if e["unpriced"] else round(e["usd"], 2),
                            actual_tokens=None if e["missing"] else e["tok"],
                            today_actual_tokens=None if e["today_missing"] else e["today"], budget=budget_state, **e))
     budgeted = [i for i in issues if i["budget"] and i["state"] == "OPEN"]
