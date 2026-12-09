@@ -10,6 +10,7 @@ The image contains the agent CLI and tools listed in `tools`. The stage worktree
 its edits are copied directly back through that mount. `size` is a Docker CPU count and `network` is the Docker
 network name. The container gets a temporary home; provide model API credentials through `[agent].env` or the
 image's own setup. It does not mount the controller's home directory.
+The `[agent].env` setting must be a TOML table, such as `env = { KEY = "value" }`; other types are rejected during configuration.
 
 ```toml
 [runner]

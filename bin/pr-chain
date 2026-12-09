@@ -74,7 +74,7 @@ import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
-_hosted = config.CONFIGURED                        # a host (the kollab plugin) configured CFG before loading this file
+_hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
 config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
 if not _hosted:
     os.environ.setdefault("KIT_AGENT", "pr-chain")
@@ -1104,7 +1104,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
     nogh.mkdir(exist_ok=True)
-    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_/KOLLAB_ setting; [agent] env_allowlist and home narrow it further
+    # no GH_/GITHUB_ token, no KIT_/PR_CHAIN_ setting; [agent] env_allowlist and home narrow it further
     env = stage_tmp_env(cwd, config.stage_env(extra={"GH_CONFIG_DIR": str(nogh), "GIT_TERMINAL_PROMPT": "0"}, home=home,
                                                   profile=profile),
                         fresh=True)
@@ -1371,6 +1371,13 @@ def make_wt(path, ref, branch=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         lock_bytes = stage_lock.read_bytes()
         generation = cache / hashlib.sha256(lock_bytes).hexdigest()
+        modules = generation / "checkout" / CFG.ui_frontend_dir / "node_modules"
+        usable = (modules / ".package-lock.json").is_file()
+        if usable:
+            resolved = sh("node", "-e", "require.resolve('vite')", cwd=modules.parent, timeout=30, check=False)
+            usable = resolved.returncode == 0
+        if not usable:  # emptied or left incomplete after it was marked complete (#292)
+            (generation / ".complete").unlink(missing_ok=True)
         if not (generation / ".complete").is_file():
             if generation.exists():
                 shutil.rmtree(generation)
@@ -1383,7 +1390,7 @@ def make_wt(path, ref, branch=None):
             except BaseException:
                 shutil.rmtree(generation, ignore_errors=True)
                 raise
-        (fe / "node_modules").symlink_to(generation / "checkout" / CFG.ui_frontend_dir / "node_modules")
+        (fe / "node_modules").symlink_to(modules)
 
 
 STAMPED = CFG.ui_stamp_file  # the UI stack stamps it for the build; stacks before 11-13 left it modified
@@ -2198,13 +2205,9 @@ def ci_red(pr, head):
     info = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "headRefOid,statusCheckRollup")
     if info["headRefOid"] != head:
         return []
-    bad = [c for c in info["statusCheckRollup"] if (c.get("conclusion") or c.get("state")) in ("FAILURE", "ERROR", "TIMED_OUT")]
-    bad = [c for c in bad if not later_owned(c)]
-    if any((c.get("name") or c.get("context")) in kit.CHECKS for c in bad):
-        return bad
-    # the merge step wants every check green, so a failing check outside the required set still blocks it (#1047 import-smoke);
-    # ci/tests shards roll up into ci/tests and count only through it
-    return [c for c in bad if not (c.get("name") or c.get("context") or "").startswith("ci/tests (")]
+    return [c for c in info["statusCheckRollup"]
+            if (c.get("conclusion") or c.get("state")) in ("FAILURE", "ERROR", "TIMED_OUT")
+            and (c.get("name") or c.get("context")) in kit.CHECKS and not later_owned(c)]
 
 
 def _runner_platform(job):
@@ -2281,7 +2284,7 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
 FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
 SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
 FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
-CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b")
+CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b|##\[error\](?!Process completed with exit code \d+)")
 
 
 def extract_failed_test_ids(text):
@@ -3003,7 +3006,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 if uv != "PASS":
                     # No NOT-SHOWN here since 11-16: a reviewer that cannot get THE shot FAILs with a fix agents can
                     # make (a proof or a tmux spec that shows it), and a NOT-SHOWN file parses as no verdict (retried).
-                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "BUILD-FAILED",
+                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "STACK-DOWN",
                                f"UI review gave {uv}; see {uvp}")
                 file_followups(pr, uvp)
                 head, ui_vp = uhead or head, uvp
@@ -3798,7 +3801,7 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (Marco, 11-26).
+    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
     # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}

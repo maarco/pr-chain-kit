@@ -21,7 +21,7 @@ def check(name, got, want):
 
 def scenario(name, reviews, uis, fixes, want, want_trace, max_ui=3):
     st = dict(head="h0", n=0, trace=[])
-    info = dict(number=1, state="OPEN", files=[{"path": "packages/kollabor-webui/frontend/src/App.tsx"}], author={"login": "owner"},
+    info = dict(number=1, state="OPEN", files=[{"path": "packages/web/frontend/src/App.tsx"}], author={"login": "owner"},
                 isCrossRepository=False, headRefName="pr", title="t", body="")
     assert any(pc.UI_RE.search(f["path"]) for f in info["files"])
     pc.pr_info = lambda pr: info
@@ -78,7 +78,7 @@ off = tmp / "ui-off.toml"
 off.write_text(pathlib.Path(os.environ["PR_CHAIN_CONFIG"]).read_text().replace("[ui]\nenabled = true", "[ui]\nenabled = false"))
 probe = (f"import importlib.machinery as m, importlib.util as u; l = m.SourceFileLoader('p', {str(src)!r}); "
          "p = u.module_from_spec(u.spec_from_loader('p', l)); l.exec_module(p); "
-         "print(bool(p.UI_RE.search('packages/kollabor-webui/frontend/src/App.tsx')))")
+         "print(bool(p.UI_RE.search('packages/web/frontend/src/App.tsx')))")
 r = subprocess.run([sys.executable, "-B", "-c", probe], env={**os.environ, "PR_CHAIN_CONFIG": str(off)}, capture_output=True, text=True)
 check("[ui] enabled = false: a .tsx change is not a UI change", r.stdout.strip(), "False")
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall UI loop checks passed")

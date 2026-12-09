@@ -36,7 +36,7 @@ def run_init(args=(), answers=(), path=""):
 # A dry run must be usable from a clean machine and name fixes for every missing prerequisite.
 answers = ("owner/project", "~/src/project", "alice", "review-bot", "ci/tests")
 result, cfg_dir = run_init(("--dry-run",), answers, path="")
-assert result.returncode == 0, result.stderr
+assert result.returncode != 0, f"missing prerequisites returned {result.returncode}"
 for requirement, remedy in (("git", "install Git"), ("gh", "install gh"),
                             ("claude or codex", "install an agent CLI"),
                             ("checkout", "git clone")):
@@ -57,7 +57,15 @@ assert 'slug = "owner/project"' in config, config
 
 # Missing prerequisites must be reported before normal setup writes configuration.
 result, cfg_dir = run_init((), answers, path="")
-assert result.returncode == 0, result.stderr
+assert result.returncode != 0, f"missing prerequisites returned {result.returncode}"
 assert "missing:" in result.stdout, result.stdout
 assert not cfg_dir.exists(), "init wrote configuration despite missing prerequisites"
+
+# A missing checkout alone also prevents setup, even when every tool is available.
+missing_checkout = ("owner/project", "/definitely/missing", "alice", "review-bot", "ci/tests")
+for args in ((), ("--dry-run",)):
+    result, cfg_dir = run_init(args, missing_checkout, path="stubs")
+    assert result.returncode != 0, f"missing checkout returned {result.returncode}"
+    assert "local checkout" in result.stdout, result.stdout
+    assert not cfg_dir.exists(), "init wrote configuration despite a missing checkout"
 print("issue 78 init checks, dry run, and defaults: ok")

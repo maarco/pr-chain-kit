@@ -19,7 +19,7 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | What every agent is told | `chain/prompts/field-guide.md` plus the per-project file `pr-chain.toml [project] field_guide` points to |
 | Every limit, label, end state and agent budget | `chain/flow.json` (`limits`, `labels`, `end_states`, `agent_calls`, `intake`, `nodes`); `[limits]` in `pr-chain.toml` overrides any `limits` value |
 | Flow engine, built and OFF | `chain/chain_engine.py`, `chain_steps.py`, design `chain/ENGINE.md` |
-| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/pr-chain.toml` (written by `pr-chain init`); template `pr-chain.toml`, worked example `examples/kollab/` |
+| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/pr-chain.toml` (written by `pr-chain init`); template `pr-chain.toml` |
 | All run state | the `[paths] work` folder, default `~/.local/state/pr-chain/work` (ledger.jsonl, prs/<n>/, logs/, focus.json); worktrees in `~/.local/state/pr-chain/wt` |
 | Shared helpers | `agent-kit/` (`kit.py`, `land/fold.py`, `land/land_pr.py`, `land/changelog_merge.py`) |
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
@@ -32,7 +32,9 @@ and retained when the checkout lockfile changes, so stages already using an olde
 `[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
-protection and rulesets. Optional red checks do not stop a land; a required check that is failing or still pending does.
+protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
+treats rulesets as empty and still checks classic branch protection. Other ruleset API errors stop the land.
+Optional red checks do not stop a land; a required check that is failing or still pending does.
 A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
@@ -82,7 +84,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    FAIL after it. Same head: review and audit are skipped. Head moved only by merging the base branch:
    one merge-only addendum (~3 minutes) covers the new head. No earlier PASS: the full review runs.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
-   required check sends the failing log lines to the fixer and no reviewer runs on that head. If all red
+   required check sends the failing log lines to the fixer and no reviewer runs on that head. Red checks outside
+   `[ci] checks` do not trigger a fixer or a rerun. If all red required
    checks are confined to a platform the chain host does not run, it stops as `NEEDS-PERSON` and names the
    job and platform instead. If a failed job ran on the host platform, including when a run-level URL
    makes its relationship to the required check ambiguous, the normal red-CI path applies. When every
@@ -181,6 +184,9 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 
 ## Commands
 
+`pr-chain init` and `pr-chain init --dry-run` exit nonzero when setup requirements are missing;
+resolve the reported requirements before running init again.
+
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
 pr-chain init --dry-run       # preview setup without writing files
@@ -224,7 +230,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   needs at least three usable samples per stage or the total is shown as unknown. Effort scales recorded tokens,
   dollars and time by 0.75 (low), 1.0 (medium) or 1.5 (high). Parallelism changes elapsed time only. It is a
   planning estimate, not a charge or a live query of issue state.
-- Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate); the kollab setup (Codex) is `examples/kollab/models.json`.
+- Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
 
@@ -260,7 +266,7 @@ is missing from this page or the README.
 | | `blocked` | `[]` | issue labels the chain never builds |
 | `[changelog]` | `forbidden` | `[]` | files no fixer or builder may edit (for example `CHANGELOG.md`) |
 | | `fragment_dir` | `""` | a PR that closes an issue must add `<fragment_dir>/<issue>.<section>.md`; empty = no fragment required |
-| `[ui]` | `enabled` | `true` | `false` turns UI review off |
+| `[ui]` | `enabled` | `true` | TOML boolean; `false` turns UI review off, and non-booleans are rejected |
 | | `paths_regex` | `(\.tsx$\|\.css$\|\.html$)` | a diff touching these paths needs a UI review |
 | | `proof_regex` | `frontend/tests/.+\.mjs$` | browser-proof test files the UI reviewer is told to run |
 | | `frontend_dir` | `""` | the frontend folder; its `node_modules` is linked from the main checkout |
@@ -271,6 +277,7 @@ is missing from this page or the README.
 | | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
 | `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
+| | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | when set, an agent sees only these names plus `env`; token-like values are dropped |
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
@@ -321,8 +328,11 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+  When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ## Stable release updates
+
+Releases come out nightly. `.github/workflows/nightly.yml` runs at 02:00 Mountain time (and on demand from the Actions tab): when `main` moved since the last `vX.Y.Z` tag and its full test suite passes, it publishes the next version as a GitHub release. The version is one patch step past the last tag, or the newer version `chain/migrations.json` declares for a planned minor or breaking release. Its notes are the `changes/` fragments added since the last release. The release commit only bumps `pr_chain_kit/__init__.py` and is reachable from its tag, not from `main`. PyPI publishing runs only from a hand-pushed tag and only when the repository variable `PYPI_PUBLISH` is `true`.
 
 Updates default off and require an explicit managed installation. Ordinary checkouts, `uvx`, `uv tool`, and `pipx`
 installs are unsupported for automatic replacement and remain untouched. Create a separate managed installation,
@@ -339,6 +349,7 @@ The destination must not already exist. If your existing setup uses `PR_CHAIN_CO
 for the managed command; a checkout-local `pr-chain.local.toml` is not copied into the managed release.
 
 An enabled managed loop checks the latest stable GitHub release at most every `[updates] check_interval_hours` (default `6`).
+Invalid, non-positive, or excessively large intervals fall back to six hours; positive intervals below one minute use one minute.
 Even when `[updates] enabled = false`, managed loops and boards still perform check-only discovery (staging the release
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
 
@@ -398,7 +409,7 @@ without an attempt ID cannot prove an exit status and may be recreated after the
 ## Editing the code
 
 1. Edit `bin/pr-chain` on a branch; a chain already running keeps the code it started with.
-2. Run the tests (`python3 -B chain/tests/test_*.py`, scratch git repos and stubs; no agents, no `gh`).
+2. Run the tests (`python3 -B chain/tests/test_*.py`, scratch git repos; no agents, no GitHub login).
 3. `pr-chain` edits need no restart. `pr-chain-board` edits need a board restart. `pr-chain-loop` edits
    apply only after a loop restart.
 4. Prompt files are read fresh for every agent launch. Never add a new `{{NAME}}` placeholder while a
