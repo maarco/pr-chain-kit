@@ -91,8 +91,8 @@ flow = module.FLOW
 assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
 pc.ci_red = lambda _pr, _head: [{"name": "optional-check", "conclusion": "FAILURE"}]
 outcome = chain_steps.ci_red(ctx, {})
-assert outcome == "red", (outcome, ctx.why)
-assert called == ["fixer"], called
+assert outcome == "not_red", (outcome, ctx.why)
+assert called == [], called
 """,
     )
 

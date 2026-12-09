@@ -1793,7 +1793,7 @@ def pr_detail(n, fresh=False):
                 files=[dict(path=f["path"], add=f.get("additions", 0), rem=f.get("deletions", 0)) for f in files[:60]],
                 ncommits=len(commits), commits=[dict(oid=c["oid"][:8], msg=c.get("messageHeadline", ""), at=c.get("committedDate", "")) for c in commits[-6:]][::-1],
                 checks=checks(d.get("statusCheckRollup"), True), body=HTMLC.sub("", d.get("body") or "").strip()[:9000], thread=thread,
-                chain=chain_state(n), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
+                chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -1946,6 +1946,36 @@ def allow_runs(n, body):
     gh_cache.pop(f"pr:{n}", None)
     gh_save()
     return 200, {"saved": f"{saved}; the {chain.NEEDS_PERSON_LABEL} label is off and the next lap starts it"}
+
+
+
+def retry_capped(st, head):
+    chain = _chain_mod()
+    return bool(chain and st and head and st.get("head") == head and st.get("status") in chain.RETRYABLE
+                and (st.get("retries") or {}).get(head, 0) >= chain.RETRY_CAP)
+
+
+def reset_retries(n, body):
+    """Release a retry-capped head after the person has dealt with the cause."""
+    chain = _chain_mod()
+    if chain is None:
+        return 500, {"error": "the board could not load pr-chain"}
+    head = body.get("head") if isinstance(body, dict) else None
+    with chain.chain_label_lock(n):
+        st = chain_state(n) or {}
+        if not retry_capped(st, head):
+            return 409, {"error": "this head is not stopped at the retry cap"}
+        if st.get("chain_label") == chain.NEEDS_PERSON_LABEL or st.get("chain_label_pending") == chain.NEEDS_PERSON_LABEL:
+            try:
+                gh_write(["pr", "edit", str(n), "--remove-label", chain.NEEDS_PERSON_LABEL])
+            except Exception as e:
+                return 502, {"error": f"could not remove the needs-person label: {str(e)[:160]}"}
+        retries = dict(st.get("retries") or {})
+        retries.pop(head, None)
+        chain.set_state(n, retries=retries, chain_label="", chain_label_pending="")
+    gh_cache.pop(f"pr:{n}", None)
+    gh_save()
+    return 200, {"saved": "Retries reset for this head; the next lap can start it again"}
 
 
 def issue_chain(n):
@@ -2682,7 +2712,8 @@ class H(BaseHTTPRequestHandler):
             "/api/updates/migrate",
         )
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match:
+        retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
+        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match:
             self.send_error(404)
             return
         hosts = self.headers.get_all("Host", [])
@@ -2706,13 +2737,15 @@ class H(BaseHTTPRequestHandler):
                 status, data = handle_updates_post(route, body)
             elif runs_match:
                 status, data = allow_runs(int(runs_match.group(1)), body)
+            elif retries_match:
+                status, data = reset_retries(int(retries_match.group(1)), body)
             elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not updates_post and not runs_match:
+            if not approve_match and not updates_post and not runs_match and not retries_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:
