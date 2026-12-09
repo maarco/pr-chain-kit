@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Large lookbacks should behave like unbounded reports in every output mode."""
 import io
 import json
@@ -7,7 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-import report  # noqa: E402
+import report
 
 with tempfile.TemporaryDirectory() as directory:
     work = pathlib.Path(directory)
