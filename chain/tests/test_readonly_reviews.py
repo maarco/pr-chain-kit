@@ -160,7 +160,7 @@ try:
     # Repeat the same post-run guard for the vision reviewer, whose output folder differs from its worktree.
     ui_fixture = tmp / "ui-fixture"
     ui_head = make_repo(ui_fixture)
-    ui_info = dict(info, files=[{"path": "packages/kollabor-webui/frontend/src/App.tsx"}])
+    ui_info = dict(info, files=[{"path": "packages/web/frontend/src/App.tsx"}])
     pc.pr_info = lambda pr: ui_info
     pc.fetch = lambda _: "main"
     pc.make_wt = lambda path, ref: copy_repo(ui_fixture, path)

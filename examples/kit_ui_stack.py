@@ -3,6 +3,7 @@ import argparse
 import base64
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -42,7 +43,7 @@ def gh_data():
     return prs, issues
 
 
-def seed(work):
+def seed(work, python_executable):
     prs, issues = gh_data()
     for i, (pr, state) in enumerate(zip(prs, STATES)):
         n = pr["number"]
@@ -70,8 +71,7 @@ def seed(work):
     shim = work / "bin"
     shim.mkdir(exist_ok=True)
     gh = shim / "gh"
-    gh.write_text('''#!/usr/bin/env python3
-import json, os, sys
+    gh_code = '''import json, os, sys
 data=json.load(open(os.environ["KIT_GH_FIXTURE"]))
 args=sys.argv[1:]
 if args[:2] == ["pr", "list"]: out=data["prs"]
@@ -83,7 +83,8 @@ elif args[:2] == ["issue", "view"]:
 elif args[:2] == ["pr", "diff"]: print(""); raise SystemExit
 else: out=[]
 print(json.dumps(out))
-''')
+'''
+    gh.write_text(f"#!/bin/sh\nexec {shlex.quote(python_executable)} -B -c {shlex.quote(gh_code)} \"$@\"\n")
     gh.chmod(0o755)
 
 
@@ -91,7 +92,7 @@ def up(args):
     wt, root = Path(args.wt).resolve(), Path(args.dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     work = root / "fixture-work"
-    seed(work)
+    seed(work, args.python)
     port = free_port()
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}

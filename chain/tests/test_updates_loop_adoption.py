@@ -25,6 +25,7 @@ def main():
         assert target_fn(root, old, idle=False) is None
         assert target_fn(root, new, idle=True) is None
     test_launch_is_serialized_with_activation()
+    test_launch_is_blocked_during_drain()
     print("updates loop adoption: idle selection and launch serialization: ok")
 
 
@@ -72,6 +73,23 @@ def test_launch_is_serialized_with_activation():
         assert (root / "current").resolve() == new
         assert launch_if_current(root, old, lambda: calls.append("stale-work")) is None
         assert calls == ["old-release-work"], "stale release launched after activation"
+
+
+def test_launch_is_blocked_during_drain():
+    launch_if_current = getattr(updates, "launch_if_current", None)
+    assert callable(launch_if_current), "managed launch has no activation lock"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp).resolve()
+        old = root / "releases" / "v1"
+        old.mkdir(parents=True)
+        (root / "state").mkdir()
+        (root / "current").symlink_to(pathlib.Path("releases/v1"))
+        (root / "state" / "upgrade-request.json").write_text(
+            '{"state":"draining","target_version":"v2"}', encoding="utf-8"
+        )
+        calls = []
+        result = launch_if_current(root, old, lambda: calls.append("new-chain"))
+        assert result is None and calls == [], "new chain launched after drain request"
 
 
 if __name__ == "__main__":

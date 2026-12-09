@@ -2,8 +2,7 @@
 # Env vars always win over this file (KIT_REPO, KIT_CHECKOUT, KIT_WORK, PR_CHAIN_WT_ROOT,
 # PR_CHAIN_MODELS_FILE, PR_CHAIN_FLOW, PR_CHAIN_CONFIG — the same names the scripts already read).
 # `pr-chain init` writes a filled-in copy to ~/.config/pr-chain/pr-chain.toml. ~ expands; a relative path
-# resolves next to the config file when it exists there, else inside the kit (e.g. examples/kollab/ui_stack.py).
-# A worked example for a real repo: examples/kollab/pr-chain.toml.
+# resolves next to the config file when it exists there, else inside the kit (e.g. examples/kit_ui_stack.py).
 
 [repo]
 slug = "owner/name"            # the GitHub repo the chain works on
@@ -37,6 +36,12 @@ models_file = ""                     # models.json (commands.json, profiles.json
 # match = ["*.rs", "Cargo.toml"]
 # cmd = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
 # timeout = 900
+# For a suite of standalone Python test files, identify silent failures as well:
+# [[merge_checks]]
+# name = "python-suite"
+# match = ["*.py"]
+# cmd = ["sh", "-c", 'for t in chain/tests/test_*.py; do python -B "$t" || { rc=$?; echo "FAILED $t exit $rc"; exit $rc; }; done']
+# timeout = 900
 
 [labels]
 human_approved = "human-approved"    # label that sends an AWAIT-HUMAN PR to CI + merge
@@ -56,15 +61,18 @@ fragment_dir = "changes"
 # max_base_age_hours = 48        # batch mode: a PR whose base (merge-base with main) is older than this takes main once
 # batch_branch_prefix = "merge-flow/batch"   # the batch PR's branch is <prefix>-<UTC yyyymmdd-HHMMSS>
 
+# [board]
+# allowed_hosts = ["board.example:8443"] # additional exact Host headers for proxy or VPN access
+
 [ui]
 enabled = true                       # false: no UI vision review, no screenshots, no stack
 paths_regex = '(\.tsx$|\.css$|\.html$)'   # a diff touching these paths needs a UI review
 proof_regex = 'frontend/tests/.+\.mjs$'   # browser-proof test files the UI reviewer is told to run
-frontend_dir = ""                    # frontend folder inside the repo; node_modules is linked from the main checkout
+frontend_dir = ""                    # frontend folder inside the repo; matching lockfiles share installed dependencies
 stamp_file = ""                      # the stack stamps this file; a dirty stamp alone never blocks a worktree drop
 stack_script = "examples/kit_ui_stack.py" # seeded copy of this kit's board for UI review
 shoot_script = ""                    # screenshot helper (default: chain/ui_shoot.py)
-term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (see examples/kollab/term_shots.py)
+term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (provide your own term-shots script)
 playwright_browsers_path = ""        # browser cache for agents with a scratch HOME; empty = let playwright find it
 
 [tools]
@@ -74,7 +82,9 @@ playwright_browsers_path = ""        # browser cache for agents with a scratch H
 [agent]
 # Extra env every agent command runs with (the app's "don't touch my real config" switches).
 env = {}
-# Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_/KOLLAB_ are
+# Extra variable prefixes a stage agent never inherits, added to GH_/GITHUB_/KIT_/PR_CHAIN_ (e.g. your app's own settings).
+# env_deny_prefixes = ["MYAPP_"]
+# Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_ are
 # still stripped), and any value starting ghp_, github_pat_, gho_, ghs_ or ghu_ is dropped whatever its name. Unset = off.
 # env_allowlist = ["PATH", "LANG", "TERM", "TMPDIR", "USER", "SHELL"]
 # "per-stage": every stage agent gets a fresh empty HOME under the work folder, removed when it finishes (it will not see
@@ -83,6 +93,8 @@ env = {}
 # Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec with writes to the checkout denied.
 # Without sandbox-exec (Linux) they refuse to start unless this is false; then only the post-run clean-worktree check guards.
 require_sandbox = true
+# Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
+# recover_runs = true
 # Optional named profiles; selected stage profiles require Linux bubblewrap. Unselected stages keep legacy behavior.
 # [agent.sandbox_profiles.restricted]
 # writable = ["/tmp/pr-chain-output"]
@@ -94,6 +106,21 @@ require_sandbox = true
 # [agent.stage_profiles]
 # review = "restricted"
 # fix = "restricted"
+
+[runner]
+# Stage agents run on this controller unless an alternate runner is explicitly selected.
+# type = "local"             # local, container, or ssh
+# Container template: image supplies the configured tools; size is a Docker CPU count.
+# type = "container"
+# image = "python:3.13"
+# size = "2"
+# tools = ["git", "pytest"]
+# network = "bridge"
+# runtime = "docker"         # Docker-compatible CLI
+# SSH hosts are user-managed machines; SSH keys are configured by your SSH client.
+# type = "ssh"
+# hosts = ["worker-a", "worker-b"]
+# per_host_limit = 1
 
 [tripwire]
 # Settings file watched for damage while an agent runs: gone/unreadable, a setting removed, or a
@@ -107,9 +134,11 @@ field_guide = ""
 
 [limits]
 # Overrides for chain/flow.json limits (the names are the keys of its "limits" block). Kept here so an upgrade of
-# the kit never loses them, while the flow itself stays the kit's current version. -1 means no limit.
+# the kit never loses them, while the flow itself stays the kit's current version. Only -1 means no limit.
 # prs_at_once = 3        # PRs the chain works on at the same time
 # max_rounds = 4         # review/fix rounds per run
+# max_agent_runs_per_pr = 24 # agent runs for one PR across all runs and heads
+# agent_runs_ceiling = 48 # at the run cap an escalation agent may allow more runs, never past this many
 # agent_timeout_minutes = 60 # minutes before an agent process group is stopped; -1 disables the timeout
 # daily_token_cap = 500000 # tokens per local calendar day; -1 disables the cap (usage must be present in ledger.jsonl)
 
@@ -122,4 +151,5 @@ instance_type = ""                  # key in chain/compute-rates.json; empty or 
 command = ""                         # pages you when the loop is down (called with one message argument); empty = off
 
 [updates]
-enabled = false                       # opt in to stable GitHub release updates (managed installations only)
+enabled = false                       # opt in to automatic drain-and-upgrade for non-breaking stable GitHub releases (managed installs only)
+# check_interval_hours = 6            # how often managed loops and boards check for new stable GitHub releases (hours)
