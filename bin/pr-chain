@@ -69,6 +69,7 @@ ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
 import budgets  # noqa: E402
+import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import recovery  # noqa: E402  opted-in stage agent recovery
@@ -487,7 +488,7 @@ def agent_run_cap(pr):
 
 
 ESCALATE_ROLE = "escalate"
-ESCALATE_MODEL = None  # run_chain sets it to the gate model; without it the cap parks the PR as before
+ESCALATE_MODEL = None  # run_chain sets it to the escalate model; without it the cap parks the PR as before
 
 
 def cap_stop(pr):
@@ -890,7 +891,7 @@ def batch_pr_reason(n, branch=""):
 def owner_reason(p, ps_text):
     """Why the PR is not free to take, or None. Heuristic: a running agent, a live claim, a fresh push, an unfinished lane."""
     n = p["number"]
-    if p["author"]["login"] not in OUR_AUTHORS:
+    if not is_our_author((p.get("author") or {}).get("login")):
         return "not ours: outside contributor PR, the chain never touches it"
     if why := batch_pr_reason(n, p.get("headRefName", "")):  # before state_path: it gets no work folder either
         return why
@@ -1088,7 +1089,8 @@ def release(pr):
 # ---------------------------------------------------------------- agents
 
 # --- model defaults: CLI flag > env PR_CHAIN_<ROLE>_MODEL > chain/models.json > built-in ---
-MODEL_ROLES = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku"}
+MODEL_ROLES = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
+               "redesign": "opus", "escalate": "opus", "addendum": "opus"}
 MODELS_FILE = CFG.models_file  # [paths] models_file or env PR_CHAIN_MODELS_FILE; commands.json sits beside it
 
 
@@ -2144,13 +2146,42 @@ def public_pr_body(info):
 
 def pr_body_guidance(info, d):
     """Keep local PR snapshots distinct from the body the chain may post publicly."""
+    dep = classify_dependency_pr(info)
     return (
         "\n\n## Public PR text snapshot\n"
         f"GitHub title (a separate field, not part of the body): {info['title']}\n"
         f"`{d / 'pr.md'}` contains only the exact current GitHub PR body.\n"
         "Review wording against that body only. If you write `new-pr-body.md`, include only the complete corrected body; "
         "the chain posts that file verbatim.\n"
+        + dependencies.dependency_pr_guidance(dep, info)
     )
+
+
+def classify_dependency_pr(info):
+    return dependencies.classify_dependency_pr(info, CFG)
+
+
+def is_our_author(login):
+    """True when login matches a configured [accounts].authors entry (normalizing app/<bot> and <bot>[bot])."""
+    return bool(login) and dependencies.normalize_login(login) in {dependencies.normalize_login(a) for a in OUR_AUTHORS}
+
+
+def unfixable_gate_reason(items, info, dep=None):
+    return dependencies.unfixable_gate_reason(items, info, dep or classify_dependency_pr(info))
+
+
+def metadata_only_findings(findings):
+    return dependencies.metadata_only_findings(findings)
+
+
+def unfixable_dod_checks(bad, info, dep=None):
+    """When red CI contains only dod/ready-for-review and its summary names an unfixable gate (such as linked_issue), return the hold reason."""
+    if not bad or not all((c.get("name") or c.get("context")) == "dod/ready-for-review" for c in bad):
+        return ""
+    items = []
+    for c in bad:
+        items.extend(ln[2:] for ln in check_summary(c.get("detailsUrl")) if ln.startswith("- "))
+    return unfixable_gate_reason(items, info, dep)
 
 
 def readonly_proof_path(d):
@@ -2908,9 +2939,9 @@ def cover_moved_head(pr, a, old, tag, first_head):
         return "FETCH-FAILED", None, info["headRefOid"], "addendum"
     cur = branch_head(info)
     if main_only_move(old, cur):
-        g, gp, h = review(pr, tag, "addendum", a.gate_model, not a.no_post, old=old)
-        log(f"#{pr} merge-only addendum {old[:8]} -> {(h or cur)[:8]} ({a.gate_model}): {g}")
-        ledger(pr=pr, stage="addendum", old=old, head=h, verdict=g, model=a.gate_model)
+        g, gp, h = review(pr, tag, "addendum", a.addendum_model, not a.no_post, old=old)
+        log(f"#{pr} merge-only addendum {old[:8]} -> {(h or cur)[:8]} ({a.addendum_model}): {g}")
+        ledger(pr=pr, stage="addendum", old=old, head=h, verdict=g, model=a.addendum_model)
         if g == "FETCH-FAILED":
             return g, gp, h, "addendum"
         if g in ("PASS", "BEHIND"):
@@ -2946,7 +2977,7 @@ def _carried(pr, cur, review):
 
 
 REDESIGN_TRIES = LIM["redesign_tries"]  # strong redesign attempts before a whack-a-mole PR is STUCK
-REDESIGN_MODEL = "cmd:codex-sol-high"  # a strong agent triages and redesigns stuck PRs
+REDESIGN_MODEL = MODEL_ROLES["redesign"]  # run_chain sets it from the redesign stage setting
 REST_STOP = LIM["rest_stop"]  # rests across all heads before a PR stops as STUCK (whack-a-mole: #1036 found a new hole 7 cycles running)
 
 
@@ -3039,7 +3070,9 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
     global ESCALATE_MODEL
-    ESCALATE_MODEL = getattr(a, "gate_model", None)
+    global REDESIGN_MODEL
+    ESCALATE_MODEL = getattr(a, "escalate_model", None)
+    REDESIGN_MODEL = getattr(a, "redesign_model", None) or REDESIGN_MODEL
     for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit, on both paths
         if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
@@ -3078,9 +3111,12 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
     info = pr_info(pr)
     if info["state"] != "OPEN":
         return die(pr, "CLOSED", f"PR is {info['state']}")
-    if info["author"]["login"] not in OUR_AUTHORS:
+    if not is_our_author((info.get("author") or {}).get("login")):
         return die(pr, "NOT-OURS", "outside contributor PR: the chain only works on PRs opened by our own accounts")
     ui = any(UI_RE.search(f["path"]) for f in info["files"])
+    dep = classify_dependency_pr(info)
+    if dep.is_dep and not DRY:
+        set_state(pr, dep_bump=dep.bump, dep_reason=dep.human_reason)
     first_head = branch_head(info)
     st0 = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
     rested = st0.get("rest_total") or 0
@@ -3103,9 +3139,12 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             st0, rested = dict(st0, rest_total=0, rests={}, redesigns=0), 0
             log(f"#{pr} new push {first_head[:8]} lifts STUCK ({lifts} of {LIM['stuck_lifts_max']})")
             ledger(pr=pr, stage="stuck-lifted", head=first_head, n=lifts)
-    if approved is None and not from_gate and seed is None and not DRY and ui and st0.get("gate_head") and st0.get("gate_at"):
+    if approved is None and not from_gate and seed is None and not DRY and (ui or dep.needs_human) and st0.get("gate_head") and st0.get("gate_at"):
         approved = standing_approval(pr, info, st0, first_head)
     failed_review_at_head = prev.get("reviewed_head") == first_head and prev.get("last_verdict") == "FAIL"
+    if rested >= REST_STOP and failed_review_at_head and not approved and not from_gate and metadata_only_findings(finding_history(pr)):
+        return die(pr, "NEEDS-PERSON", "repeated PR-metadata-only findings cannot be solved by code redesign; "
+                   "update the PR description or linked issue manually and remove chain/needs-person")
     if rested >= REST_STOP and failed_review_at_head and not approved and not from_gate and (st0.get("redesigns") or 0) < REDESIGN_TRIES:  # `land` runs no review loop: no redesign, no STUCK (#1055, 11-16)
         # whack-a-mole that the class note did not end: one strong agent redesigns the whole class before the PR is called STUCK
         tries = (st0.get("redesigns") or 0) + 1
@@ -3156,7 +3195,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         class_note = (f"This PR has come back {rested} times; each fix closed one case and the next review found another. Earlier findings:\n"
                  + "\n".join(hist) + "\nTreat them as ONE class of defect. FAIL unless the design closes the whole class; when you fix, "
                  "close the class (prefer allowing only known-safe cases over blocking dangerous ones one at a time).")
-    vp, ui_vp = None, None
+    vp, ui_vp, summary_vp = None, None, None
     need_ui = ui and not a.vision_ok  # a UI PR gets the vision review; --vision-ok says a person already did it
     ready = from_gate or bool(approved)  # `land` skips the Haiku review and goes straight to the audit; an approval skips all review
     if approved:
@@ -3189,7 +3228,11 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
                           "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
             verdict, head, src = "FAIL", branch_head(pr_info(pr)), "review replaced by a merge conflict"
-        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and (foreign := foreign_platform_ci_failures(
+        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and (hold := unfixable_dod_checks(bad, info, dep)):
+            head = branch_head(pr_info(pr))
+            ledger(pr=pr, stage="gates-hold", head=head, why=hold[:160])
+            return die(pr, "NEEDS-PERSON", hold)
+        elif bad and (foreign := foreign_platform_ci_failures(
                 [check for check in bad if (check.get("name") or check.get("context")) in CHECKS])):
             head = branch_head(pr_info(pr))
             if foreign_ci_hold(pr, head, bad, foreign):
@@ -3205,6 +3248,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             red_bad = bad
         elif (gbad := gate_findings(pr)):  # the merge gate first: a PR that cannot merge gets no review yet
             head = branch_head(pr_info(pr))
+            if hold := unfixable_gate_reason(gbad, info, dep):
+                ledger(pr=pr, stage="gates-hold", round=rnd, head=head, items=gbad)
+                return die(pr, "NEEDS-PERSON", hold)
             vp = WORK / "prs" / str(pr) / f"r{rnd}-gates.md"
             vp.write_text(f"FAIL\nhead {head}\nFindings:\n" + "".join(
                 f"- P1 gates:0 - {g} - the merge gate (scripts/pr_gates_dod.py, check dod/ready-for-review) reports it. Fix the PR: "
@@ -3271,6 +3317,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                     return die(pr, "FETCH-FAILED", f"the remote fetch of {ghead[:8]} failed before the audit")
                 if g == "PASS":
                     head = ghead
+                    summary_vp = gp
                 elif g == "FAIL":
                     vp, verdict, head, fixed_in = gp, "FAIL", ghead, None  # the audit's findings go to the next fixer
                 elif g == "CONFLICT":  # main moved and now conflicts: no audit ran; the loop top hands it to the fixer
@@ -3379,6 +3426,9 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
             continue
         if new_head is None and (note or "").startswith("fixer said BLOCKED POLICY"):
             return die(pr, "POLICY-HOLD", note)  # the only fix breaks a project rule, or the PR declares its own hold
+        if (new_head is None and (note or "").startswith("fixer said BLOCKED")
+                and vp and vp.exists() and metadata_only_findings(vp.read_text())):
+            return die(pr, "NEEDS-PERSON", f"PR-metadata-only findings cannot be fixed by a credential-less fixer: {note}")
         if new_head is None and (note or "").startswith("fixer said BLOCKED") and not src.startswith("review replaced"):
             # The fixer says a model's finding cannot be fixed here (#1012: an OS limit main shares). The next reviewer weighs
             # that evidence under review.md rule 5; the same findings again end it below as NEEDS-HUMAN.
@@ -3461,7 +3511,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                     return die(pr, "RESTING" if g == "FAIL" else "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
                                f"{how} of the moved head: {g}; see {gp}")
                 if how == "addendum" and "addendum" not in reviewer:
-                    reviewer += f", {a.gate_model} merge-only addendum"
+                    reviewer += f", {a.addendum_model} merge-only addendum"
                 if ui and ui_vp and not approved and not a.vision_ok:
                     # The screenshots belong to an older head. They still hold when the head moved only by merging main and
                     # main brought in no UI file (#1057, 11-14: UI PASS, then a reshoot of the same screen at a main-only
@@ -3483,6 +3533,8 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                 file_followups(pr, uvp)
                 head, ui_vp, need_ui = uhead or head, uvp, False
         set_state(pr, status="READY", head=head, why="")
+        if dep.needs_human and not approved and not a.no_human:
+            return dependency_human_gate(pr, head, dep, summary_vp or vp, a)
         if ui and not a.vision_ok and not approved and not a.no_human:
             return human_gate(pr, head, ui_vp, a)  # screenshots on the PR; a person approves or comments
         if not a.land:
@@ -3734,7 +3786,7 @@ def build_issue(n, a):
         return f"BLOCKED: issue building is off (remove {NO_BUILD.name}; toggle on the board /config page)"
     # every PR is WAITING-CI when CI is jammed, so auto finds no free PR and builds: 23 new PRs vs 10 merges on 11-17
     opened = sum(1 for p in gh_json("pr", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json", "author")
-                 if (p.get("author") or {}).get("login") in OUR_AUTHORS)
+                 if is_our_author((p.get("author") or {}).get("login")))
     if opened >= LIM["max_open_prs"]:
         return f"skipped: {opened} chain PRs are open (cap {LIM['max_open_prs']:g}, flow.json max_open_prs); building waits"
     if not claim(f"i{n}"):
@@ -4180,8 +4232,59 @@ def human_gate(pr, head, ui_vp, a):
         raise RuntimeError("could not read the human-gate comment id from: " + c.stdout[-120:])
     cid = int(m.group(1))
     at = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}", "--jq", ".created_at", check=True).stdout.strip()
-    set_state(pr, ui_vp=str(ui_vp), gate_comment=cid, gate_at=at, gate_head=head, dismissed_feedback=[])
+    set_state(pr, ui_vp=str(ui_vp), gate_kind="ui", gate_comment=cid, gate_at=at, gate_head=head, dismissed_feedback=[])
     return die(pr, "AWAIT-HUMAN", f"screenshots posted at {head[:8]} (comment {cid}); add the {HUMAN_LABEL} label or comment")
+
+
+def _verdict_summary(vp):
+    """Extract concise Accepts/Reason lines from a review or audit verdict for a dependency human gate."""
+    if not vp or not Path(vp).is_file():
+        return ""
+    lines = Path(vp).read_text(errors="replace").splitlines()
+    keep = [ln.strip() for ln in lines if ln.strip().startswith(("Accepts:", "Reason:", "- "))]
+    return "\n".join(keep[:8])[:1200]
+
+
+def dependency_human_gate(pr, head, dep, review_vp, a):
+    """Post a dependency breaking-change summary on the PR and wait for a person to approve or comment."""
+    if DRY:
+        log(f"[dry] would post the dependency human-gate comment on #{pr} ({dep.human_reason})")
+        return "DRY"
+    stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
+    prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
+    old = prev.get("gate_head")
+    same = stale and bool(prev.get("gate_at") and old) and (head == old or main_only_move(old, head))
+    if same and human_signal(pr, prev)[0] == "approved":
+        return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
+    note = ""
+    if stale:
+        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL, check=True)
+        note = (f" The earlier `{HUMAN_LABEL}` label was removed because the PR moved past the previously "
+                f"approved commit. Add it again to approve {head[:12]}.")
+    pkgs = "\n".join(f"- `{name}`: `{old_v}` -> `{new_v}`" for name, old_v, new_v in dep.packages)
+    summary = scrub(_verdict_summary(review_vp))
+    lead = f"Dependency review and audit passed at {head[:12]} (`{dep.bump or 'unknown'}` bump; {dep.human_reason}).{note}"
+    parts = [f"{MARK}human-gate head={head} kind=dependency -->\n{lead}"]
+    if pkgs:
+        parts.append("### Packages\n" + pkgs)
+    if summary:
+        parts.append("### Review summary\n" + summary)
+    parts.append(
+        f"To approve and land, add the `{HUMAN_LABEL}` label (or click **Approve Update** on the board). "
+        f"To ask for changes, comment here; a fixer picks the comment up on the next `pr-chain resume`."
+    )
+    body = "\n\n".join(parts)
+    if sh("gh", "label", "list", "-R", REPO, "--search", HUMAN_LABEL, "--json", "name", "--jq", ".[].name").stdout.split().count(HUMAN_LABEL) == 0:
+        sh("gh", "label", "create", HUMAN_LABEL, "-R", REPO, "--color", "0e8a16", "--description", "A person approved the human gate; the chain may land it")
+    c = sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body, check=True)
+    m = re.search(r"issuecomment-(\d+)", c.stdout)
+    if not m:
+        raise RuntimeError("could not read the human-gate comment id from: " + c.stdout[-120:])
+    cid = int(m.group(1))
+    at = sh("gh", "api", f"repos/{REPO}/issues/comments/{cid}", "--jq", ".created_at", check=True).stdout.strip()
+    set_state(pr, gate_kind="dependency", gate_comment=cid, gate_at=at, gate_head=head,
+              dep_bump=dep.bump, dep_reason=dep.human_reason)
+    return die(pr, "AWAIT-HUMAN", f"dependency human gate posted at {head[:8]} ({dep.human_reason}; comment {cid}); add the {HUMAN_LABEL} label or comment")
 
 
 APPROVAL_NOTE = re.compile(r"^(?!.*\b(not|un)\s*approved\b).*\b(approved|lgtm|looks good)\b", re.I)  # read on a comment's first line
@@ -4344,7 +4447,7 @@ def doctor():
             log(f"#{n} cleanup failed: {str(e)[:120]}")
     run_janitor()
     for n, p in (open_prs or {}).items():
-        ours = (p.get("author") or {}).get("login") in OUR_AUTHORS  # outside PRs are never touched
+        ours = is_our_author((p.get("author") or {}).get("login"))  # outside PRs are never touched
         if ours and HUMAN_LABEL in [lb["name"] for lb in p.get("labels") or []] and states.get(n) in STRAY_LABEL_STATES:
             if approval_is_current(n):  # the label IS a person's approval of this gate; a conflict or red CI after it does not withdraw it
                 continue
@@ -4404,7 +4507,7 @@ def resume_all(a):
             if info["state"] != "OPEN":
                 results.append((pr, die(pr, "MERGED" if info["state"] == "MERGED" else "CLOSED", f"PR is {info['state']}")))
                 continue
-            if info["author"]["login"] not in OUR_AUTHORS:
+            if not is_our_author((info.get("author") or {}).get("login")):
                 results.append((pr, die(pr, "NOT-OURS", "outside contributor PR: the chain only works on PRs opened by our own accounts")))
                 continue
             if st["status"] == "READY":  # passed review and audit but was run without --land (#1039, 11-14): land it now
@@ -4509,9 +4612,10 @@ def resume_all(a):
                     selected.append(note)
                     size += len(note[1]) + 2
                 text = "\n\n".join(t for _, t in selected)[:3000]
+                subject = "this dependency update" if st.get("gate_kind") == "dependency" else "the screenshots"
                 seed.write_text("FAIL\n" f"head {st['gate_head']}\n"
                                 f"Feedback-keys: {','.join(feedback_key(n) for n in selected)}\nFindings:\n"
-                                f"- P1 human-feedback:0 - A person reviewed the screenshots and asked for these changes. Paraphrase them; "
+                                f"- P1 human-feedback:0 - A person reviewed {subject} and asked for these changes. Paraphrase them; "
                                 f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
                 later.append((pr, seed))
         except RuntimeError as e:
@@ -5151,6 +5255,9 @@ def main():
         s.add_argument("--max-ui", type=int, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
         s.add_argument("--build-model", default=MD["build"][0])
         s.add_argument("--scout-model", default=MD["scout"][0])
+        s.add_argument("--redesign-model", default=MD["redesign"][0], help="agent that redesigns a PR stuck on one class of finding")
+        s.add_argument("--escalate-model", default=MD["escalate"][0], help="agent that decides continue or park at the run cap")
+        s.add_argument("--addendum-model", default=MD["addendum"][0], help="agent that checks a head moved only by merging main")
         s.add_argument("--scout-max", type=int, default=5, help="most issues one scout run may file")
         s.add_argument("--no-post", action="store_true")
         s.add_argument("--dry-run", action="store_true")
