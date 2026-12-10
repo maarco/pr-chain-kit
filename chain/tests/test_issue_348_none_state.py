@@ -108,9 +108,18 @@ def scenario_board_batch_ready():
     check("board BATCH-READY scan lists PR 12 and skips the Unicode digit folder", board.batch_ready(), [12])
 
 
+def scenario_doctor_issue_folder():
+    work = fresh_work("doctor")
+    pc.DOCTOR = work / "doctor.json"
+    pc.LEDGER = work / "ledger.jsonl"
+    write_state(work / "issues" / "²", {"status": "BUILD-FAILED"})
+    pc.doctor()
+    check("doctor skips a non-ASCII issue folder", pc.DOCTOR.exists(), True)
+
+
 for name, fn in [("die with no PR", scenario_die_none), ("set_state with no PR", scenario_set_state_none),
                  ("state_path with no PR", scenario_state_path_none), ("status with a stray folder", scenario_status_stray_folder),
-                 ("board BATCH-READY scan", scenario_board_batch_ready)]:
+                 ("board BATCH-READY scan", scenario_board_batch_ready), ("doctor issue folder", scenario_doctor_issue_folder)]:
     scenario(name, fn)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall issue 348 checks passed")
