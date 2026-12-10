@@ -80,7 +80,8 @@ class FakeGh:
         if args[:2] == ["api", "user"]:
             return subprocess.CompletedProcess(argv, 0, "chainbot\n", "")
         if args[:2] == ["api", "graphql"]:
-            node = {"number": 7, "reviewDecision": "APPROVED", "closingIssuesReferences": {"nodes": [{"number": 3}]}}
+            node = {"number": 7, "reviewDecision": "APPROVED", "mergeStateStatus": "DIRTY",  # the list's merge state
+                    "closingIssuesReferences": {"nodes": [{"number": 3}]}}
             page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [node]}
             return subprocess.CompletedProcess(argv, 0, json.dumps({"data": {"repository": {"pullRequests": page}}}), "")
         if args[:2] == ["api", "-i"]:
@@ -128,8 +129,11 @@ listed = board.pr_list("open", fresh=True)["prs"][0]
 assert (listed["n"], listed["add"], listed["files"], listed["merge"], listed["review"]) == (7, 3, 1, "DIRTY", "APPROVED"), listed
 assert (listed["ok"], listed["wait"], listed["fail"]) == (1, 1, 0), listed
 issues = board.issue_rows("open")
-assert issues == [{"number": 3, "title": "a bug", "state": "OPEN", "labels": [{"name": "bug"}], "assignees": []}], issues
-moved = [c for c in fake.calls[start:] if c[:2] == ["pr", "list"] or (c[:2] == ["issue", "list"] and "300" in c)]
+keep = ("number", "title", "state", "labels", "assignees")
+assert [{k: i[k] for k in keep} for i in issues] == [
+    {"number": 3, "title": "a bug", "state": "OPEN", "labels": [{"name": "bug"}], "assignees": []}], issues
+# The spend index (`pr list --state all`, 10 min cache) stays on gh until part 2: REST has no closing refs for merged PRs.
+moved = [c for c in fake.calls[start:] if (c[:2] == ["pr", "list"] and "all" not in c) or (c[:2] == ["issue", "list"] and "300" in c)]
 assert not moved, f"a list still ran through gh: {moved}"
 print("ok a: pr and issue lists read through the client, shapes kept")
 

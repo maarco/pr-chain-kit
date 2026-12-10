@@ -42,6 +42,8 @@ def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
+        "chain/github.py": (ROOT / "chain" / "github.py").read_text(),  # the board imports it (#353)
+        "chain/atomic.py": (ROOT / "chain" / "atomic.py").read_text(),  # the board imports it (#353)
     }
     if not complete:
         del files["bin/pr-chain-board"]

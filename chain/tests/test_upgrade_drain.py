@@ -37,6 +37,8 @@ def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(encoding="utf-8"),
+        "chain/github.py": (ROOT / "chain" / "github.py").read_text(encoding="utf-8"),  # the board imports it (#353)
+        "chain/atomic.py": (ROOT / "chain" / "atomic.py").read_text(encoding="utf-8"),  # the board imports it (#353)
     }
     if manifest is not None:
         files["chain/migrations.json"] = json.dumps(manifest)

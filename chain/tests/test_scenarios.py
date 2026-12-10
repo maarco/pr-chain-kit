@@ -1208,6 +1208,7 @@ check("focus: prs_at_once 2 keeps two", g16.focus(rows16()), [1, 2])
 
 # a cancelled required check is rerun once per head, never reviewed or landed on CI that never ran
 g17 = importlib.machinery.SourceFileLoader("pc17", str(src)).load_module()
+__import__("gh_legacy").legacy(g17)  # its gh_json stubs answer the GitHub client too (#353)
 g17.WORK = tmp / "w17"; (g17.WORK / "prs" / "40").mkdir(parents=True); g17.LEDGER = g17.WORK / "ledger.jsonl"
 g17.DRY, g17.log = False, (lambda m: None)
 reruns17 = []
