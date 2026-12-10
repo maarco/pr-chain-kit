@@ -1524,7 +1524,7 @@ def batch_ready():
     """PR numbers whose STATE.json status is BATCH-READY: approved at the audited head, waiting for a batch."""
     out = []
     for d in (WORK / "prs").glob("*"):
-        if d.name.isdigit():
+        if d.name.isascii() and d.name.isdigit():
             try:
                 st = json.loads((d / "STATE.json").read_text())
             except (OSError, ValueError):
