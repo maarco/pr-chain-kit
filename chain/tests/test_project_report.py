@@ -132,3 +132,24 @@ def test_markdown_export_labels_all_unknown_effort_as_unknown(tmp_path):
     assert report.run(tmp_path, use_git=False, export="markdown", out=output) == 0
 
     assert "actual effort unknown; actual spend unknown; 1 unknown costs" in output.getvalue()
+
+
+def test_rework_requires_a_shared_identifier():
+    rows = report.project_rows([
+        {"stage": "verdict", "kind": "review", "verdict": "FAIL"},
+        {"pr": None, "stage": "fix"},
+        {"pr": "", "stage": "ui-fix"},
+        {"stage": "agent", "model": "missing"},
+        {"pr": None, "stage": "agent", "model": "null"},
+        {"pr": "", "stage": "agent", "model": "empty"},
+        {"pr": 70, "stage": "agent", "model": "pr"},
+        {"pr": "i7", "stage": "agent", "model": "issue"},
+        {"pr": "70", "stage": "verdict", "kind": "review", "verdict": "FAIL"},
+        {"pr": "70", "stage": "verdict", "kind": "review", "verdict": "FAIL"},
+        {"pr": "i7", "stage": "land-fix"},
+    ])
+
+    assert [(row["model"], row["rework"]) for row in rows] == [
+        ("missing", "false"), ("null", "false"), ("empty", "false"),
+        ("pr", "true"), ("issue", "true"),
+    ]
