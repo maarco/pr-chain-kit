@@ -141,7 +141,7 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     pc.land = lambda pr, head, reviewer: ls.pop(0) if len(ls) > 1 else ls[0]
     pc.cover_moved_head = lambda pr, a, old, tag, first: (cvs.pop(0) if cvs else cover)
     a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True,
-                              max_ui=3, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix")
+                              max_ui=3, review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix")
     kw = {x: flags.pop(x) for x in ("from_gate", "approved", "seed") if x in flags}
     a.land = not flags.pop("no_land", False)
     a.__dict__.update(flags)
@@ -758,7 +758,7 @@ check("fix: a failed head fetch is FETCH-FAILED, not an error out of fix()", fir
 check("review: a failed head fetch is FETCH-FAILED, not an error out of review()", first_or_raised(real.review, 9, 1, "review", "m", False, fix_too=True), "FETCH-FAILED")
 check("UI review: a failed head fetch is FETCH-FAILED, not an error out of ui_review()", first_or_raised(real.ui_review, 9, 1, "h0", types.SimpleNamespace(ui_model="ui")), "FETCH-FAILED")
 check("addendum: a failed head fetch is FETCH-FAILED, not an error out of cover_moved_head()",
-      first_or_raised(real.cover_moved_head, 9, types.SimpleNamespace(gate_model="gate", no_post=True), "old0", "c1", "h0"), "FETCH-FAILED")
+      first_or_raised(real.cover_moved_head, 9, types.SimpleNamespace(gate_model="gate", addendum_model="gate", escalate_model="gate", no_post=True), "old0", "c1", "h0"), "FETCH-FAILED")
 check("FETCH-FAILED is a retryable end state", "FETCH-FAILED" in real.RETRYABLE, True)
 real.fetch = lambda info: "m"
 for changed, want, kept in ((True, "FAIL", True), (False, "PASS", False)):

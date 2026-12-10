@@ -645,7 +645,7 @@ def agent_land_fix(ctx, args):
 def ui_carry(ctx, args):
     pc = ctx.pc
     if ctx.how == "addendum" and "addendum" not in ctx.reviewer:
-        ctx.reviewer += f", {ctx.a.gate_model} merge-only addendum"
+        ctx.reviewer += f", {ctx.a.addendum_model} merge-only addendum"
     if ctx.ui and ctx.ui_vp and not ctx.approved and not ctx.a.vision_ok:
         # The screenshots belong to an older head. They still hold when the head moved only by merging main and main brought in
         # no UI file (#1057). Anything else, or a diff git cannot compute: shoot the new head.
