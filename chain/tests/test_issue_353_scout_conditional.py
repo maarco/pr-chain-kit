@@ -2,7 +2,6 @@
 import ast
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 TREE = ast.parse((ROOT / "bin" / "pr-chain").read_text())
 SCOUT = next(node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "scout")

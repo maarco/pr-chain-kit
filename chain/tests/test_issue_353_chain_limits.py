@@ -2,6 +2,7 @@
 the chain always read, and a rate-limit block stops a pr-chain process with `RESULT: LIMITED until=<epoch>` and exit 75
 without starting gh."""
 import hashlib
+import importlib
 import importlib.machinery
 import importlib.util
 import json
@@ -18,7 +19,7 @@ os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), PR
                   KIT_WORK=tempfile.mkdtemp(prefix="gh353-chain-work-"), GH_TOKEN="ghp_" + "C" * 36)
 os.environ.pop("PR_CHAIN_DRY", None)
 sys.path.insert(0, str(ROOT / "chain"))
-import github  # noqa: E402
+github = importlib.import_module("github")
 
 loader = importlib.machinery.SourceFileLoader("prchain353", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain353", loader))
@@ -37,7 +38,8 @@ def route(path, body, status=200, etag=None):
 def fake(argv, env=None, cwd=None, timeout=300, input=None):
     a = [str(x) for x in argv[1:]]
     calls.append(a)
-    ok = lambda out: subprocess.CompletedProcess(argv, 0, out, "")  # noqa: E731
+    def ok(out):
+        return subprocess.CompletedProcess(argv, 0, out, "")
     if a[:2] == ["api", "user"]:
         return ok("chainbot\n")
     if a[:2] == ["api", "rate_limit"]:
@@ -83,8 +85,10 @@ route(f"repos/{REPO}/commits/{SHA}/status?per_page=100", {"total_count": 0, "sta
 
 # 1. list_prs: every field pick and rank read, in the shape `gh pr list --json` gave.
 prs = pc.list_prs()
-want = set("number,title,isDraft,headRefName,headRefOid,mergeStateStatus,author,isCrossRepository,additions,deletions,"
-           "files,body,labels,closingIssuesReferences,baseRefName".split(","))
+want = {
+    "number", "title", "isDraft", "headRefName", "headRefOid", "mergeStateStatus", "author", "isCrossRepository",
+    "additions", "deletions", "files", "body", "labels", "closingIssuesReferences", "baseRefName",
+}
 assert want <= set(prs[0]), want - set(prs[0])
 p = prs[0]
 assert p["files"] == [{"path": "src/app.py", "additions": 4, "deletions": 2}] and p["additions"] == 4
@@ -132,7 +136,7 @@ pathlib.Path(STATE, "logins.json").write_text(json.dumps({hashlib.sha256(token.e
 for r in github.RESOURCES:
     github.Guard("procbot").trip(r, "primary", time.time() + 600, "test")
 env = dict(os.environ, GH_TOKEN=token, PATH=f"{bindir}:{os.environ['PATH']}")
-proc = subprocess.run([sys.executable, "-B", str(ROOT / "bin/pr-chain"), "pick"], env=env, capture_output=True, text=True,
+proc = subprocess.run([sys.executable, "-B", str(ROOT / "bin/pr-chain"), "pick"], env=env, capture_output=True, text=True, check=False,
                       timeout=120)
 assert proc.returncode == 75, (proc.returncode, proc.stdout[-400:], proc.stderr[-800:])
 assert "RESULT: LIMITED until=" in proc.stdout, proc.stdout[-400:]

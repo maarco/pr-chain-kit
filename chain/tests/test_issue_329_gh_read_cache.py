@@ -6,6 +6,7 @@ chain/github.py: inside the window no request at all, after it a conditional req
 nothing changed. A second module load stands for a second pr-chain process of the same repo."""
 import importlib.machinery
 import importlib.util
+import importlib
 import json
 import os
 import pathlib
@@ -19,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=tempfile.mkdtemp(prefix="ghcache329--prc"),
                   PR_CHAIN_STATE_DIR=tempfile.mkdtemp(prefix="ghcache329-state-"), GH_TOKEN="ghp_" + "E" * 36)
 sys.path.insert(0, str(ROOT / "chain"))
-import github  # noqa: E402
+github = importlib.import_module("github")
 
 calls = []  # gh_json calls (commit dates) and gh starts (lists), as argument tuples
 SLOW = [0]
@@ -34,7 +35,8 @@ def fake_gh(*args, **_kwargs):
 
 def spawn(argv, env=None, cwd=None, timeout=300, input=None):
     a = tuple(str(x) for x in argv[1:])
-    ok = lambda out: subprocess.CompletedProcess(argv, 0, out, "")  # noqa: E731
+    def ok(out):
+        return subprocess.CompletedProcess(argv, 0, out, "")
     if a[:2] == ("api", "user"):
         return ok("owner\n")
     if a[:2] == ("api", "graphql"):
