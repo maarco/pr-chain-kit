@@ -59,7 +59,7 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
 .pf .hd{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .pf .nm{font:600 13px var(--sans);letter-spacing:-.005em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pf .tag{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--hi)}
-.pf dl{display:grid;grid-template-columns:44px minmax(0,1fr);gap:1px 10px;margin:0;font:11px var(--mono)}
+.pf dl{display:grid;grid-template-columns:64px minmax(0,1fr);gap:1px 10px;margin:0;font:11px var(--mono)}
 .pf dt{color:var(--faint)}.pf dd{margin:0;color:var(--mid);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pf dd.raw{color:var(--muted)}
 .pf.new{background:var(--well);justify-content:center}
@@ -117,7 +117,7 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
  <span class="f" style="font-size:11px">A running chain keeps what it started with. Each save keeps a backup beside models.json.</span></div>
 </div>
 
-<h2>Stage Profiles <span>a named set of six stage commands · applying one writes models.json</span></h2>
+<h2>Stage Profiles <span>a named set of stage commands · applying one writes models.json</span></h2>
 <div class="grid" id="profiles"></div>
 <div class="act" style="margin-top:8px"><span class="msg" id="pmsg"></span></div>
 
@@ -129,7 +129,7 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
 <div class="note">Precedence for a stage: a command flag, then the env var PR_CHAIN_&lt;STAGE&gt;_MODEL, then models.json, then the built-in model. A stage set to a command runs that line exactly. Never gpt-6-astra. A command still used by a stage or a profile cannot be deleted.</div>
 </main><script>
 const $=i=>document.getElementById(i),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const ROLES=["review","fix","gate","ui","build","scout"];
+const ROLES=["review","fix","gate","ui","build","scout","redesign","escalate","addendum"];
 let D=null;const stageDraft={};const cmdDraft={};let newCmd=null;
 // "codex · gpt-6-luna · high" from a full command line
 function parse(cmd){cmd=String(cmd||'');
@@ -173,7 +173,7 @@ function paintProfiles(){
   <div class="act">${p.active?'<a aria-disabled="true">Applied</a>':`<a class="go" data-apply="${esc(p.name)}">Apply</a>`}<a data-load="${esc(p.name)}">Load Into Stages</a><a class="del" data-del="${esc(p.name)}">Delete</a></div></div>`).join('')
  +`<div class="pf new"><div class="lb" style="font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)">New Profile</div>
   <input id="pname" spellcheck="false" placeholder="profile name" autocomplete="off">
-  <div class="f" style="font-size:11px">Saves the six stage values shown above, edits included.</div>
+  <div class="f" style="font-size:11px">Saves the stage values shown above, edits included.</div>
   <div class="act"><a class="go" id="savep">Save Stages As Profile</a></div></div>`;
  $('savep').onclick=()=>post({save_profile:$('pname').value.trim(),models:Object.fromEntries(ROLES.map(r=>[r,stageVal(r)]))},$('pmsg'));
 }
