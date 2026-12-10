@@ -164,10 +164,10 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
-| `AWAIT-HUMAN` | UI screenshots are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens opens the screenshots and Approve Screens adds the label for the screenshotted head |
+| `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. Retried after 1, 2, 4, then 8 hours; a new head frees it at once |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
-| `NEEDS-PERSON` | the PR-wide agent-run cap was reached, foreign-platform CI has no readable test failure or remains red after a fix, or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
+| `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry |
 | `BATCH-READY` | `[land] mode = "batch"`: approved at the audited head | nothing: `resume` lands it in a batch PR |
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
@@ -233,6 +233,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   needs at least three usable samples per stage or the total is shown as unknown. Effort scales recorded tokens,
   dollars and time by 0.75 (low), 1.0 (medium) or 1.5 (high). Parallelism changes elapsed time only. It is a
   planning estimate, not a charge or a live query of issue state.
+- Stages with a model setting: review, fix, gate, ui, build, scout, redesign (rewrites a PR stuck on one class of finding), escalate (continue or park at the run cap) and addendum (checks a head moved only by merging main). No agent picks its model any other way.
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
@@ -292,6 +293,9 @@ is missing from this page or the README.
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
+| `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
+| | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major or unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
+| | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
 | `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; none = ruff + pytest |

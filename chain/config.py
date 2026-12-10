@@ -26,6 +26,7 @@ import tomllib
 from pathlib import Path
 
 from atomic import write_json_atomic
+from dependencies import DEFAULT_DEP_AUTHORS, VALID_LAND_POLICIES
 from mise_env import keep_mise_home
 
 ROOT = Path(__file__).resolve().parents[1]          # the repo root: bin/, chain/, pr-chain.toml
@@ -262,6 +263,27 @@ class Cfg:
             self.updates_check_interval_hours = raw_interval
         else:
             self.updates_check_interval_hours = 6
+
+        deps = data.get("dependencies", {})
+        if not isinstance(deps, dict):
+            raise SystemExit("pr-chain.toml [dependencies] must be a table")
+        raw_dep_authors = deps.get("authors", list(DEFAULT_DEP_AUTHORS))
+        if not isinstance(raw_dep_authors, list) or not all(isinstance(a, str) and a.strip() for a in raw_dep_authors):
+            raise SystemExit("pr-chain.toml [dependencies].authors must be a list of non-empty strings")
+        self.dep_authors = tuple(raw_dep_authors)
+        dep_policy = deps.get("land_policy", "major_human")
+        if dep_policy not in VALID_LAND_POLICIES:
+            raise SystemExit(
+                f"pr-chain.toml [dependencies].land_policy = {dep_policy!r}: must be one of {', '.join(VALID_LAND_POLICIES)}"
+            )
+        self.dep_land_policy = dep_policy
+        dep_paths_re = str(deps.get("human_paths_regex", "") or "")
+        if dep_paths_re:
+            try:
+                re.compile(dep_paths_re)
+            except re.error as exc:
+                raise SystemExit(f"pr-chain.toml [dependencies].human_paths_regex is not a valid regex: {exc}") from None
+        self.dep_human_paths_re = dep_paths_re
 
 
 CFG = Cfg()                       # unconfigured: nothing is read until configure() or configure_standalone() runs

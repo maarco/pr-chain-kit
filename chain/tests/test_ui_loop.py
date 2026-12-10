@@ -48,7 +48,7 @@ def scenario(name, reviews, uis, fixes, want, want_trace, max_ui=3):
     pc.review, pc.ui_review, pc.fix = review, ui_review, fix
     pc.human_gate = lambda pr, head, ui_vp, a, **kw: (st.update(gate=head), "AWAIT-HUMAN")[1]
     a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True,
-                              max_ui=max_ui, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix")
+                              max_ui=max_ui, review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix")
     check(name + " status", pc.run_chain(1, a), want)
     check(name + " stages", st["trace"], want_trace)
     return st

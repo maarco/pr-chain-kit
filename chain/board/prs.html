@@ -162,8 +162,11 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||(!d.retry_capped&&!/
   :(hasNeeds?`Label: <code>chain/needs-person</code> (set by <code>pr-chain</code> · status <code>${esc(ch.status||'')}</code>)`:'');
  if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON'&&!hasNeeds)return`<div class="at"><div class="ah"><span class="dim">Nothing To Do Yet</span><span class="f">${when}</span></div><div>A new push arrived after this stop (the head is now ${d.head.slice(0,8)}). The loop runs this pull request again on its own within about 10 minutes.</div></div>`;
  let what='',steps=[];
-
- if(ch.status==='AWAIT-HUMAN'){what='The UI review passed. The chain posted screenshots of the changed screens and waits for your look before it merges.';
+ if(ch.status==='AWAIT-HUMAN'&&ch.gate_kind==='dependency'){what=`Review and audit passed for this dependency update${ch.dep_reason?' ('+esc(ch.dep_reason)+')':''}. It waits for your approval before it merges.`;
+  steps=[`Review the breaking-change summary: <a data-attn="g">Show Summary Here</a> or ${gh('Open It On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
+   `It looks safe: <a data-attn="a">Approve Update</a> adds the label ${cp(d.human_label||'human-approved')}, or add it ${gh('on GitHub',d.url)}. The loop then waits for CI and merges on its next lap.`,
+   `Changes needed: leave a comment on the pull request saying what to adjust. The fixer takes the comment on the next lap and the reviews start over.`]}
+ else if(ch.status==='AWAIT-HUMAN'){what='The UI review passed. The chain posted screenshots of the changed screens and waits for your look before it merges.';
   const shots=d.screens?.files?.length;
   steps=[`Look at the screenshots: ${shots?`<a data-attn="s">View Screens (${shots})</a>`:'<a data-attn="g">Show Them Here</a>'} or ${gh('Open Them On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
    `They look right: ${shots?'<a data-attn="a">Approve Screens</a> adds the label '+cp(d.human_label||'human-approved')+', or add it '+gh('on GitHub',d.url):`${gh('on GitHub',d.url)}, add the label ${cp('human-approved')}`}. The loop then waits for CI and merges on its next lap.`,
@@ -202,16 +205,16 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  const c=d.checks,ch=d.chain,st=d.merged?'MERGED':d.state==='CLOSED'?'CLOSED':d.draft?'DRAFT':'OPEN',th=only?d.thread.filter(x=>x.verdict):d.thread;
  keepDl();$('dh').innerHTML=`<h1><span class="num">#${d.n}</span>${esc(d.title)}</h1>
  <div class="facts">${esc(d.author)} · <span class="mono">${esc(d.branch)}</span> into <span class="mono">${esc(d.base)}</span> · head <span class="mono">${d.head.slice(0,8)}</span> · opened ${since(d.created)} · updated ${since(d.updated)}</div>${attn(d)}
- <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a href="${esc(d.url)}/files" target="_blank" rel="noopener">Open Diff</a><a data-copy="${esc(d.branch)}">Copy Branch</a><a data-copy="${d.head}">Copy Head SHA</a><a data-copy="pr-chain run ${d.n} --land">Copy Chain Command</a>${d.screens?.files?.length?`<a id="screens">View Screens (${d.screens.files.length})</a>`:''}${ch?.status==='AWAIT-HUMAN'&&d.screens?.files?.length?'<a id="approve" class="ok">Approve Screens</a>':''}<a id="fresh">Refresh</a>${approvalMsg?`<span class="${approvalMsg.ok?'ok':'bad'}">${esc(approvalMsg.text)}</span>`:''}</div>
+ <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a href="${esc(d.url)}/files" target="_blank" rel="noopener">Open Diff</a><a data-copy="${esc(d.branch)}">Copy Branch</a><a data-copy="${d.head}">Copy Head SHA</a><a data-copy="pr-chain run ${d.n} --land">Copy Chain Command</a>${d.screens?.files?.length?`<a id="screens">View Screens (${d.screens.files.length})</a>`:''}${ch?.status==='AWAIT-HUMAN'&&d.screens?.files?.length?'<a id="approve" class="ok">Approve Screens</a>':ch?.status==='AWAIT-HUMAN'&&ch?.gate_kind==='dependency'?'<a id="approve" class="ok">Approve Update</a>':''}<a id="fresh">Refresh</a>${approvalMsg?`<span class="${approvalMsg.ok?'ok':'bad'}">${esc(approvalMsg.text)}</span>`:''}</div>
  <dl>${kv('State',`<span class="${vcls(st)}">${low(st)}</span>${d.merged?' '+ago(d.merged)+' ago':''}`)}
  ${kv('Review',d.review?`<span class="${vcls(d.review)}">${low(d.review)}</span>`:'none yet')}
  ${kv('Merge State',d.merge?`<span class="${vcls(d.merge)}">${low(d.merge)}</span>${d.mergeable==='CONFLICTING'?' <span class="bad">conflicts</span>':''}`:'')}
  ${kv('Checks',`${c.ok} pass${c.fail?` · <span class="bad">${c.fail} failing</span>`:''}${c.wait?` · <span class="warn">${c.wait} running</span>`:''}${c.skip?` · ${c.skip} skipped`:''}`)}
  ${kv('Tokens',d.tok?tk(d.tok)+' used by chain agents'+us(d.usd)+(d.usd?' at API rates':''):'none recorded')}
  ${kv('Size',`+${d.add} −${d.rem} in ${d.nfiles} files · ${d.ncommits} commits`)}
- ${kv('Linked Issues',d.issues.length?d.issues.map(i=>`<a class="link" href="/issues#${i.n}" title="Open In The Issues Tab">#${i.n}</a>`).join(' '):d.issue_gate?'<span class="warn">none, required by the repository gate</span>':'none')}
+ ${kv('Linked Issues',d.issues.length?d.issues.map(i=>`<a class="link" href="/issues#${i.n}" title="Open In The Issues Tab">#${i.n}</a>`).join(' '):d.dep?.is_dep?'<span class="dim">not required (dependency PR)</span>':d.issue_gate?'<span class="warn">none, required by the repository gate</span>':'none')}
  ${kv('Labels',d.labels.map(esc).join(', '))}
- ${kv('Kind',d.ui===true?'UI, stops for a human review':d.ui===false?'no UI, merges after Audit and CI':'')}
+ ${kv('Kind',d.dep?.is_dep?`dependency (${esc(d.dep.bump||'update')}, ${d.dep.needs_human?'stops for a human approval':'auto-lands after Audit and CI'})`:d.ui===true?'UI, stops for a human review':d.ui===false?'no UI, merges after Audit and CI':'')}
  ${kv('Chain',ch?`<span class="${vcls(ch.status||'')}">${low(ch.status)}</span>${ch.last_verdict?` · last verdict <span class="${vcls(ch.last_verdict)}">${low(ch.last_verdict)}</span>`:''} · round ${ch.round??0}${ch.head&&ch.head!==d.head?' · <span class="warn">head moved since</span>':''}`:'never run')}
  </dl>${ch&&ch.why&&!attn(d)?`<dl class="one">${kv('Chain Note',chainNote(ch.why))}</dl>`:''}`;
  $('det').innerHTML=`${c.items.length?`<h2>Checks Needing Attention</h2><table>${c.items.map(i=>`<tr><td class="k ${i.k==='fail'?'bad':'warn'}">${esc(i.res)}</td><td>${i.url?`<a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.name)}</a>`:esc(i.name)}</td><td class="dim">${esc(i.flow)}</td></tr>`).join('')}</table>`:''}
@@ -245,8 +248,9 @@ function galleryDraw(){if(!gallery)return;document.getElementById('gallery')?.re
  g.innerHTML=`<div class="gh"><span>${esc(title)}</span><span class="ga">${approve?'<a id="gapprove" class="ok">Approve Screens</a>':''}<a id="gclose">Close</a></span></div><div class="gb">${content}</div>`;
  g.onclick=e=>{if(e.target.id==='gclose'){galleryClose();return}if(e.target.id==='gapprove'){approveScreens();return}const item=e.target.closest('[data-image]');if(item){gallery.index=+item.dataset.image;galleryDraw();return}if(e.target.hasAttribute('data-image-close')){gallery.index=-1;galleryDraw()}};document.body.append(g)}
 function galleryStep(delta){if(!gallery||gallery.index<0)return;gallery.index=(gallery.index+delta+gallery.files.length)%gallery.files.length;galleryDraw()}
-async function approveScreens(){if(!det?.screens?.files?.length)return;const d=det,label=d.human_label||'human-approved',count=d.screens.files.length,head=d.screens.head||'';
- if(!confirm(`Approve the ${count} screens of #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`))return;
+async function approveScreens(){const d=det;if(!d)return;const depGate=d.chain?.gate_kind==='dependency'&&!d.screens?.files?.length;if(!d.screens?.files?.length&&!depGate)return;const label=d.human_label||'human-approved',head=depGate?(d.chain?.gate_head||''):(d.screens.head||'');
+ const promptMsg=depGate?`Approve dependency update #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`:`Approve the ${d.screens.files.length} screens of #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`;
+ if(!confirm(promptMsg))return;
  try{const r=await fetch(`/api/pr/${d.n}/approve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({head})}),data=await r.json();approvalMsg={ok:r.ok&&!!data.saved,text:data.saved||data.error||'approval failed'}}catch(e){approvalMsg={ok:false,text:'approval request failed'}}
  await loadDet(true)}
 async function allowRuns(){const d=det;if(!d?.runs||runMsg)return;const more=runMore;runMsg={ok:true,text:`Allowing ${more} more runs…`};redraw();

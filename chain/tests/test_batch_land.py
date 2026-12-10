@@ -194,7 +194,7 @@ def ledger_rows(stage):
     return [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r.get("stage") == stage]
 
 
-ARGS = types.SimpleNamespace(land=True, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix", no_post=True)
+ARGS = types.SimpleNamespace(land=True, review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix", no_post=True)
 
 
 @contextlib.contextmanager
@@ -289,7 +289,7 @@ for engine in ("py", "flow"):
         landed = []
         pc.land = lambda pr, head, reviewer, approve_only=False: (landed.append((pr, head, approve_only)), "APPROVED" if approve_only else "MERGED")[1]
         a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True,
-                                  max_ui=3, review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix")
+                                  max_ui=3, review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix")
         got = pc.run_chain(1, a)
         check(f"chain ({engine}): ends BATCH-READY", got, "BATCH-READY")
         check(f"chain ({engine}): one approve-only land call", landed, [(1, "h0", True)])
