@@ -432,6 +432,7 @@ check("stack broken: the PR fixer never ran", left["fixes_left"], 1)
 # the real ui_review: a STACK-BROKEN first line becomes STACK-DOWN, posts nothing, and is judged again on the next run
 ucalls = []
 real = importlib.machinery.SourceFileLoader("pc2", str(pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain")).load_module()
+__import__("gh_legacy").legacy(real)  # its gh_json stubs answer the GitHub client too (#353)
 _real_sh0 = real.sh
 real.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="") if c[:1] == ("gh",) else _real_sh0(*c, **k)  # tests never reach GitHub: every gh call is a no-op success unless a check stubs sh itself
 real.pr_info = lambda pr: dict(title="t", body="", author={"login": "owner"}, files=[{"path": "packages/web/frontend/src/App.tsx"}])

@@ -1143,8 +1143,9 @@ function paintBatch(){if(!batchS)return;const o=batchS.open,rd=batchS.ready||[],
 async function batchTick(){try{batchS=await (await fetch('/api/batch')).json();paintBatch()}catch(e){}}
 async function lists(){const get=async u=>{try{const d=await (await fetch(u)).json();return d.error?null:d}catch(e){return null}};
  const [a,b]=await Promise.all([get('/api/prs?state=open'),get('/api/issues?state=open')]);
- if(a){prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML='<div class="dim">GitHub did not answer. Trying again in a minute.</div>';
- if(b){isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML='<div class="dim">GitHub did not answer. Trying again in a minute.</div>'}
+ const u=(window.lastS||{}).github_paused_until,none='<div class="dim">'+(u?'GitHub rate limit: paused until '+new Date(u*1000).toTimeString().slice(0,5)+'.':'GitHub did not answer. Trying again in a minute.')+'</div>';
+ if(a){prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML=none;
+ if(b){isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML=none}
 function feed(a){const el=$('feed'),ev=(a&&a.events)||[];
  $('who').textContent=a&&a.dir?a.dir+(a.idle!=null?(a.idle<90?' · writing now':' · quiet '+Math.max(1,Math.round(a.idle/60))+' min'):''):'';
  $('who').className=a&&a.idle!=null&&a.idle<90?'live':'';
@@ -1469,9 +1470,9 @@ def pr_rows(which):
     """PRs in `gh pr list --json LIST_FIELDS` shape, read through the client. The client lists closed PRs, merged ones
     included, so merged keeps only the MERGED ones. Closing links and review decisions come from GraphQL, which covers
     open PRs only."""
-    client = gh_client()
-    rows = client.prs(state="open" if which == "open" else "closed", max_pages=1, files=True, merge_state=True,
-                      links=which == "open")
+    client = gh_client()  # merge state of open PRs rides on the 10-minute links query: no per-PR read for a list
+    rows = client.prs(state="open" if which == "open" else "closed", max_pages=1, limit=40 if which == "open" else 100,
+                      files=True, links=which == "open")
     if which == "merged":
         rows = [r for r in rows if r["state"] == "MERGED"]
     rows = rows[:40]
@@ -1852,10 +1853,12 @@ def issue_row(r, referenced_prs=()):
 
 
 def issue_rows(which):
-    """Issues in `gh issue list --json ILIST_FIELDS` shape, read through the client. The client's answer has number,
-    title, state, labels and assignees only: author, dates, stateReason and closing PRs stay blank in issue_row."""
-    rows = gh_client().issues(state=which, max_pages=3 if which == "open" else 1)
-    return rows[:300 if which == "open" else 80]
+    """Issues in `gh issue list --json ILIST_FIELDS` shape. Open ones (the page's timed list) through the client's
+    conditional reads; closed ones keep the one gh read, which alone has the closing PRs."""
+    if which == "open":
+        return gh_client().issues(state="open", max_pages=10, limit=300)
+    return json.loads(github.run(["issue", "list", "--state", which, "--limit", "80", "--json", ILIST_FIELDS],
+                                 cwd=str(CHECKOUT), timeout=60, check=True).stdout or "[]")
 
 
 def issue_list(which, fresh=False):
@@ -2333,7 +2336,8 @@ def spend_table():
         days[r["ts"][:10]] = days.get(r["ts"][:10], 0) + tok
         dusd[r["ts"][:10]] = dusd.get(r["ts"][:10], 0.0) + usd
     try:
-        idx = {q["number"]: q for q in gh_json("spendidx", 600, lambda: gh_client().prs(state="all", max_pages=4, links=True))}
+        idx = {q["number"]: q for q in gh_json("spendidx", 600, ["pr", "list", "--state", "all", "--limit", "400", "--json",
+                                                                  "number,title,state,headRefName,closingIssuesReferences"])}
     except (Exception, github.Limited):
         idx = {}
     try:
