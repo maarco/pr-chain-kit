@@ -44,3 +44,12 @@ class LegacyClient:
 def legacy(mod):
     mod._CLIENT[:] = [LegacyClient(mod)]
     return mod
+
+
+def offline():
+    """Answer every gh process (any loaded module, the guard's identity lookups included) the way a gh with no network
+    would: exit 1. Call it after loading bin/pr-chain or the board, which set their own spawn at import."""
+    import subprocess
+    import github
+    github.set_spawn(lambda argv, env=None, cwd=None, timeout=300, input=None:
+                     subprocess.CompletedProcess(argv, 1, "", "gh is stubbed in tests"))
