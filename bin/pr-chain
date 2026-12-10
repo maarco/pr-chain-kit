@@ -3121,7 +3121,7 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     except AgentRunLimit as exc:
         return die(pr, "NEEDS-PERSON", str(exc))
     except github.Limited as lim:  # GitHub said stop: end this run uncounted (TRANSIENT_WHY), then stop the process
-        die(pr, "ERROR", str(lim))
+        die(pr, "FETCH-FAILED", str(lim))
         raise
 
 
