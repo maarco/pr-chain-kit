@@ -23,6 +23,7 @@ h2 span{letter-spacing:.02em;text-transform:none;color:var(--muted);font-weight:
 .act a{color:var(--muted);cursor:pointer;user-select:none}.act a:hover{color:var(--fg)}
 .act a.go{color:var(--hi)}.act a.go:hover{color:oklch(0.88 0.17 128)}.act a.del:hover{color:var(--bad)}
 .act a[aria-disabled=true]{color:var(--faint);pointer-events:none}
+.retry{background:none;border:0;color:var(--mid);cursor:pointer;font:inherit;text-decoration:underline;padding:0}
 .msg{font:11px var(--mono);color:var(--muted)}.msg.ok{color:var(--hi)}.msg.bad{color:var(--bad)}
 input,select,textarea{background:var(--well);border:0;border-radius:6px;color:var(--fg);font:11.5px var(--mono);padding:5px 9px;outline:none}
 input:focus,select:focus,textarea:focus{background:var(--raise)}
@@ -110,6 +111,7 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
 </div>
 
 <h2>Per Stage <span>what the next chain runs · <span class="mono" id="mfile"></span></span></h2>
+<div id="config-error" class="bad" role="alert" hidden><span id="config-error-text"></span> <button id="config-retry" class="retry" type="button">Retry</button></div>
 <div class="stages"><div id="stages" class="dim" style="padding:8px">Reading the config…</div>
  <div class="bar"><div class="act"><a id="savemod" class="go">Save Stages</a><a id="resetmod">Discard Edits</a><span class="msg" id="mmsg"></span></div>
  <span class="f" style="font-size:11px">A running chain keeps what it started with. Each save keeps a backup beside models.json.</span></div>
@@ -212,7 +214,12 @@ function paintProviders(){
 }
 function paint(){if(!D)return;paintLoop();paintStages();paintProfiles();paintCommands();paintProviders();paintPrompts()}
 
-async function load(){try{const r=await(await fetch('/api/config')).json();if(!r.error){D=r;paint()}}catch(e){}}
+let loadVersion=0;
+async function load(){const version=++loadVersion;try{const response=await fetch('/api/config'),r=await response.json();
+ if(!response.ok||r.error)throw new Error(r.error||`HTTP ${response.status}`);
+ if(version!==loadVersion)return;D=r;paint();$('config-error').hidden=true
+ }catch(e){if(version!==loadVersion)return;$('config-error-text').textContent='Could not load config: '+(e.message||String(e));$('config-error').hidden=false;if(!D)$('stages').textContent=''}}
+$('config-retry').onclick=load;
 async function post(body,msg,after){try{const r=await(await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
  msg.textContent=r.error?r.error:(r.saved||'saved');msg.className='msg '+(r.error?'bad':'ok');
  if(!r.error){if(after)after();D=r;document.activeElement&&document.activeElement.blur&&document.activeElement.blur();paint()}}catch(e){msg.textContent=String(e);msg.className='msg bad'}}
