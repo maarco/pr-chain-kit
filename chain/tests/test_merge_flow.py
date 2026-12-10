@@ -281,11 +281,11 @@ def _check(name: str, state: str) -> dict[str, str]:
 def _fake_gh_pr_list(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> list[list[str]]:
     calls = []
 
-    def run(args, **kwargs):
-        calls.append(args)
-        return SimpleNamespace(stdout=json.dumps(items))
+    def run(args, **kwargs):  # github.run takes gh's arguments without the gh binary (#353)
+        calls.append(list(args))
+        return SimpleNamespace(stdout=json.dumps(items), returncode=0)
 
-    monkeypatch.setattr("merge_flow.subprocess.run", run)
+    monkeypatch.setattr("merge_flow.github.run", run)
     return calls
 
 

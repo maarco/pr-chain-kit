@@ -13,16 +13,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SKIP_PREFIXES = ("chain/tests/", "vendor/", "starter-pack/")  # tests, vendored code and starter kits are not product code
 SKIP_FILES = {"chain/github.py", "chain/config.py"}  # github.py is the one runner; config.py defines gh_bin()
 SCRIPT_PREFIXES = ("bin/", "agent-kit/")  # scripts here may have no .py suffix
-ALLOW = {
-    # moved by the pr-chain and board lanes; the lead removes this list when merging
-    "bin/pr-chain",
-    "bin/pr-chain-board",
-}
+ALLOW: set[str] = set()
 # kit.gh_env reads a token with `gh auth token --user <account>`: a local keyring read that makes no GitHub request.
 # It cannot go through github.run() because the guard is keyed by the identity this read produces.
 TOKEN_READS = {"agent-kit/kit.py"}
-# chain_steps calls bin/pr-chain's sh helper through the module alias pc; the pr-chain lane moves that helper.
-WRAPPER_CALLS = {"chain/chain_steps.py": 'pc.sh("gh"'}
+# bin/pr-chain's sh() hands every gh call to github.run(); chain_steps calls it through the module alias pc.
+WRAPPER_CALLS = {"chain/chain_steps.py": 'pc.sh("gh"', "bin/pr-chain": 'sh("gh"'}
 NOT_GH = {"which", "print", "get", "getenv", "getattr", "setdefault", "startswith", "endswith"}  # take "gh" as text
 SHELL_GH = re.compile(r"(?:^|[\s;&|(`])gh\s+(?:pr|api|issue|repo|release|auth|run)\b")
 
