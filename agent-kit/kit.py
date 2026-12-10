@@ -100,6 +100,7 @@ def gh_bin() -> str:
 
 def gh_env(account: str) -> dict[str, str]:
     """os.environ plus GH_TOKEN for one logged-in gh account. Never prints the token; never runs `gh auth switch`."""
+    # Not via github.run(): this local read gives the token whose account the rate-limit guard is keyed by (#353).
     token = subprocess.run([gh_bin(), "auth", "token", "--user", account], capture_output=True, text=True,
                            check=True).stdout.strip()
     return dict(os.environ, GH_TOKEN=token)

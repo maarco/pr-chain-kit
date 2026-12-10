@@ -22,6 +22,8 @@ import time
 from urllib.parse import quote
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "chain"))
+import github
 import kit  # noqa: E402
 
 REPO = kit.REPO
@@ -37,9 +39,15 @@ if reviewed != head:
 
 
 def gh(user, *args, check=True):
-    proc = subprocess.run([kit.gh_bin(), *args], check=False, capture_output=True, text=True, env=kit.gh_env(user))
-    if proc.returncode and check:
-        sys.exit(f"STOP: gh {' '.join(args[:2])} failed: {proc.stderr[:300]}")
+    try:
+        proc = github.run(list(args), env=kit.gh_env(user), check=True)
+    except github.Limited as lim:  # GitHub paused this account: the chain reads RESULT and retries after `until`
+        print(f"RESULT: {lim.result()}")
+        sys.exit(github.EX_LIMITED)
+    except github.GitHubError as err:
+        if check:
+            sys.exit(f"STOP: gh {' '.join(args[:2])} failed: {str(err)[:300]}")
+        return subprocess.CompletedProcess(args, 1, "", str(err))  # check=False callers read returncode and stderr
     return proc.stdout if check else proc
 
 
