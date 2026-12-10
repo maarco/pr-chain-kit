@@ -8,8 +8,11 @@ head (NEEDS-HUMAN, waiting at the human gate, merged) are not FREE, so they are 
 new push changes them. With a slot left and no free PR it builds a free issue into a draft PR (`pr-chain auto`), unless
 issue building is off (WORK/NO-BUILD, the board /config toggle). An `auto` that ends having built nothing (empty or
 scout-skipped RESULT) starts no new one for IDLE seconds; PR launches are never delayed by that backoff.
-No free PR and no free slot: sleep 10
-minutes (30 s when chains are still out). A PR is tried at most twice per 6 hours (guards a retry loop).
+No free PR and no free slot: nap IDLE (20) s, or 10 s while chains are out. A PR is tried at most twice per 6 hours
+(guards a retry loop). GitHub (#353): while the account is blocked nothing starts, not even `pick`, and the loop naps in
+60 s pieces until the block ends. A GitHub limit (exit 75 or LIMITED) is not a crash. A build or resume slot that ends
+with no RESULT line twice in a row waits 30 s, 60 s... (600 s at most); WORK/loop-slots.json records that for `pr-chain
+status`. The rate limit is read every 60 s (a free GET /rate_limit).
 
 Threads: the board-config.json in the work folder ({"threads": 1..8}), editable on the board /config page.
 Read fresh every lap; the count may go up and down live. Fewer threads never kills a running chain: extra
@@ -31,7 +34,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chain"))
 import config  # noqa: E402
+import github  # the one GitHub client: guard blocks, budgets, scrub (#353)
+from atomic import write_json_atomic
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
+
 config.ensure_standalone()
 if not CONF.configured:  # no repo set (or only the template's owner/name): nothing to loop over, and no gh call may happen
     print("pr-chain-loop: no repo is configured, so there is nothing to run. Set [repo] slug in pr-chain.toml "
@@ -47,6 +53,7 @@ CFG = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CONF.board_config or WORK
 STOP = WORK / "STOP"
 ROW = re.compile(r"^\s*(\d+)\s+\d+\s+\S+\s+\S+\s+\S+\s+FREE\s*$")
 IDLE = 20  # seconds between looks when nothing is free (was 10 min; 11-14)
+NOTED_PAUSE = 0  # the GitHub block end the loop last announced: each block is announced once (#353)
 tries = {}  # pr -> [timestamps]
 UPDATE_ROOT = None
 UPDATE_MODULE = None
@@ -62,6 +69,10 @@ except Exception:
 
 def say(msg):
     print(f"[{time.strftime('%H:%M:%S')}] loop: {msg}", flush=True)
+
+
+def hms(epoch):
+    return time.strftime("%H:%M:%S", time.localtime(epoch))
 
 
 def threads():
@@ -130,15 +141,26 @@ def spawn_logged_current(log, *args, allow_exec=True):
     return result
 
 
-def last_result(log, pos):
-    """The last RESULT line a run wrote after `pos` in its log, or None."""
+def run_output(log, pos):
+    """What a run wrote to its log after `pos` (its own output only); '' when the log cannot be read."""
     try:
         with open(log, "rb") as fh:
             fh.seek(pos)
-            res = re.findall(r"^RESULT: (.*)$", fh.read().decode(errors="replace"), re.M)
+            return fh.read().decode(errors="replace")
     except OSError:
-        return None
+        return ""
+
+
+def last_result(log, pos):
+    """The last RESULT line a run wrote after `pos` in its log, or None."""
+    res = re.findall(r"^RESULT: (.*)$", run_output(log, pos), re.MULTILINE)
     return res[-1] if res else None
+
+
+def last_line(log, pos):
+    """The last non-empty line a run wrote after `pos`, or ''."""
+    lines = [x.strip() for x in run_output(log, pos).splitlines() if x.strip()]
+    return lines[-1] if lines else ""
 
 
 def built_nothing(result):
@@ -163,7 +185,72 @@ def ended(pr, p, log, pos):
     return f"{res}: {why}" if why and st.get("status") == res else res
 
 
+def backoff_secs(streak):
+    """Wait after `streak` no-RESULT ends in a row: none for the first, then 30 s, 60, 120..., 600 s at most (#353)."""
+    return 0 if streak < 2 else min(30 * 2 ** (streak - 2), 600)
+
+
+def slot_health():
+    """{slot: {"no_result_streak", "last_error", "next_start"}} from WORK/loop-slots.json; on disk, so a re-exec keeps it."""
+    try:
+        return json.loads((WORK / "loop-slots.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def backoff_until(slot):
+    """Epoch before which a build or resume slot may not start again; 0 when it may."""
+    return slot_health().get(slot, {}).get("next_start", 0)
+
+
+def limited(res, rc):
+    """A GitHub block ended this child: exit 75 (github.EX_LIMITED), or a RESULT line that starts with LIMITED."""
+    return rc == github.EX_LIMITED or (res or "").startswith("LIMITED")
+
+
+def slot_ended(slot, p, log, pos):
+    """A child ended. A GitHub limit is noted and is not a crash. A build or resume slot that ends with no RESULT line
+    twice in a row waits (see backoff_secs); a RESULT line clears its streak. Writes WORK/loop-slots.json (#353)."""
+    res = last_result(log, pos)
+    if limited(res, p.returncode):
+        end = github.paused_until()
+        say(f"#{slot} stopped by a GitHub rate limit" + (f" until {hms(end)}" if end else ""))
+        return
+    if not (str(slot).startswith("build") or slot == "resume"):
+        return
+    health = slot_health()
+    streak = 0 if res is not None else health.get(slot, {}).get("no_result_streak", 0) + 1
+    wait = backoff_secs(streak)
+    health[slot] = {"no_result_streak": streak, "last_error": github.scrub(last_line(log, pos))[:200],
+                    "next_start": time.time() + wait}
+    write_json_atomic(WORK / "loop-slots.json", health)
+    if wait:
+        say(f"#{slot} ended with no RESULT line {streak} times in a row; it waits {wait} s before it starts again")
+
+
+def start_pause():
+    """0 when a child may start now; else the epoch GitHub's block on this account ends. Announces each block once (#353)."""
+    global NOTED_PAUSE
+    until = github.paused_until()
+    if not until:
+        NOTED_PAUSE = 0
+    elif until != NOTED_PAUSE:
+        NOTED_PAUSE = until
+        say(f"GitHub paused until {hms(until)}; starting nothing")
+    return until
+
+
+def poll_budget():
+    """GET /rate_limit (free): records both budgets for low water. A failed read is logged, never raised (#353)."""
+    try:
+        github.rate_limit()
+    except Exception as exc:  # noqa: BLE001 - the loop must outlive a failed budget read
+        say(f"rate limit read failed: {github.scrub(str(exc))[:200]}")
+
+
 def pick_free():
+    if start_pause():  # `pick` is a gh read too: nothing starts during a GitHub block (#353)
+        return []
     table = subprocess.run([sys.executable, "-B", CHAIN, "pick", *TAG], capture_output=True, text=True).stdout
     now = time.time()
     free = []
@@ -201,6 +288,7 @@ def main():
     running = {}  # pr -> [process, its run log, log size when it started]
     last_others = 0
     last_resume = 0.0
+    last_budget = 0.0  # when the GitHub budget was last read: every 60 s (#353)
     next_auto = 0.0  # earliest time a new `auto` may start after one ended having built nothing (11-16)
     last_drain_note = ""
     try:
@@ -228,12 +316,16 @@ def main():
             for pr in [n for n, v in running.items() if v[0].poll() is not None]:
                 p, log, pos = running.pop(pr)
                 say(f"#{pr} ended {ended(pr, p, log, pos)}")
+                slot_ended(pr, p, log, pos)
                 if str(pr).startswith("build"):  # an empty auto backs off for IDLE s; one that worked clears it
                     if built_nothing(last_result(log, pos)):
                         next_auto = time.time() + IDLE
-                        say(f"no buildable issue; next build look in {IDLE // 2} min")  # once per backoff, not per lap
+                        say(f"no buildable issue; next build look in {IDLE} s")  # once per backoff, not per lap
                     else:
                         next_auto = 0.0
+            if time.time() - last_budget >= 60:  # the budgets for low water: one free GET /rate_limit a minute (#353)
+                last_budget = time.time()
+                poll_budget()
             active_now = max(len(running), chains_out())
             if UPDATE_ROOT is not None:
                 try:
@@ -265,10 +357,14 @@ def main():
                 _reexec_if_selected(idle=active_now == 0)
             if STOP.exists():
                 break
+            until = start_pause()
+            if until:  # GitHub's block is on: no resume, pick, run or auto start; 60 s naps keep the budget poll and STOP going
+                nap(min(60, until - time.time()))
+                continue
             limit = threads()
             # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: it has its own lock
             # and lands each PR under that PR's claim. It used to wait for every chain to end, so approvals sat for hours (11-14).
-            if "resume" not in running and time.time() - last_resume > 180:
+            if "resume" not in running and time.time() - last_resume > 180 and time.time() >= backoff_until("resume"):
                 log = WORK / "logs" / "resume.log"
                 launched = spawn_logged_current(log, "resume", allow_exec=not running)
                 if launched is not None:
@@ -297,7 +393,8 @@ def main():
             # no free PR but a slot left: build an issue into a draft PR (one build at a time), unless building is switched off
             builds = [k for k in running if str(k).startswith("build")]
             slot = next((f"build{i}" for i in (1, 2, 3) if f"build{i}" not in running), None)  # at most 3 builds at once
-            if max(len(running), chains_out()) < limit and slot and not (WORK / "NO-BUILD").exists() and time.time() >= next_auto:
+            if (max(len(running), chains_out()) < limit and slot and not (WORK / "NO-BUILD").exists() and time.time() >= next_auto
+                    and time.time() >= backoff_until(slot) and not start_pause()):
                 log = WORK / "logs" / f"run-{slot}.log"  # one new build per lap, so two builds never pick the same issue at once
                 say(f"auto slot: an urgent issue, else the next free PR, else a free issue ({len(builds) + 1}/3, output: {log})")
                 launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)  # a built PR that passes goes on to CI and the merge, like any PR
@@ -312,7 +409,7 @@ def main():
             if running or others:
                 nap(10)
             else:
-                say(f"no free PR; next look in {IDLE // 10} min")
+                say(f"no free PR; next look in {IDLE} s")
                 nap(IDLE)
         say("STOP file present; stopped")
     finally:
