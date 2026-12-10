@@ -3945,7 +3945,7 @@ def scout(a):
     d.mkdir(parents=True)
     wt = wt_for(d)
     make_wt(wt, main)
-    allissues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "400", "--json", "number,title,state")
+    allissues = gh_client().issues(state="all", max_pages=4, limit=400)
     (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
     brief = d / "brief.md"
     brief.write_text(render("scout.md", MAXISSUES=a.scout_max, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
