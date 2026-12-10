@@ -8,7 +8,7 @@ import re
 import subprocess
 import time
 
-import config
+import github
 
 APP_REQUIRED = {
     "contents": "write",
@@ -102,13 +102,21 @@ def _response_parts(output: str) -> tuple[dict, dict[str, str]]:
     return headers, body if isinstance(body, dict) else {}
 
 
-def run_doctor(slug: str, *, run=subprocess.run, printer=print, environ=None, signer=_sign_jwt) -> dict:
+def _gh(args, env, run=None):
+    """One gh call for the doctor, through github.run() so the account's rate-limit guard covers it. `run` is a test
+    seam: a subprocess.run-like function that replaces the gh start; production never passes it."""
+    if run is None:
+        return github.run(args, env=env, check=False, timeout=20)
+    argv = [github.gh_bin(), *args]
+    return run(argv, capture_output=True, text=True, check=False, env=env, timeout=20)
+
+
+def run_doctor(slug: str, *, run=None, printer=print, environ=None, signer=_sign_jwt) -> dict:
     """Check App installation grants or classic-token scopes using the configured gh executable.
 
     gh obtains credentials from its normal secret store or GH_TOKEN/GITHUB_TOKEN environment. Only
     response metadata is parsed; subprocess output and errors are never displayed or persisted.
     """
-    api = config.gh_bin()
     source_env = os.environ if environ is None else environ
     app_id = source_env.get("PR_CHAIN_GITHUB_APP_ID")
     private_key = source_env.get("PR_CHAIN_GITHUB_APP_PRIVATE_KEY")
@@ -119,16 +127,19 @@ def run_doctor(slug: str, *, run=subprocess.run, printer=print, environ=None, si
         except RuntimeError:
             app_env = None
     result = None
+    paused = ""  # GitHub's pause message when the account's budget stopped a read
     commands = [
-        ([api, "api", "--include", f"repos/{slug}/installation"], app_env or source_env),
-        ([api, "api", "--include", "user"], source_env),
+        (["api", "--include", f"repos/{slug}/installation"], app_env or source_env),
+        (["api", "--include", "user"], source_env),
     ]
-    for index, (argv, child_env) in enumerate(commands):
+    for index, (args, child_env) in enumerate(commands):
         try:
-            proc = run(argv, capture_output=True, text=True, check=False, env=child_env, timeout=20)
+            proc = _gh(args, child_env, run)
         except (OSError, subprocess.TimeoutExpired):
             proc = None
         if proc is None or proc.returncode:
+            if proc is not None and proc.returncode == github.EX_LIMITED:
+                paused = proc.stderr
             continue
         headers, body = _response_parts(proc.stdout)
         grants = body.get("permissions")
@@ -146,7 +157,7 @@ def run_doctor(slug: str, *, run=subprocess.run, printer=print, environ=None, si
             break
     if result is None:
         result = {"type": "unknown", "missing": [], "excessive": [],
-                  "unverifiable": ["Could not inspect GitHub permissions; check the gh login and repository access"],
+                  "unverifiable": [paused or "Could not inspect GitHub permissions; check the gh login and repository access"],
                   "ok": False}
     lines = [f"Git permissions for {slug} ({result['type']}):"]
     lines.extend(f"missing: {item}" for item in result["missing"])

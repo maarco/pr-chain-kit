@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import github  # the one gh runner (#353): its per-account rate-limit guard covers every gh start
+
 logger = logging.getLogger(__name__)
 
 IGNORED_PREFIXES = ("changes/",)  # one fragment per PR, never shared
@@ -299,7 +301,7 @@ def parse_window_body(body: str) -> tuple[str, dict[int, str]] | None:
 
 
 def _gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+    return github.run(list(args), check=True).stdout
 
 
 def open_window(root: Path, remote: str, repo: str, branch: str, result: dict[str, Any], heads: list[Head]) -> str:
@@ -367,7 +369,7 @@ def land_window(root: Path, remote: str, repo: str, branch: str, number: int, ch
         _gh(
             "pr", "merge", str(number), "--repo", repo, "--merge", "--match-head-commit", window
         )  # GitHub refuses a moved head
-    except (subprocess.CalledProcessError, RuntimeError) as e:
+    except (subprocess.CalledProcessError, github.GitHubError) as e:
         refused = e
     state = json.loads(_gh("pr", "view", str(number), "--repo", repo, "--json", "state"))["state"]
     if refused and state != "MERGED":  # an auto-merge bot can merge it on the approval, before the explicit merge
@@ -401,11 +403,9 @@ def fetch(repo: Path, remote: str, refspecs: list[str]) -> None:
 
 def _gh_open_prs(repo: str) -> list[dict[str, Any]]:
     fields = "number,isDraft,reviewDecision,statusCheckRollup,baseRefName,headRefOid"
-    out = subprocess.run(
-        ["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", str(OPEN_PR_LIMIT), "--json", fields],
+    out = github.run(
+        ["pr", "list", "--repo", repo, "--state", "open", "--limit", str(OPEN_PR_LIMIT), "--json", fields],
         check=True,
-        capture_output=True,
-        text=True,
     ).stdout
     items = json.loads(out)
     if len(items) >= OPEN_PR_LIMIT:
@@ -487,4 +487,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except github.Limited as lim:  # GitHub paused this account: the chain reads RESULT and retries after `until`
+        print(f"RESULT: {lim.result()}")
+        sys.exit(github.EX_LIMITED)
