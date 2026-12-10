@@ -29,6 +29,7 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .row .pr-badge{flex:none;border:1px solid rgba(120,190,33,.45);border-radius:4px;padding:0 5px;color:var(--hi);font:10px/1.5 var(--mono);white-space:nowrap}
 .row .a{font:10.5px var(--mono);color:var(--faint);white-space:nowrap}
 .row .s{grid-column:2/4;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .budget{grid-column:2/4;display:block;font-size:11px;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
 @media(max-width:520px){.row .s{white-space:normal;overflow:visible;text-overflow:clip}.row .budget{display:block;overflow-wrap:anywhere}}
 .ok{color:var(--hi)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--muted)}.f{color:var(--faint)}
 .mono{font-family:var(--mono);font-size:11px}
@@ -147,11 +148,11 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
    i.prs.forEach(p=>bits.push(`PR #${p.n}${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`));
    if(i.tok)bits.push(tk(i.tok)+' tokens'+us(i.usd));
    if(i.chain)bits.push(`build <span class="${vcls(i.chain)}">${low(i.chain)}</span>`);
-   if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));
+   if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));const meta=bits.join(' · ')||'no labels';
 
    const badge=i.prs.length?`<span class="pr-badge" title="${i.prs.length===1?'Linked pull request':'Linked pull requests'}">${i.prs.length===1?'PR #'+i.prs[0].n:i.prs.length+' PRs'}</span>`:'';
    return `<div class="row${i.n===sel?' sel':''}" data-n="${i.n}"><span class="n">#${i.n}</span><span class="t"><span class="title-text">${esc(i.title)}</span>${badge}</span><span class="a${seen[i.n]&&i.at>seen[i.n]&&i.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(i.at)}</span>
-  <span class="s">${bits.join(' · ')||'no labels'}${bits.length&&budget?' · ':''}${budget}</span></div>`}).join('')
+  <span class="s">${meta}</span>${budget}</div>`}).join('')
   :`<div class="empty">${items.length?'No issue matches the filter.':listHtml.loaded?'No '+which+' issues.':'Loading issues from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 async function loadList(fresh){try{const r=await (await fetch('/api/issues?state='+which+(fresh?'&fresh=1':''))).json();
