@@ -278,14 +278,21 @@ def _check(name: str, state: str) -> dict[str, str]:
     return {"__typename": "StatusContext", "context": name, "state": state}
 
 
-def _fake_gh_pr_list(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> list[list[str]]:
+def _fake_gh_pr_list(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> list[dict]:
     calls = []
 
-    def run(args, **kwargs):  # github.run takes gh's arguments without the gh binary (#353)
-        calls.append(list(args))
-        return SimpleNamespace(stdout=json.dumps(items), returncode=0)
+    class FakeClient:
+        def prs(self, **kwargs):
+            calls.append(kwargs)
+            return items
 
-    monkeypatch.setattr("merge_flow.github.run", run)
+        def checks(self, sha, **kwargs):
+            return []
+
+        def get_pages(self, path, **kwargs):
+            return []
+
+    monkeypatch.setattr("merge_flow._client_for", lambda _repo: FakeClient())
     return calls
 
 
@@ -296,7 +303,7 @@ def test_gh_open_prs_stops_when_the_list_reaches_its_limit(monkeypatch: pytest.M
     with pytest.raises(SystemExit, match=r"1000.*may be incomplete"):
         _gh_open_prs("owner/repo")
 
-    assert calls[0][calls[0].index("--limit") + 1] == "1000"
+    assert calls[0]["limit"] == 1000
 
 
 def test_gh_open_prs_returns_a_short_list_and_requests_1000(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,8 +313,8 @@ def test_gh_open_prs_returns_a_short_list_and_requests_1000(monkeypatch: pytest.
     ]
     calls = _fake_gh_pr_list(monkeypatch, items)
 
-    assert _gh_open_prs("owner/repo") == items
-    assert calls[0][calls[0].index("--limit") + 1] == "1000"
+    assert _gh_open_prs("owner/repo") == [item | {"statusCheckRollup": []} for item in items]
+    assert calls[0]["limit"] == 1000
 
 
 def test_ready_prs_need_approval_green_required_checks_and_no_draft() -> None:

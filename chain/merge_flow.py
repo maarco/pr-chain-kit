@@ -401,20 +401,32 @@ def fetch(repo: Path, remote: str, refspecs: list[str]) -> None:
     git(repo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", remote, *refspecs)
 
 
+_CLIENTS: dict[tuple[str, str], github.Client] = {}
+
+
+def _client_for(repo: str) -> github.Client:
+    work = Path(os.environ.get("KIT_WORK") or (Path.home() / ".local/state/pr-chain/work"))
+    key = (repo, str(work))
+    if key not in _CLIENTS:
+        _CLIENTS[key] = github.Client(repo, work)
+    return _CLIENTS[key]
+
+
 def _gh_open_prs(repo: str) -> list[dict[str, Any]]:
-    fields = "number,isDraft,reviewDecision,statusCheckRollup,baseRefName,headRefOid"
-    out = github.run(
-        ["pr", "list", "--repo", repo, "--state", "open", "--limit", str(OPEN_PR_LIMIT), "--json", fields],
-        check=True,
-    ).stdout
-    items = json.loads(out)
+    """Open PRs and their readiness data through the shared conditional client."""
+    client = _client_for(repo)
+    items = client.prs(state="open", max_pages=10, limit=OPEN_PR_LIMIT, links=True, max_age=60)
     if len(items) >= OPEN_PR_LIMIT:
         raise SystemExit(f"open PR list reached the {OPEN_PR_LIMIT}-PR limit; the list may be incomplete")
-    for item in items:  # gh pr list leaves review commits empty; the reviews API has them
+    for item in items:
+        item["statusCheckRollup"] = client.checks(item.get("headRefOid"), max_age=60)
         if item.get("reviewDecision") == "APPROVED" and not item.get("isDraft"):
-            jq = '.[] | select(.state == "APPROVED") | .commit_id'
-            approved = _gh("api", "--paginate", f"repos/{repo}/pulls/{item['number']}/reviews", "--jq", jq)
-            item["approvedCommits"] = approved.split()
+            reviews = client.get_pages(
+                f"repos/{repo}/pulls/{item['number']}/reviews?per_page=100",
+                max_pages=10, max_age=600,
+                project=lambda body: [{"state": row.get("state"), "commit_id": row.get("commit_id")} for row in body],
+            )
+            item["approvedCommits"] = [row["commit_id"] for row in reviews if row.get("state") == "APPROVED"]
     return items
 
 
