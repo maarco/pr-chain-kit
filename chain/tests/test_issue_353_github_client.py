@@ -163,6 +163,22 @@ try:
 except github.GitHubError as e:
     assert "partial" in str(e)
 
+# 4b. limit: the first N items like `gh --limit`, no error past them; a changed projection is a new cache key.
+fake = fresh()
+ISS = "repos/o/r4/issues?state=open&per_page=100"
+nxt = "https://api.github.com/repos/o/r4/issues?state=open&per_page=100&page=2"
+fake.answer(ISS, 200, [{"number": i, "title": "t", "state": "open", "user": {"login": "u"}} for i in range(100)],
+            headers={"link": f'<{nxt}>; rel="next"'}, etag='"i1"')
+got = github.Client("o/r4", WORK).issues(limit=50, max_pages=1)
+assert len(got) == 50 and got[0]["author"] == {"login": "u"} and "createdAt" in got[0], got[0]
+assert fake.count(nxt.split("/", 3)[3]) == 0, "read past the limit"
+try:
+    github.Client("o/r4", WORK).issues(max_pages=1)
+    raise AssertionError("a capped list without a limit passed for a whole list")
+except github.GitHubError:
+    pass
+assert github._shape_id(lambda b: [b, "x"]) != github._shape_id(lambda b: [b, "y"])
+
 # 5. Primary limit from headers: blocked until GitHub's reset; later calls do not start gh.
 fake = fresh()
 reset = int(time.time()) + 900

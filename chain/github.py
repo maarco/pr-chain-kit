@@ -171,7 +171,8 @@ def login_for(env=None) -> str:
     p = _SPAWN[0]([gh_bin(), "api", "user", "--jq", ".login"], env=e, timeout=30)
     login = (p.stdout or "").strip()
     if p.returncode or not re.fullmatch(r"[A-Za-z0-9-]+(\[bot\])?", login):
-        return "token-" + key  # stable for this token; the lookup is tried again next process
+        _LOGIN_MEMO[key] = "token-" + key  # stable for this token; looked up again by the next process, not every call
+        return _LOGIN_MEMO[key]
     with _locked(state_dir() / ".logins.lock"):
         try:
             known = json.loads(book.read_text())
@@ -464,6 +465,15 @@ def _next_path(link):
     return re.sub(r"^https?://[^/]+/(?:api/v3/)?", "", m.group(1)) if m else None
 
 
+def _shape_id(project):
+    """Name and code of a projection, so cached bodies of an older projection are never read back."""
+    if not project:
+        return "raw"
+    code = getattr(project, "__code__", None)
+    digest = hashlib.sha256((code.co_code + repr(code.co_consts).encode()) if code else b"").hexdigest()[:10]
+    return f"{getattr(project, '__qualname__', 'projected')}.{digest}"
+
+
 class Client:
     """Reads one repo through conditional requests and an on-disk cache shared by every process of the repo.
     Each account has its own cache folder, so one token never reads another token's answers."""
@@ -514,7 +524,7 @@ class Client:
         return self._get(path, max_age, project, stale)["body"]
 
     def _get(self, path, max_age, project, stale):
-        key = path + "#" + (getattr(project, "__qualname__", "projected") if project else "raw")  # one shape per key
+        key = path + "#" + _shape_id(project)  # one key per shape: a changed projection never serves an old shape
         entry = self._load(key)
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age \
                 and not (stale and stale(entry["body"])):
@@ -555,10 +565,10 @@ class Client:
         self._store("forever:" + path, {"fetched": time.time(), "body": body})
         return body
 
-    def get_pages(self, path, max_pages, max_age=15, project=None, items=None):
+    def get_pages(self, path, max_pages, max_age=15, project=None, items=None, limit=None):
         """Every page of a list, each page its own conditional read. items: the key holding the list when the
-        answer is an object (check runs). A list that still has a next page after max_pages raises: never a silently
-        short list."""
+        answer is an object (check runs). limit: the first `limit` items, like `gh ... --limit`. A list that still
+        has a next page after max_pages, short of limit, raises: never a silently short list."""
         out, page, total = [], path, None
         for _ in range(max_pages):
             entry = self._get(page, max_age, project, None)
@@ -568,11 +578,13 @@ class Client:
                 body = body.get(items) or []
             out.extend(body)
             page = _next_path(entry.get("link"))
-            if not page:
+            if not page or (limit and len(out) >= limit):
                 break
         else:
             if page:
                 raise GitHubError(f"GET {path}: more than {max_pages} pages; not returning a partial list")
+        if limit:
+            return out[:limit]
         if items and total is not None and total > len(out):
             raise GitHubError(f"GET {path}: {len(out)} of {total} {items} read; not returning a partial list")
         return out
@@ -590,6 +602,10 @@ class Client:
                 "base_repo": brepo.get("full_name"), "updated_at": p.get("updated_at"),
                 "merged_at": p.get("merged_at"), "closed_at": p.get("closed_at"), "merged": p.get("merged"),
                 "mergeable_state": p.get("mergeable_state")}
+
+    @classmethod
+    def _pr_page(cls, body):
+        return [cls._pr_item(p) for p in body]
 
     @staticmethod
     def _shape(it):
@@ -624,12 +640,12 @@ class Client:
             entry = self._get(f"repos/{self.repo}/pulls/{n}", 0, self._pr_item, None)
         return self._shape(entry["body"])
 
-    def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=15):
+    def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=15, limit=None):
         """PRs in `gh pr list --json` shape. files: add files/additions/deletions/changedFiles (per head SHA, read
-        once). merge_state: add mergeStateStatus (one conditional read per PR). links: add closingIssuesReferences
-        and reviewDecision from pr_links() (GraphQL, open PRs only)."""
+        once). merge_state: add mergeStateStatus (one conditional read per PR). links: add closingIssuesReferences,
+        reviewDecision and (unless merge_state) mergeStateStatus from pr_links() (GraphQL, open PRs, up to 10 min old)."""
         rows = self.get_pages(f"repos/{self.repo}/pulls?state={state}&per_page=100", max_pages, max_age,
-                              project=lambda body: [self._pr_item(p) for p in body])
+                              project=self._pr_page, limit=limit)
         out = [self._shape(it) for it in rows]
         link_map = self.pr_links() if links else {}
         for pr in out:
@@ -639,8 +655,11 @@ class Client:
                           deletions=sum(f["deletions"] for f in fl), changedFiles=len(fl))
             if merge_state:
                 pr["mergeStateStatus"] = self.pr(pr["number"], max_age=120).get("mergeStateStatus") or "UNKNOWN"
-            if links:
-                pr.update(link_map.get(pr["number"], {"closingIssuesReferences": [], "reviewDecision": None}))
+            if links:  # a PR newer than the last links read has none yet: no closing refs, merge state unknown
+                extra = {"closingIssuesReferences": [], "reviewDecision": None, "mergeStateStatus": "UNKNOWN",
+                         **link_map.get(pr["number"], {})}
+                pr.update({k: v for k, v in extra.items() if k != "mergeStateStatus" or "mergeStateStatus" not in pr})
+                pr["mergeStateStatus"] = pr["mergeStateStatus"] or "UNKNOWN"
         return out
 
     def checks(self, sha, max_age=15, settled_max_age=None):
@@ -676,22 +695,27 @@ class Client:
                  "createdAt": s["created_at"], "targetUrl": s["target_url"]} for s in stats]
         return out
 
-    def issues(self, state="open", max_pages=10, max_age=15):
-        """Issues (not PRs) in `gh issue list --json number,title,labels,assignees,state` shape."""
+    def issues(self, state="open", max_pages=10, max_age=15, limit=None):
+        """Issues (not PRs) in `gh issue list --json` shape: number, title, state, stateReason, labels, assignees,
+        author, createdAt, updatedAt, closedAt. Never the body (lists stay small on disk)."""
         def project(body):
             return [{"number": i["number"], "title": i.get("title") or "", "state": _upper(i.get("state")),
+                     "stateReason": _upper(i.get("state_reason")),
                      "labels": [{"name": lb.get("name")} for lb in i.get("labels") or []],
-                     "assignees": [{"login": a.get("login")} for a in i.get("assignees") or []]}
+                     "assignees": [{"login": a.get("login")} for a in i.get("assignees") or []],
+                     "author": {"login": (i.get("user") or {}).get("login")}, "createdAt": i.get("created_at"),
+                     "updatedAt": i.get("updated_at"), "closedAt": i.get("closed_at")}
                     for i in body if "pull_request" not in i]
         return self.get_pages(f"repos/{self.repo}/issues?state={state}&per_page=100", max_pages, max_age,
-                              project=project)
+                              project=project, limit=limit)
 
     LINKS_QUERY = ("query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
                    "pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
-                   "nodes{number reviewDecision closingIssuesReferences(first:25){nodes{number}}}}}}")
+                   "nodes{number reviewDecision mergeStateStatus closingIssuesReferences(first:25){nodes{number}}}}}}")
 
     def pr_links(self, max_age=600):
-        """{pr number: {closingIssuesReferences, reviewDecision}} for open PRs. REST has neither, so this is one
+        """{pr number: {closingIssuesReferences, reviewDecision, mergeStateStatus}} for open PRs. REST has the first
+        two nowhere and the last one PR at a time, so this is one
         GraphQL query, read at most every max_age seconds. While GraphQL is blocked the last good answer is used;
         with none, Limited is raised, never an empty answer."""
         key = f"graphql:pr-links:{self.repo}"
@@ -710,7 +734,7 @@ class Client:
                     out[node["number"]] = {
                         "closingIssuesReferences": [{"number": x["number"]}
                                                     for x in (node.get("closingIssuesReferences") or {}).get("nodes") or []],
-                        "reviewDecision": node.get("reviewDecision")}
+                        "reviewDecision": node.get("reviewDecision"), "mergeStateStatus": node.get("mergeStateStatus")}
                 if not conn["pageInfo"]["hasNextPage"]:
                     break
                 after = conn["pageInfo"]["endCursor"]

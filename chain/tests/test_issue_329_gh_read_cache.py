@@ -35,6 +35,7 @@ def load():
     loader = importlib.machinery.SourceFileLoader("prchain329", str(ROOT / "bin/pr-chain"))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain329", loader))
     loader.exec_module(mod)
+    __import__("gh_legacy").legacy(mod)  # its gh_json stubs answer the GitHub client too (#353)
     mod.gh_json = fake_gh
     mod.chain_pushed = lambda _head: False
     return mod
