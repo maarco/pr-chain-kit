@@ -234,7 +234,10 @@ class Cfg:
             raise SystemExit("pr-chain.toml [agent].env must be a table")
         self.agent_env = dict(agent_env)
         # [agent] env_allowlist: when set (even empty) a stage agent sees only these names plus [agent] env. None = off.
-        self.env_allowlist = tuple(agent["env_allowlist"]) if agent.get("env_allowlist") is not None else None
+        allowlist = agent.get("env_allowlist")
+        if allowlist is not None and (not isinstance(allowlist, list) or not all(isinstance(key, str) for key in allowlist)):
+            raise SystemExit("pr-chain.toml [agent].env_allowlist must be a list of names")
+        self.env_allowlist = tuple(allowlist) if allowlist is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
