@@ -389,9 +389,9 @@ def project_rows(rows):
             issues_by_pr[raw_pr] = int(raw_pr[1:])
         if row.get("stage") == "end" and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
-        if row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
+        if key and row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
             review_fails.add(key)
-        if row.get("stage") in ("fix", "ui-fix", "land-fix"):
+        if key and row.get("stage") in ("fix", "ui-fix", "land-fix"):
             fixes.add(key)
         if row.get("stage") == "agent":
             agents.append(row)
