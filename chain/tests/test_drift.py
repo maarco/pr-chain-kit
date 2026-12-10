@@ -235,7 +235,7 @@ def scenario(name, review_script, land_script, ci_script=None, main_only=True, w
         return r
     pc.land = land
     a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True, max_ui=2,
-                              review_model="rev", gate_model="gate", ui_model="ui", fix_model="fix")
+                              review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix")
     got = pc.run_chain(1, a, approved=approved)
     check(name + " status", got, want)
     if want_kinds is not None: check(name + " stages", st["kinds"], want_kinds)

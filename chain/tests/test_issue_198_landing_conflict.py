@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as temp:
     loader.exec_module(pc)
     pc.WORK.joinpath("prs/1").mkdir(parents=True)
     args = SimpleNamespace(max_rounds=4, max_audits=2, max_ui=3, vision_ok=False, no_gate=False,
-                           no_post=True, no_human=True, land=True, review_model="review", gate_model="gate",
+                           no_post=True, no_human=True, land=True, review_model="review", gate_model="gate", addendum_model="gate", escalate_model="gate",
                            ui_model="ui", fix_model="fix")
     info = {"state": "OPEN", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "files": [], "headRefOid": "old"}
     def scenario(mode, outcome="merged", approval_ok=True):
