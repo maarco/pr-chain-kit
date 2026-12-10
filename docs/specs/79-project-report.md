@@ -20,7 +20,7 @@ The existing `report` command accepts `--export csv|markdown`; without it, exist
 - If agent cost is absent, the row is retained and `cost_status` says `unknown`.
 - If an integer cost or duration is too large to convert safely for numeric validation, the row is retained and that value is `unknown`.
 - If PR size or an estimate is absent, the export labels it `unknown` rather than using zero.
-- If a PR has a failed review or fix stage, its report row marks rework true.
+- If a PR or issue key has a failed review or fix stage, its report row marks rework true. Rows without a key are not linked to those events.
 - If a PR finishes merged, it counts as a success; other final states count in the denominator.
 - If no outcomes exist, Markdown reports the rates as `n/a`.
 
