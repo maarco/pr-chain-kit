@@ -428,6 +428,9 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
   retry makes GitHub extend a secondary limit.
 - A loop slot (a build or `resume`) that ends without a `RESULT` line twice in a row waits 30 s, then 60 s, up to
   10 minutes; `pr-chain status` shows the streak and its last line (`<work>/loop-slots.json`).
+- Running the kit's tests on a host whose loops are live: set both `PR_CHAIN_STATE_DIR` and `XDG_STATE_HOME` to a
+  throwaway folder. Some tests start child scripts with every `PR_CHAIN_` variable removed, and those children
+  would otherwise write the live accounts' guard files.
 
 ## Guards
 
