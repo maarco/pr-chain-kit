@@ -282,7 +282,7 @@ is missing from this page or the README.
 | `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
-| | `env_allowlist` | unset | when set, an agent sees only these names plus `env`; token-like values are dropped |
+| | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
