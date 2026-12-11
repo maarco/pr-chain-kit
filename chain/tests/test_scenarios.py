@@ -347,12 +347,15 @@ check("label cleared when the state clears", [c[-1] for c in GH_CALLS if c[:3] =
 state(status="STUCK", head="h0", stuck_head="h0"); check("pick: STUCK stays parked at its own head", free(), False)
 check("pick: STUCK is free after a new push", free(dict(P, headRefOid="h1")), True)
 state(status="NEEDS-PERSON", head="h0", chain_label="chain/needs-person")
+saved_gh_json = pc.gh_json
+pc.gh_json = lambda *a, **k: {"labels": []}  # the current read confirms the person removed it
 check("pick: NEEDS-PERSON is held while its label is on, even at a new head",
       free(dict(P, headRefOid="h1", labels=[{"name": "chain/needs-person"}])), False)
 check("pick: NEEDS-PERSON is free once a person removed the label", free(dict(P, labels=[])), True)
 state(status="NO-VERDICT", head="h0", retries={"h0": 3}, chain_label="chain/needs-person")
 check("pick: retry cap with chain/needs-person on stays parked", free(dict(P, labels=[{"name": "chain/needs-person"}])), False)
 check("pick: retry cap is free once a person removed the label", free(dict(P, labels=[])), True)
+pc.gh_json = saved_gh_json
 # ---------------------------------------------------------------- very low limits: an agent that can never finish
 F = ("review", "FAIL")
 scenario("max_rounds 1, the review always fails: RESTING after one round", "RESTING", reviews=[F], fixes=["OK"], max_rounds=1)
