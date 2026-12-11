@@ -243,6 +243,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
+- The board's provider catalog in `providers.json` records subscription or per-token billing, per-model prices,
+  and quota fallback order. A stage provider change runs the configured executable's local `--version` check without sending a model request.
+  A quota error can advance to the next configured provider; ordinary errors do not. Missing or old prices are
+  marked unknown, and a run records the provider it used.
 
 ## Configuration reference
 
@@ -342,6 +346,16 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+- On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
+  in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
+  To enable supervised stop, save-and-stop, and custom-message controls on Linux, set
+  the `supervised_controls` key in `[agent]` to `true` after restarting every chain process sharing the work directory
+  on this version. This requires user systemd and cgroup v2; other hosts leave it disabled. Agent messages
+  are cooperative and can time out with an unknown outcome. Verified stops retain the stage worktree;
+  failed cleanup leaves a durable claim hold. See [the control design](specs/72-board-locked-pr-actions.md)
+  before enabling or recovering a held run.
+
+![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
   When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ### Per-issue spend budgets

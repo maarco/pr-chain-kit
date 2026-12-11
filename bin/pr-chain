@@ -63,6 +63,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
@@ -71,6 +72,10 @@ import config  # noqa: E402
 import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
+import agent_mailbox  # noqa: E402
+import agent_registry  # noqa: E402
+import agent_scope  # noqa: E402
+import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import recovery  # noqa: E402  opted-in stage agent recovery
@@ -853,9 +858,8 @@ def excluded_branches():
 
 def pid_alive(pid):
     try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
+        return procs.pid_alive(pid)
+    except (OSError, ValueError, TypeError, OverflowError):
         return False
 
 
@@ -903,9 +907,13 @@ def owner_reason(p, ps_text):
         pid = (claim / "pid").read_text().strip() if (claim / "pid").exists() else ""
         if pid_alive(pid):
             return f"claimed by live chain pid {pid}"
+        if (claim / "control-hold.json").exists():
+            return "agent scope requires verified cleanup before this PR can run"
     sp = state_path(n)
     if sp.exists():
         st = json.loads(sp.read_text())
+        if st.get("status") == "STOPPED" and st.get("operator_stopped"):
+            return "stopped by operator; run the chain manually to resume"
         if st.get("chain_label_pending") == NEEDS_PERSON_LABEL and st.get("head") == p["headRefOid"]:
             try:
                 chain_label(n, NEEDS_PERSON_LABEL)
@@ -1073,6 +1081,8 @@ def claim(pr):
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = CLAIMS / str(pr)
         if d.exists():
+            if (d / "control-hold.json").exists():
+                return False  # a dead supervisor does not prove its controlled scope is empty
             pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
             if pid_alive(pid):
                 return False
@@ -1089,7 +1099,7 @@ def release(pr):
     with open(locks / str(pr), "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = CLAIMS / str(pr)
-        if d.exists():
+        if d.exists() and not (d / "control-hold.json").exists():
             shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1128,7 +1138,29 @@ def model_defaults():
 # --- named commands (board /config, 2026-11-13): a stage value "cmd:<name>" runs commands.json[<name>] verbatim,
 # with <brief.md> replaced by the brief path. Profiles in profiles.json map the six stages to these names.
 COMMANDS_FILE = MODELS_FILE.with_name("commands.json")
+PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 BRIEF_SLOT = "<brief.md>"
+
+
+def configured_providers():
+    try:
+        data = json.loads(PROVIDERS_FILE.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def provider_for_model(model):
+    name = getattr(model, "name", None) or (str(model)[4:] if str(model).startswith("cmd:") else None)
+    if not name:
+        return None, None
+    for provider_name, provider in configured_providers().items():
+        if isinstance(provider, dict) and provider.get("command") == f"cmd:{name}":
+            return provider_name, provider
+    return None, None
+
+
+QUOTA_ERROR = re.compile(r"\b429\b|too many requests|quota|rate.?limit|insufficient[_ ]quota|usage limit|billing limit|out of credits", re.I)
 
 
 class Cmd(str):
@@ -1314,6 +1346,30 @@ class AgentRunLimit(Exception):
     """An agent launch would exceed the PR-wide run limit."""
 
 
+def preserve_control_ref(pr, cwd, outdir, run_id):
+    """Keep a stopped stage's detached commit reachable even if its worktree is later removed."""
+    try:
+        wt = wt_for(outdir)
+        if Path(cwd).resolve() != wt.resolve():
+            return ""
+        if not (wt / ".git").exists():
+            return "; could not preserve the stage commit as a Git ref"
+        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, timeout=30, check=False)
+        if head.returncode:
+            return "; could not preserve the stage commit as a Git ref"
+        ref = f"refs/pr-chain/agent-stops/{pr}/{run_id}"
+        saved = subprocess.run(["git", "-C", str(wt), "update-ref", ref, head.stdout.strip()],
+                               capture_output=True, text=True, timeout=30, check=False)
+        return f"; saved commit ref {ref}" if saved.returncode == 0 else "; could not preserve the stage commit as a Git ref"
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return "; could not preserve the stage commit as a Git ref"
+
+
+class AgentStopped(BaseException):
+    """A verified operator stop; preserve the active worktree."""
+
+
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     if not DRY:
@@ -1321,13 +1377,44 @@ def run_agent(role, model, brief, cwd, outdir, pr):
     why = None if role == ESCALATE_ROLE else cap_stop(pr)
     if why:
         raise AgentRunLimit(why)
-    def invoke():
-        profile = config.profile_for_stage(role)
-        home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
+    profile = config.profile_for_stage(role)
+
+    def one_attempt(selected, check_cap=False):
+        if check_cap and role != ESCALATE_ROLE:
+            why = cap_stop(pr)
+            if why:
+                raise AgentRunLimit(why)
+        home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
         try:
-            return _run_agent(role, model, brief, cwd, outdir, pr, home, profile)
+            if profile:
+                return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile)
+            return _run_agent(role, selected, brief, cwd, outdir, pr, home)
         finally:
             config.remove_stage_home(home)
+
+    def invoke():
+        result = one_attempt(model)
+        provider_name, provider = provider_for_model(model)
+        visited = {provider_name} if provider_name else set()
+        while provider and result.get("rc") and _quota_output(outdir) and provider.get("fallbacks"):
+            fallback = next((name for name in provider["fallbacks"] if name not in visited), None)
+            if fallback is None:
+                break
+            candidate = configured_providers().get(fallback)
+            if not isinstance(candidate, dict):
+                break
+            command = candidate.get("command", "")
+            try:
+                selected = resolve_cmd(command)
+            except (SystemExit, ValueError):
+                break
+            log(f"#{pr} {role} quota fallback: {provider_name} -> {fallback}")
+            visited.add(fallback)
+            result = one_attempt(selected, check_cap=True)
+            provider_name, provider = fallback, candidate
+            result["provider"] = fallback
+        return result
+
     if LIM["daily_token_cap"] == math.inf:
         return invoke()
     import fcntl
@@ -1336,6 +1423,12 @@ def run_agent(role, model, brief, cwd, outdir, pr):
         fcntl.flock(lk, fcntl.LOCK_EX)
         check_daily_token_cap()
         return invoke()
+
+
+def _quota_output(outdir):
+    text = "\n".join((outdir / name).read_text(errors="replace") for name in ("err.txt", "out.jsonl")
+                      if (outdir / name).exists())
+    return bool(QUOTA_ERROR.search(text))
 
 
 _STAGE_RUNNER = None
@@ -1377,6 +1470,20 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                                                   profile=profile),
                         fresh=True)
     prompt = f"Read {brief} and follow it exactly."
+    supervised = bool(getattr(CFG, "supervised_controls", False)) and type(pr) is int and not DRY
+    if supervised:
+        run_id = uuid.uuid4().hex
+        mailbox = agent_mailbox.AgentMailbox(outdir / "control", run_id)
+        helper = " ".join(shlex.quote(str(part)) for part in (sys.executable, ROOT / "chain/agent_control_cli.py",
+                                                                 "--root", outdir / "control", "--run", run_id))
+        guidance = (f"\nOperator controls: between work steps run `{helper} poll`. A non-null JSON request has an id and action. "
+                    f"For message: run `{helper} ack <id>`, follow the message, then `{helper} complete <id>`. "
+                    f"For save: acknowledge, preserve your work without bypassing sandbox restrictions, write a short handoff "
+                    f"to {outdir / 'control-handoff.md'}, then run `{helper} complete <id>` and wait for the supervisor to stop you. "
+                    f"If unable, run `{helper} fail <id> --detail <reason>`. A stop request is handled by the supervisor.\n")
+        # Named command templates receive the brief path instead of the prompt argument.
+        brief.write_text(brief.read_text() + guidance)
+        prompt += guidance
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
@@ -1385,7 +1492,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
             cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home)
         except Exception as e:
             log(f"#{pr} {role} agent not started: {e}")
-            result = dict(rc=125, secs=0, turns=None, cost=None, sandbox_error=str(e))
+            result = dict(rc=125, secs=0, turns=None, cost=None, provider=provider_for_model(model)[0],
+                          sandbox_error=str(e))
             ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
                    sandbox_profile=profile["name"] if profile else None, **result)
             return result
@@ -1410,7 +1518,43 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                 err.write(f"runner failed: {runner_error}\n")
             rc = 125
         else:
-            if CFG.recover_runs and selected_runner is None:
+            if supervised and selected_runner is not None:
+                # supervised controls live only in the local systemd scope: fail the start, never run uncontained
+                message = "supervised controls need the local runner; agent not started"
+                with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
+                    err.write(message + "\n")
+                rc = 125
+                runner_error = message
+            elif supervised:
+                with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
+                    scope = agent_scope.AgentScope()
+                    handoff = outdir / "control-handoff.md"
+                    def valid_handoff():
+                        return (not handoff.is_symlink() and handoff.is_file() and handoff.stat().st_size <= 16000
+                                and bool(handoff.read_text().strip()))
+                    saved_ref = [""]
+                    def preserve_before_confirm():
+                        saved_ref[0] = preserve_control_ref(pr, cwd, outdir, run_id)
+                        if "could not preserve" in saved_ref[0]:
+                            raise RuntimeError(saved_ref[0])
+                    result = controlled_agent.run_registered(scope, mailbox, agent_registry.AgentRegistry(WORK), pr, cmd,
+                                                             cwd=cwd, env=env, stdout=out, stderr=err, timeout=AGENT_TIMEOUT,
+                                                             validate_save=valid_handoff, before_confirm=preserve_before_confirm)
+                    rc = result['rc']
+                    audit_error = ""
+                    try:
+                        for request in mailbox.records():
+                            ledger(pr=pr, stage="agent-control-result", actor="board", action=request['action'],
+                                   request=request['id'], status=request['status'])
+                        if result['reason'] == 'stopped':
+                            ledger(pr=pr, stage="agent-control", action="stop", status="verified-stopped")
+                    except (OSError, agent_mailbox.MailboxError) as exc:
+                        audit_error = f"; control audit could not be written: {exc}"
+                    if result['reason'] == 'stopped':
+                        raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + saved_ref[0] + audit_error)
+                    if audit_error:
+                        log(audit_error)
+            elif CFG.recover_runs and selected_runner is None:
                 recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
                 action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
                 if action == "complete":
@@ -1493,9 +1637,11 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                     break
         except (OSError, ValueError, TypeError, AttributeError):
             pass
+        provider_name, _provider = provider_for_model(model)
         if tokens is None:
             tokens = agent_tokens(outdir, kind)
-        res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens,
+               "provider": provider_name, "sandbox_profile": profile["name"] if profile else None}
         compute_fields = {}
         if CFG.compute_enabled:
             try:
@@ -1508,7 +1654,6 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
         if runner_error:
             res["runner_error"] = runner_error
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
-               sandbox_profile=profile["name"] if profile else None,
                **res, **compute_fields)
         return res
     finally:
@@ -1728,8 +1873,7 @@ def stop_procs_in(path):
 
 def _alive(pid):
     try:
-        os.kill(pid, 0)
-        return True
+        return procs.pid_alive(pid)
     except OSError:
         return False
 
@@ -1751,6 +1895,8 @@ def drop_wt(path, force=False, quiet=False):
     """Remove one stage worktree and its code index. `force` is for a PR that merged or closed: nothing in its worktrees is
     worth keeping, so a dirty one goes too, and a folder git no longer knows (a renamed `.old<ts>` round) is deleted.
     `quiet`: a worktree that cannot go yet is not logged (the doctor tries again every lap)."""
+    if isinstance(sys.exc_info()[1], (AgentStopped, controlled_agent.CleanupUnverified, controlled_agent.RegistrationUnverified)):
+        return  # preserve the stage worktree while operator control is unwinding
     drop_index(path)
     stop_procs_in(path)
     config.remove_stage_tmp(path, worktree_root=WT_ROOT)
@@ -3110,6 +3256,16 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
         return "NEEDS-PERSON"
     except AgentRunLimit as exc:
         return die(pr, "NEEDS-PERSON", str(exc))
+    except AgentStopped as exc:
+        set_state(pr, status="STOPPED", operator_stopped=True, why=str(exc))
+        ledger(pr=pr, stage="end", status="STOPPED", why=str(exc))
+        release(pr)
+        return "STOPPED"
+    except (controlled_agent.CleanupUnverified, controlled_agent.RegistrationUnverified) as exc:
+        why = f"agent control needs verified cleanup: {str(exc)[:200]}"
+        set_state(pr, status="NEEDS-PERSON", why=why)
+        ledger(pr=pr, stage="agent-control-hold", why=why)
+        return "NEEDS-PERSON"  # the durable hold and claim remain for recovery
 
 
 def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
@@ -3123,7 +3279,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         return "CLAIMED"
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}  # how the last run ended
     if not DRY:
-        set_state(pr, status="running", started=now(), why="", last_verdict="", ci_wait="", ci_settled=False)
+        set_state(pr, status="running", started=now(), why="", last_verdict="", ci_wait="", ci_settled=False, operator_stopped=False)
         chain_label(pr, None)  # the parked state clears while a chain runs; die() labels it again if it parks
     info = pr_info(pr)
     if info["state"] != "OPEN":
