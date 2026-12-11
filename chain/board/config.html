@@ -117,6 +117,14 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
  <span class="f" style="font-size:11px">A running chain keeps what it started with. Each save keeps a backup beside models.json.</span></div>
 </div>
 
+<h2>Providers <span>billing, model prices per million tokens, command checks and quota fallbacks</span></h2>
+<div class="grid" id="providers"></div>
+<div class="cm new" id="newprovider"><div class="hd"><span class="nm">New Provider</span><span class="uses">A stage change checks the CLI arguments with local help; it never sends a model request.</span></div>
+ <div class="act" style="margin-top:8px"><input id="pn" placeholder="provider name"><select id="pb"><option value="subscription">subscription with usage limits</option><option value="per-token">per-token</option></select>
+ <select id="pcmd"></select><input id="pfallback" placeholder="fallback names, comma separated"><input id="pdate" type="date"><a class="go" id="padd">Save Provider</a><span class="msg" id="provmsg"></span></div>
+ <textarea id="pprices" rows="3" spellcheck="false" placeholder='{"model-name":{"input":1.0,"output":4.0}}'></textarea>
+</div>
+
 <h2>Stage Profiles <span>a named set of stage commands · applying one writes models.json</span></h2>
 <div class="grid" id="profiles"></div>
 <div class="act" style="margin-top:8px"><span class="msg" id="pmsg"></span></div>
@@ -158,7 +166,10 @@ function paintStages(){
  const box=$('stages');if(box.contains(document.activeElement)&&document.activeElement.tagName==='SELECT')return;
  box.className='';
  box.innerHTML=ROLES.map(r=>{const v=stageVal(r),c=cmdOf(v)||(D.commands||{})[r]||'',edited=r in stageDraft&&stageDraft[r]!==(D.models[r]||[])[0];
-  const opts=names().map(n=>`<option value="cmd:${esc(n)}"${v==='cmd:'+n?' selected':''}>${esc(n)}</option>`).join('')
+  const pv=D.provider_state?.providers||{};
+  const byProvider=Object.entries(pv).find(([,p])=>p.command===v)?.[0];
+  const opts=Object.entries(pv).map(([n,p])=>`<option value="provider:${esc(n)}"${byProvider===n?' selected':''}>provider · ${esc(n)} (${esc(p.billing)})</option>`).join('')
+   +names().map(n=>`<option value="cmd:${esc(n)}"${byProvider===undefined&&v==='cmd:'+n?' selected':''}>command · ${esc(n)}</option>`).join('')
    +(v&&!v.startsWith('cmd:')?`<option value="${esc(v)}" selected>${esc(v)} (model name)</option>`:'')
    +(v.startsWith('cmd:')&&!D.named[v.slice(4)]?`<option value="${esc(v)}" selected>${esc(v.slice(4))} (missing)</option>`:'');
   return `<div class="st"><span class="n">${r}</span><select data-r="${r}">${opts}</select><span class="sum">${summary(c)}</span><span class="src${edited?' edit':''}">${edited?'edited':esc(src(r))}</span><div class="line">${hl(c)}</div></div>`}).join('');
@@ -177,10 +188,10 @@ function paintProfiles(){
   <div class="act"><a class="go" id="savep">Save Stages As Profile</a></div></div>`;
  $('savep').onclick=()=>post({save_profile:$('pname').value.trim(),models:Object.fromEntries(ROLES.map(r=>[r,stageVal(r)]))},$('pmsg'));
 }
-function usesText(u){const a=[];if(u.stages.length)a.push(`stages <b>${esc(u.stages.join(', '))}</b>`);if(u.profiles.length)a.push(`profiles <b>${esc(u.profiles.join(', '))}</b>`);return a.length?'used by '+a.join(' · '):'not used'}
+function usesText(u){const a=[];if(u.stages.length)a.push(`stages <b>${esc(u.stages.join(', '))}</b>`);if(u.profiles.length)a.push(`profiles <b>${esc(u.profiles.join(', '))}</b>`);if(u.providers.length)a.push(`providers <b>${esc(u.providers.join(', '))}</b>`);return a.length?'used by '+a.join(' · '):'not used'}
 function paintCommands(){
  if($('commands').contains(document.activeElement))return;
- const rows=Object.entries(D.named||{}).map(([n,o])=>{const t=n in cmdDraft?cmdDraft[n]:o.cmd,dirty=n in cmdDraft&&cmdDraft[n]!==o.cmd,used=o.uses.stages.length||o.uses.profiles.length;
+ const rows=Object.entries(D.named||{}).map(([n,o])=>{const t=n in cmdDraft?cmdDraft[n]:o.cmd,dirty=n in cmdDraft&&cmdDraft[n]!==o.cmd,used=o.uses.stages.length||o.uses.profiles.length||o.uses.providers.length;
   return `<div class="cm"><div class="hd"><span class="nm">${esc(n)}</span><span class="uses">${summary(t)}<span class="sep">·</span>${usesText(o.uses)}</span>
    <div class="act">${dirty?'<span class="dirty">edited</span>':''}<a class="go" data-save="${esc(n)}"${dirty?'':' aria-disabled="true"'}>Save</a><a data-dup="${esc(n)}">Duplicate</a><a class="del" data-cdel="${esc(n)}"${used?' aria-disabled="true" title="still used"':''}>Delete</a></div></div>
    <textarea data-c="${esc(n)}" spellcheck="false" rows="2">${esc(t)}</textarea></div>`}).join('');
@@ -192,7 +203,16 @@ function paintCommands(){
  if($('ncsave'))$('ncsave').onclick=()=>post({save_command:{name:$('ncname').value.trim(),cmd:$('nccmd').value}},$('cmsg'),()=>{newCmd=null});
  if($('nccancel'))$('nccancel').onclick=()=>{newCmd=null;paintCommands()};
 }
-function paint(){if(!D)return;paintLoop();paintStages();paintProfiles();paintCommands();paintPrompts()}
+function paintProviders(){
+ const providers=D.provider_state?.providers||{};
+ $('providers').innerHTML=Object.entries(providers).map(([n,p])=>`<div class="pf"><div class="hd"><span class="nm" title="${esc(n)}">${esc(n)}</span><span class="tag">${esc(p.billing)}</span></div>
+  <div class="line">command ${esc(p.command)} · fallbacks ${(p.fallbacks||[]).map(esc).join(' → ')||'none'}</div>
+  <div class="line ${p.price_warning?'warn':'dim'}">${p.price_warning?`Price warning: ${esc(p.price_warning)}`:`Prices current as of ${esc(p.price_updated)}`}</div>
+  <textarea data-provider-prices="${esc(n)}" rows="3" spellcheck="false">${esc(JSON.stringify(p.prices||{},null,2))}</textarea>
+  <div class="act"><a class="go" data-provider-save="${esc(n)}">Save Prices</a><span class="msg" id="price-${esc(n)}"></span></div></div>`).join('')||'<div class="note">No providers configured yet.</div>';
+ const cmds=names();$('pcmd').innerHTML=cmds.map(n=>`<option value="cmd:${esc(n)}">${esc(n)}</option>`).join('');
+}
+function paint(){if(!D)return;paintLoop();paintStages();paintProfiles();paintCommands();paintProviders();paintPrompts()}
 
 let loadVersion=0;
 async function load(){const version=++loadVersion;try{const response=await fetch('/api/config'),r=await response.json();
@@ -206,7 +226,7 @@ async function post(body,msg,after){try{const r=await(await fetch('/api/config',
 
 $('saveth').onclick=()=>post({threads:parseInt($('threads').value,10)},$('thmsg'));
 $('blockiss').onclick=()=>post({build_issues:!D.build_issues},$('bmsg'));
-$('stages').onchange=e=>{const r=e.target.dataset.r;if(!r)return;stageDraft[r]=e.target.value;e.target.blur();paintStages()};
+$('stages').onchange=e=>{const r=e.target.dataset.r;if(!r)return;const v=e.target.value;if(v.startsWith('provider:')){post({set_stage_provider:{role:r,provider:v.slice(9)}},$('mmsg'));return}stageDraft[r]=v;e.target.blur();paintStages()};
 $('savemod').onclick=()=>post({models:Object.fromEntries(ROLES.map(r=>[r,stageVal(r)]))},$('mmsg'),()=>{for(const k in stageDraft)delete stageDraft[k]});
 $('resetmod').onclick=()=>{for(const k in stageDraft)delete stageDraft[k];paintStages()};
 $('profiles').onclick=e=>{const a=e.target.closest('a');if(!a)return;
@@ -221,6 +241,10 @@ $('commands').onclick=e=>{const a=e.target.closest('a');if(!a)return;
  if(a.dataset.save){const n=a.dataset.save;post({save_command:{name:n,cmd:cmdDraft[n]}},$('cmsg'),()=>{delete cmdDraft[n]})}
  else if(a.dataset.cdel)post({delete_command:a.dataset.cdel},$('cmsg'));
  else if(a.dataset.dup){const n=a.dataset.dup;newCmd={name:n+'-copy',cmd:n in cmdDraft?cmdDraft[n]:D.named[n].cmd};paintCommands();$('ncname').focus();$('ncname').select()}};
+$('padd').onclick=()=>{let prices;try{prices=JSON.parse($('pprices').value||'{}')}catch(e){$('provmsg').textContent='Prices must be valid JSON';$('provmsg').className='msg bad';return}
+ post({save_provider:{name:$('pn').value.trim(),billing:$('pb').value,command:$('pcmd').value,fallbacks:$('pfallback').value.split(',').map(s=>s.trim()).filter(Boolean),prices,price_updated:$('pdate').value}},$('provmsg'))};
+$('providers').onclick=e=>{const a=e.target.closest('[data-provider-save]');if(!a)return;let prices;try{prices=JSON.parse($(`providers`).querySelector(`[data-provider-prices="${a.dataset.providerSave}"]`).value)}catch(err){$(`price-${a.dataset.providerSave}`).textContent='Prices must be valid JSON';return}
+ const {price_warning,...old}=D.provider_state.providers[a.dataset.providerSave];post({save_provider:{...old,prices,price_updated:new Date().toISOString().slice(0,10)}},$(`price-${a.dataset.providerSave}`))};
 const promptDraft={};
 function paintPrompts(){if($('prompts').contains(document.activeElement))return;
  $('prompts').innerHTML=(D.prompts||[]).map(p=>{const v=p.name in promptDraft?promptDraft[p.name]:p.text,dirty=v!==p.text;
