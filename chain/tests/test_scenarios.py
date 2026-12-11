@@ -16,6 +16,7 @@ src = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
 loader = importlib.machinery.SourceFileLoader("prchain", str(src))
 sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
+__import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 fails = []
 pc.log = lambda m: None  # the chain's own stage lines would bury the check lines
@@ -434,6 +435,7 @@ check("stack broken: the PR fixer never ran", left["fixes_left"], 1)
 # the real ui_review: a STACK-BROKEN first line becomes STACK-DOWN, posts nothing, and is judged again on the next run
 ucalls = []
 real = importlib.machinery.SourceFileLoader("pc2", str(pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain")).load_module()
+__import__("gh_legacy").legacy(real)  # its gh_json stubs answer the GitHub client too (#353)
 _real_sh0 = real.sh
 real.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="") if c[:1] == ("gh",) else _real_sh0(*c, **k)  # tests never reach GitHub: every gh call is a no-op success unless a check stubs sh itself
 real.pr_info = lambda pr: dict(title="t", body="", author={"login": "owner"}, files=[{"path": "packages/web/frontend/src/App.tsx"}])
@@ -1209,6 +1211,7 @@ check("focus: prs_at_once 2 keeps two", g16.focus(rows16()), [1, 2])
 
 # a cancelled required check is rerun once per head, never reviewed or landed on CI that never ran
 g17 = importlib.machinery.SourceFileLoader("pc17", str(src)).load_module()
+__import__("gh_legacy").legacy(g17)  # its gh_json stubs answer the GitHub client too (#353)
 g17.WORK = tmp / "w17"; (g17.WORK / "prs" / "40").mkdir(parents=True); g17.LEDGER = g17.WORK / "ledger.jsonl"
 g17.DRY, g17.log = False, (lambda m: None)
 reruns17 = []

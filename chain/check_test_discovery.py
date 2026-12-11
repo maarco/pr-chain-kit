@@ -7,6 +7,8 @@ from pathlib import Path
 PYTEST_MODULES = {
     "test_issue_133_agent_run_cap.py",
     "test_issue_151_unverifiable_complete_outcome.py",
+    "test_issue_353_limit_status.py",
+    "test_issue_353_merge_flow_client.py",
     "test_issue_81_remote_home.py",
     "test_issue_81_remote_output.py",
     "test_issue_83_fast_worker_exit_scheduling.py",

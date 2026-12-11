@@ -16,6 +16,7 @@ os.environ["PATH"] = str(tmp / "nogh") + os.pathsep + os.environ.get("PATH", "")
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))
 sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
+__import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 import config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
 

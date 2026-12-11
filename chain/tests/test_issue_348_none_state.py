@@ -98,7 +98,7 @@ def scenario_status_stray_folder():
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         pc.cmd_status(None)
-    check("status lists PR 12 and nothing for the stray folder", [ln[:5] for ln in buf.getvalue().splitlines()], ["#  12"])
+    check("status lists PR 12 and nothing for the stray folder", [ln[:5] for ln in buf.getvalue().splitlines() if ln.startswith('#')], ["#  12"])
 
 
 def scenario_board_batch_ready():

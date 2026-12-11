@@ -389,13 +389,20 @@ def _activate(root: Path, version: str) -> None:
             pass
 
 
+CONTROL_MODULES = ("agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py")
+
+
 def _validate_files(release: Path, expected: str) -> None:
     if _version(release) != expected:
         raise RuntimeError(f"installed version verification failed for {expected}")
     for source in release.rglob("*.py"):
         compile(source.read_bytes(), str(source), "exec")
     required = (release / "bin" / "pr-chain", release / "bin" / "pr-chain-loop",
-                release / "bin" / "pr-chain-board", release / "chain" / "board" / "config.html")
+                release / "bin" / "pr-chain-board", release / "chain" / "board" / "config.html",
+                release / "chain" / "board_actions.py", release / "chain" / "board" / "cache.js",
+                release / "chain" / "board" / "actions.js", release / "chain" / "board" / "runs.js",
+                release / "chain" / "board" / "repo.js",
+                *(release / "chain" / name for name in CONTROL_MODULES))
     missing = [str(p.relative_to(release)) for p in required if not p.is_file()]
     if missing:
         raise RuntimeError("release is missing required entrypoints or board assets: " + ", ".join(missing))
@@ -425,6 +432,9 @@ try:
  for route in ('/', '/config', '/wiki', '/spend', '/prs', '/issues'):
   with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/html', route
+ for route in ('/cache.js', '/actions.js', '/runs.js', '/repo.js'):
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+   assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
 finally: server.shutdown(); server.server_close()
 """
     subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], check=True, timeout=15,
@@ -502,7 +512,8 @@ def _stage_release(root: Path, tag: str, archive: bytes) -> Path:
             raise RuntimeError(f"release tag {tag} does not match bundled version {_version(stage)}")
         _validate_files(stage, tag[1:])
         required = (stage / "bin" / "pr-chain", stage / "bin" / "pr-chain-loop",
-                    stage / "bin" / "pr-chain-board", stage / "chain" / "board" / "config.html")
+                    stage / "bin" / "pr-chain-board", stage / "chain" / "board" / "config.html",
+                    *(stage / "chain" / name for name in CONTROL_MODULES))
         if any(not p.is_file() for p in required):
             raise RuntimeError("release archive is missing required entrypoints or board assets")
         probe = subprocess.run([sys.executable, "-B", "-m", "pr_chain_kit.cli", "path"], check=True,

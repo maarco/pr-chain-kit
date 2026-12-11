@@ -63,14 +63,20 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
+import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
+import agent_mailbox  # noqa: E402
+import agent_registry  # noqa: E402
+import agent_scope  # noqa: E402
+import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import recovery  # noqa: E402  opted-in stage agent recovery
@@ -341,21 +347,17 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
-    if cmd and cmd[0] == "gh":
-        cmd = (config.gh_bin(), *cmd[1:])  # one resolver: [tools] gh, then PATH, then the old paths
-    env = stage_tmp_env(cwd, env)
+def _spawn(cmd, env=None, cwd=None, timeout=300, input=None):
+    """Start one process in its own session. A timeout kills its whole process group, so a timed-out fold cannot leave its
+    checks running. A missing tool (gh, git, uv) is return code 127, not a crash. github.run starts gh through this too."""
     try:
-        proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, env=env, start_new_session=True)
-    except FileNotFoundError:  # a missing tool (gh, git, uv) is a failed call, not a crash
-        if check:
-            raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: {cmd[0]}: command not found") from None
+        proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE if input is not None else None, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+    except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: command not found")
     try:
-        out, err = proc.communicate(timeout=timeout)
+        out, err = proc.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired:
-        # Own a separate session so a timed-out fold cannot leave its checks running.
         try:
             procs.kill_group(proc.pid, signal.SIGKILL)
         except OSError as exc:
@@ -375,7 +377,17 @@ def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
             proc.stderr.close()
             proc.wait(timeout=2)
         raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out after {timeout} s") from None
-    p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+github.set_spawn(_spawn)
+
+
+def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
+    env = stage_tmp_env(cwd, env)
+    if cmd and cmd[0] == "gh":  # the rate-limit guard sees every gh call; blocked: return code 75, or Limited with check
+        return github.run(cmd[1:], env=env, cwd=cwd, check=check, timeout=timeout)
+    p = _spawn(cmd, env=env, cwd=cwd, timeout=timeout)
     if check and p.returncode:
         raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: {(p.stderr or p.stdout)[-300:]}")
     return p
@@ -398,6 +410,15 @@ def gh_json(*args):
 
 
 GH_CACHE = WORK / "gh-cache"
+_CLIENT = []
+
+
+def gh_client():
+    """This process's GitHub client: conditional REST reads cached under WORK, shared by every process of the repo (#353)."""
+    if not _CLIENT:
+        _CLIENT.append(github.Client(REPO, WORK))
+    _CLIENT[0].dry = DRY  # a dry run writes no cache
+    return _CLIENT[0]
 GH_LIST_TTL = 60  # ponytail: one fixed window; per-call windows if a list ever needs to be fresher
 
 
@@ -620,12 +641,16 @@ def set_state(pr, **kw):
 RETRYABLE = tuple(k for k, v in FLOW["end_states"].items() if v.get("retryable"))  # flow.json "retryable": true
 RETRY_CAP = LIM["retry_cap"]
 LAND_TRIES = LIM["land_tries"]  # `resume` lands a LAND-STOPPED PR again when the PR changed on GitHub, this many times per head
-# ponytail: a rate limit, an HTTP 5xx or a fold timeout uses no retry, up to TRANSIENT_CAP times per head; after that it counts
-# like any other error, so a timeout that never stops still parks. Ceiling: no wait for the rate limit to reset, the loop cadence
-# is the only delay. Upgrade: read the reset time from the gh error and rest until then.
-TRANSIENT_WHY = re.compile(r"\bgh\b.*?(?:API rate limit|secondary rate limit|HTTP 5\d\d)|fold\.py.*?(?:subprocess\.TimeoutExpired|timed out after \d+ (?:s|seconds))|npm ci: timed out after \d+ s", re.IGNORECASE)
+# ponytail: an HTTP 5xx or a fold timeout uses no retry, up to TRANSIENT_CAP times per head; after that it counts like any other
+# error, so a timeout that never stops still parks. A GitHub rate limit has its own, larger bound (LIMIT_CAP): the budget belongs
+# to the account and every process on it spends it, so one limit says nothing about the PR, and the guard in chain/github.py
+# already keeps the loop from starting anything until the limit ends. The bound stays so a run that alone spends the whole
+# budget at every try still reaches a person.
+TRANSIENT_WHY = re.compile(r"GitHub rate limit: paused|\bgh\b.*?(?:API rate limit|secondary rate limit|HTTP 5\d\d)|fold\.py.*?(?:subprocess\.TimeoutExpired|timed out after \d+ (?:s|seconds))|npm ci: timed out after \d+ s", re.IGNORECASE)
+LIMIT_WHY = re.compile(r"GitHub rate limit: paused|\bgh\b.*?(?:API rate limit|secondary rate limit)", re.IGNORECASE)  # the rate-limit part of TRANSIENT_WHY
 TRANSIENT_STATES = ("ERROR", "FETCH-FAILED")  # the host's own call failed; CI-RED and the rest come from the PR
 TRANSIENT_CAP = 10
+LIMIT_CAP = 50
 
 
 def die(pr, status, why):
@@ -638,7 +663,13 @@ def die(pr, status, why):
     key = "land_tries" if status == "LAND-STOPPED" else "retries" if status in RETRYABLE else None
     extra = {}
     h = cur.get("head") or ""
-    if key == "retries" and status in TRANSIENT_STATES and TRANSIENT_WHY.search(why or ""):  # the host failed, not the PR: no retry until TRANSIENT_CAP at this head
+    if key == "retries" and status in TRANSIENT_STATES and LIMIT_WHY.search(why or ""):  # the account's budget, not the PR: no retry until LIMIT_CAP at this head
+        seen = (cur.get("limits") or {}).get(h, 0) + 1
+        if seen <= LIMIT_CAP:
+            extra["limits"] = {h: seen}
+            why = f"transient rate limit, not counted ({seen} of {LIMIT_CAP} at this head): {why}"
+            key = None
+    elif key == "retries" and status in TRANSIENT_STATES and TRANSIENT_WHY.search(why or ""):  # the host failed, not the PR: no retry until TRANSIENT_CAP at this head
         seen = (cur.get("transient") or {}).get(h, 0) + 1
         if seen <= TRANSIENT_CAP:
             extra["transient"] = {h: seen}
@@ -660,7 +691,7 @@ def die(pr, status, why):
     try:  # one visible chain/* label per parked state (flow.json end_states.*.label); every other end state clears it
         want = CHAIN_LABELS.get(status) or (NEEDS_PERSON_LABEL if tried >= RETRY_CAP else None)
         chain_label(pr, want)
-    except Exception as e:  # noqa: BLE001 - a label must never change how a chain ended
+    except (Exception, github.Limited) as e:  # noqa: BLE001 - a label must never change how a chain ended
         log(f"#{pr} label failed: {str(e)[:120]}")
     ledger(pr=pr, stage="end", status=status, why=why)
     release(pr)
@@ -853,9 +884,8 @@ def excluded_branches():
 
 def pid_alive(pid):
     try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
+        return procs.pid_alive(pid)
+    except (OSError, ValueError, TypeError, OverflowError):
         return False
 
 
@@ -903,9 +933,13 @@ def owner_reason(p, ps_text):
         pid = (claim / "pid").read_text().strip() if (claim / "pid").exists() else ""
         if pid_alive(pid):
             return f"claimed by live chain pid {pid}"
+        if (claim / "control-hold.json").exists():
+            return "agent scope requires verified cleanup before this PR can run"
     sp = state_path(n)
     if sp.exists():
         st = json.loads(sp.read_text())
+        if st.get("status") == "STOPPED" and st.get("operator_stopped"):
+            return "stopped by operator; run the chain manually to resume"
         if st.get("chain_label_pending") == NEEDS_PERSON_LABEL and st.get("head") == p["headRefOid"]:
             try:
                 chain_label(n, NEEDS_PERSON_LABEL)
@@ -975,15 +1009,14 @@ def owner_reason(p, ps_text):
 
 
 def list_prs():
-    fields = ("number,title,isDraft,headRefName,headRefOid,mergeStateStatus,author,isCrossRepository,additions,deletions,files,"
-              "body,labels,closingIssuesReferences,baseRefName")
-    return gh_cached("open-prs", GH_LIST_TTL, "pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json", fields)
+    """Open PRs with what pick and rank read. The list and each head's files are conditional REST reads (free while nothing
+    changed; files read once per head); closing issues and merge state come from one GraphQL query every 10 min (#353)."""
+    return gh_client().prs(state="open", max_pages=1, limit=100, files=True, links=True, max_age=GH_LIST_TTL)
 
 
 def open_issues():
     """Open issues with what issue_prios and pick_issue need, read once per window for every process (#329)."""
-    return gh_cached("open-issues", GH_LIST_TTL, "issue", "list", "-R", REPO, "--state", "open", "--limit", "500", "--json",
-                     "number,title,labels,assignees")
+    return gh_client().issues(state="open", max_pages=10, limit=500, max_age=GH_LIST_TTL)
 
 
 def linked_issues(p):
@@ -1073,6 +1106,8 @@ def claim(pr):
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = CLAIMS / str(pr)
         if d.exists():
+            if (d / "control-hold.json").exists():
+                return False  # a dead supervisor does not prove its controlled scope is empty
             pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
             if pid_alive(pid):
                 return False
@@ -1089,7 +1124,7 @@ def release(pr):
     with open(locks / str(pr), "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = CLAIMS / str(pr)
-        if d.exists():
+        if d.exists() and not (d / "control-hold.json").exists():
             shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1336,6 +1371,30 @@ class AgentRunLimit(Exception):
     """An agent launch would exceed the PR-wide run limit."""
 
 
+def preserve_control_ref(pr, cwd, outdir, run_id):
+    """Keep a stopped stage's detached commit reachable even if its worktree is later removed."""
+    try:
+        wt = wt_for(outdir)
+        if Path(cwd).resolve() != wt.resolve():
+            return ""
+        if not (wt / ".git").exists():
+            return "; could not preserve the stage commit as a Git ref"
+        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, timeout=30, check=False)
+        if head.returncode:
+            return "; could not preserve the stage commit as a Git ref"
+        ref = f"refs/pr-chain/agent-stops/{pr}/{run_id}"
+        saved = subprocess.run(["git", "-C", str(wt), "update-ref", ref, head.stdout.strip()],
+                               capture_output=True, text=True, timeout=30, check=False)
+        return f"; saved commit ref {ref}" if saved.returncode == 0 else "; could not preserve the stage commit as a Git ref"
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return "; could not preserve the stage commit as a Git ref"
+
+
+class AgentStopped(BaseException):
+    """A verified operator stop; preserve the active worktree."""
+
+
 def run_agent(role, model, brief, cwd, outdir, pr):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     if not DRY:
@@ -1436,6 +1495,20 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                                                   profile=profile),
                         fresh=True)
     prompt = f"Read {brief} and follow it exactly."
+    supervised = bool(getattr(CFG, "supervised_controls", False)) and type(pr) is int and not DRY
+    if supervised:
+        run_id = uuid.uuid4().hex
+        mailbox = agent_mailbox.AgentMailbox(outdir / "control", run_id)
+        helper = " ".join(shlex.quote(str(part)) for part in (sys.executable, ROOT / "chain/agent_control_cli.py",
+                                                                 "--root", outdir / "control", "--run", run_id))
+        guidance = (f"\nOperator controls: between work steps run `{helper} poll`. A non-null JSON request has an id and action. "
+                    f"For message: run `{helper} ack <id>`, follow the message, then `{helper} complete <id>`. "
+                    f"For save: acknowledge, preserve your work without bypassing sandbox restrictions, write a short handoff "
+                    f"to {outdir / 'control-handoff.md'}, then run `{helper} complete <id>` and wait for the supervisor to stop you. "
+                    f"If unable, run `{helper} fail <id> --detail <reason>`. A stop request is handled by the supervisor.\n")
+        # Named command templates receive the brief path instead of the prompt argument.
+        brief.write_text(brief.read_text() + guidance)
+        prompt += guidance
     before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
@@ -1470,7 +1543,43 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                 err.write(f"runner failed: {runner_error}\n")
             rc = 125
         else:
-            if CFG.recover_runs and selected_runner is None:
+            if supervised and selected_runner is not None:
+                # supervised controls live only in the local systemd scope: fail the start, never run uncontained
+                message = "supervised controls need the local runner; agent not started"
+                with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
+                    err.write(message + "\n")
+                rc = 125
+                runner_error = message
+            elif supervised:
+                with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
+                    scope = agent_scope.AgentScope()
+                    handoff = outdir / "control-handoff.md"
+                    def valid_handoff():
+                        return (not handoff.is_symlink() and handoff.is_file() and handoff.stat().st_size <= 16000
+                                and bool(handoff.read_text().strip()))
+                    saved_ref = [""]
+                    def preserve_before_confirm():
+                        saved_ref[0] = preserve_control_ref(pr, cwd, outdir, run_id)
+                        if "could not preserve" in saved_ref[0]:
+                            raise RuntimeError(saved_ref[0])
+                    result = controlled_agent.run_registered(scope, mailbox, agent_registry.AgentRegistry(WORK), pr, cmd,
+                                                             cwd=cwd, env=env, stdout=out, stderr=err, timeout=AGENT_TIMEOUT,
+                                                             validate_save=valid_handoff, before_confirm=preserve_before_confirm)
+                    rc = result['rc']
+                    audit_error = ""
+                    try:
+                        for request in mailbox.records():
+                            ledger(pr=pr, stage="agent-control-result", actor="board", action=request['action'],
+                                   request=request['id'], status=request['status'])
+                        if result['reason'] == 'stopped':
+                            ledger(pr=pr, stage="agent-control", action="stop", status="verified-stopped")
+                    except (OSError, agent_mailbox.MailboxError) as exc:
+                        audit_error = f"; control audit could not be written: {exc}"
+                    if result['reason'] == 'stopped':
+                        raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + saved_ref[0] + audit_error)
+                    if audit_error:
+                        log(audit_error)
+            elif CFG.recover_runs and selected_runner is None:
                 recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
                 action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
                 if action == "complete":
@@ -1687,9 +1796,21 @@ def needs_main(head, main):
 
 
 def pr_info(pr):
-    return gh_json("pr", "view", str(pr), "-R", REPO, "--json",
-                   "number,state,title,body,isDraft,headRefName,headRefOid,mergeStateStatus,author,isCrossRepository,"
-                   "closingIssuesReferences,files,baseRefName,reviewDecision,labels")
+    """One PR as the chain reads it: the PR and its head's files over conditional REST (files read once per head), plus
+    closing issues and the review decision, which only GraphQL has, read fresh (#353)."""
+    c = gh_client()
+    info = c.pr(pr)
+    info["files"] = c.files(pr, info["headRefOid"])
+    info.update(gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision"))
+    return info
+
+
+def pr_checks(pr):
+    """headRefOid, mergeStateStatus and statusCheckRollup in GraphQL's shape, over conditional REST reads (#353)."""
+    c = gh_client()
+    info = c.pr(pr)
+    info["statusCheckRollup"] = c.checks(info["headRefOid"])
+    return info
 
 
 def live_head(pr):
@@ -1698,15 +1819,15 @@ def live_head(pr):
         return None
     try:
         return branch_head(pr_info(pr))
-    except Exception:  # a failed lookup must never keep a PR from ending
+    except (Exception, github.Limited):  # noqa: BLE001 - a failed lookup must never keep a PR from ending
         return None
 
 
 def pr_state(pr):
     """OPEN, MERGED or CLOSED as GitHub says right now, or None when it does not answer."""
     try:
-        return gh_json("pr", "view", str(pr), "-R", REPO, "--json", "state")["state"]
-    except Exception:  # noqa: BLE001 - unknown means "do not delete anything"
+        return gh_client().pr(pr)["state"]
+    except (Exception, github.Limited):  # noqa: BLE001 - unknown means "do not delete anything"
         return None
 
 
@@ -1789,8 +1910,7 @@ def stop_procs_in(path):
 
 def _alive(pid):
     try:
-        os.kill(pid, 0)
-        return True
+        return procs.pid_alive(pid)
     except OSError:
         return False
 
@@ -1812,6 +1932,8 @@ def drop_wt(path, force=False, quiet=False):
     """Remove one stage worktree and its code index. `force` is for a PR that merged or closed: nothing in its worktrees is
     worth keeping, so a dirty one goes too, and a folder git no longer knows (a renamed `.old<ts>` round) is deleted.
     `quiet`: a worktree that cannot go yet is not logged (the doctor tries again every lap)."""
+    if isinstance(sys.exc_info()[1], (AgentStopped, controlled_agent.CleanupUnverified, controlled_agent.RegistrationUnverified)):
+        return  # preserve the stage worktree while operator control is unwinding
     drop_index(path)
     stop_procs_in(path)
     config.remove_stage_tmp(path, worktree_root=WT_ROOT)
@@ -2595,7 +2717,7 @@ def ci_red(pr, head):
     """One look, no waiting: the failed checks at this head when a required one is red, else []. Pending counts as not red."""
     if DRY:
         return []
-    info = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "headRefOid,statusCheckRollup")
+    info = pr_checks(pr)
     if info["headRefOid"] != head:
         return []
     return [c for c in info["statusCheckRollup"]
@@ -2858,7 +2980,7 @@ def ci_runs_open(head):
 
 def ci_pending(pr, head):
     """One look: True while a required check at this head has not finished and none has failed."""
-    info = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "headRefOid,statusCheckRollup")
+    info = pr_checks(pr)
     if info["headRefOid"] != head:
         return False
     res = kit.check_results(info["statusCheckRollup"])
@@ -2894,7 +3016,7 @@ def rerun_cancelled(pr, head, rollup):
 def wait_ci(pr, head, minutes=45):
     end = time.time() + minutes * 60
     while time.time() < end and not DRY:
-        info = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "headRefOid,statusCheckRollup,mergeStateStatus")
+        info = pr_checks(pr)
         if info["headRefOid"] != head:
             return "HEAD-MOVED"
         res = kit.check_results(info["statusCheckRollup"])
@@ -3171,6 +3293,19 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
         return "NEEDS-PERSON"
     except AgentRunLimit as exc:
         return die(pr, "NEEDS-PERSON", str(exc))
+    except github.Limited as lim:  # GitHub said stop: end this run uncounted (TRANSIENT_WHY), then stop the process
+        die(pr, "FETCH-FAILED", str(lim))
+        raise
+    except AgentStopped as exc:
+        set_state(pr, status="STOPPED", operator_stopped=True, why=str(exc))
+        ledger(pr=pr, stage="end", status="STOPPED", why=str(exc))
+        release(pr)
+        return "STOPPED"
+    except (controlled_agent.CleanupUnverified, controlled_agent.RegistrationUnverified) as exc:
+        why = f"agent control needs verified cleanup: {str(exc)[:200]}"
+        set_state(pr, status="NEEDS-PERSON", why=why)
+        ledger(pr=pr, stage="agent-control-hold", why=why)
+        return "NEEDS-PERSON"  # the durable hold and claim remain for recovery
 
 
 def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
@@ -3184,7 +3319,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
         return "CLAIMED"
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}  # how the last run ended
     if not DRY:
-        set_state(pr, status="running", started=now(), why="", last_verdict="", ci_wait="", ci_settled=False)
+        set_state(pr, status="running", started=now(), why="", last_verdict="", ci_wait="", ci_settled=False, operator_stopped=False)
         chain_label(pr, None)  # the parked state clears while a chain runs; die() labels it again if it parks
     info = pr_info(pr)
     if info["state"] != "OPEN":
@@ -3882,6 +4017,8 @@ def build_issue(n, a):
         issue_set(n, budget=selected)
         if not state_existed and not LEDGER.exists():
             ledger(stage="budget-plan", pr=f"i{n}")
+    if not DRY:
+        ledger(issue=n, stage="issue-start")
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", "main", check=True)
     main = sh("git", "-C", str(CHECKOUT), "rev-parse", "origin/main", check=True).stdout.strip()
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
@@ -3993,7 +4130,7 @@ def scout(a):
     d.mkdir(parents=True)
     wt = wt_for(d)
     make_wt(wt, main)
-    allissues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "400", "--json", "number,title,state")
+    allissues = gh_client().issues(state="all", max_pages=4, limit=400)
     (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
     brief = d / "brief.md"
     brief.write_text(render("scout.md", MAXISSUES=a.scout_max, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
@@ -4385,7 +4522,7 @@ def human_signal(pr, st):
     labeled = [e["created_at"] for e in gh_events(f"repos/{REPO}/issues/{pr}/events")
                if e.get("event") == "labeled" and e.get("label", {}).get("name") == HUMAN_LABEL
                and (e.get("actor") or {}).get("login") in TRUSTED and e["created_at"] > since]
-    have = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
+    have = HUMAN_LABEL in {lb["name"] for lb in gh_client().pr(pr)["labels"]}
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
@@ -4412,7 +4549,7 @@ def human_signal(pr, st):
 
 def pr_updated(pr):
     """Epoch seconds of the PR's last change on GitHub (body edit, comment, label, push)."""
-    t = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "updatedAt")["updatedAt"]
+    t = gh_client().pr(pr)["updatedAt"]
     return calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ"))
 
 
@@ -4476,9 +4613,10 @@ def doctor():
     temp_warning = system_temp_warning()
     if temp_warning:
         rows.append(temp_warning)
+    rows += [dict(kind="github-paused", what=line, action="none: the loop starts nothing until the pause ends")
+             for line in github_lines() if "paused" in line]
     try:
-        open_prs = {p["number"]: p for p in gh_json("pr", "list", "-R", REPO, "--state", "open", "--limit", "200",
-                                                     "--json", "number,labels,author")}
+        open_prs = {p["number"]: p for p in gh_client().prs(state="open", max_pages=2, limit=200)}
     except Exception as e:  # noqa: BLE001 - GitHub down must not stop the lap
         open_prs = None
         rows.append(dict(kind="github-unreadable", what=str(e)[:120], action="none"))
@@ -4504,6 +4642,20 @@ def doctor():
             age = time.time() - max([f.stat().st_mtime for f in sp.parent.glob("r*")] or [sp.stat().st_mtime])
             if age > 45 * 60:
                 rows.append(dict(pr=n, kind="quiet-stage", what=f"no stage change for {int(age // 60)} min", action="watching"))
+        elif s in TRANSIENT_STATES and LIMIT_WHY.search(st.get("why") or "") \
+                and (st.get("retries") or {}).get(st.get("head") or "", 0) >= RETRY_CAP:
+            # Parked at its retry cap by a GitHub rate limit, which releases before #353 counted as the PR's own failure. The
+            # limit was the account's, so that retry is given back once. A chain/needs-person label on GitHub still holds the PR.
+            if st.get("chain_label") == NEEDS_PERSON_LABEL:
+                rows.append(dict(pr=n, kind="needs-you", what=f"parked by a GitHub rate limit, not by the PR: remove the "
+                                 f"{NEEDS_PERSON_LABEL} label to let the chain try again", action="none"))
+            else:
+                h = st.get("head") or ""
+                set_state(n, retries={**(st.get("retries") or {}), h: RETRY_CAP - 1}, chain_label_pending="",
+                          why=f"doctor: parked by a GitHub rate limit, not by the PR; one retry given back "
+                              f"(was: {(st.get('why') or '')[:160]})")
+                rows.append(dict(pr=n, kind="limit-parked", what=f"{s} at the retry cap after a GitHub rate limit",
+                                 action="one retry given back"))
         elif s in ("POLICY-HOLD", "AWAIT-HUMAN"):
             labeled = open_prs is not None and HUMAN_LABEL in [lb["name"] for lb in (open_prs.get(n) or {}).get("labels") or []]
             what = (f"{s}: the {HUMAN_LABEL} label on it is older than these screenshots; remove it and add it again to approve them"
@@ -4563,7 +4715,7 @@ def doctor():
         paged = None
     write_json_atomic(DOCTOR, dict(ts=now(), rows=rows, paged_loop_down=paged, paged_build_broken=build_paged), indent=1)
     for r in rows:
-        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "loop-down", "build-broken") else None
+        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "limit-parked", "loop-down", "build-broken") else None
     return rows
 
 
@@ -5284,7 +5436,35 @@ def backup_config():
             shutil.copy2(TRIPWIRE_CFG, stamp)
 
 
+def github_lines():
+    """One line per GitHub account this host uses: budget left, or the pause the rate-limit guard holds (#353)."""
+    out, t0 = [], time.time()
+    for login, res in github.accounts().items():
+        parts = []
+        for r in github.RESOURCES:
+            d = res.get(r) or {}
+            if d.get("blocked_until", 0) > t0:
+                parts.append(f"{r} paused until {time.strftime('%H:%M', time.localtime(d['blocked_until']))} ({d.get('kind')})")
+            elif d.get("limit"):
+                parts.append(f"{r} {d.get('remaining')} of {d['limit']} left")
+        if parts:
+            out.append(f"GitHub {login}: " + ", ".join(parts))
+    return out
+
+
+def loop_slot_lines():
+    """Loop slots that keep ending without a RESULT line (the loop writes loop-slots.json and backs them off)."""
+    try:
+        slots = json.loads((WORK / "loop-slots.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [f"loop slot {name}: {s['no_result_streak']} ends without a RESULT in a row; last line: {s.get('last_error', '')[:90]}"
+            for name, s in sorted(slots.items()) if isinstance(s, dict) and s.get("no_result_streak")]
+
+
 def cmd_status(_a):
+    for line in github_lines() + loop_slot_lines():
+        print(line)
     for p in pr_state_files():
         s = json.loads(p.read_text())
         # status null = requeued by hand; `pick` treats it as free, so print it that way instead of crashing
@@ -5478,8 +5658,21 @@ def main():
         # "ops" for its whole run: #813 could not land at 03:2x on 11-14)
         # auto: one lock per build process (up to 3 builds run at once; each claims its issue as i<N>, so two never build the same one)
         key = a.pr if a.cmd in ("run", "land") else "resume" if a.cmd == "resume" else f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
-        print("RESULT:", with_lock(go, key=key))
+        def go_or_pause():
+            try:
+                return go()
+            except github.Limited as lim:
+                log(f"stopped: {lim}")
+                return lim.result()
+        res = with_lock(go_or_pause, key=key)
+        print("RESULT:", res, flush=True)
+        if isinstance(res, str) and res.startswith("LIMITED"):
+            raise SystemExit(github.EX_LIMITED)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except github.Limited as lim:  # pick, doctor and the rest: the loop reads RESULT and waits out the block
+        print("RESULT:", lim.result(), flush=True)
+        raise SystemExit(github.EX_LIMITED) from None
