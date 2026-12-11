@@ -16,7 +16,7 @@ DEFAULTS = {
 
 SIZE_ORDER = ("small", "medium", "large", "extra_large", "extra_extra_large")
 ACCEPTANCE = re.compile(r"^\s*[-*+]\s+\S", re.MULTILINE)
-FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9_-]+(?=$|[\s,;:`])", re.MULTILINE)
+FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9_-]+(?=$|[\s,;:`.!?])", re.MULTILINE)
 TAG_LINE = re.compile(r"(?im)^\s*(?:effort|tags?)\s*:\s*([^\n]+)")
 
 
