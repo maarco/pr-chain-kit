@@ -152,11 +152,11 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
    i.prs.forEach(p=>bits.push(`PR #${p.n}${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`));
    if(i.tok)bits.push(tk(i.tok)+' tokens'+us(i.usd));
    if(i.chain)bits.push(`build <span class="${vcls(i.chain)}">${low(i.chain)}</span>`);
-   if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));
+   if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));const meta=bits.join(' · ')||'no labels';
 
    const badge=i.prs.length?`<span class="pr-badge" title="${i.prs.length===1?'Linked pull request':'Linked pull requests'}">${i.prs.length===1?'PR #'+i.prs[0].n:i.prs.length+' PRs'}</span>`:'';
    return `<div class="row${i.n===sel?' sel':''}" data-n="${i.n}"><span class="n">#${i.n}<span class="row-actions">${i.state==='OPEN'?BoardActions.buttons('issue',i.n):''}</span></span><span class="t"><span class="title-text">${esc(i.title)}</span>${badge}</span><span class="a${seen[i.n]&&i.at>seen[i.n]&&i.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(i.at)}</span>
-  <span class="s">${bits.join(' · ')||'no labels'}</span>${budget}</div>`}).join('')
+  <span class="s">${meta}</span>${budget}</div>`}).join('')
   :`<div class="empty">${items.length?'No issue matches the filter.':listHtml.loaded?'No '+which+' issues.':'Loading issues from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 let listStarted=0,listApplied=0;
