@@ -28,6 +28,7 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .row .a{font:10.5px var(--mono);color:var(--faint);white-space:nowrap}
 .row .s{grid-column:2/4;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:520px){.row .s{white-space:normal;overflow:visible;text-overflow:clip}}
+.row .blocker{grid-column:2/4;min-width:0;color:var(--mid);font-size:11px;line-height:1.4;overflow-wrap:anywhere}.row .blocker b{color:var(--warn);font-weight:600}
 .ok{color:var(--hi)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--muted)}.f{color:var(--faint)}
 .mono{font-family:var(--mono);font-size:11px}
 h1{font-size:16px;font-weight:900;letter-spacing:-.01em;margin:0;line-height:1.35}h1 .num{font:500 12px var(--mono);color:var(--hi);margin-right:8px}
@@ -145,11 +146,13 @@ function blocks(s){const out=[];let para=[],list=null;
   para.push(l)});fp();fl();return out.join('')}
 const vcls=v=>/PASS|APPROVED|^READY|BATCH-READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 function ck(p){return p.fail?`<span class="bad">${p.fail} failing</span>`:p.wait?`<span class="warn">${p.wait} running</span>`:p.ok?`<span class="ok">checks pass</span>`:'no checks'}
-function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=>(!q||('#'+p.n+' '+p.title+' '+p.branch+' '+p.author+' '+p.chain).toLowerCase().includes(q))&&(!P.flt.human||/human/i.test(p.chain||''))&&(!P.flt.fail||p.fail)&&(!P.flt.ui||p.ui));
+const attention=/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|RESTING|POLICY-HOLD|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/;
+const blockerLabel=s=>({'AWAIT-HUMAN':'Human Review','NEEDS-PERSON':'Needs Person','STUCK':'Stuck','RESTING':'Resting','POLICY-HOLD':'Policy Hold','HOLD-UI':'UI Review','LAND-STOPPED':'Merge Stopped','CI-TIMEOUT':'CI Timeout','ERROR':'Chain Error','MAIN-MOVING':'Main Moving','UI-FAILED':'UI Review Failed'}[s]||s);
+function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=>(!q||('#'+p.n+' '+p.title+' '+p.branch+' '+p.author+' '+p.chain+' '+p.chain_why).toLowerCase().includes(q))&&(!P.flt.human||(p.state==='OPEN'&&attention.test(p.chain||'')))&&(!P.flt.fail||p.fail)&&(!P.flt.ui||p.ui));
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='size')rows.sort((a,b)=>b.add+b.rem-a.add-a.rem);
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${{updated:'Updated',number:'Number',size:'Size'}[P.sort]}</a>${[['human','Needs Human'],['fail','Failing'],['ui','UI']].map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===prs.length?'':rows.length+' of '+prs.length}</span>`;
  $('list').innerHTML=rows.length?rows.map(p=>`<div class="row${p.n===sel?' sel':''}" data-n="${p.n}"><span class="n">#${p.n}</span><span class="t">${esc(p.title)}</span><span class="a${seen[p.n]&&p.at>seen[p.n]&&p.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(p.at)}</span>
-  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}${p.lock?.locked?(p.lock.cleanup_required?' · Cleanup required':' · Locked'):''}</span></div>`).join('')
+  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}${p.lock?.locked?(p.lock.cleanup_required?' · Cleanup required':' · Locked'):''}</span>${p.state==='OPEN'&&attention.test(p.chain||'')?`<span class="blocker"><b>${esc(blockerLabel(p.chain))}${p.chain_head&&p.head&&p.chain_head!==p.head?' (Earlier Head)':''}</b>${p.chain_why?' · '+esc(p.chain_why):' · No reason recorded'}</span>`:''}</div>`).join('')
 
   :`<div class="empty">${prs.length?'No pull request matches the filter.':listHtml.loaded?'No '+which+' pull requests.':'Loading pull requests from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
@@ -158,15 +161,17 @@ async function loadList(fresh){try{const r=await (await fetch('/api/prs?state='+
   if(r.state!==which)return;prs=r.prs;listHtml.loaded=true;markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
 
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
-function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||(!d.retry_capped&&!/^(AWAIT-HUMAN|NEEDS-PERSON|POLICY-HOLD|STUCK|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/.test(ch.status||'')))return'';
+function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.status||'')){if(!ch||d.state!=='OPEN'||!d.retry_capped)return'';}
  const n=d.n,why=String(ch.why||''),c=d.checks,h8=String(ch.head||'').slice(0,8),cp=x=>`<code>${esc(x)}</code> <a data-copy="${esc(x)}">Copy</a>`,gh=(t,u)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
  const again=`Run the chain again: ${cp('pr-chain run '+n+' --land')}`,land=`Land it: ${cp('pr-chain land '+n+' --land')}`,verdict='<a data-attn="v">Open The Latest Verdict</a>';
  const when=`stopped ${since(ch.updated)} at ${h8}, round ${ch.round??0}`;
  const ev=ch.label_event&&typeof ch.label_event==='object'?ch.label_event:null;
  const hasNeeds=(ch.chain_label==='chain/needs-person')||(d.labels||[]).includes('chain/needs-person');
+ const category=typeof blockerLabel==='function'?blockerLabel(ch.status):ch.status;
  const labelInfo=ev&&ev.to?`Label change: <code>${esc(ev.by||'pr-chain')}</code> set <code>${esc(ev.to)}</code> (from <code>${esc(ev.from||'none')}</code> · status <code>${esc(ev.status||ch.status||'')}</code>${ev.retries&&ev.retry_cap&&ev.retries>=ev.retry_cap?` · retries ${ev.retries}/${ev.retry_cap}`:''}${ev.at?' · '+since(ev.at):''})`
   :(hasNeeds?`Label: <code>chain/needs-person</code> (set by <code>pr-chain</code> · status <code>${esc(ch.status||'')}</code>)`:'');
- if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON'&&!hasNeeds)return`<div class="at"><div class="ah"><span class="dim">Nothing To Do Yet</span><span class="f">${when}</span></div><div>A new push arrived after this stop (the head is now ${d.head.slice(0,8)}). The loop runs this pull request again on its own within about 10 minutes.</div></div>`;
+ const earlier=!!(ch.head&&ch.head!==d.head);
+ if(earlier)return`<div class="at"><div class="ah"><span class="warn">${esc(category)} · Earlier Head</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>The current head is ${esc(d.head.slice(0,8))}; this stop belongs to an earlier head and does not describe the current revision.</div>${why?`<div class="why">${esc(why.trim())}</div>`:'<div class="why">No reason recorded.</div>'}</div>`;
  let what='',steps=[];
  if(ch.status==='AWAIT-HUMAN'&&ch.gate_kind==='dependency'){what=`Review and audit passed for this dependency update${ch.dep_reason?' ('+esc(ch.dep_reason)+')':''}. It waits for your approval before it merges.`;
   steps=[`Review the breaking-change summary: <a data-attn="g">Show Summary Here</a> or ${gh('Open It On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
@@ -186,6 +191,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||(!d.retry_capped&&!/
    +(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><span>Allow</span>${(r.grants||[]).map(g=>`<a class="bt${g===runMore?' on':''}" data-more="${g}">${g}</a>`).join('')}<a class="bt go" data-runs="go">Allow ${runMore} More Runs</a></div><div class="f">Only this pull request changes. It stops again at ${r.used+runMore} runs.</div>`)}
  else if(ch.status==='NEEDS-PERSON'){what=/lifted STUCK/i.test(why)?'The chain gave up: a new push lifted STUCK twice and it came back each time. It carries the chain/needs-person label and does not run again on its own.':'The chain stopped and applied chain/needs-person because a person needs to intervene. It does not run again until the label is removed.';
   steps=['Read the stop reason below and address what blocked the chain.',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)}. The next lap starts it again with every counter at zero.`]}
+
  else if(ch.status==='HOLD-UI'){what='This changes UI and no vision review has run at this head.';steps=[`Run the chain so the vision review and the screenshot step happen: ${cp('pr-chain run '+n+' --land')}`,`Or, when you already looked at this head yourself: ${cp('pr-chain land '+n+' --vision-ok --land')}`]}
  else if(ch.status==='LAND-STOPPED'){what='Review and audit passed. The landing step refused to merge.';
   if(/d_issue|no 'Fixes/.test(why))steps.push(`The description links no issue. ${gh('Edit the description on GitHub',d.url)} and add a line such as <code>Fixes #123</code>.`);
@@ -204,7 +210,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||(!d.retry_capped&&!/
   else if(/fixer/.test(why))steps=[verdict+' and the stop reason below: the fixer gave up.','Fix it by hand on <code>'+esc(d.branch)+'</code> and push (the loop runs the new head on its own).',`Or try once more: ${cp('pr-chain run '+n+' --land')}`];
   else steps=[verdict+'.',again]}
  const also=[];if(ch.status!=='LAND-STOPPED'&&d.issue_gate&&!d.issues.length)also.push('the repository gate requires an issue link');if(d.mergeable==='CONFLICTING'&&!/conflict/.test(why))also.push('the branch conflicts with main');if(c.fail&&ch.status!=='CI-TIMEOUT')also.push(c.fail+' checks are failing');
- return`<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${d.retry_capped?(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><a class="bt go" data-retries="go">Reset Retries</a></div><div class="f">Reset retries for this head after addressing the stop reason.</div>`):''}${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:''}</div>`}
+ return`<div class="at"><div class="ah"><span class="warn">${esc(category)}${earlier?' · Earlier Head':''}</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${d.retry_capped?(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><a class="bt go" data-retries="go">Reset Retries</a></div><div class="f">Reset retries for this head after addressing the stop reason.</div>`):''}${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:'<div class="why">No reason recorded.</div>'}</div>`}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select a pull request to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
@@ -241,7 +247,7 @@ function ledHtml(L){if(!L.length)return '';const runs=[];let cur=[];L.forEach(r=
  const mins=s=>s<90?Math.round(s)+'s':Math.round(s/60)+'m',hm=ts=>String(ts).split(' ').pop();
  return `<h2>Chain History <span>${runs.length} ${runs.length===1?'run':'runs'} · ${L.length} steps${one?' · '+esc(models[0]):''}</span></h2><div class="runs">${runs.map(R=>{let last=hm(R[0].ts);
   const steps=R.map((r,i)=>{const t=hm(r.ts),tm=i&&t!==last?`<span class="k f">${esc(t)}</span> `:'';last=t;
-   return `<span class="sp">${tm}${esc(r.stage)}${r.role?' '+esc(r.role):''}${r.secs?` <span class="dim">${mins(r.secs)}</span>`:''}${!one&&r.model?` <span class="dim">${esc(r.model)}</span>`:''}${r.rc?` <span class="bad">exit ${r.rc}</span>`:''}${r.status?` <span class="${vcls(r.status)}">${low(r.status)}</span>`:''}${r.why?` <span class="dim">${esc(r.why)}</span>`:''}</span>`});
+   return `<span class="sp">${tm}${esc(r.stage)}${r.role?' '+esc(r.role):''}${r.provider?` <span class="dim">provider ${esc(r.provider)}</span>`:''}${r.secs?` <span class="dim">${mins(r.secs)}</span>`:''}${!one&&r.model?` <span class="dim">${esc(r.model)}</span>`:''}${r.rc?` <span class="bad">exit ${r.rc}</span>`:''}${r.status?` <span class="${vcls(r.status)}">${low(r.status)}</span>`:''}${r.why?` <span class="dim">${esc(r.why)}</span>`:''}</span>`});
   if(R[R.length-1].stage!=='end')steps.push('<span class="dim">still running</span>');
   return `<div class="run"><span class="k f">${esc(R[0].ts)}</span><span class="st">${steps.join(' <span class="dim">›</span> ')}</span></div>`}).join('')}</div>`}
 function secs(){let shut=false;[...$('det').children].forEach(el=>{if(el.tagName==='H2'){const k=el.firstChild.textContent.trim();shut=!!P.shut[k];el.dataset.sec=k;el.classList.toggle('shut',shut);el.title='Click To Hide Or Show This Section'}else el.hidden=shut})}
