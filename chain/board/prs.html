@@ -27,6 +27,7 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .row .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mid)}.row.sel .t,.row:hover .t{color:var(--fg)}
 .row .a{font:10.5px var(--mono);color:var(--faint);white-space:nowrap}
 .row .s{grid-column:2/4;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:520px){.row .s{white-space:normal;overflow:visible;text-overflow:clip}}
 .ok{color:var(--hi)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--muted)}.f{color:var(--faint)}
 .mono{font-family:var(--mono);font-size:11px}
 h1{font-size:16px;font-weight:900;letter-spacing:-.01em;margin:0;line-height:1.35}h1 .num{font:500 12px var(--mono);color:var(--hi);margin-right:8px}
@@ -145,7 +146,7 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='size')rows.sort((a,b)=>b.add+b.rem-a.add-a.rem);
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${{updated:'Updated',number:'Number',size:'Size'}[P.sort]}</a>${[['human','Needs Human'],['fail','Failing'],['ui','UI']].map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===prs.length?'':rows.length+' of '+prs.length}</span>`;
  $('list').innerHTML=rows.length?rows.map(p=>`<div class="row${p.n===sel?' sel':''}" data-n="${p.n}"><span class="n">#${p.n}</span><span class="t">${esc(p.title)}</span><span class="a${seen[p.n]&&p.at>seen[p.n]&&p.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(p.at)}</span>
-  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}</span></div>`).join('')
+  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}${p.lock?.locked?' · Locked':''}</span></div>`).join('')
   :`<div class="empty">${prs.length?'No pull request matches the filter.':listHtml.loaded?'No '+which+' pull requests.':'Loading pull requests from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 async function loadList(fresh){try{const r=await (await fetch('/api/prs?state='+which+(fresh?'&fresh=1':''))).json();
@@ -204,7 +205,8 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
  const c=d.checks,ch=d.chain,st=d.merged?'MERGED':d.state==='CLOSED'?'CLOSED':d.draft?'DRAFT':'OPEN',th=only?d.thread.filter(x=>x.verdict):d.thread;
  keepDl();$('dh').innerHTML=`<h1><span class="num">#${d.n}</span>${esc(d.title)}</h1>
- <div class="facts">${esc(d.author)} · <span class="mono">${esc(d.branch)}</span> into <span class="mono">${esc(d.base)}</span> · head <span class="mono">${d.head.slice(0,8)}</span> · opened ${since(d.created)} · updated ${since(d.updated)}</div>${attn(d)}
+ <div class="facts">${esc(d.author)} · <span class="mono">${esc(d.branch)}</span> into <span class="mono">${esc(d.base)}</span> · head <span class="mono">${d.head.slice(0,8)}</span> · opened ${since(d.created)} · updated ${since(d.updated)}</div>
+ ${d.lock?.locked?'<p style="color:var(--muted);font-size:11px">PR lock active</p>':''}${attn(d)}
  <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a href="${esc(d.url)}/files" target="_blank" rel="noopener">Open Diff</a><a data-copy="${esc(d.branch)}">Copy Branch</a><a data-copy="${d.head}">Copy Head SHA</a><a data-copy="pr-chain run ${d.n} --land">Copy Chain Command</a>${d.screens?.files?.length?`<a id="screens">View Screens (${d.screens.files.length})</a>`:''}${ch?.status==='AWAIT-HUMAN'&&d.screens?.files?.length?'<a id="approve" class="ok">Approve Screens</a>':ch?.status==='AWAIT-HUMAN'&&ch?.gate_kind==='dependency'?'<a id="approve" class="ok">Approve Update</a>':''}<a id="fresh">Refresh</a>${approvalMsg?`<span class="${approvalMsg.ok?'ok':'bad'}">${esc(approvalMsg.text)}</span>`:''}</div>
  <dl>${kv('State',`<span class="${vcls(st)}">${low(st)}</span>${d.merged?' '+ago(d.merged)+' ago':''}`)}
  ${kv('Review',d.review?`<span class="${vcls(d.review)}">${low(d.review)}</span>`:'none yet')}

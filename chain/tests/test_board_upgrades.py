@@ -59,6 +59,7 @@ def gh_bin(): return 'gh'
 def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
+        "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(encoding="utf-8"),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(encoding="utf-8"),
     }
     if manifest is not None:

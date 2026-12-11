@@ -45,6 +45,7 @@ try:
 except ImportError:
     dependencies = None  # minimal synthetic release archives omit chain/dependencies.py
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
+import procs  # noqa: E402
 config.ensure_standalone()
 
 WORK = CONF.work
@@ -410,11 +411,7 @@ def start_loop():
 
 
 def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except Exception:
-        return False
+    return _pid_alive(pid)
 
 
 def tail(path, size=8000):
@@ -1446,6 +1443,27 @@ def chain_state(n):
         return None
 
 
+def _pid_alive(value):
+    try:
+        return procs.pid_alive(value)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError, OverflowError):
+        return False
+
+
+def lock_info(n):
+    """Report live PR locks and claims without changing either."""
+    for kind in ("locks", "claims"):
+        try:
+            pid = (WORK / kind / str(n) / "pid").read_text().strip()
+        except (OSError, UnicodeError):
+            continue
+        if _pid_alive(pid):
+            return {"locked": True}
+    return {"locked": False}
+
+
 def pr_list(which, fresh=False):
     which = which if which in ("open", "merged", "closed") else "open"
     rows = gh_json("list:" + which, 60, ["pr", "list", "--state", which, "--limit", "40", "--json", LIST_FIELDS], fresh)
@@ -1461,7 +1479,7 @@ def pr_list(which, fresh=False):
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
                         chain=st.get("status", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
-                        usd=usd_maps()[0].get(n, 0)))
+                        usd=usd_maps()[0].get(n, 0), lock=lock_info(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
 
@@ -1575,6 +1593,7 @@ def pr_detail(n, fresh=False):
                 chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 dep=(dependencies.classify_dependency_pr(d, CONF).to_dict() if dependencies
                      else {"is_dep": False, "bump": "", "needs_human": False, "human_reason": "", "packages": []}),
+                lock=lock_info(n),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],

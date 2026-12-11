@@ -41,6 +41,7 @@ def gh_bin(): return 'gh'
 def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
+        "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
     }
     if not complete:
@@ -140,6 +141,11 @@ def check_enable_disable_edits():
 
 
 def main():
+    with tarfile.open(fileobj=io.BytesIO(archive())) as release:
+        release_files = release.getnames()
+    assert (
+        "maarco-pr-chain-kit-fixture/chain/procs.py" in release_files
+    ), "update archive must include the board's imported procs module"
     base, root = fixture()
     # The installed entrypoint hands its arguments to the real CLI unchanged (python -c already leaves them in sys.argv[1:]).
     entry = __import__("subprocess").run([str(root / "bin" / "pr-chain"), "path"], capture_output=True, text=True, timeout=15)
