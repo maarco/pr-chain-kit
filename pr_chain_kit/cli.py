@@ -53,6 +53,8 @@ def init(args):
     checks = ask("Required CI checks, comma separated", "ci/tests")
     if not (checkout and author and merger):
         sys.exit("repo, checkout and both accounts are required")
+    if not Path(checkout).expanduser().is_absolute():
+        checkout = str(Path(checkout).absolute())
     text = (KIT / "pr-chain.toml").read_text()
     q = lambda xs: "[" + ", ".join(json.dumps(x.strip()) for x in xs if x.strip()) + "]"
     for a, b in (('slug = "owner/name"', f"slug = {json.dumps(slug)}"),

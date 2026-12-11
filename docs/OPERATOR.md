@@ -187,7 +187,8 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 ## Commands
 
 `pr-chain init` and `pr-chain init --dry-run` exit nonzero when setup requirements are missing;
-resolve the reported requirements before running init again.
+resolve the reported requirements before running init again. A relative checkout path is resolved from the
+current working directory and saved as an absolute path.
 
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
@@ -224,6 +225,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes zero and negative ledger PR IDs from PR totals; those rows are counted as non-PR keys.
+- Compute estimates are opt-in. Set `[compute] enabled = true`, choose an `instance_type`, and set `storage_gb` in
+  `pr-chain.toml`; edit `chain/compute-rates.json` with `hourly_usd` per instance type and
+  `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
+  are shown as unknown. These estimates cover agent runtime and allocated storage only; they do not represent a bill.
 - A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
 - Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
