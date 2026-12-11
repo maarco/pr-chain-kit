@@ -119,6 +119,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
 
+The default fold pytest check accepts exit 5 (no tests collected, including module-level skips); other nonzero exits remain failures.
+
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
