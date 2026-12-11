@@ -10,7 +10,7 @@ kit = Path(__file__).resolve().parents[2]
 
 with tempfile.TemporaryDirectory(prefix="fold-pytest-") as raw:
     tmp = Path(raw)
-    env = {**os.environ, "HOME": os.environ["HOME"], "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+    env = {**os.environ, "HOME": os.environ["HOME"], "PYTHONDONTWRITEBYTECODE": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     upstream, seed, train = tmp / "up.git", tmp / "seed", tmp / "train"
 
