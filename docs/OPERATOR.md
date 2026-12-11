@@ -225,6 +225,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes zero and negative ledger PR IDs from PR totals; those rows are counted as non-PR keys.
+- Compute estimates are opt-in. Set `[compute] enabled = true`, choose an `instance_type`, and set `storage_gb` in
+  `pr-chain.toml`; edit `chain/compute-rates.json` with `hourly_usd` per instance type and
+  `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
+  are shown as unknown. These estimates cover agent runtime and allocated storage only; they do not represent a bill.
 - A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
 - Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
@@ -239,6 +243,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
+- The board's provider catalog in `providers.json` records subscription or per-token billing, per-model prices,
+  and quota fallback order. A stage provider change runs the configured executable's local `--version` check without sending a model request.
+  A quota error can advance to the next configured provider; ordinary errors do not. Missing or old prices are
+  marked unknown, and a run records the provider it used.
 
 ## Configuration reference
 

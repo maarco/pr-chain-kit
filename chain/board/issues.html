@@ -29,6 +29,8 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .row .pr-badge{flex:none;border:1px solid rgba(120,190,33,.45);border-radius:4px;padding:0 5px;color:var(--hi);font:10px/1.5 var(--mono);white-space:nowrap}
 .row .a{font:10.5px var(--mono);color:var(--faint);white-space:nowrap}
 .row .s{grid-column:2/4;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .budget{grid-column:2/4;display:block;font-size:11px;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+@media(max-width:520px){.row .s{white-space:normal;overflow:visible;text-overflow:clip}.row .budget{display:block;overflow-wrap:anywhere}}
 .ok{color:var(--hi)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--muted)}.f{color:var(--faint)}
 .mono{font-family:var(--mono);font-size:11px}
 h1{font-size:16px;font-weight:900;letter-spacing:-.01em;margin:0;line-height:1.35}h1 .num{font:500 12px var(--mono);color:var(--hi);margin-right:8px}
@@ -105,6 +107,7 @@ function ago(t){if(!t)return'';const s=(Date.now()-new Date(t))/1e3;if(s<90)retu
 const since=t=>{const a=ago(t);return !a?'':a==='now'?'just now':a+' ago'};
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
 const us=n=>n?' · ~$'+(n>=100?Math.round(n):n>=0.01?n.toFixed(2):'0.01'):'';
+const money=n=>n==null?'unknown':'$'+(n>=100?Math.round(n):n>=0.005?n.toFixed(2):n>0?'0.01':'0.00');
 const low=s=>String(s||'').toLowerCase().replace(/_/g,' ');
 function md(s){const keep=[];s=esc(s).replace(/```[^\n]*\n([\s\S]*?)```/g,(m,c)=>{keep.push('<pre>'+c.replace(/\n$/,'')+'</pre>');return'\u0000'+(keep.length-1)+'\u0000'});
  const pic=(u,alt)=>{u=u.replace(/&amp;/g,'&');if(!/^https:\/\/[^\s"'<>]+$/.test(u))return null;keep.push('<a class="shot" href="'+esc(u)+'" target="_blank" rel="noopener" title="'+alt+'"><img loading="lazy" referrerpolicy="no-referrer" src="'+esc(u)+'" alt="'+alt+'"><span>'+alt+'</span></a>');return'\u0000'+(keep.length-1)+'\u0000'};
@@ -141,19 +144,21 @@ const prLink=p=>`<a class="link" href="/prs#${p.n}" title="Open In The Pull Requ
 function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(i=>(!q||('#'+i.n+' '+i.title+' '+i.author+' '+i.labels.join(' ')+' '+i.who.join(' ')).toLowerCase().includes(q))&&FLT.every(([k,,f])=>!P.flt[k]||f(i)));
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='created')rows.sort((a,b)=>a.created<b.created?1:-1);else rows.sort((a,b)=>a.at<b.at?1:-1);
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${SORT[P.sort]||'Updated'}</a>${FLT.map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===items.length?'':rows.length+' of '+items.length}</span>`;
- $('list').innerHTML=rows.length?rows.map(i=>{const bits=[];if(i.state!=='OPEN'&&i.reason&&i.reason!=='COMPLETED')bits.push(low(i.reason));
+ $('list').innerHTML=rows.length?rows.map(i=>{const bits=[],budget=i.budget_estimate?`<span class="budget">budget estimate: model ${money(i.budget_estimate.model_usd)} · compute ${money(i.budget_estimate.compute_usd)}</span>`:'';if(i.state!=='OPEN'&&i.reason&&i.reason!=='COMPLETED')bits.push(low(i.reason));
    i.prs.forEach(p=>bits.push(`PR #${p.n}${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`));
    if(i.tok)bits.push(tk(i.tok)+' tokens'+us(i.usd));
    if(i.chain)bits.push(`build <span class="${vcls(i.chain)}">${low(i.chain)}</span>`);
-   if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));
+   if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));const meta=bits.join(' · ')||'no labels';
+
    const badge=i.prs.length?`<span class="pr-badge" title="${i.prs.length===1?'Linked pull request':'Linked pull requests'}">${i.prs.length===1?'PR #'+i.prs[0].n:i.prs.length+' PRs'}</span>`:'';
    return `<div class="row${i.n===sel?' sel':''}" data-n="${i.n}"><span class="n">#${i.n}</span><span class="t"><span class="title-text">${esc(i.title)}</span>${badge}</span><span class="a${seen[i.n]&&i.at>seen[i.n]&&i.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(i.at)}</span>
-  <span class="s">${bits.join(' · ')||'no labels'}</span></div>`}).join('')
+  <span class="s">${meta}</span>${budget}</div>`}).join('')
   :`<div class="empty">${items.length?'No issue matches the filter.':listHtml.loaded?'No '+which+' issues.':'Loading issues from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 async function loadList(fresh){try{const r=await (await fetch('/api/issues?state='+which+(fresh?'&fresh=1':''))).json();
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
   if(r.state!==which)return;items=r.issues;listHtml.loaded=true;markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
+
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function issueAttn(d){
@@ -175,6 +180,7 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a data-copy="pr-chain issue ${d.n}">Copy Chain Command</a><a data-copy="Fixes #${d.n}">Copy Fixes Line</a><a id="fresh">Refresh</a></div>
  <dl>${kv('State',`<span class="${stCls(d)}">${stTxt(d)}</span>${d.closed?' '+ago(d.closed)+' ago':''}`)}
  ${kv('Tokens',d.tok?tk(d.tok)+' across its pull requests'+us(d.usd)+(d.usd?' at API rates':''):'none recorded')}
+ ${d.budget_estimate?kv('Budget Estimate',`to date · model ${money(d.budget_estimate.model_usd)} · compute ${money(d.budget_estimate.compute_usd)} · total ${money(d.budget_estimate.total_usd)}`):''}
  ${kv('Pull Requests',d.prs.length?d.prs.map(prLink).join(' · '):'none linked')}
  ${kv('Labels',d.labels.map(esc).join(', ')||'none')}
  ${kv('Assignees',d.who.map(esc).join(', ')||'nobody')}
@@ -193,7 +199,9 @@ function redraw(){const y=$('det').scrollTop;detHtml();$('det').scrollTop=y}
 async function loadDet(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/issue/'+n+(fresh?'?fresh=1':''))).json();if(n!==sel)return;const y=$('det').scrollTop;det=r;detHtml();$('det').scrollTop=y;if(!r.error)Runs.load('issue',n,redraw)}catch(e){}}
 function pick(n,push){if(n===sel&&det)return;sel=n;det=null;openC=new Set();bodyOpen=false;cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
+
 $('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();items=[];listHtml.loaded=false;listHtml();loadList()}};
+
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
 $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'number',number:'created',created:'updated'}[P.sort]||'updated';else if(t.dataset.f)P.flt[t.dataset.f]=!P.flt[t.dataset.f];else return;save();listHtml()};
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});

@@ -69,6 +69,7 @@ ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
 import github  # every gh process starts in github.run (#353)
+import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
@@ -1152,7 +1153,29 @@ def model_defaults():
 # --- named commands (board /config, 2026-11-13): a stage value "cmd:<name>" runs commands.json[<name>] verbatim,
 # with <brief.md> replaced by the brief path. Profiles in profiles.json map the six stages to these names.
 COMMANDS_FILE = MODELS_FILE.with_name("commands.json")
+PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 BRIEF_SLOT = "<brief.md>"
+
+
+def configured_providers():
+    try:
+        data = json.loads(PROVIDERS_FILE.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def provider_for_model(model):
+    name = getattr(model, "name", None) or (str(model)[4:] if str(model).startswith("cmd:") else None)
+    if not name:
+        return None, None
+    for provider_name, provider in configured_providers().items():
+        if isinstance(provider, dict) and provider.get("command") == f"cmd:{name}":
+            return provider_name, provider
+    return None, None
+
+
+QUOTA_ERROR = re.compile(r"\b429\b|too many requests|quota|rate.?limit|insufficient[_ ]quota|usage limit|billing limit|out of credits", re.I)
 
 
 class Cmd(str):
@@ -1345,13 +1368,44 @@ def run_agent(role, model, brief, cwd, outdir, pr):
     why = None if role == ESCALATE_ROLE else cap_stop(pr)
     if why:
         raise AgentRunLimit(why)
-    def invoke():
-        profile = config.profile_for_stage(role)
-        home = config.make_stage_home(profile=profile)  # a profile may select a per-stage HOME
+    profile = config.profile_for_stage(role)
+
+    def one_attempt(selected, check_cap=False):
+        if check_cap and role != ESCALATE_ROLE:
+            why = cap_stop(pr)
+            if why:
+                raise AgentRunLimit(why)
+        home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
         try:
-            return _run_agent(role, model, brief, cwd, outdir, pr, home, profile)
+            if profile:
+                return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile)
+            return _run_agent(role, selected, brief, cwd, outdir, pr, home)
         finally:
             config.remove_stage_home(home)
+
+    def invoke():
+        result = one_attempt(model)
+        provider_name, provider = provider_for_model(model)
+        visited = {provider_name} if provider_name else set()
+        while provider and result.get("rc") and _quota_output(outdir) and provider.get("fallbacks"):
+            fallback = next((name for name in provider["fallbacks"] if name not in visited), None)
+            if fallback is None:
+                break
+            candidate = configured_providers().get(fallback)
+            if not isinstance(candidate, dict):
+                break
+            command = candidate.get("command", "")
+            try:
+                selected = resolve_cmd(command)
+            except (SystemExit, ValueError):
+                break
+            log(f"#{pr} {role} quota fallback: {provider_name} -> {fallback}")
+            visited.add(fallback)
+            result = one_attempt(selected, check_cap=True)
+            provider_name, provider = fallback, candidate
+            result["provider"] = fallback
+        return result
+
     if LIM["daily_token_cap"] == math.inf:
         return invoke()
     import fcntl
@@ -1360,6 +1414,12 @@ def run_agent(role, model, brief, cwd, outdir, pr):
         fcntl.flock(lk, fcntl.LOCK_EX)
         check_daily_token_cap()
         return invoke()
+
+
+def _quota_output(outdir):
+    text = "\n".join((outdir / name).read_text(errors="replace") for name in ("err.txt", "out.jsonl")
+                      if (outdir / name).exists())
+    return bool(QUOTA_ERROR.search(text))
 
 
 _STAGE_RUNNER = None
@@ -1409,7 +1469,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
             cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home)
         except Exception as e:
             log(f"#{pr} {role} agent not started: {e}")
-            result = dict(rc=125, secs=0, turns=None, cost=None, sandbox_error=str(e))
+            result = dict(rc=125, secs=0, turns=None, cost=None, provider=provider_for_model(model)[0],
+                          sandbox_error=str(e))
             ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
                    sandbox_profile=profile["name"] if profile else None, **result)
             return result
@@ -1517,13 +1578,24 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
                     break
         except (OSError, ValueError, TypeError, AttributeError):
             pass
+        provider_name, _provider = provider_for_model(model)
         if tokens is None:
             tokens = agent_tokens(outdir, kind)
-        res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens,
+               "provider": provider_name, "sandbox_profile": profile["name"] if profile else None}
+        compute_fields = {}
+        if CFG.compute_enabled:
+            try:
+                price_table = json.loads((ROOT / "chain" / "compute-rates.json").read_text())
+            except (OSError, ValueError):
+                price_table = {}
+            compute_fields = compute.estimate(CFG.compute_instance_type, res["secs"], CFG.compute_storage_gb, price_table)
+            compute_fields.update(instance_type=CFG.compute_instance_type or "unknown", storage_gb=CFG.compute_storage_gb,
+                                  compute_unknown=compute_fields["compute_usd"] is None)
         if runner_error:
             res["runner_error"] = runner_error
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
-               sandbox_profile=profile["name"] if profile else None, **res)
+               **res, **compute_fields)
         return res
     finally:
         if recovery_lock is not None:
