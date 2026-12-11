@@ -38,6 +38,8 @@ class BoardHTTPServer(ThreadingHTTPServer):
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
+import agent_mailbox  # noqa: E402
+import agent_registry  # noqa: E402
 import config  # noqa: E402
 import budgets  # noqa: E402
 try:
@@ -1453,7 +1455,19 @@ def _pid_alive(value):
 
 
 def lock_info(n):
-    """Report live PR locks and claims without changing either."""
+    """Report live locks and durable cleanup holds without changing either."""
+    claim = WORK / "claims" / str(n)
+    hold = claim / "control-hold.json"
+    if hold.exists():
+        try:
+            record = json.loads(hold.read_text())
+            pid = int((claim / "pid").read_text().strip())
+            if (pid > 0 and record.get("pid") == pid and type(record.get("start")) is int
+                    and record["start"] == agent_registry.process_start(pid)):
+                return {"locked": True}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return {"locked": True, "cleanup_required": True}
     for kind in ("locks", "claims"):
         try:
             pid = (WORK / kind / str(n) / "pid").read_text().strip()
@@ -1462,6 +1476,41 @@ def lock_info(n):
         if _pid_alive(pid):
             return {"locked": True}
     return {"locked": False}
+
+
+def control_view(n):
+    record = agent_registry.AgentRegistry(WORK).current(n)
+    return {"run": record["run"]} if record else None
+
+
+def control_submit(n, body):
+    action = body.get("action")
+    if action not in ("stop", "save", "message"):
+        raise ValueError("unknown control action")
+    if action == "stop" and body.get("confirmed") is not True:
+        raise ValueError("stop requires confirmation")
+    request = agent_registry.AgentRegistry(WORK).submit(n, body.get("run"), action, body.get("message", ""))
+    row = {"pr": n, "stage": "agent-control-request", "actor": "board", "action": action,
+           "request": request["id"], "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    try:
+        with (WORK / "ledger.jsonl").open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+    except OSError:
+        request["warning"] = "request queued but the ledger could not be written"
+    return {"id": request["id"], "status": request["status"], "warning": request.get("warning", "")}
+
+
+def control_status(n, run, request_id):
+    base = (WORK / "prs" / str(n)).resolve()
+    for path in base.glob(f"*/control/{run}"):
+        resolved = path.resolve()
+        if base not in resolved.parents:
+            continue
+        mailbox = agent_mailbox.AgentMailbox(resolved.parent, run, create=False)
+        result = mailbox.status(request_id)
+        if result:
+            return {key: result.get(key, "") for key in ("id", "action", "status", "detail")}
+    raise ValueError("control request not found")
 
 
 def pr_list(which, fresh=False):
@@ -1479,7 +1528,7 @@ def pr_list(which, fresh=False):
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
                         chain=st.get("status", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
-                        usd=usd_maps()[0].get(n, 0), lock=lock_info(n)))
+                        usd=usd_maps()[0].get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
 
@@ -1593,7 +1642,7 @@ def pr_detail(n, fresh=False):
                 chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 dep=(dependencies.classify_dependency_pr(d, CONF).to_dict() if dependencies
                      else {"is_dep": False, "bump": "", "needs_human": False, "human_reason": "", "packages": []}),
-                lock=lock_info(n),
+                lock=lock_info(n), control=control_view(n),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -2457,6 +2506,15 @@ class H(BaseHTTPRequestHandler):
         elif path.startswith("/shots/"):
             self.send_error(404)
             return
+        elif (cm := re.fullmatch(r"/api/pr/(\d+)/control/([0-9a-f]{32})/([0-9a-f]{32})", path)):
+            try:
+                data = control_status(int(cm.group(1)), cm.group(2), cm.group(3))
+            except (ValueError, OSError, agent_mailbox.MailboxError) as exc:
+                data = {"error": str(exc)[:300]}
+            body, ctype = json.dumps(data).encode(), "application/json"
+        elif re.match(r"/api/pr/\d+/control(?:/|$)", path):
+            self.send_error(404)
+            return
         elif (rm := re.fullmatch(r"/api/(pr|issue)/(\d+)/runs", path)):
             try:
                 data = runs_view(rm.group(1), int(rm.group(2)))
@@ -2585,7 +2643,8 @@ class H(BaseHTTPRequestHandler):
         )
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
         retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match:
+        control_match = re.fullmatch(r"/api/pr/(\d+)/control", route)
+        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
             self.send_error(404)
             return
         hosts = self.headers.get_all("Host", [])
@@ -2600,10 +2659,15 @@ class H(BaseHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if control_match and (n <= 0 or n > 16384):
+                raise ValueError("invalid control request size")
             body = json.loads(self.rfile.read(n).decode() or "{}")
             if not isinstance(body, dict):
                 raise ValueError("body must be a JSON object")
-            if approve_match:
+            if control_match:
+                data = control_submit(int(control_match.group(1)), body)
+                status = 200
+            elif approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
             elif updates_post:
                 status, data = handle_updates_post(route, body)
@@ -2617,7 +2681,7 @@ class H(BaseHTTPRequestHandler):
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not updates_post and not runs_match and not retries_match:
+            if not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:

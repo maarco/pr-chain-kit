@@ -1,60 +1,31 @@
-# Lock visibility for pull requests
+# Supervised PR agent controls
 
 Issue: #72
-Status: Lock visibility implemented; agent controls deferred
-Owner: pr-chain maintainers
 
-## Problem
-A PR can be held by `locks/<pr>` or by `claims/<pr>` when an `auto` or `resume` command is working on it. The board did not expose that state.
-The attempted controls relied on PID files and process-tree snapshots to terminate
-an agent, and on agent cooperation to deliver request files. Neither mechanism
-provides the resource ownership and delivery guarantees the controls require.
+A PR may be held by a per-PR command lock or by a claim owned by `auto` or `resume`. The board shows the lock state and offers controls only when a live, supervised agent registration belongs to that claim. The registration exposes a random run identity to the board, not the owner PID or systemd unit.
 
-## Scope
-The Pull Requests list shows “Locked” for a live lock owner. Its details show
-“PR lock active”. No process IDs are exposed. This snapshot does not establish
-that an agent is running or that a PID still identifies the original process.
+## Opt in
 
-Stop now, save-and-stop, and custom messages are cut from this PR. Portable
-process-tree scans cannot prove that detached or reparented descendants are gone,
-especially during startup and exit. A request file and an agent instruction cannot
-guarantee delivery or completion. More signal handlers, scans, or acknowledgement
-files would leave the same class of defect reachable.
+Set `[agent] supervised_controls = true` in `pr-chain.toml`. This is disabled by default and currently requires Linux, cgroup v2, and a working user systemd manager. Upgrade and restart **all** chain processes that share the work directory before enabling it: older versions do not understand the durable control hold and could reclaim a PR after its supervisor dies. Agents on unsupported hosts fail to start rather than silently falling back to an uncontained process.
 
-## Contract
-- `GET /api/prs` and `GET /api/pr/<n>` include `lock: {locked: boolean}`.
-- A live PR lock or claim owner reports `locked: true`; missing, invalid, or dead owners report false.
-- Permission denied when probing owner liveness conservatively reports true.
-- Status reads never remove or rewrite a lock, claim, state, or ledger entry.
-- `POST /api/pr/<n>/lock` is unavailable and returns 404, including requests from
-  older browser tabs. It cannot signal processes, queue messages, or release claims.
-- Agent startup and its prompt retain their pre-feature behavior. This PR adds no
-  process registration, subreaper, request queue, or acknowledgement protocol.
+Each opted-in PR agent runs in a uniquely named user systemd scope. Before launch, the runner writes a control hold under the existing per-PR claim lock. Once systemd reports the scope active, the runner records the unit and cgroup identity and publishes a per-run mailbox. A stale owner PID, a reused PID, an absent hold, a different run identity, or an out-of-tree mailbox is not a controllable registration.
 
-## Failure behavior
-The board does not clean up stale locks: their chain remains responsible for
-ownership and cleanup. A dead owner does not prove that every descendant exited.
-Repeated requests to removed controls fail explicitly and preserve any existing
-request files; no request can be reported delivered or overwrite another request.
+## Actions
+
+- **Stop now** requires confirmation. The supervisor stops the owned scope, waits for its launcher, and checks that the cgroup is gone or reports `populated 0`. Detached children that remain in the scope are included. The control is reported complete only after that verification.
+- **Save work and stop** asks the agent to acknowledge the request, preserve its work and write `control-handoff.md` in its stage directory. A nonempty regular handoff is required before the supervisor stops the scope. The stage worktree is retained even if its work was committed locally; the control does not push the work. When the agent ran in a stage Git worktree, the runner also records its final commit under `refs/pr-chain/agent-stops/<pr>/<run>` so it remains reachable if that clean worktree is later removed. Uncommitted changes remain in the retained worktree.
+- **Custom message** queues free text for the current agent. The agent acknowledges it separately and reports completion or failure. The board records the request and result without copying the message into the ledger.
+
+The prompt asks the agent to poll its mailbox between steps. This is cooperative, not an interrupt or a guarantee of delivery: an agent can be busy, fail to poll, or exit. A board timeout means the outcome is unknown; it does not prove the request was not received. A stop can supersede a pending message or save request, whose outcome remains unknown. The board records `board` as the actor; it does not authenticate individual humans.
+
+After a verified stop, the runner records `STOPPED`, releases the claim, and preserves the stage worktree and handoff. If startup, termination, or registration cleanup cannot be verified, the hold and claim remain. Once the supervisor exits, the board shows “Cleanup required” for that PR. Stale or exited runs reject new control requests. A hold is deliberately not removed by normal stale-claim cleanup.
+
+## Recovery and limits
+
+Inspect `<work>/claims/<pr>/control-hold.json` for the run's unit and, after registration, cgroup identity. Do not remove the hold merely because its owner PID has exited. Verify the named scope and all its processes have stopped, including detached descendants, before clearing a hold. If systemd is unavailable or the cgroup identity was never established, investigate the host state first; the chain cannot automatically prove cleanup in that case. A process deliberately moved into a different systemd unit is outside this scope's containment.
+
+The scope launcher receives the user-systemd bus environment; the agent receives only its configured filtered environment, restored through an anonymous descriptor before execution. Read-only roles and restricted sandbox profiles retain their existing filesystem restrictions. An agent that cannot write a handoff must report failure; the board does not bypass the sandbox. The feature does not provide a portable control path on macOS.
 
 ## Verification
-`chain/tests/test_issue_72_board_read_only.py` exercises the real POST dispatcher
-without starting the app. It covers SIGTERM resistance, incomplete PID/PGID
-registration, unregistered children, detached descendants, children spawned on
-SIGTERM, double forks, and exited agents with adopted descendants. Every removed
-control must return 404 and preserve lock and claim contents. Consecutive message
-and save requests must leave existing pending requests untouched. Stale status
-reads must preserve the lock. The page must offer no agent controls.
 
-`chain/tests/test_issue_72_board_locks.py` checks lock visibility, missing and
-invalid owner data, conservative permission handling, and absence of process IDs
-in the response. Tests restore environment changes and use scratch data only.
-
-`tests/issue-72-lock-actions.mjs` uses fake API data to verify visible lock status,
-absence of action buttons, and capture the board screenshot. It makes no real
-agent or GitHub calls.
-
-## Deferred work
-A future control feature needs process containment owned by a supervisor and an
-agent transport with explicit delivery and completion semantics. This PR makes
-no promise to stop, save, message, or release a running chain.
+`test_control_full_flow.py` drives the board HTTP endpoint and real supervised runner with disposable fake agents. It covers message acknowledgement, save and handoff, stop confirmation, a nonresponsive agent, missing handoff, stale runs, and cross-origin rejection. `test_agent_scope.py` checks detached and SIGTERM-resistant children, startup timeout cleanup, and a child outliving its parent on hosts with user systemd. Mailbox, registry, claim-hold, and supervisor tests cover concurrent requests and unverified cleanup. `tests/issue-72-lock-actions.mjs` exercises the visible buttons with fake API data.

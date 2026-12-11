@@ -50,6 +50,16 @@ def test_lock_status():
         (lock / "pid").write_text(str(os.getpid()))
         assert board.lock_info(1580) == {"locked": True}
 
+        # A durable hold remains visible even after its owner has exited or its PID was reused.
+        (lock / "pid").write_text("invalid")
+        (claim / "pid").write_text(str(os.getpid()))
+        hold = claim / "control-hold.json"
+        hold.write_text(f'{{"pid": {os.getpid()}, "start": -1}}')
+        assert board.lock_info(1580) == {"locked": True, "cleanup_required": True}
+        assert hold.exists()
+        hold.unlink()
+        (claim / "pid").unlink()
+
         with mock.patch.object(board.os, "kill", side_effect=PermissionError):
             (lock / "pid").write_text(str(os.getpid()))
             assert board.lock_info(1580) == {"locked": True}
