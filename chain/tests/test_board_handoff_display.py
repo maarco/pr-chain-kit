@@ -54,13 +54,17 @@ def main():
     node_probe = r"""
 const fs = require('fs');
 const html = fs.readFileSync(process.argv[1], 'utf8');
+const attentionStart = html.indexOf('const attention=');
+const attentionEnd = html.indexOf(';', attentionStart);
+if (attentionStart < 0 || attentionEnd < 0) throw new Error('could not extract attention matcher');
+const attentionSrc = html.slice(attentionStart, attentionEnd + 1);
 const start = html.indexOf('function attn(d){');
 const end = html.indexOf('\nfunction kv(k,v){', start);
 if (start < 0 || end < 0) throw new Error('could not extract attn()');
 const src = html.slice(start, end);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const since = () => '5m ago';
-const attn = new Function('esc', 'since', src + '\nreturn attn;')(esc, since);
+const attn = new Function('esc', 'since', attentionSrc + '\n' + src + '\nreturn attn;')(esc, since);
 
 const basePr = {
   n: 52, state: 'OPEN', head: 'a'.repeat(40), branch: 'fix/demo', url: 'https://example.invalid/pull/52',
