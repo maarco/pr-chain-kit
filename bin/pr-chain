@@ -635,12 +635,16 @@ def set_state(pr, **kw):
 RETRYABLE = tuple(k for k, v in FLOW["end_states"].items() if v.get("retryable"))  # flow.json "retryable": true
 RETRY_CAP = LIM["retry_cap"]
 LAND_TRIES = LIM["land_tries"]  # `resume` lands a LAND-STOPPED PR again when the PR changed on GitHub, this many times per head
-# ponytail: a rate limit, an HTTP 5xx or a fold timeout uses no retry, up to TRANSIENT_CAP times per head; after that it counts
-# like any other error, so a timeout that never stops still parks. Ceiling: no wait for the rate limit to reset, the loop cadence
-# is the only delay. Upgrade: read the reset time from the gh error and rest until then.
+# ponytail: an HTTP 5xx or a fold timeout uses no retry, up to TRANSIENT_CAP times per head; after that it counts like any other
+# error, so a timeout that never stops still parks. A GitHub rate limit has its own, larger bound (LIMIT_CAP): the budget belongs
+# to the account and every process on it spends it, so one limit says nothing about the PR, and the guard in chain/github.py
+# already keeps the loop from starting anything until the limit ends. The bound stays so a run that alone spends the whole
+# budget at every try still reaches a person.
 TRANSIENT_WHY = re.compile(r"GitHub rate limit: paused|\bgh\b.*?(?:API rate limit|secondary rate limit|HTTP 5\d\d)|fold\.py.*?(?:subprocess\.TimeoutExpired|timed out after \d+ (?:s|seconds))|npm ci: timed out after \d+ s", re.IGNORECASE)
+LIMIT_WHY = re.compile(r"GitHub rate limit: paused|\bgh\b.*?(?:API rate limit|secondary rate limit)", re.IGNORECASE)  # the rate-limit part of TRANSIENT_WHY
 TRANSIENT_STATES = ("ERROR", "FETCH-FAILED")  # the host's own call failed; CI-RED and the rest come from the PR
 TRANSIENT_CAP = 10
+LIMIT_CAP = 50
 
 
 def die(pr, status, why):
@@ -653,7 +657,13 @@ def die(pr, status, why):
     key = "land_tries" if status == "LAND-STOPPED" else "retries" if status in RETRYABLE else None
     extra = {}
     h = cur.get("head") or ""
-    if key == "retries" and status in TRANSIENT_STATES and TRANSIENT_WHY.search(why or ""):  # the host failed, not the PR: no retry until TRANSIENT_CAP at this head
+    if key == "retries" and status in TRANSIENT_STATES and LIMIT_WHY.search(why or ""):  # the account's budget, not the PR: no retry until LIMIT_CAP at this head
+        seen = (cur.get("limits") or {}).get(h, 0) + 1
+        if seen <= LIMIT_CAP:
+            extra["limits"] = {h: seen}
+            why = f"transient rate limit, not counted ({seen} of {LIMIT_CAP} at this head): {why}"
+            key = None
+    elif key == "retries" and status in TRANSIENT_STATES and TRANSIENT_WHY.search(why or ""):  # the host failed, not the PR: no retry until TRANSIENT_CAP at this head
         seen = (cur.get("transient") or {}).get(h, 0) + 1
         if seen <= TRANSIENT_CAP:
             extra["transient"] = {h: seen}
@@ -4457,6 +4467,20 @@ def doctor():
             age = time.time() - max([f.stat().st_mtime for f in sp.parent.glob("r*")] or [sp.stat().st_mtime])
             if age > 45 * 60:
                 rows.append(dict(pr=n, kind="quiet-stage", what=f"no stage change for {int(age // 60)} min", action="watching"))
+        elif s in TRANSIENT_STATES and LIMIT_WHY.search(st.get("why") or "") \
+                and (st.get("retries") or {}).get(st.get("head") or "", 0) >= RETRY_CAP:
+            # Parked at its retry cap by a GitHub rate limit, which releases before #353 counted as the PR's own failure. The
+            # limit was the account's, so that retry is given back once. A chain/needs-person label on GitHub still holds the PR.
+            if st.get("chain_label") == NEEDS_PERSON_LABEL:
+                rows.append(dict(pr=n, kind="needs-you", what=f"parked by a GitHub rate limit, not by the PR: remove the "
+                                 f"{NEEDS_PERSON_LABEL} label to let the chain try again", action="none"))
+            else:
+                h = st.get("head") or ""
+                set_state(n, retries={**(st.get("retries") or {}), h: RETRY_CAP - 1}, chain_label_pending="",
+                          why=f"doctor: parked by a GitHub rate limit, not by the PR; one retry given back "
+                              f"(was: {(st.get('why') or '')[:160]})")
+                rows.append(dict(pr=n, kind="limit-parked", what=f"{s} at the retry cap after a GitHub rate limit",
+                                 action="one retry given back"))
         elif s in ("POLICY-HOLD", "AWAIT-HUMAN"):
             labeled = open_prs is not None and HUMAN_LABEL in [lb["name"] for lb in (open_prs.get(n) or {}).get("labels") or []]
             what = (f"{s}: the {HUMAN_LABEL} label on it is older than these screenshots; remove it and add it again to approve them"
@@ -4516,7 +4540,7 @@ def doctor():
         paged = None
     write_json_atomic(DOCTOR, dict(ts=now(), rows=rows, paged_loop_down=paged, paged_build_broken=build_paged), indent=1)
     for r in rows:
-        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "loop-down", "build-broken") else None
+        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "limit-parked", "loop-down", "build-broken") else None
     return rows
 
 

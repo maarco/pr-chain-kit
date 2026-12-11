@@ -412,7 +412,10 @@ things for every process on the host:
   sooner than 60 s from when it was set. While it lasts, gh is not started: a pr-chain command prints
   `RESULT: LIMITED until=<epoch>` and exits 75, the loop starts nothing and naps until the block ends, and the
   board keeps its last answers and shows `GitHub paused until HH:MM` in its header. A chain stopped this way ends
-  `ERROR` and the stop is not counted as a retry.
+  `FETCH-FAILED` and the stop is not counted as a retry: the budget is the account's, so a PR can meet 50 limits at
+  one head before one counts (an HTTP 5xx or a fold timeout gets 10). `doctor` gives one retry back to a PR that a
+  release before this one parked at its retry cap because of a limit (a `limit-parked` row); a PR that the
+  `chain/needs-person` label holds stays with the person.
 - Conditional reads. The hot reads (open PRs, open issues, one PR, CI checks) are REST requests that carry the last
   answer's ETag. GitHub answers `304 Not Modified` when nothing changed, which counts against no rate limit. A head
   commit's file list is read once. Closing issues, review decisions and the open PRs' merge state come from one
