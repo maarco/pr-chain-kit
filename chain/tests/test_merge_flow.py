@@ -1030,5 +1030,21 @@ def test_land_refuses_a_pr_number_below_one(value, tmp_path, monkeypatch, capsys
     assert "--land" in capsys.readouterr().err
 
 
+def test_plan_rejects_duplicate_pr_numbers(repo: Path) -> None:
+    base = _git(repo, "rev-parse", "main")
+    head = _pr(repo, 1, "a.txt", "ONE\ntwo\nthree\nfour\nfive\n")
+
+    with pytest.raises(ValueError, match=r"duplicate PR numbers: #1"):
+        plan(repo, base, [head, Head(1, head.sha, head.files)])
+
+
+def test_main_rejects_duplicate_prs_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--prs", "1,1"])
+    assert stop.value.code != 0
+    assert "duplicate PR numbers: #1" in str(stop.value)
+
+
 if __name__ == "__main__":  # CI runs every test file as a script
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

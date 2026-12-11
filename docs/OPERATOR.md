@@ -187,7 +187,8 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 ## Commands
 
 `pr-chain init` and `pr-chain init --dry-run` exit nonzero when setup requirements are missing;
-resolve the reported requirements before running init again.
+resolve the reported requirements before running init again. A relative checkout path is resolved from the
+current working directory and saved as an absolute path.
 
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
@@ -215,7 +216,8 @@ pr-chain path                 # where the kit's own files live
 ```
 
 `compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
-USD spend cap separately; Codex commands are rejected because Codex cannot enforce a per-run spend cap. Each run starts
+USD spend cap separately, including when Claude is invoked by an absolute path. Codex commands are rejected because
+Codex cannot enforce a per-run spend cap. Each run starts
 from the current clean checkout on its own local branch. The command prints available
 cost and token usage, elapsed time and process outcome, then keeps the worktrees, logs and `results.json` for inspection.
 Test and review results say `not run` in this build slice. The command does not publish or merge branches; remove
@@ -341,7 +343,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ### Per-issue spend budgets
 
 Budgets are opt-in with `[budgets] enabled = true`. Before an issue builder starts, the chain records an estimate using
-the acceptance bullet count, named files, and configured effort tags. The selected size and its basis are saved in the
+the acceptance bullet count, named files, and configured effort tags. File paths followed by sentence-ending
+periods, question marks, or exclamation marks are counted. The selected size and its basis are saved in the
 issue state. `[budgets.overrides]` can set an issue number to `small`, `medium`, `large`, `extra_large`, or
 `extra_extra_large`; without an override, the estimate is used. Size amounts default to $2/100k, $10/500k,
 $25/1.25M, $50/2.5M, and $100/5M (USD/tokens).

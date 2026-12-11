@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -70,10 +71,10 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     (repo / "seed.txt").write_text("same base\n")
     subprocess.run(["git", "-C", str(repo), "add", "seed.txt"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "seed"], check=True, env=git_env)
-    fake_bin = root / "bin"
+    fake_bin = root / "bin with spaces é"
     fake_bin.mkdir()
     fake = fake_bin / "claude"
-    fake.write_text("#!/bin/sh\ncase \"$*\" in\n"
+    fake.write_text("#!/bin/sh\n[ \"$1\" = --max-budget-usd ] && [ \"$2\" = 1.0 ] || exit 1\ncase \"$*\" in\n"
                     "  *'--effort low'*) printf '%s\\n' '{\"type\":\"result\",\"total_tokens\":0}' ;;\n"
                     "  *) printf '%s\\n' '{\"type\":\"result\"}' ;;\nesac\n")
     fake.chmod(0o755)
@@ -81,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     brief.write_text("Implement the sample issue.\n")
     commands = {
         "claude-haiku-low": "claude -p 'Read <brief.md>' --model haiku --effort low",
-        "claude-haiku-medium": "claude -p 'Read <brief.md>' --model haiku --effort medium",
+        "claude-haiku-medium": f"{shlex.quote(str(fake))} --max-budget-usd=9 -p 'Read <brief.md>' --model haiku --effort medium",
     }
     command_file = root / "commands.json"
     command_file.write_text(json.dumps(commands))
