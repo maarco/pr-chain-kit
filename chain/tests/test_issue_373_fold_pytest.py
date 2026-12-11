@@ -48,8 +48,8 @@ with tempfile.TemporaryDirectory(prefix="fold-pytest-") as raw:
     for name, expected, output in [("skipped", 0, "1 skipped"), ("empty", 0, "no tests ran"),
                                    ("failed", 3, "1 failed"), ("error", 3, "1 error")]:
         stub = tmp / "pr.json"
-        stub.write_text(json.dumps(dict(headRefName=name, headRefOid=heads[name], state="OPEN",
-                                        baseRefName="main", closingIssuesReferences=[])))
+        stub.write_text(json.dumps({"headRefName": name, "headRefOid": heads[name], "state": "OPEN",
+                                        "baseRefName": "main", "closingIssuesReferences": []}))
         fold_env = {**env, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "GH_STUB": str(stub),
                     "PR_CHAIN_CONFIG": str(config), "KIT_TRAIN": str(train), "KIT_REPO": "o/r",
                     "KIT_PYTHON": sys.executable}
