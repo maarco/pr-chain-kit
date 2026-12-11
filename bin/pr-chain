@@ -1274,8 +1274,9 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, stage_tmp
                 args += ["--ro-bind", str(root), str(root)]
         if stage_tmp is not None:
             tmp = Path(stage_tmp).resolve()
-            if any(tmp == root or tmp in root.parents or root in tmp.parents
-                   for root in protected if root != Path(WT_ROOT).resolve()):
+            if role in READ_ONLY_AGENT_ROLES and any(
+                    tmp == root or tmp in root.parents or root in tmp.parents
+                    for root in roots if root != Path(WT_ROOT).resolve()):
                 raise RuntimeError(f"stage temp folder overlaps a protected source path: {tmp}")
             writable.append(tmp)
         for path in dict.fromkeys(writable):
@@ -1313,7 +1314,7 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, stage_tmp
         if stage_tmp is not None:
             tmp = Path(stage_tmp).resolve()
             if any(tmp == root or tmp in root.parents or root in tmp.parents
-                   for root in protected if root != Path(WT_ROOT).resolve()):
+                   for root in roots if root != Path(WT_ROOT).resolve()):
                 raise RuntimeError(f"stage temp folder overlaps a protected source path: {tmp}")
             tmp_bind = ["--bind", str(tmp), str(tmp)]
         return [bwrap, "--dev-bind", "/", "/", *ro, *tmp_bind, "--", *cmd]
