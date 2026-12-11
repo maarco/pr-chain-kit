@@ -8,6 +8,7 @@ os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
 os.environ["KIT_WORK"] = str(WORK)  # set before the import: the board reads its paths then, so nothing real is touched
 l = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)
+__import__("gh_legacy").offline()  # no test reaches the real gh (#353)
 bd.WORK = WORK
 
 

@@ -113,11 +113,12 @@ def scenario_pr_zero():
 
 def scenario_bound():
     # A deterministic timeout looks transient too; it must still reach the retry cap instead of looping forever.
+    # (Rate limits have their own, larger bound: test_issue_353_limit_never_parks.py.)
     pr, head = 3001, "HEAD3001"
     pc.set_state(pr, head=head)
     with contextlib.redirect_stdout(io.StringIO()):
         for _ in range(40):
-            pc.die(pr, "ERROR", TRANSIENT_WHYS[0])
+            pc.die(pr, "ERROR", TRANSIENT_WHYS[4])
     check("transient errors that never stop still reach the retry cap",
           (read_state(pr).get("retries") or {}).get(head, 0) >= pc.RETRY_CAP, True)
 

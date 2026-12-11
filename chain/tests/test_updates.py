@@ -48,6 +48,7 @@ def prompt_file(name): return Path('/tmp') / name
 """,
         "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
+        "chain/github.py": (ROOT / "chain" / "github.py").read_text(),  # the board imports it (#353)
         **{f"chain/{name}": (ROOT / "chain" / name).read_text()
            for name in ("atomic.py", "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py")},
     }

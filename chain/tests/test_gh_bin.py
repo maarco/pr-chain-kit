@@ -91,10 +91,11 @@ with patch("subprocess.run", side_effect=fake_run):
         runpy.run_path(FOLD_PATH)
     except SystemExit:
         pass
-assert len(calls) == 1, calls
-assert calls[0][0][0] == "/opt/custom/gh", calls[0][0]
-print(calls[0][0][0])
+reads = [c for c in calls if c[0][1:3] not in (["auth", "token"], ["api", "user"])]  # whose token: github.run (#353)
+assert len(reads) == 1, calls
+assert all(c[0][0] == "/opt/custom/gh" for c in calls), calls
+print(reads[0][0][0])
 """.replace("FOLD_PATH", repr(fold))
-got = child(code, str(emptydir), PR_CHAIN_CONFIG=str(fold_config))
+got = child(code, str(emptydir), PR_CHAIN_CONFIG=str(fold_config), PR_CHAIN_STATE_DIR=str(d / "state"))
 assert got == "/opt/custom/gh", f"fold.py gh: {got}"
 print("PASS")

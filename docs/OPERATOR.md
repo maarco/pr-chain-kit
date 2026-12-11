@@ -422,6 +422,40 @@ Previous versions are retained for rollback. CLI controls: `pr-chain updates sta
 `pr-chain updates disable`. See [the managed update spec](specs/17-managed-updates.md) for trust, coordination,
 migration schema, recovery, and unsupported-platform details.
 
+## GitHub reads and rate limits
+
+Every `gh` process the chain, the loop and the board start goes through `chain/github.py` (`github.run`). It does two
+things for every process on the host:
+
+- Rate-limit guard. A rate-limit answer from GitHub blocks that account's budget (`core` for REST, `graphql` for
+  GraphQL and `gh pr|issue list|view --json`) for every process on the host: until GitHub's reset for a used-up
+  budget, for `Retry-After` seconds when GitHub sends it, else 60 s doubling up to 15 min. A block never ends
+  sooner than 60 s from when it was set. While it lasts, gh is not started: a pr-chain command prints
+  `RESULT: LIMITED until=<epoch>` and exits 75, the loop starts nothing and naps until the block ends, and the
+  board keeps its last answers and shows `GitHub paused until HH:MM` in its header. A chain stopped this way ends
+  `FETCH-FAILED` and the stop is not counted as a retry: the budget is the account's, so a PR can meet 50 limits at
+  one head before one counts (an HTTP 5xx or a fold timeout gets 10). `doctor` gives one retry back to a PR that a
+  release before this one parked at its retry cap because of a limit (a `limit-parked` row); a PR that the
+  `chain/needs-person` label holds stays with the person.
+- Conditional reads. The hot reads (open PRs, open issues, one PR, CI checks) are REST requests that carry the last
+  answer's ETag. GitHub answers `304 Not Modified` when nothing changed, which counts against no rate limit. A head
+  commit's file list is read once. Closing issues, review decisions and the open PRs' merge state come from one
+  GraphQL query every 10 minutes per repo.
+
+Where the state lives: the guard keeps one file per account and budget in `$XDG_STATE_HOME/pr-chain/gh-limit/`
+(`~/.local/state/pr-chain/gh-limit/`, or `PR_CHAIN_STATE_DIR`), named by the account's login, never its token. The
+read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a patch. Both folders are private (0700).
+
+- See it: `pr-chain status` and `pr-chain doctor` print each account's budget left or its pause (`github-paused`
+  row). The loop reads `GET /rate_limit`, which is free, once a minute and logs each pause once.
+- Clear a pause by hand: only when you know GitHub lifted it, delete that account's file in `gh-limit/`. An early
+  retry makes GitHub extend a secondary limit.
+- A loop slot (a build or `resume`) that ends without a `RESULT` line twice in a row waits 30 s, then 60 s, up to
+  10 minutes; `pr-chain status` shows the streak and its last line (`<work>/loop-slots.json`).
+- Running the kit's tests on a host whose loops are live: set both `PR_CHAIN_STATE_DIR` and `XDG_STATE_HOME` to a
+  throwaway folder. Some tests start child scripts with every `PR_CHAIN_` variable removed, and those children
+  would otherwise write the live accounts' guard files.
+
 ## Guards
 
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).

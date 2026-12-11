@@ -45,6 +45,7 @@ import agent_mailbox  # noqa: E402
 import agent_registry  # noqa: E402
 import config  # noqa: E402
 import budgets  # noqa: E402
+import github  # chain/github.py: the one place gh starts (#353)
 try:
     import dependencies  # noqa: E402
 except ImportError:
@@ -812,7 +813,7 @@ def refresh_pick():
                         rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
                                          author=m.group(5), owner=m.group(6).strip()))
             pick_cache["rows"] = rows
-        except Exception:
+        except (Exception, github.Limited):
             pass
         pick_cache["at"] = time.time()
         pick_cache["busy"] = False
@@ -1189,6 +1190,9 @@ def state(pick_pr=None):
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
+    until = github.paused_until()  # GitHub refused this account: the page header says until when (#353)
+    if until:
+        out["github_paused_until"] = until
     sp = spend()
     out["tok"] = dict(today=sp["today"], usd=None if sp["today_usd"] is None else round(sp["today_usd"], 2),
                        runs=sp["today_runs"], missing=sp["today_missing"])
@@ -1395,7 +1399,7 @@ function nodeStates(s){const c=s.current,st=Array(N).fill('pending'),sub=Array(N
 
 let feedKey='',curPr=0,prRows=null,isRows=null;
 const low=s=>String(s||'').toLowerCase().replace(/_/g,' ');
-const ago=t=>{const s=(Date.now()-new Date(t))/1e3;return s<3600?Math.max(1,Math.round(s/60))+'m':s<86400?Math.round(s/3600)+'h':Math.round(s/86400)+'d'};
+const ago=t=>{if(!t)return '';const s=(Date.now()-new Date(t))/1e3;return s<3600?Math.max(1,Math.round(s/60))+'m':s<86400?Math.round(s/3600)+'h':Math.round(s/86400)+'d'};
 const vcls=v=>/PASS|APPROVED|^READY|BATCH-READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|POLICY|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
 const us=n=>n==null?' · cost unknown':' · ~$'+(n>=100?Math.round(n):n>=0.01?n.toFixed(2):n>0?'0.01':'0.00');
@@ -1428,6 +1432,7 @@ function paintBatch(){if(!batchS)return;const o=batchS.open,rd=batchS.ready||[],
  h+=rc.length?'<table>'+rc.map(r=>{const why=[r.why,r.result].filter(Boolean).join(' · ');return `<tr><td class="f k">${esc(String(r.ts||'').slice(5,16).replace('T',' '))}</td><td class="k">${esc(r.stage)}</td><td class="k">${r.batch?plink([r.batch]):''}</td><td class="k">${plink(r.prs)}</td><td><div class="why" title="${esc(why)}">${esc(why)}</div></td></tr>`}).join('')+'</table>':'<div class="dim">No batch rows yet.</div>';
  $('batch').innerHTML=h}
 async function batchTick(){try{batchS=await (await fetch('/api/batch')).json();paintBatch()}catch(e){}}
+const pausedText=u=>'GitHub rate limit: paused until '+new Date(u*1000).toTimeString().slice(0,5)+'.';  // one wording for every empty view during a pause (#353)
 async function activityTick(){try{const a=await (await fetch('/api/activity')).json();BoardCache.write('board:activity',a);paintActivity(a)}catch(e){if(!BoardCache.read('board:activity'))$('activity').textContent='Activity unavailable'}}
 function paintActivity(a){const h=a.hours||[];if(h.length!==24)return;
  const sum=k=>h.reduce((v,x)=>v+x[k],0),max=Math.max(1,...h.map(x=>x.merged+x.issues_started+x.pr_runs));
@@ -1436,8 +1441,9 @@ function paintActivity(a){const h=a.hours||[];if(h.length!==24)return;
 }
 async function lists(){const get=async u=>{try{const d=await (await fetch(u)).json();return d.error?null:d}catch(e){return null}};
  const [a,b]=await Promise.all([get('/api/prs?state=open'),get('/api/issues?state=open')]);
- if(a){BoardCache.write('board:prs',a);BoardCache.write('prs:list:open',a);BoardCache.prefetch('pr',a.prs.map(p=>p.n));prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML='<div class="dim">GitHub did not answer. Trying again in a minute.</div>';
- if(b){BoardCache.write('board:issues',b);BoardCache.write('issues:list:open',b);BoardCache.prefetch('issue',b.issues.map(i=>i.n));isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML='<div class="dim">GitHub did not answer. Trying again in a minute.</div>'}
+ const u=(window.lastS||{}).github_paused_until,none='<div class="dim">'+(u?pausedText(u):'GitHub did not answer. Trying again in a minute.')+'</div>';
+ if(a){BoardCache.write('board:prs',a);BoardCache.write('prs:list:open',a);BoardCache.prefetch('pr',a.prs.map(p=>p.n));prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML=none;
+ if(b){BoardCache.write('board:issues',b);BoardCache.write('issues:list:open',b);BoardCache.prefetch('issue',b.issues.map(i=>i.n));isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML=none}
 function feed(a){const el=$('feed'),ev=(a&&a.events)||[];
  $('who').textContent=a&&a.dir?a.dir+(a.idle!=null?(a.idle<90?' · writing now':' · quiet '+Math.max(1,Math.round(a.idle/60))+' min'):''):'';
  $('who').className=a&&a.idle!=null&&a.idle<90?'live':'';
@@ -1461,13 +1467,13 @@ async function tick(){const request=++tickStarted,picked=agPick;let s;try{s=awai
 function paintState(s){window.lastS=s;
  if(s.build&&s.build!==BUILD){try{if(sessionStorage.getItem('rl')!==s.build){sessionStorage.setItem('rl',s.build);location.reload();return}}catch(e){}}
  const c=s.current;if((c?c.pr:0)!==curPr){curPr=c?c.pr:0;paintPrs()}
- $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?'<span><b class="warn">stop requested</b></span>':''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span><span>${s.now}</span>`;
+ $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?'<span><b class="warn">stop requested</b></span>':''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}<span>${s.now}</span>`;
  $('cur').className='pr'+(c?'':' idle');
  $('cur').innerHTML=c?`<span class="num"><a href="/prs#${c.pr}">#${c.pr}</a></span><span class="title">${esc(c.title.replace(/^#?\d+:\s*/,''))}</span><span class="facts">head ${esc(c.head)} · started ${esc(c.started)} · ${c.ui?'UI PR, stops for your review':'no UI, merges after Audit and CI'} · <span title="${esc((c.tok_runs||[]).map(r=>r.ts+' '+r.role+' '+r.model+' '+(r.tok==null?'no count':tk(r.tok)+us(r.usd))).join('\n'))}">${tk(c.tok)} tokens so far${us(c.usd)}</span></span>`:`<span class="title">No PR in flight${s.loop_on?'. The loop is between PRs or waiting for a free one.':''}</span>`;
  nodeStates(s);feed(c&&c.agent);
  const q=s.queue.filter(x=>!c||x.pr!==c.pr);let nx=false;
  $('queue').innerHTML=s.queue.length?'<table>'+q.map(x=>{const free=x.owner==='FREE',n=free&&!nx;if(n)nx=true;
-  return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">Loading the PR list…</div>';
+  return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">'+(s.github_paused_until?pausedText(s.github_paused_until):'Loading the PR list…')+'</div>';
  $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>`<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}</div></td><td class="f k">${esc(q.action)}</td></tr>`).join('')+'</table>':'<div class="why">No Problems Found</div>';
  $('ended').innerHTML='<table>'+s.ended.map(e=>`<tr><td class="k"><a href="/prs#${e.pr}">#${e.pr}</a></td><td class="k ${e.status==='MERGED'?'ok':/HUMAN|POLICY/.test(e.status)?'warn':/RESTING|CLOSED/.test(e.status)?'dim':'bad'}">${esc(String(e.status).toLowerCase())}</td><td class="f k">${esc(e.ts)}</td><td class="f k" title="Tokens this chain run used, with its API-rate estimate">${e.tok?tk(e.tok)+us(e.usd):''}</td><td><div class="why">${esc(e.why)}</div></td></tr>`).join('')+'</table>';
  const lg=$('log'),bot=lg.scrollHeight-lg.scrollTop-lg.clientHeight<30;lg.textContent=s.log.map(l=>l.replace(/cwd=\S+/,'').slice(0,150)).join('\n');if(bot)lg.scrollTop=lg.scrollHeight}
@@ -1641,13 +1647,22 @@ def gh_save():
         pass
 
 
+def _gh_spawn(argv, env=None, cwd=None, timeout=300, input=None):
+    """The process runner github.py uses here: subprocess.run, undecodable bytes replaced (pr_diff always read them so)."""
+    return subprocess.run(argv, env=env, cwd=cwd, timeout=timeout, input=input, capture_output=True, text=True,
+                          errors="replace", check=False)
+
+
 def gh_fetch(key, args):
-    list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
-    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=300 if list_read else 60)
-    if p.returncode:
-        raise RuntimeError((p.stderr or "gh failed").strip()[:300])
-    data = json.loads(p.stdout or "null")
+    """One read, kept in gh_cache. args: the gh arguments, or a callable that answers from the GitHub client instead.
+    github.run checks the rate-limit guard first: while it is blocked this raises github.Limited and no gh starts."""
+    if callable(args):
+        data = args()
+    else:
+        list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
+        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=300 if list_read else 60, check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
+    gh_errors.discard(key)
     gh_errors.discard(key)
     gh_save()
     return data
@@ -1663,14 +1678,14 @@ def repo_view():
         got = gh_json("repocounts", 60, ["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"])
         repo = got["data"]["repository"]
         return {"repo": CONF.slug, "issues": repo["issues"]["totalCount"], "prs": repo["pullRequests"]["totalCount"]}
-    except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, github.Limited):
         return {"repo": CONF.slug, "issues": None, "prs": None}
 
 
 def gh_refresh(key, args):
     try:
         gh_fetch(key, args)
-    except Exception:
+    except (Exception, github.Limited):  # a limit or a failure ends this refresh; the last good answer stays
         gh_errors.add(key)
     finally:
         gh_busy.discard(key)
@@ -1681,7 +1696,8 @@ STALE_MAX = 600  # a saved GitHub answer older than this is never shown first: t
 
 def gh_json(key, ttl, args, fresh=False):
     """Read-only gh call, cached. A stale answer is served at once while a background thread refetches it,
-    so only the first read of a key (or fresh=True) waits on GitHub. On a gh failure the last good answer is reused."""
+    so only the first read of a key (or fresh=True) waits on GitHub. On a gh failure or a rate limit (github.Limited)
+    the last good answer is reused."""
     hit = gh_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < STALE_MAX:
         if time.time() - hit[0] >= ttl and key not in gh_busy:
@@ -1690,7 +1706,7 @@ def gh_json(key, ttl, args, fresh=False):
         return hit[1]
     try:
         return gh_fetch(key, args)
-    except Exception:
+    except (Exception, github.Limited):  # a limit or a failure: the last good answer stays, flagged as stale
         gh_errors.add(key)
         if hit:
             return hit[1]
@@ -1703,11 +1719,12 @@ def pr_diff(n, fresh=False):
     hit = gh_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < 60:
         return hit[1]
-    p = subprocess.run([config.gh_bin(), "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
-    if p.returncode:
+    try:
+        p = github.run(["pr", "diff", str(n)], cwd=str(CHECKOUT), timeout=90, check=True)
+    except (Exception, github.Limited):
         if hit:
             return hit[1]
-        raise RuntimeError((p.stderr or "gh failed").strip()[:300])
+        raise
     files = {}
     for chunk in re.split(r"(?m)^(?=diff --git )", p.stdout):
         m = re.match(r"diff --git a/(.*?) b/(.*)\n", chunk)
@@ -1753,6 +1770,31 @@ def chain_state(n):
         return json.loads((WORK / "prs" / str(n) / "STATE.json").read_text())
     except Exception:
         return None
+
+
+_gh_clients = {}
+
+
+def gh_client():
+    """The board's one GitHub client (repo and work folder): conditional reads behind the rate-limit guard (#353)."""
+    if "client" not in _gh_clients:
+        _gh_clients["client"] = github.Client(CONF.slug, WORK)
+    return _gh_clients["client"]
+
+
+def pr_rows(which):
+    """PRs in `gh pr list --json LIST_FIELDS` shape, read through the client. The client lists closed PRs, merged ones
+    included, so merged keeps only the MERGED ones. Closing links and review decisions come from GraphQL, which covers
+    open PRs only."""
+    client = gh_client()  # merge state of open PRs rides on the 10-minute links query: no per-PR read for a list
+    # Open PRs are listed in full (#170); closed and merged keep the newest 100 to bound per-PR reads (#353).
+    rows = client.prs(state="open" if which == "open" else "closed", max_pages=10 if which == "open" else 1,
+                      limit=None if which == "open" else 100, files=True, links=which == "open")
+    if which == "merged":
+        rows = [r for r in rows if r["state"] == "MERGED"]
+    for r in rows:
+        r["statusCheckRollup"] = client.checks(r["headRefOid"], settled_max_age=600)
+    return rows
 
 
 def _pid_alive(value):
@@ -1825,7 +1867,7 @@ def control_status(n, run, request_id):
 
 def pr_list(which, fresh=False):
     which = which if which in ("open", "merged", "closed") else "open"
-    rows = gh_json("list:" + which, 60, ["pr", "list", "--state", which, "--limit", ALL_ITEMS, "--json", LIST_FIELDS], fresh)
+    rows = gh_json("list:" + which, 60, lambda: pr_rows(which), fresh)
     pick = {q["pr"]: q for q in pick_cache["rows"]}
     ptok = tok_maps()[0]
     pusd = usd_maps()[0]
@@ -1994,11 +2036,9 @@ def shot_file(n, round_name, file_name):
 
 
 def gh_write(args):
-    """Run a board-owned GitHub write, raising with the command's failure reason."""
-    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
-    if p.returncode:
-        raise RuntimeError((p.stderr or "gh failed").strip()[:300])
-    return p.stdout
+    """Run a board-owned GitHub write. github.run checks the rate-limit guard first: while it is blocked this raises
+    github.Limited and no gh process starts. Any other failure raises with the command's failure reason."""
+    return github.run(args, cwd=str(CHECKOUT), timeout=60, check=True).stdout
 
 
 def approve(n, body, origin=None, host=None):
@@ -2173,7 +2213,7 @@ def issue_pr_references(fresh=False):
         else:
             prs = gh_json("issue-pr-references", 90, ["api", "--paginate", "--slurp",
                                                         f"repos/{CONF.slug}/pulls?state=open&per_page=100"], fresh)
-    except Exception:
+    except (Exception, github.Limited):
         return {}
     if prs and isinstance(prs[0], list):
         prs = [pr for page in prs if isinstance(page, list) for pr in page]
@@ -2199,15 +2239,24 @@ def issue_row(r, referenced_prs=()):
         numbers.add(int(recorded))
     return dict(n=r["number"], title=r["title"], author=(r.get("author") or {}).get("login", ""), state=r["state"], reason=r.get("stateReason") or "",
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
-                at=r["updatedAt"], created=r["createdAt"], closed=r.get("closedAt"),
+                at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
                 chain=build.get("status", ""))
+
+
+def issue_rows(which):
+    """Issues in `gh issue list --json ILIST_FIELDS` shape. Open ones (the page's timed list) through the client's
+    conditional reads; closed ones keep the one gh read, which alone has the closing PRs."""
+    if which == "open":
+        return gh_client().issues(state="open", max_pages=10)
+    return json.loads(github.run(["issue", "list", "--state", which, "--limit", ALL_ITEMS, "--json", ILIST_FIELDS],
+                                 cwd=str(CHECKOUT), timeout=300, check=True).stdout or "[]")
 
 
 def issue_list(which, fresh=False):
     """Read-only `gh issue list`, cached for 90 seconds."""
     which = which if which in ("open", "closed") else "open"
-    rows = gh_json("ilist:" + which, 90, ["issue", "list", "--state", which, "--limit", ALL_ITEMS, "--json", ILIST_FIELDS], fresh)
+    rows = gh_json("ilist:" + which, 90, lambda: issue_rows(which), fresh)
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
     refs = issue_pr_references(fresh)
@@ -2386,7 +2435,7 @@ def _board_update_background_loop():
             interval_fn = getattr(config, "updates_check_interval_seconds", None)
             interval = interval_fn() if callable(interval_fn) else 6 * 3600
             UPDATE_MODULE.maybe_check(UPDATE_ROOT, interval=interval, config_path=cfg_path)
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, github.Limited):
             pass
 
 
@@ -2708,11 +2757,11 @@ def spend_table():
     try:
         idx = {q["number"]: q for q in gh_json("spendidx", 600, ["pr", "list", "--state", "all", "--limit", "400", "--json",
                                                                   "number,title,state,headRefName,closingIssuesReferences"])}
-    except Exception:
+    except (Exception, github.Limited):
         idx = {}
     try:
         names = {q["number"]: q for q in gh_json("spendiss", 600, ["issue", "list", "--state", "all", "--limit", "700", "--json", "number,title,state"])}
-    except Exception:
+    except (Exception, github.Limited):
         names = {}
     prs, iss = [], {}
     for n, d in per.items():
@@ -2809,7 +2858,7 @@ def spend_table():
         try:
             open_issues = gh_json("spend-budget-issues", 600, ["issue", "list", "--state", "open", "--limit", "500",
                                                                  "--json", "number,title,body,state"])
-        except Exception:
+        except (Exception, github.Limited):
             open_issues = []
             budget_preview_available = False
         for issue_data in open_issues:
@@ -3010,13 +3059,13 @@ class H(BaseHTTPRequestHandler):
         elif (rm := re.fullmatch(r"/api/(pr|issue)/(\d+)/runs", path)):
             try:
                 data = runs_view(rm.group(1), int(rm.group(2)))
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif path.startswith("/api/run/"):
             try:
                 data = run_detail(path[len("/api/run/"):])
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif path == "/runs.js":
@@ -3046,13 +3095,13 @@ class H(BaseHTTPRequestHandler):
         elif path == "/api/updates":
             try:
                 data = updates_view()
-            except Exception as e:  # noqa: BLE001
+            except (Exception, github.Limited) as e:  # noqa: BLE001
                 data = {"managed": False, "status": "error", "error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.startswith("/api/state"):
             try:
                 body, ctype = json.dumps({**state(int(m.group(1)) if (m := re.search(r"[?&]pr=(\d+)", self.path)) else None), "build": BUILD}).encode(), "application/json"
-            except Exception as e:  # a half-written file must not kill the page
+            except (Exception, github.Limited) as e:  # a half-written file, or a rate limit, must not kill the page
                 body, ctype = json.dumps({"error": str(e)}).encode(), "application/json"
         elif self.path.startswith("/api/issue"):
             q = self.path.split("?")
@@ -3064,7 +3113,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     w = re.search(r"state=(\w+)", q[1]) if len(q) > 1 else None
                     data = issue_list(w.group(1) if w else "open", fresh)
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.startswith("/api/pr"):
@@ -3081,13 +3130,13 @@ class H(BaseHTTPRequestHandler):
                     w = re.search(r"state=(\w+)", q[1]) if len(q) > 1 else None
                     refresh_pick()
                     data = pr_list(w.group(1) if w else "open", fresh)
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/api/spend":
             try:
                 data = spend_table()
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/api/batch":  # the merge-flow batch: open batch, BATCH-READY PRs, batch ledger rows
@@ -3099,7 +3148,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.split("?")[0].rstrip("/") == "/api/flow":  # the chain's program (pr-chain/flow.json); the wiki draws it
             try:
                 data = config.load_flow()
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/wiki":
@@ -3111,7 +3160,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.split("?")[0].rstrip("/") == "/api/config":
             try:
                 data = config_state()
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/issues":
@@ -3192,6 +3241,8 @@ class H(BaseHTTPRequestHandler):
             if not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
+        except github.Limited as lim:  # GitHub is paused: the write did not run, so answer with the pause, not a 500
+            status, data = 503, {"error": str(lim)[:300], "github_paused_until": lim.until}
         except Exception as e:
             status, data = 400, {"error": f"bad request: {e}"[:300]}
         payload = json.dumps(data).encode()
@@ -3205,6 +3256,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8790
+    github.set_spawn(_gh_spawn)  # every gh start in this process runs through github.py (#353)
     BOARD_SERVER = BoardHTTPServer(("127.0.0.1", port), H)
     if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
         threading.Thread(target=_board_update_background_loop, daemon=True).start()

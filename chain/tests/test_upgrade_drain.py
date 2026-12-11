@@ -43,6 +43,7 @@ def prompt_file(name): return Path('/tmp') / name
 """,
         "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(encoding="utf-8"),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(encoding="utf-8"),
+        "chain/github.py": (ROOT / "chain" / "github.py").read_text(encoding="utf-8"),  # the board imports it (#353)
         **{f"chain/{name}": (ROOT / "chain" / name).read_text(encoding="utf-8") for name in (*updates.CONTROL_MODULES, "atomic.py")},
     }
     if manifest is not None:

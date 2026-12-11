@@ -45,11 +45,17 @@ elif a[:2] == ["pr", "merge"]:
     open(d + "/merged", "w").close()
 '''
 
+# Only land_pr.py's own sleeps are virtual: subprocess's busy wait while it reaps a gh child sleeps for real.
 CLOCK_SHIM = r'''
-import runpy, sys, time
+import os, runpy, sys, time
 now = [1_800_000_000.0]
+real_sleep, land = time.sleep, os.path.realpath(sys.argv[1])
+def fake_sleep(seconds):
+    if os.path.realpath(sys._getframe(1).f_code.co_filename) != land:
+        return real_sleep(seconds)
+    now[0] += 300
 time.time = lambda: now[0]
-time.sleep = lambda seconds: now.__setitem__(0, now[0] + 300)
+time.sleep = fake_sleep
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 '''
