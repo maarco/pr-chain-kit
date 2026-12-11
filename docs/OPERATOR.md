@@ -215,7 +215,8 @@ pr-chain path                 # where the kit's own files live
 ```
 
 `compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
-USD spend cap separately; Codex commands are rejected because Codex cannot enforce a per-run spend cap. Each run starts
+USD spend cap separately, including when Claude is invoked by an absolute path. Codex commands are rejected because
+Codex cannot enforce a per-run spend cap. Each run starts
 from the current clean checkout on its own local branch. The command prints available
 cost and token usage, elapsed time and process outcome, then keeps the worktrees, logs and `results.json` for inspection.
 Test and review results say `not run` in this build slice. The command does not publish or merge branches; remove

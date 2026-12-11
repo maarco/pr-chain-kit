@@ -26,7 +26,7 @@ def _spend_capped_command(template: str, limit: float) -> list[str]:
         raise ValueError("comparison command cannot be empty")
     if Path(command[0]).name == "codex":
         raise ValueError("Codex comparison commands cannot enforce a per-run spend limit")
-    if command[0] != "claude":
+    if Path(command[0]).name != "claude":
         raise ValueError("comparison commands must invoke direct Claude; Codex and wrapped commands cannot enforce a spend limit")
     if "{brief}" not in " ".join(command):
         raise ValueError("comparison command must contain <brief.md>")
