@@ -1238,7 +1238,7 @@ def _tracked_symlink_targets(repo):
     return targets
 
 
-def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
+def readonly_agent_command(role, cmd, outdir, profile=None, home=None, stage_tmp=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
@@ -1272,6 +1272,12 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
         for root in protected:
             if root.exists():
                 args += ["--ro-bind", str(root), str(root)]
+        if stage_tmp is not None:
+            tmp = Path(stage_tmp).resolve()
+            if any(tmp == root or tmp in root.parents or root in tmp.parents
+                   for root in protected if root != Path(WT_ROOT).resolve()):
+                raise RuntimeError(f"stage temp folder overlaps a protected source path: {tmp}")
+            writable.append(tmp)
         for path in dict.fromkeys(writable):
             args += ["--bind", str(path), str(path)]
         if not profile.get("network", True):
@@ -1303,7 +1309,14 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
         raise RuntimeError(f"review output folder overlaps a protected source path: {output}")
     if bwrap:  # the whole filesystem as it is, then each protected root again read-only (later binds win)
         ro = [a for root in protected if root.exists() for a in ("--ro-bind", str(root), str(root))]
-        return [bwrap, "--dev-bind", "/", "/", *ro, "--", *cmd]
+        tmp_bind = []
+        if stage_tmp is not None:
+            tmp = Path(stage_tmp).resolve()
+            if any(tmp == root or tmp in root.parents or root in tmp.parents
+                   for root in protected if root != Path(WT_ROOT).resolve()):
+                raise RuntimeError(f"stage temp folder overlaps a protected source path: {tmp}")
+            tmp_bind = ["--bind", str(tmp), str(tmp)]
+        return [bwrap, "--dev-bind", "/", "/", *ro, *tmp_bind, "--", *cmd]
     rules = ["(version 1)", "(allow default)"]
     rules.extend(f"(deny file-write* (subpath {_sbpl_quote(root)}))" for root in protected)
     return [sandbox, "-p", "\n".join(rules), *cmd]
@@ -1381,7 +1394,15 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     read_only = role in READ_ONLY_AGENT_ROLES
     if read_only or profile is not None:
         try:
-            cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home)
+            stage_tmp = None
+            if cwd is not None:
+                worktree = Path(wt_for(outdir)).resolve()
+                expected_tmp = worktree.with_name(worktree.name + ".tmp")
+                if (worktree.parent == Path(WT_ROOT).resolve()
+                        and Path(cwd).resolve().is_relative_to(worktree)
+                        and env.get("TMPDIR") == str(expected_tmp)):
+                    stage_tmp = expected_tmp
+            cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home, stage_tmp=stage_tmp)
         except Exception as e:
             log(f"#{pr} {role} agent not started: {e}")
             result = dict(rc=125, secs=0, turns=None, cost=None, sandbox_error=str(e))

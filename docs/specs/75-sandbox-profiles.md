@@ -14,7 +14,7 @@ Allow operators to define named profiles in `[agent.sandbox_profiles]` and selec
 The stage's `agent` ledger record includes `sandbox_profile`, containing the selected profile name or `null` for legacy runs. An unknown profile, unsupported backend, unavailable bubblewrap, or missing writable directory stops the stage before the agent starts.
 
 ## Contract
-Each `[agent.sandbox_profiles.<name>]` table accepts `writable` (absolute directory paths), `network` (boolean), `env_allowlist` (list of names, optional), `home` (`inherit` or `per-stage`), `permission_mode` (`read-only` or `read-write`), and `backend` (`auto` or `bwrap`). `auto` resolves to bubblewrap. The selected profile name is set at `[agent.stage_profiles]` by role. No selected profile retains current behavior. `read-only` mounts the filesystem read-only, with configured writable directories and stage output/HOME writable. Read-only reviewer source trees remain protected.
+Each `[agent.sandbox_profiles.<name>]` table accepts `writable` (absolute directory paths), `network` (boolean), `env_allowlist` (list of names, optional), `home` (`inherit` or `per-stage`), `permission_mode` (`read-only` or `read-write`), and `backend` (`auto` or `bwrap`). `auto` resolves to bubblewrap. The selected profile name is set at `[agent.stage_profiles]` by role. No selected profile retains current behavior. `read-only` mounts the filesystem read-only, with configured writable directories and stage output, HOME, and the stage temporary directory writable. Read-only reviewer source trees remain protected.
 
 ## Scenarios
 - If a profile sets `network = false` and the stage starts under bubblewrap, then its network namespace is isolated.

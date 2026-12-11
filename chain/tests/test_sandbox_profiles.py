@@ -109,7 +109,7 @@ stopped = pc.run_agent("review", "test-model", tmp / "brief.md", wt, outdir, 75)
 assert stopped["rc"] == 125 and "cannot apply" in stopped["sandbox_error"], stopped
 assert records[-1]["sandbox_profile"] == "locked", records[-1]
 
-pc.readonly_agent_command = lambda role, command, outdir, profile=None, home=None: command
+pc.readonly_agent_command = lambda role, command, outdir, profile=None, home=None, stage_tmp=None: command
 result = pc.run_agent("review", "test-model", tmp / "brief.md", wt, outdir, 75)
 assert result["rc"] == 0, result
 assert records[-1]["sandbox_profile"] == "locked", records[-1]
