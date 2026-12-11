@@ -48,20 +48,20 @@ try {
   await pg.setViewportSize({ width: 1440, height: 900 });
   await pg.locator('.row').click();
   await pg.getByText('PR lock active', { exact: true }).waitFor();
-  for (const name of ['Stop now', 'Save work and stop', 'Custom message']) {
+  for (const name of ['Stop Now', 'Save Work And Stop', 'Custom Message']) {
     await pg.getByRole('button', { name, exact: true }).waitFor();
   }
   pg.once('dialog', dialog => dialog.accept('Please review the tests'));
-  await pg.getByRole('button', { name: 'Custom message', exact: true }).click();
+  await pg.getByRole('button', { name: 'Custom Message', exact: true }).click();
   await pg.getByRole('status').getByText('completed: verified').waitFor();
   if (requests[0]?.action !== 'message' || requests[0]?.message !== 'Please review the tests') throw new Error('message was not sent');
   pg.once('dialog', dialog => dialog.accept());
-  await pg.getByRole('button', { name: 'Stop now', exact: true }).click();
+  await pg.getByRole('button', { name: 'Stop Now', exact: true }).click();
   await pg.getByRole('status').getByText('completed: verified').waitFor();
   if (requests[1]?.action !== 'stop' || requests[1]?.confirmed !== true) throw new Error('stop was not confirmed');
   await pg.evaluate(() => { const realNow = Date.now; let offset = 0; Date.now = () => realNow() + (offset += 31000); });
   pg.once('dialog', dialog => dialog.accept());
-  await pg.getByRole('button', { name: 'Save work and stop', exact: true }).click();
+  await pg.getByRole('button', { name: 'Save Work And Stop', exact: true }).click();
   await pg.getByRole('status').getByText(/Timed out waiting for confirmation/).waitFor();
   if (requests[2]?.action !== 'save') throw new Error('save was not sent');
   await pg.waitForTimeout(1000);
