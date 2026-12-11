@@ -2,11 +2,11 @@
 import importlib.machinery
 import importlib.util
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from unittest import mock
 
 root = Path(__file__).resolve().parents[2]
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="stage-tmp-sandbox-") as scratch:
     pc.wt_for = lambda _: stage
     pc.log = lambda _: None
     pc.ledger = lambda **_: None
-    pc.cfg_snapshot = lambda: {}
+    pc.cfg_snapshot = dict
     pc.cfg_damage = lambda before, after: ([], [])
     pc.runner = lambda _: ("stub", "stub")
     pc.agent_cmd = lambda *args, **kwargs: [sys.executable, "-c", (
@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="stage-tmp-sandbox-") as scratch:
         return command
 
     pc.readonly_agent_command = capture
-    profiles = [None, {"name": "locked", "backend": "bwrap", "permission_mode": "read-only"}]
+    profiles = [None, {"name": "locked", "backend": "bwrap", "permission_mode": "read-only", "home": "inherit", "env_allowlist": None}]
     for profile in profiles:
         with mock.patch.object(pc.config, "profile_for_stage", return_value=profile):
             result = pc.run_agent("addendum", "claude:opus", base / "brief", stage, output, 369)
