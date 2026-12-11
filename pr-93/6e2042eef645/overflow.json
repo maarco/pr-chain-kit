@@ -1,0 +1,20 @@
+{
+ "config-desktop-dark": false,
+ "config-desktop-light": false,
+ "config-tablet-dark": false,
+ "config-tablet-light": false,
+ "config-phone-dark": false,
+ "config-phone-light": false,
+ "prs-desktop-dark": false,
+ "prs-desktop-light": false,
+ "prs-tablet-dark": false,
+ "prs-tablet-light": false,
+ "prs-phone-dark": false,
+ "prs-phone-light": false,
+ "spend-desktop-dark": false,
+ "spend-desktop-light": false,
+ "spend-tablet-dark": false,
+ "spend-tablet-light": false,
+ "spend-phone-dark": false,
+ "spend-phone-light": false
+}
