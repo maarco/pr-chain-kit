@@ -14,7 +14,7 @@ bd.spend_table = lambda: {"prs": [{"n": 7, "usd": 0.0, "unpriced": 1}],
                           "issues": [{"n": 8, "usd": 0.0, "unpriced": 1}]}
 assert bd.usd_maps() == ({7: None}, {8: None})
 page = (ROOT / "chain/board/spend.html").read_text()
-assert "usd(p[g],p.unpriced>0)" in page
-assert "usd(e[1][1],e[1][2]>0)" in page
+assert "modelUsd(p[g],p.unpriced>0)" in page
+assert "modelUsd(e[1][1],e[1][2]>0)" in page
 assert "usd(i[g],i.unpriced>0)" in page
 print("PASS")
