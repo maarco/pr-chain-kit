@@ -341,7 +341,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ### Per-issue spend budgets
 
 Budgets are opt-in with `[budgets] enabled = true`. Before an issue builder starts, the chain records an estimate using
-the acceptance bullet count, named files, and configured effort tags. The selected size and its basis are saved in the
+the acceptance bullet count, named files, and configured effort tags. File paths followed by sentence-ending
+periods, question marks, or exclamation marks are counted. The selected size and its basis are saved in the
 issue state. `[budgets.overrides]` can set an issue number to `small`, `medium`, `large`, `extra_large`, or
 `extra_extra_large`; without an override, the estimate is used. Size amounts default to $2/100k, $10/500k,
 $25/1.25M, $50/2.5M, and $100/5M (USD/tokens).
