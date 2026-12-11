@@ -31,5 +31,5 @@ with tempfile.TemporaryDirectory() as tmp:
         cwd=ROOT, env={**env, "PYTHONPATH": str(ROOT / "chain")}, text=True, capture_output=True, check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert Path(result.stdout.strip()) == checkout, result.stdout
+    assert Path(result.stdout.strip()).resolve() == checkout.resolve(), result.stdout
 print("issue 346 init checkout: ok")
