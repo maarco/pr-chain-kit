@@ -3810,6 +3810,8 @@ def build_issue(n, a):
         issue_set(n, budget=selected)
         if not state_existed and not LEDGER.exists():
             ledger(stage="budget-plan", pr=f"i{n}")
+    if not DRY:
+        ledger(issue=n, stage="issue-start")
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", "main", check=True)
     main = sh("git", "-C", str(CHECKOUT), "rev-parse", "origin/main", check=True).stdout.strip()
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
