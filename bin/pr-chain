@@ -917,7 +917,13 @@ def owner_reason(p, ps_text):
                 return "needs a person: label is pending; reset retries on the board"
         released = False  # chain/needs-person holds a PR (NEEDS-PERSON at any head, a retry cap at its head) until a person removes it
         if st.get("chain_label") == NEEDS_PERSON_LABEL and (st.get("status") == "NEEDS-PERSON" or st.get("head") == p["headRefOid"]):
-            if "labels" not in p or NEEDS_PERSON_LABEL in {lb["name"] if isinstance(lb, dict) else lb for lb in p["labels"] or []}:
+            names = {lb["name"] if isinstance(lb, dict) else lb for lb in p.get("labels") or []}
+            if st.get("status") == "POLICY-HOLD" and "labels" in p and NEEDS_PERSON_LABEL not in names:  # the cached list can be older than the label (#359)
+                try:
+                    names = {lb["name"] for lb in gh_json("pr", "view", str(n), "-R", REPO, "--json", "labels")["labels"]}
+                except Exception:  # noqa: BLE001 - unknown is not a release
+                    names = {NEEDS_PERSON_LABEL}
+            if "labels" not in p or NEEDS_PERSON_LABEL in names:
                 return f"needs a person: remove the {NEEDS_PERSON_LABEL} label to let the chain try again ({st.get('why', '')[:50]})"
             released = True  # run_chain starts the counters over
         if st.get("status") == "BATCH-READY":  # at any head: `resume` owns it and reruns the chain itself after a new push
