@@ -12,6 +12,7 @@ Run: pr-chain-board [port]
 """
 import hashlib
 import json
+import math
 import shlex
 import urllib.request
 import os
@@ -38,6 +39,8 @@ class BoardHTTPServer(ThreadingHTTPServer):
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
+import agent_mailbox  # noqa: E402
+import agent_registry  # noqa: E402
 import config  # noqa: E402
 import budgets  # noqa: E402
 try:
@@ -825,6 +828,9 @@ def spend_runs():
                     continue
                 if r.get("stage") == "agent":
                     runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
+                                     compute_usd=r.get("compute_usd"), compute_unknown=r.get("compute_unknown", CONF.compute_enabled),
+                                     instance_type=r.get("instance_type"), storage_gb=r.get("storage_gb"),
+                                     instance_usd=r.get("instance_usd"), storage_usd=r.get("storage_usd"), secs=r.get("secs"),
                                      **dict(zip(("tok", "usd", "real"), run_usage(r)))))
                 elif r.get("stage") == "end":
                     runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=True))
@@ -1453,7 +1459,19 @@ def _pid_alive(value):
 
 
 def lock_info(n):
-    """Report live PR locks and claims without changing either."""
+    """Report live locks and durable cleanup holds without changing either."""
+    claim = WORK / "claims" / str(n)
+    hold = claim / "control-hold.json"
+    if hold.exists():
+        try:
+            record = json.loads(hold.read_text())
+            pid = int((claim / "pid").read_text().strip())
+            if (pid > 0 and record.get("pid") == pid and type(record.get("start")) is int
+                    and record["start"] == agent_registry.process_start(pid)):
+                return {"locked": True}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return {"locked": True, "cleanup_required": True}
     for kind in ("locks", "claims"):
         try:
             pid = (WORK / kind / str(n) / "pid").read_text().strip()
@@ -1462,6 +1480,41 @@ def lock_info(n):
         if _pid_alive(pid):
             return {"locked": True}
     return {"locked": False}
+
+
+def control_view(n):
+    record = agent_registry.AgentRegistry(WORK).current(n)
+    return {"run": record["run"]} if record else None
+
+
+def control_submit(n, body):
+    action = body.get("action")
+    if action not in ("stop", "save", "message"):
+        raise ValueError("unknown control action")
+    if action == "stop" and body.get("confirmed") is not True:
+        raise ValueError("stop requires confirmation")
+    request = agent_registry.AgentRegistry(WORK).submit(n, body.get("run"), action, body.get("message", ""))
+    row = {"pr": n, "stage": "agent-control-request", "actor": "board", "action": action,
+           "request": request["id"], "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    try:
+        with (WORK / "ledger.jsonl").open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+    except OSError:
+        request["warning"] = "request queued but the ledger could not be written"
+    return {"id": request["id"], "status": request["status"], "warning": request.get("warning", "")}
+
+
+def control_status(n, run, request_id):
+    base = (WORK / "prs" / str(n)).resolve()
+    for path in base.glob(f"*/control/{run}"):
+        resolved = path.resolve()
+        if base not in resolved.parents:
+            continue
+        mailbox = agent_mailbox.AgentMailbox(resolved.parent, run, create=False)
+        result = mailbox.status(request_id)
+        if result:
+            return {key: result.get(key, "") for key in ("id", "action", "status", "detail")}
+    raise ValueError("control request not found")
 
 
 def pr_list(which, fresh=False):
@@ -1479,7 +1532,7 @@ def pr_list(which, fresh=False):
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
                         chain=st.get("status", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
-                        usd=usd_maps()[0].get(n, 0), lock=lock_info(n)))
+                        usd=usd_maps()[0].get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
 
@@ -1593,7 +1646,7 @@ def pr_detail(n, fresh=False):
                 chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 dep=(dependencies.classify_dependency_pr(d, CONF).to_dict() if dependencies
                      else {"is_dep": False, "bump": "", "needs_human": False, "human_reason": "", "packages": []}),
-                lock=lock_info(n),
+                lock=lock_info(n), control=control_view(n),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -1851,6 +1904,9 @@ def issue_list(which, fresh=False):
     iusd = usd_maps()[1]
     refs = issue_pr_references(fresh)
     out = [dict(issue_row(r, refs.get(r["number"], ())), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
+    if CONF.compute_enabled:
+        for row in out:
+            row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]))
 
@@ -1860,6 +1916,8 @@ def issue_detail(n, fresh=False):
     out = issue_row(d, issue_pr_references(fresh).get(n, ()))
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
+    if (estimate := budget_estimate(n)) is not None:
+        out["budget_estimate"] = estimate
     out["chain"] = issue_chain(n)
     out.update(url=d["url"], milestone=(d.get("milestone") or {}).get("title", ""), body=HTMLC.sub("", d.get("body") or "").strip()[:14000],
                thread=[note((c.get("author") or {}).get("login", ""), c["createdAt"], "comment", c.get("body"), c.get("url", "")) for c in d.get("comments") or []],
@@ -2294,17 +2352,34 @@ def spend_table():
         return table_cache["data"]
     today = time.strftime("%Y-%m-%d")
     per, days, dusd, by_model = {}, {}, {}, {}
+    compute_overflow, compute_overflow_today = set(), set()
     for r in spend_runs():
         if r["end"]:
             continue
-        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, missing=0,
-                                          today_missing=0, last="", models={}))
+        d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
+                                          compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                          compute_unknown=0, compute_runs=0, compute_stages=[], unpriced=0,
+                                          runs=0, missing=0, today_missing=0, last="", models={}))
         tok, usd = r["tok"] or 0, r["usd"] or 0.0
         d["tok"] += tok
         d["usd"] += usd
         d["runs"] += 1
         d["missing"] += r["tok"] is None
         d["unpriced"] += r["usd"] is None
+        if r.get("compute_unknown") or r.get("compute_usd") is not None:
+            d["compute_runs"] += 1
+            d["compute_unknown"] += bool(r.get("compute_unknown"))
+            if r.get("compute_usd") is not None:
+                d["compute_sum"] += r["compute_usd"]
+            if r["ts"].startswith(today):
+                d["compute_runs_today"] += 1
+                d["compute_unknown_today"] += bool(r.get("compute_unknown"))
+                if r.get("compute_usd") is not None:
+                    d["compute_sum_today"] += r["compute_usd"]
+            d["compute_stages"].append({"role": r["role"], "instance_type": r.get("instance_type") or "unknown",
+                                        "secs": r.get("secs"), "storage_gb": r.get("storage_gb"),
+                                        "instance_usd": r.get("instance_usd"), "storage_usd": r.get("storage_usd"),
+                                        "compute_usd": r.get("compute_usd")})
         d["last"] = max(d["last"], r["ts"])
         if r["ts"].startswith(today):
             d["today"] += tok
@@ -2328,17 +2403,40 @@ def spend_table():
         names = {}
     prs, iss = [], {}
     for n, d in per.items():
+        if not math.isfinite(d["compute_sum"]):
+            compute_overflow.add(n)
+        if not math.isfinite(d["compute_sum_today"]):
+            compute_overflow_today.add(n)
+        d["compute_usd"] = (None if d["compute_unknown"] or not d["compute_runs"] or n in compute_overflow
+                            else round(d["compute_sum"], 4))
+        d["compute_usd_today"] = (None if d["compute_unknown_today"] or not d["compute_runs_today"]
+                                   or n in compute_overflow_today else round(d["compute_sum_today"], 4))
+        del d["compute_sum"]
+        del d["compute_sum_today"]
         if isinstance(n, str):
             if n[:1] == "i" and n[1:].isdigit():
-                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
-                                                    unpriced=0, runs=0, missing=0, today_missing=0))
+                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0,
+                                                    compute_sum=0.0,
+                                                    compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                                    compute_unknown=0, compute_runs=0, prs=[], build=0,
+                                                    missing=0, today_missing=0))
                 e["tok"] += d["tok"]
                 e["today"] += d["today"]
                 e["usd"] += d["usd"]
                 e["usd_today"] += d["usd_today"]
-                e["build"] += d["tok"]
                 e["unpriced"] += d["unpriced"]
                 e["runs"] += d["runs"]
+                e["compute_sum"] += d["compute_usd"] or 0.0
+                e["compute_unknown"] += d["compute_unknown"]
+                e["compute_runs"] += d["compute_runs"]
+                e["compute_sum_today"] += d["compute_usd_today"] or 0.0
+                e["compute_unknown_today"] += d["compute_unknown_today"]
+                e["compute_runs_today"] += d["compute_runs_today"]
+                if n in compute_overflow:
+                    e["compute_sum"] = math.inf
+                if n in compute_overflow_today:
+                    e["compute_sum_today"] = math.inf
+                e["build"] += d["tok"]
                 e["missing"] += d["missing"]
                 e["today_missing"] += d["today_missing"]
             continue
@@ -2350,14 +2448,26 @@ def spend_table():
         prs.append(dict(n=n, title=q.get("title", ""), state=q.get("state", ""), chain=(chain_state(n) or {}).get("status", ""),
                         issues=sorted(links), **d))
         for i in links:
-            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
-                                       unpriced=0, runs=0, missing=0, today_missing=0))
+            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, compute_sum=0.0,
+                                       compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                       compute_unknown=0, compute_runs=0, prs=[], build=0,
+                                       missing=0, today_missing=0))
             e["tok"] += d["tok"]
             e["today"] += d["today"]
             e["usd"] += d["usd"]
             e["usd_today"] += d["usd_today"]
             e["unpriced"] += d["unpriced"]
             e["runs"] += d["runs"]
+            e["compute_sum"] += d["compute_usd"] or 0.0
+            e["compute_unknown"] += d["compute_unknown"]
+            e["compute_runs"] += d["compute_runs"]
+            e["compute_sum_today"] += d["compute_usd_today"] or 0.0
+            e["compute_unknown_today"] += d["compute_unknown_today"]
+            e["compute_runs_today"] += d["compute_runs_today"]
+            if n in compute_overflow:
+                e["compute_sum"] = math.inf
+            if n in compute_overflow_today:
+                e["compute_sum_today"] = math.inf
             e["missing"] += d["missing"]
             e["today_missing"] += d["today_missing"]
             e["prs"].append(n)
@@ -2374,7 +2484,9 @@ def spend_table():
             if (isinstance(budget, dict) and type(budget.get("usd")) in (int, float)
                     and type(budget.get("tokens")) is int and (names.get(issue) or {}).get("state") == "OPEN"):
                 iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
-                                           unpriced=0, runs=0, missing=0, today_missing=0))
+                                           unpriced=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
+                                           compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                           compute_unknown=0, compute_runs=0))
     previews = {}
     budget_preview_available = True
     budget_settings = getattr(CONF, "budgets", {})
@@ -2393,7 +2505,9 @@ def spend_table():
             selected.update(basis=planned["basis"], estimate=planned)
             previews[issue] = selected
             iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
-                                       unpriced=0, runs=0, missing=0, today_missing=0))
+                                       unpriced=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
+                                       compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
+                                       compute_unknown=0, compute_runs=0))
     issues = []
     for i, e in iss.items():
         try:
@@ -2404,6 +2518,14 @@ def spend_table():
         if (not isinstance(budget_state, dict) or type(budget_state.get("usd")) not in (int, float)
                 or type(budget_state.get("tokens")) is not int):
             budget_state = previews.get(i)
+        issue_overflow = not math.isfinite(e["compute_sum"])
+        issue_overflow_today = not math.isfinite(e["compute_sum_today"])
+        e["compute_usd"] = (None if e["compute_unknown"] or not e["compute_runs"] or issue_overflow
+                             else round(e["compute_sum"], 4))
+        e["compute_usd_today"] = (None if e["compute_unknown_today"] or not e["compute_runs_today"]
+                                  or issue_overflow_today else round(e["compute_sum_today"], 4))
+        del e["compute_sum"]
+        del e["compute_sum_today"]
         issues.append(dict(n=i, title=(names.get(i) or {}).get("title", ""), state=(names.get(i) or {}).get("state", ""),
                            actual_usd=None if e["unpriced"] else round(e["usd"], 2),
                            actual_tokens=None if e["missing"] else e["tok"],
@@ -2414,8 +2536,24 @@ def spend_table():
                       "open_issues": len(budgeted) if budget_preview_available else None,
                       "estimated_usd": round(sum(i["budget"]["usd"] for i in budgeted), 2) if budget_preview_available else None,
                       "actual_usd": actual_total if budget_preview_available else None}
-    data = dict(prs=prs, issues=issues, total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
+    compute_unknown = sum(d["compute_unknown"] for d in per.values())
+    compute_runs = sum(d["compute_runs"] for d in per.values())
+    compute_sum = sum(d["compute_usd"] or 0.0 for d in per.values())
+    compute_unknown_today = sum(d["compute_unknown_today"] for d in per.values())
+    compute_runs_today = sum(d["compute_runs_today"] for d in per.values())
+    compute_sum_today = sum(d["compute_usd_today"] or 0.0 for d in per.values())
+    compute_total_overflow = any(n in compute_overflow for n in per) or not math.isfinite(compute_sum)
+    compute_total_overflow_today = (any(n in compute_overflow_today for n in per)
+                                    or not math.isfinite(compute_sum_today))
+    data = dict(prs=prs, issues=issues, compute_enabled=CONF.compute_enabled,
+                total=sum(d["tok"] for d in per.values()), today=days.get(today, 0),
                 usd=sum(d["usd"] for d in per.values()), usd_today=dusd.get(today, 0.0),
+                compute_usd=(None if compute_unknown or not compute_runs or compute_total_overflow
+                             else round(compute_sum, 4)),
+                compute_usd_today=(None if compute_unknown_today or not compute_runs_today or compute_total_overflow_today
+                                   else round(compute_sum_today, 4)),
+                compute_unknown=compute_unknown,
+                compute_unknown_today=compute_unknown_today,
                 unpriced=sum(d["unpriced"] for d in per.values()), runs=sum(d["runs"] for d in per.values()),
                 models=[dict(model=k, tok=v[0], usd=v[1]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
                 rates=dict(rate_used), rates_at=time.strftime("%Y-%m-%d %H:%M", time.localtime(table["at"])) if table["at"] else "",
@@ -2423,6 +2561,26 @@ def spend_table():
                 unlinked=sum(1 for q in prs if not q["issues"]), budget_summary=budget_summary)
     table_cache.update(at=time.time(), data=data)
     return data
+
+
+def budget_estimate(n):
+    """Return the known issue run-cost estimate split by model and compute, or None when unavailable."""
+    if not CONF.compute_enabled:
+        return None
+    issue = next((row for row in spend_table()["issues"] if row["n"] == n), None)
+    if issue is None:
+        return None
+    model_unknown = bool(issue["unpriced"])
+    compute_unknown = issue["compute_unknown"] + int(not issue["compute_runs"])
+    model_usd = None if model_unknown else round(issue["usd"], 4)
+    compute_usd = None if compute_unknown else issue["compute_usd"]
+    total_usd = None
+    if not model_unknown and not compute_unknown and compute_usd is not None:
+        total = model_usd + compute_usd
+        if math.isfinite(total):
+            total_usd = round(total, 4)
+    return dict(model_usd=model_usd, compute_usd=compute_usd, total_usd=total_usd,
+                model_unknown=model_unknown, compute_unknown=compute_unknown)
 
 
 def tok_maps():
@@ -2455,6 +2613,15 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         elif path.startswith("/shots/"):
+            self.send_error(404)
+            return
+        elif (cm := re.fullmatch(r"/api/pr/(\d+)/control/([0-9a-f]{32})/([0-9a-f]{32})", path)):
+            try:
+                data = control_status(int(cm.group(1)), cm.group(2), cm.group(3))
+            except (ValueError, OSError, agent_mailbox.MailboxError) as exc:
+                data = {"error": str(exc)[:300]}
+            body, ctype = json.dumps(data).encode(), "application/json"
+        elif re.match(r"/api/pr/\d+/control(?:/|$)", path):
             self.send_error(404)
             return
         elif (rm := re.fullmatch(r"/api/(pr|issue)/(\d+)/runs", path)):
@@ -2585,7 +2752,8 @@ class H(BaseHTTPRequestHandler):
         )
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
         retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match:
+        control_match = re.fullmatch(r"/api/pr/(\d+)/control", route)
+        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
             self.send_error(404)
             return
         hosts = self.headers.get_all("Host", [])
@@ -2600,10 +2768,15 @@ class H(BaseHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if control_match and (n <= 0 or n > 16384):
+                raise ValueError("invalid control request size")
             body = json.loads(self.rfile.read(n).decode() or "{}")
             if not isinstance(body, dict):
                 raise ValueError("body must be a JSON object")
-            if approve_match:
+            if control_match:
+                data = control_submit(int(control_match.group(1)), body)
+                status = 200
+            elif approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
             elif updates_post:
                 status, data = handle_updates_post(route, body)
@@ -2617,7 +2790,7 @@ class H(BaseHTTPRequestHandler):
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not updates_post and not runs_match and not retries_match:
+            if not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except Exception as e:

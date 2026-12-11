@@ -118,12 +118,11 @@ def test_status_reads_preserve_stale_locks_and_claims(board):
     assert snapshot(board.WORK) == before
 
 
-def test_pr_page_offers_lock_visibility_without_control_buttons():
+def test_pr_page_keeps_legacy_lock_endpoint_unavailable():
     page = (ROOT / "chain/board/prs.html").read_text()
     assert "p.lock?.locked" in page
     assert "d.lock?.locked" in page
-    for control in ("Stop now", "Save work and stop", "Custom message", "lockAction", "/lock`"):
-        assert control not in page
+    assert "/lock`" not in page
 
 
 def test_pr_lock_notice_precedes_the_long_attention_content():
