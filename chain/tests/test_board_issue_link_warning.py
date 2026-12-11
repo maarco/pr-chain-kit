@@ -6,7 +6,7 @@ import sys
 
 page = (pathlib.Path(__file__).resolve().parents[1] / "board/prs.html").read_text()
 fails = []
-for name, ok in [("no early 'landing refuses' warning", "landing refuses that" not in page),
+for name, ok in [("no unsupported missing-issue warning", "the description links no issue, and landing refuses that" not in page),
                  ("the Linked Issues row says only none", "landing needs one" not in page),
                  ("a real refusal still shows its step", "The description links no issue." in page)]:
     print(("ok   " if ok else "FAIL ") + name)

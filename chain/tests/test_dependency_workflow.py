@@ -42,6 +42,7 @@ def _load_pr_gates_dod():
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    __import__("gh_legacy").offline()  # no test reaches the real gh (#353)
     return mod
 
 
@@ -55,6 +56,7 @@ def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None
     spec = importlib.util.spec_from_loader("prchain_dep_test", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
+    __import__("gh_legacy").offline()  # no test reaches the real gh (#353)
     mod.WORK = work_root / "work"
     mod.WT_ROOT = work_root / "wt"
     mod.STOPFILE = mod.WORK / "STOP"
@@ -70,6 +72,7 @@ def _load_board(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
     spec = importlib.util.spec_from_loader("board_dep_test", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
+    __import__("gh_legacy").offline()  # no test reaches the real gh (#353)
     mod.WORK = work_root / "work"
     mod.GH_CACHE_FILE = mod.WORK / "board-gh-cache.json"
     mod.LITELLM_FILE = mod.WORK / "litellm-rates.json"

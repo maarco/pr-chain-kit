@@ -13,10 +13,12 @@ const vm = require('vm');
   const start = html.indexOf('function listHtml()');
   const end = html.indexOf(type === 'prs' ? 'function attn(' : 'function kv(', start);
   const els = {q:{value:''}, tools:{}, list:{}, meta:{}};
-  let response;
+  let response, cacheWrites = 0, prefetches = 0;
   const ctx = {document:{querySelectorAll:()=>[]}, $:id=>els[id], P:{flt:{},sort:'updated'},
    prs:[], items:[], loaded:false, which:'open', sel:null, seen:{}, markSeen(){}, esc:s=>String(s),
-   FLT:[], SORT:{updated:'Updated'}, fetch:async()=>({json:async()=>response})};
+   FLT:[], SORT:{updated:'Updated'}, BoardActions:{buttons:()=>''},
+   BoardCache:{read:()=>null,write(){cacheWrites++},prefetch(){prefetches++}},
+   fetch:async()=>({json:async()=>response})};
   vm.createContext(ctx);
   vm.runInContext(html.slice(start, end), ctx);
   ctx.listHtml();
@@ -24,6 +26,8 @@ const vm = require('vm');
   response = {state:'open', age:0, [type]:[]};
   await ctx.loadList();
   assert.match(els.list.innerHTML, /No (open )?(pull requests|issues)/i, type + ': successful empty response');
+  assert.equal(cacheWrites, 1, type + ': empty list cached');
+  assert.equal(prefetches, 1, type + ': details prefetched');
   assert.doesNotMatch(els.list.innerHTML, /Loading/, type + ': empty response is no longer loading');
   await ctx.loadList();
   assert.doesNotMatch(els.list.innerHTML, /Loading/, type + ': repeated empty response');

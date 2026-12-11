@@ -27,6 +27,8 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .row .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mid)}.row.sel .t,.row:hover .t{color:var(--fg)}
 .row .a{font:10.5px var(--mono);color:var(--faint);white-space:nowrap}
 .row .s{grid-column:2/4;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:520px){.row .s{white-space:normal;overflow:visible;text-overflow:clip}}
+.row .blocker{grid-column:2/4;min-width:0;color:var(--mid);font-size:11px;line-height:1.4;overflow-wrap:anywhere}.row .blocker b{color:var(--warn);font-weight:600}
 .ok{color:var(--hi)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--muted)}.f{color:var(--faint)}
 .mono{font-family:var(--mono);font-size:11px}
 h1{font-size:16px;font-weight:900;letter-spacing:-.01em;margin:0;line-height:1.35}h1 .num{font:500 12px var(--mono);color:var(--hi);margin-right:8px}
@@ -80,6 +82,7 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 #gallery .gi{min-width:0;cursor:pointer}#gallery img{display:block;width:100%;background:var(--card);border-radius:6px;object-fit:contain}
 #gallery .gg img{aspect-ratio:4/3}#gallery .gn{font:11px var(--mono);color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
 #gallery .gs{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center}
+#gallery .nav{display:flex;gap:12px;align-items:center}#gallery .nav button{background:var(--card);color:var(--fg);border:1px solid var(--faint);border-radius:5px;padding:5px 12px;cursor:pointer}#gallery .nav button:hover{border-color:var(--hi)}
 #gallery .gs img{flex:1 1 auto;min-height:0;width:100%;object-fit:contain;cursor:pointer}
 @media(max-width:520px){#gallery{padding:10px 12px}#gallery .gg{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
 @media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}#vsplit,#dh+.rz{display:none}#dh{max-height:40vh}body.d #listcol{display:none}body:not(.d) #detcol{display:none}#back{display:inline-flex}
@@ -87,6 +90,11 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 @media(max-width:520px){.c{grid-template-columns:34px 30px minmax(0,1fr)}.c .w,.c .g .dim{display:none}.c .b{grid-column:1/4}td{overflow-wrap:anywhere;padding-right:8px}table.led{table-layout:fixed}table.led td.k{white-space:normal}table.led td:nth-child(1){width:84px;white-space:nowrap}table.led td:nth-child(2){width:72px}table.led td:nth-child(3){display:none}}.runs{font-size:11px}.run{display:grid;grid-template-columns:84px minmax(0,1fr);column-gap:14px;padding:2px 0;align-items:baseline}.run .st{min-width:0;line-height:1.55}.run .sp:not(:last-child){white-space:nowrap}
 .at{margin:9px 0 2px;font-size:12px;line-height:1.5;color:var(--mid)}.at .ah{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:11px;margin-bottom:4px}
 .at ol{margin:3px 0 4px;padding-left:20px}.at li{margin:1px 0}.at li::marker{color:var(--faint)}.at a{color:var(--fg);cursor:pointer;text-decoration:underline;text-decoration-color:var(--faint);text-underline-offset:2px}.at code{font:11px var(--mono);color:var(--fg)}.at .why{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}
+@keyframes detail-refresh{from{opacity:.65}to{opacity:1}}
+#det.updated{animation:detail-refresh .35s ease-out}@media(prefers-reduced-motion:reduce){#det.updated{animation:none}}
+
+.board-action{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--raise);border-radius:4px;background:var(--card);color:var(--mid);font:12px var(--sans);padding:1px 4px;cursor:pointer}.board-action svg{width:12px;height:12px;flex:none}.board-action span{overflow-wrap:anywhere}.board-action:hover,.board-action:focus-visible{color:var(--hi);border-color:var(--hi)}.board-action:disabled{opacity:.45}.row-actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px;width:max-content;max-width:calc(100vw - 64px)}#action-result{position:fixed;z-index:2000;right:16px;bottom:16px;max-width:min(520px,90vw);max-height:30vh;overflow:auto;white-space:pre-wrap;background:var(--raise);color:var(--fg);border:1px solid var(--muted);border-radius:6px;padding:12px;font:11px var(--mono);box-shadow:0 4px 18px #0009;cursor:pointer}
+.ctl-btn{display:inline-flex;align-items:center;height:20px;padding:0 7px;border:0;border-radius:4px;background:var(--raise);color:var(--mid);font:600 11.5px var(--sans);cursor:pointer;white-space:nowrap}.ctl-btn:hover{color:var(--fg);filter:brightness(1.15)}.ctl-btn:disabled{opacity:.45;cursor:default}.ctl-status{font-size:11px;color:var(--muted);white-space:pre-wrap}
 </style></head><body><main>
 <div class="top"><div class="brand"><a href="/">Board</a><a class="on" href="/prs">Pull Requests</a><a href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta"><span id="meta"></span> · <span title="j / k: next or previous pull request&#10;/: filter the list&#10;o: open on GitHub&#10;r: read GitHub again&#10;e: expand or collapse every file&#10;v: jump to the latest verdict&#10;Esc: back to the list" style="cursor:help">Keys</span></div></div>
 <div class="grid">
@@ -100,7 +108,7 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
  <div class="col" id="detcol"><div id="dh"></div><div class="rz y" data-rz="hh" title="Drag To Resize, Double-Click To Reset"></div><div class="scroll" id="det"></div></div>
 </div>
 </main>
-<script src="/runs.js"></script>
+<script src="/cache.js"></script><script src="/actions.js"></script><script src="/runs.js"></script>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function chainNote(why){
@@ -143,28 +151,32 @@ function blocks(s){const out=[];let para=[],list=null;
   para.push(l)});fp();fl();return out.join('')}
 const vcls=v=>/PASS|APPROVED|^READY|BATCH-READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 function ck(p){return p.fail?`<span class="bad">${p.fail} failing</span>`:p.wait?`<span class="warn">${p.wait} running</span>`:p.ok?`<span class="ok">checks pass</span>`:'no checks'}
-function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=>(!q||('#'+p.n+' '+p.title+' '+p.branch+' '+p.author+' '+p.chain).toLowerCase().includes(q))&&(!P.flt.human||/human/i.test(p.chain||''))&&(!P.flt.fail||p.fail)&&(!P.flt.ui||p.ui));
+const attention=/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|RESTING|POLICY-HOLD|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/;
+const blockerLabel=s=>({'AWAIT-HUMAN':'Human Review','NEEDS-PERSON':'Needs Person','STUCK':'Stuck','RESTING':'Resting','POLICY-HOLD':'Policy Hold','HOLD-UI':'UI Review','LAND-STOPPED':'Merge Stopped','CI-TIMEOUT':'CI Timeout','ERROR':'Chain Error','MAIN-MOVING':'Main Moving','UI-FAILED':'UI Review Failed'}[s]||s);
+function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=>(!q||('#'+p.n+' '+p.title+' '+p.branch+' '+p.author+' '+p.chain+' '+p.chain_why).toLowerCase().includes(q))&&(!P.flt.human||(p.state==='OPEN'&&attention.test(p.chain||'')))&&(!P.flt.fail||p.fail)&&(!P.flt.ui||p.ui));
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='size')rows.sort((a,b)=>b.add+b.rem-a.add-a.rem);
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${{updated:'Updated',number:'Number',size:'Size'}[P.sort]}</a>${[['human','Needs Human'],['fail','Failing'],['ui','UI']].map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===prs.length?'':rows.length+' of '+prs.length}</span>`;
- $('list').innerHTML=rows.length?rows.map(p=>`<div class="row${p.n===sel?' sel':''}" data-n="${p.n}"><span class="n">#${p.n}</span><span class="t">${esc(p.title)}</span><span class="a${seen[p.n]&&p.at>seen[p.n]&&p.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(p.at)}</span>
-  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}</span></div>`).join('')
+ $('list').innerHTML=rows.length?rows.map(p=>`<div class="row${p.n===sel?' sel':''}" data-n="${p.n}"><span class="n">#${p.n}<span class="row-actions">${p.state==='OPEN'?BoardActions.buttons('pr',p.n):''}</span></span><span class="t">${esc(p.title)}</span><span class="a${seen[p.n]&&p.at>seen[p.n]&&p.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(p.at)}</span>
+  <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}${p.lock?.locked?(p.lock.cleanup_required?' · Cleanup required':' · Locked'):''}</span>${p.state==='OPEN'&&attention.test(p.chain||'')?`<span class="blocker"><b>${esc(blockerLabel(p.chain))}${p.chain_head&&p.head&&p.chain_head!==p.head?' (Earlier Head)':''}</b>${p.chain_why?' · '+esc(p.chain_why):' · No reason recorded'}</span>`:''}</div>`).join('')
 
   :`<div class="empty">${prs.length?'No pull request matches the filter.':listHtml.loaded?'No '+which+' pull requests.':'Loading pull requests from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
-async function loadList(fresh){try{const r=await (await fetch('/api/prs?state='+which+(fresh?'&fresh=1':''))).json();
+let listStarted=0,listApplied=0;
+async function loadList(fresh){const request=++listStarted;$('meta').textContent=prs.length?'Showing cached list while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/prs?state='+which+(fresh?'&fresh=1':''))).json();
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
-  if(r.state!==which)return;prs=r.prs;listHtml.loaded=true;markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}`;listHtml()}
-
+  if(r.state!==which||request<listApplied)return;listApplied=request;prs=r.prs;listHtml.loaded=true;BoardCache.write('prs:list:'+which,r);BoardCache.prefetch('pr',prs.map(p=>p.n));markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.warning?' · '+r.warning:''}`;listHtml()}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
-function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||(!d.retry_capped&&!/^(AWAIT-HUMAN|NEEDS-PERSON|POLICY-HOLD|STUCK|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/.test(ch.status||'')))return'';
+function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.status||'')){if(!ch||d.state!=='OPEN'||!d.retry_capped)return'';}
  const n=d.n,why=String(ch.why||''),c=d.checks,h8=String(ch.head||'').slice(0,8),cp=x=>`<code>${esc(x)}</code> <a data-copy="${esc(x)}">Copy</a>`,gh=(t,u)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
  const again=`Run the chain again: ${cp('pr-chain run '+n+' --land')}`,land=`Land it: ${cp('pr-chain land '+n+' --land')}`,verdict='<a data-attn="v">Open The Latest Verdict</a>';
  const when=`stopped ${since(ch.updated)} at ${h8}, round ${ch.round??0}`;
  const ev=ch.label_event&&typeof ch.label_event==='object'?ch.label_event:null;
  const hasNeeds=(ch.chain_label==='chain/needs-person')||(d.labels||[]).includes('chain/needs-person');
+ const category=typeof blockerLabel==='function'?blockerLabel(ch.status):ch.status;
  const labelInfo=ev&&ev.to?`Label change: <code>${esc(ev.by||'pr-chain')}</code> set <code>${esc(ev.to)}</code> (from <code>${esc(ev.from||'none')}</code> · status <code>${esc(ev.status||ch.status||'')}</code>${ev.retries&&ev.retry_cap&&ev.retries>=ev.retry_cap?` · retries ${ev.retries}/${ev.retry_cap}`:''}${ev.at?' · '+since(ev.at):''})`
   :(hasNeeds?`Label: <code>chain/needs-person</code> (set by <code>pr-chain</code> · status <code>${esc(ch.status||'')}</code>)`:'');
- if(ch.head&&ch.head!==d.head&&ch.status!=='NEEDS-PERSON'&&!hasNeeds)return`<div class="at"><div class="ah"><span class="dim">Nothing To Do Yet</span><span class="f">${when}</span></div><div>A new push arrived after this stop (the head is now ${d.head.slice(0,8)}). The loop runs this pull request again on its own within about 10 minutes.</div></div>`;
+ const earlier=!!(ch.head&&ch.head!==d.head);
+ if(earlier)return`<div class="at"><div class="ah"><span class="warn">${esc(category)} · Earlier Head</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>The current head is ${esc(d.head.slice(0,8))}; this stop belongs to an earlier head and does not describe the current revision.</div>${why?`<div class="why">${esc(why.trim())}</div>`:'<div class="why">No reason recorded.</div>'}</div>`;
  let what='',steps=[];
  if(ch.status==='AWAIT-HUMAN'&&ch.gate_kind==='dependency'){what=`Review and audit passed for this dependency update${ch.dep_reason?' ('+esc(ch.dep_reason)+')':''}. It waits for your approval before it merges.`;
   steps=[`Review the breaking-change summary: <a data-attn="g">Show Summary Here</a> or ${gh('Open It On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
@@ -184,6 +196,7 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||(!d.retry_capped&&!/
    +(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><span>Allow</span>${(r.grants||[]).map(g=>`<a class="bt${g===runMore?' on':''}" data-more="${g}">${g}</a>`).join('')}<a class="bt go" data-runs="go">Allow ${runMore} More Runs</a></div><div class="f">Only this pull request changes. It stops again at ${r.used+runMore} runs.</div>`)}
  else if(ch.status==='NEEDS-PERSON'){what=/lifted STUCK/i.test(why)?'The chain gave up: a new push lifted STUCK twice and it came back each time. It carries the chain/needs-person label and does not run again on its own.':'The chain stopped and applied chain/needs-person because a person needs to intervene. It does not run again until the label is removed.';
   steps=['Read the stop reason below and address what blocked the chain.',`Remove the label ${cp('chain/needs-person')} ${gh('on GitHub',d.url)}. The next lap starts it again with every counter at zero.`]}
+
  else if(ch.status==='HOLD-UI'){what='This changes UI and no vision review has run at this head.';steps=[`Run the chain so the vision review and the screenshot step happen: ${cp('pr-chain run '+n+' --land')}`,`Or, when you already looked at this head yourself: ${cp('pr-chain land '+n+' --vision-ok --land')}`]}
  else if(ch.status==='LAND-STOPPED'){what='Review and audit passed. The landing step refused to merge.';
   if(/d_issue|no 'Fixes/.test(why))steps.push(`The description links no issue. ${gh('Edit the description on GitHub',d.url)} and add a line such as <code>Fixes #123</code>.`);
@@ -202,14 +215,16 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||(!d.retry_capped&&!/
   else if(/fixer/.test(why))steps=[verdict+' and the stop reason below: the fixer gave up.','Fix it by hand on <code>'+esc(d.branch)+'</code> and push (the loop runs the new head on its own).',`Or try once more: ${cp('pr-chain run '+n+' --land')}`];
   else steps=[verdict+'.',again]}
  const also=[];if(ch.status!=='LAND-STOPPED'&&d.issue_gate&&!d.issues.length)also.push('the repository gate requires an issue link');if(d.mergeable==='CONFLICTING'&&!/conflict/.test(why))also.push('the branch conflicts with main');if(c.fail&&ch.status!=='CI-TIMEOUT')also.push(c.fail+' checks are failing');
- return`<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${d.retry_capped?(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><a class="bt go" data-retries="go">Reset Retries</a></div><div class="f">Reset retries for this head after addressing the stop reason.</div>`):''}${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:''}</div>`}
+ return`<div class="at"><div class="ah"><span class="warn">${esc(category)}${earlier?' · Earlier Head':''}</span><span class="f">${when}</span></div>${labelInfo?`<div class="dim">${labelInfo}</div>`:''}<div>${what}</div>${d.retry_capped?(runMsg?`<div class="${runMsg.ok?'ok':'bad'}">${esc(runMsg.text)}</div>`:`<div class="runs"><a class="bt go" data-retries="go">Reset Retries</a></div><div class="f">Reset retries for this head after addressing the stop reason.</div>`):''}${steps.length?`<ol>${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>`:''}${also.length?`<div class="dim">Also in the way: ${also.join('; ')}.</div>`:''}${why?`<div class="why">Stop reason: ${esc(why.trim())}</div>`:'<div class="why">No reason recorded.</div>'}</div>`}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select a pull request to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}
  const c=d.checks,ch=d.chain,st=d.merged?'MERGED':d.state==='CLOSED'?'CLOSED':d.draft?'DRAFT':'OPEN',th=only?d.thread.filter(x=>x.verdict):d.thread;
  keepDl();$('dh').innerHTML=`<h1><span class="num">#${d.n}</span>${esc(d.title)}</h1>
- <div class="facts">${esc(d.author)} · <span class="mono">${esc(d.branch)}</span> into <span class="mono">${esc(d.base)}</span> · head <span class="mono">${d.head.slice(0,8)}</span> · opened ${since(d.created)} · updated ${since(d.updated)}</div>${attn(d)}
+ <div class="facts">${esc(d.author)} · <span class="mono">${esc(d.branch)}</span> into <span class="mono">${esc(d.base)}</span> · head <span class="mono">${d.head.slice(0,8)}</span> · opened ${since(d.created)} · updated ${since(d.updated)}</div>
+ ${d.lock?.locked?(d.lock.cleanup_required?'<p style="color:var(--muted);font-size:11px">Agent cleanup required before this PR can run</p>':'<p style="color:var(--muted);font-size:11px">PR lock active</p>'):''}${attn(d)}
  <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a href="${esc(d.url)}/files" target="_blank" rel="noopener">Open Diff</a><a data-copy="${esc(d.branch)}">Copy Branch</a><a data-copy="${d.head}">Copy Head SHA</a><a data-copy="pr-chain run ${d.n} --land">Copy Chain Command</a>${d.screens?.files?.length?`<a id="screens">View Screens (${d.screens.files.length})</a>`:''}${ch?.status==='AWAIT-HUMAN'&&d.screens?.files?.length?'<a id="approve" class="ok">Approve Screens</a>':ch?.status==='AWAIT-HUMAN'&&ch?.gate_kind==='dependency'?'<a id="approve" class="ok">Approve Update</a>':''}<a id="fresh">Refresh</a>${approvalMsg?`<span class="${approvalMsg.ok?'ok':'bad'}">${esc(approvalMsg.text)}</span>`:''}</div>
+ ${d.control?`<div class="act"><button class="ctl-btn" data-control="stop">Stop Now</button><button class="ctl-btn" data-control="save">Save Work And Stop</button><button class="ctl-btn" data-control="message">Custom Message</button></div><div class="ctl-status" role="status">${esc(controlMsg)}</div>`:''}
  <dl>${kv('State',`<span class="${vcls(st)}">${low(st)}</span>${d.merged?' '+ago(d.merged)+' ago':''}`)}
  ${kv('Review',d.review?`<span class="${vcls(d.review)}">${low(d.review)}</span>`:'none yet')}
  ${kv('Merge State',d.merge?`<span class="${vcls(d.merge)}">${low(d.merge)}</span>${d.mergeable==='CONFLICTING'?' <span class="bad">conflicts</span>':''}`:'')}
@@ -237,7 +252,7 @@ function ledHtml(L){if(!L.length)return '';const runs=[];let cur=[];L.forEach(r=
  const mins=s=>s<90?Math.round(s)+'s':Math.round(s/60)+'m',hm=ts=>String(ts).split(' ').pop();
  return `<h2>Chain History <span>${runs.length} ${runs.length===1?'run':'runs'} · ${L.length} steps${one?' · '+esc(models[0]):''}</span></h2><div class="runs">${runs.map(R=>{let last=hm(R[0].ts);
   const steps=R.map((r,i)=>{const t=hm(r.ts),tm=i&&t!==last?`<span class="k f">${esc(t)}</span> `:'';last=t;
-   return `<span class="sp">${tm}${esc(r.stage)}${r.role?' '+esc(r.role):''}${r.secs?` <span class="dim">${mins(r.secs)}</span>`:''}${!one&&r.model?` <span class="dim">${esc(r.model)}</span>`:''}${r.rc?` <span class="bad">exit ${r.rc}</span>`:''}${r.status?` <span class="${vcls(r.status)}">${low(r.status)}</span>`:''}${r.why?` <span class="dim">${esc(r.why)}</span>`:''}</span>`});
+   return `<span class="sp">${tm}${esc(r.stage)}${r.role?' '+esc(r.role):''}${r.provider?` <span class="dim">provider ${esc(r.provider)}</span>`:''}${r.secs?` <span class="dim">${mins(r.secs)}</span>`:''}${!one&&r.model?` <span class="dim">${esc(r.model)}</span>`:''}${r.rc?` <span class="bad">exit ${r.rc}</span>`:''}${r.status?` <span class="${vcls(r.status)}">${low(r.status)}</span>`:''}${r.why?` <span class="dim">${esc(r.why)}</span>`:''}</span>`});
   if(R[R.length-1].stage!=='end')steps.push('<span class="dim">still running</span>');
   return `<div class="run"><span class="k f">${esc(R[0].ts)}</span><span class="st">${steps.join(' <span class="dim">›</span> ')}</span></div>`}).join('')}</div>`}
 function secs(){let shut=false;[...$('det').children].forEach(el=>{if(el.tagName==='H2'){const k=el.firstChild.textContent.trim();shut=!!P.shut[k];el.dataset.sec=k;el.classList.toggle('shut',shut);el.title='Click To Hide Or Show This Section'}else el.hidden=shut})}
@@ -248,9 +263,9 @@ function galleryClose(){document.getElementById('gallery')?.remove();gallery=nul
 function galleryDraw(){if(!gallery)return;document.getElementById('gallery')?.remove();const g=document.createElement('div');g.id='gallery';const approve=det?.chain?.status==='AWAIT-HUMAN'&&det?.screens?.files?.length;
  const title=`#${gallery.n} Screens · ${gallery.head.slice(0,8)} · ${gallery.round}`;
  let content;if(gallery.index<0)content=`<div class="gg">${gallery.files.map((f,i)=>`<div class="gi" data-image="${i}"><img loading="lazy" src="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" alt="${esc(f)}"><div class="gn">${esc(f.replace(/\.png$/,''))}</div></div>`).join('')}</div>`;
- else{const f=gallery.files[gallery.index];content=`<div class="gs"><img data-image-close src="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" alt="${esc(f)}"><div class="gn">${esc(f.replace(/\.png$/,''))} · ${gallery.index+1} of ${gallery.files.length} · <a href="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" target="_blank" rel="noopener">Open Full Size</a></div></div>`}
+ else{const f=gallery.files[gallery.index];content=`<div class="gs"><img data-image-close src="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" alt="${esc(f)}"><div class="gn">${esc(f.replace(/\.png$/,''))} · ${gallery.index+1} of ${gallery.files.length} · <a href="/shots/${gallery.n}/${encodeURIComponent(gallery.round)}/${encodeURIComponent(f)}" target="_blank" rel="noopener">Open Full Size</a></div><div class="nav"><button type="button" data-gallery-step="-1" aria-label="Previous image">← Previous</button><button type="button" data-gallery-step="1" aria-label="Next image">Next →</button></div></div>`}
  g.innerHTML=`<div class="gh"><span>${esc(title)}</span><span class="ga">${approve?'<a id="gapprove" class="ok">Approve Screens</a>':''}<a id="gclose">Close</a></span></div><div class="gb">${content}</div>`;
- g.onclick=e=>{if(e.target.id==='gclose'){galleryClose();return}if(e.target.id==='gapprove'){approveScreens();return}const item=e.target.closest('[data-image]');if(item){gallery.index=+item.dataset.image;galleryDraw();return}if(e.target.hasAttribute('data-image-close')){gallery.index=-1;galleryDraw()}};document.body.append(g)}
+ g.onclick=e=>{const step=e.target.closest('[data-gallery-step]');if(step){galleryStep(+step.dataset.galleryStep);return}if(e.target.id==='gclose'){galleryClose();return}if(e.target.id==='gapprove'){approveScreens();return}const item=e.target.closest('[data-image]');if(item){gallery.index=+item.dataset.image;galleryDraw();return}if(e.target.hasAttribute('data-image-close')){gallery.index=-1;galleryDraw()}};document.body.append(g)}
 function galleryStep(delta){if(!gallery||gallery.index<0)return;gallery.index=(gallery.index+delta+gallery.files.length)%gallery.files.length;galleryDraw()}
 async function approveScreens(){const d=det;if(!d)return;const depGate=d.chain?.gate_kind==='dependency'&&!d.screens?.files?.length;if(!d.screens?.files?.length&&!depGate)return;const label=d.human_label||'human-approved',head=depGate?(d.chain?.gate_head||''):(d.screens.head||'');
  const promptMsg=depGate?`Approve dependency update #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`:`Approve the ${d.screens.files.length} screens of #${d.n} at ${head.slice(0,8)}? This adds the ${label} label and the chain lands it.`;
@@ -275,16 +290,30 @@ function diffHtml(path){if(diffErr)return`<div class="df dim">Could not read the
   o++;n++;return P.chg?'':`<div><i>${o-1}</i><i>${n-1}</i><b>${esc(l)||' '}</b></div>`}).join('');
  return`<div class="df"><div class="dl" data-p="${esc(path)}"${dlH[path]?` style="max-height:${dlH[path]}px"`:''}>${rows}</div><div class="rz y" data-rz="dl" title="Drag To Resize, Double-Click To Reset"></div>${f.cut?`<div class="dim">${f.cut} more lines not shown. Use Open Diff for the rest.</div>`:''}</div>`}
 async function loadDiff(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+'/diff'+(fresh?'?fresh=1':''))).json();if(n!==sel)return;if(r.error){diffErr=r.error}else{diff=r;diffErr=''}}catch(e){diffErr='request failed'}if(n===sel&&openF.size)detHtml()}
-async function loadDet(fresh){const n=sel;if(!n)return;try{const r=await (await fetch('/api/pr/'+n+(fresh?'?fresh=1':''))).json();if(n!==sel)return;det=r;detHtml();if(!r.error)Runs.load('pr',n,redraw)}catch(e){}}
-function pick(n,push){if(n===sel&&det)return;sel=n;det=null;approvalMsg=null;runMore=12;runMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
-$('list').onclick=e=>{const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
-
-$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();prs=[];listHtml.loaded=false;listHtml();loadList()}};
-
+async function loadDet(fresh){const n=sel;if(!n)return;if(det)$('meta').textContent='Showing cached details · updating…';try{const r=await BoardCache.load('pr:'+n,'/api/pr/'+n+'?fresh=1',true);if(n!==sel)return;$('meta').textContent='Details updated just now';const changed=JSON.stringify(det)!==JSON.stringify(r),y=$('det').scrollTop;det=r;if(changed){detHtml();$('det').classList.remove('updated');void $('det').offsetWidth;$('det').classList.add('updated')}$('det').scrollTop=y;Runs.load('pr',n,redraw)}catch(e){if(n===sel&&e.message!=='superseded'){if(det)$('meta').textContent='Showing cached details · refresh failed';else{det={error:'Unable to load details. Select again to retry.'};detHtml()}}}}
+let controlMsg='';
+async function controlAction(action){
+ if(!det?.control||!sel)return;const n=sel,run=det.control.run;let message='';
+ if(action==='stop'&&!confirm('Stop this agent and its supervised processes now?'))return;
+ if(action==='save'&&!confirm('Ask the agent to save its work and stop?'))return;
+ if(action==='message'){message=prompt('Message for the agent:')??'';if(!message.trim())return;if(message.length>4000){controlMsg='Message is too long (maximum 4000 characters).';detHtml();return}}
+ controlMsg='Sending request…';detHtml();
+ try{const res=await fetch(`/api/pr/${n}/control`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run,action,message,confirmed:action==='stop'})});
+  const data=await res.json();if(!res.ok||data.error)throw Error(data.error||'Request failed');
+  if(n===sel){controlMsg='Queued; waiting for acknowledgement.'+(data.warning?' '+data.warning:'');detHtml()}
+  const end=Date.now()+30000;let last='queued';while(Date.now()<end){await new Promise(r=>setTimeout(r,500));const r=await fetch(`/api/pr/${n}/control/${run}/${data.id}`);const x=await r.json();if(x.error)throw Error(x.error);last=x.status;
+   if(n===sel){controlMsg=`${x.status.replaceAll('_',' ')}${x.detail?': '+x.detail:''}`;detHtml()}
+   if(['completed','failed','agent_exited','superseded'].includes(x.status)){loadList();return}}
+  if(n===sel){controlMsg=`Timed out waiting for confirmation (${last.replaceAll('_',' ')}); the outcome is unknown.`;detHtml()}
+ }catch(e){if(n===sel){controlMsg='Control request failed: '+e.message;detHtml()}}
+}
+function pick(n,push){if(n===sel&&det&&!det.error)return;sel=n;det=n?BoardCache.read('pr:'+n):null;Runs.select('pr',n);approvalMsg=null;controlMsg='';runMore=12;runMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
+$('list').onclick=e=>{if(e.target.closest('[data-action]'))return;const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
+$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();const cached=BoardCache.read('prs:list:'+which);prs=cached?cached.prs:[];listHtml.loaded=!!cached;listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
 $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'number',number:'size',size:'updated'}[P.sort];else if(t.dataset.f)P.flt[t.dataset.f]=!P.flt[t.dataset.f];else return;save();listHtml()};
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});
-$('detcol').onclick=e=>{const t=e.target;if(t.closest('a[href]'))return;
+$('detcol').onclick=e=>{const t=e.target;if(t.dataset.control){controlAction(t.dataset.control);return}if(t.closest('a[href]'))return;
  if(Runs.click(t,redraw))return;
  if(t.id==='screens'){galleryOpen();return}
  if(t.id==='approve'){approveScreens();return}
@@ -330,7 +359,7 @@ function sizes(){const w=+localStorage.getItem('prs.lw'),v=+localStorage.getItem
 sizes();addEventListener('resize',sizes);
 function fromHash(){const n=parseInt(location.hash.slice(1));pick(n||null,false)}
 addEventListener('popstate',fromHash);
-loadList();fromHash();detHtml();
+const cachedList=BoardCache.read('prs:list:'+which);if(cachedList){prs=cachedList.prs;listHtml()}BoardActions.load(listHtml);loadList();fromHash();detHtml();
 setInterval(()=>{if(!document.hidden){loadList();if(sel&&!String(getSelection())&&document.activeElement.id!=='cq')loadDet()}},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){loadList();if(sel&&!String(getSelection()))loadDet()}});
 </script><script src="/repo.js" defer></script>

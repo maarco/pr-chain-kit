@@ -180,6 +180,8 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
 
+When a cached PR list does not show `chain/needs-person`, the picker checks the current label before releasing a parked PR. If that read fails, the PR stays parked until a later check succeeds.
+
 Folder names under `prs/<n>/`: `r2-review` = round 2 review, `r1a1-gate` = round 1 audit 1, `r2-ui` =
 round 2 vision review, `r1c-addendum` = the merge-only addendum that stood in for round 1's review and
 audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the record.
@@ -243,6 +245,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
+- The board's provider catalog in `providers.json` records subscription or per-token billing, per-model prices,
+  and quota fallback order. A stage provider change runs the configured executable's local `--version` check without sending a model request.
+  A quota error can advance to the next configured provider; ordinary errors do not. Missing or old prices are
+  marked unknown, and a run records the provider it used.
 
 ## Configuration reference
 
@@ -342,6 +348,16 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+- On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
+  in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
+  To enable supervised stop, save-and-stop, and custom-message controls on Linux, set
+  the `supervised_controls` key in `[agent]` to `true` after restarting every chain process sharing the work directory
+  on this version. This requires user systemd and cgroup v2; other hosts leave it disabled. Agent messages
+  are cooperative and can time out with an unknown outcome. Verified stops retain the stage worktree;
+  failed cleanup leaves a durable claim hold. See [the control design](specs/72-board-locked-pr-actions.md)
+  before enabling or recovering a held run.
+
+![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
   When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ### Per-issue spend budgets
@@ -408,6 +424,40 @@ Previous versions are retained for rollback. CLI controls: `pr-chain updates sta
 `pr-chain updates disable`. See [the managed update spec](specs/17-managed-updates.md) for trust, coordination,
 migration schema, recovery, and unsupported-platform details.
 
+## GitHub reads and rate limits
+
+Every `gh` process the chain, the loop and the board start goes through `chain/github.py` (`github.run`). It does two
+things for every process on the host:
+
+- Rate-limit guard. A rate-limit answer from GitHub blocks that account's budget (`core` for REST, `graphql` for
+  GraphQL and `gh pr|issue list|view --json`) for every process on the host: until GitHub's reset for a used-up
+  budget, for `Retry-After` seconds when GitHub sends it, else 60 s doubling up to 15 min. A block never ends
+  sooner than 60 s from when it was set. While it lasts, gh is not started: a pr-chain command prints
+  `RESULT: LIMITED until=<epoch>` and exits 75, the loop starts nothing and naps until the block ends, and the
+  board keeps its last answers and shows `GitHub paused until HH:MM` in its header. A chain stopped this way ends
+  `FETCH-FAILED` and the stop is not counted as a retry: the budget is the account's, so a PR can meet 50 limits at
+  one head before one counts (an HTTP 5xx or a fold timeout gets 10). `doctor` gives one retry back to a PR that a
+  release before this one parked at its retry cap because of a limit (a `limit-parked` row); a PR that the
+  `chain/needs-person` label holds stays with the person.
+- Conditional reads. The hot reads (open PRs, open issues, one PR, CI checks) are REST requests that carry the last
+  answer's ETag. GitHub answers `304 Not Modified` when nothing changed, which counts against no rate limit. A head
+  commit's file list is read once. Closing issues, review decisions and the open PRs' merge state come from one
+  GraphQL query every 10 minutes per repo.
+
+Where the state lives: the guard keeps one file per account and budget in `$XDG_STATE_HOME/pr-chain/gh-limit/`
+(`~/.local/state/pr-chain/gh-limit/`, or `PR_CHAIN_STATE_DIR`), named by the account's login, never its token. The
+read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a patch. Both folders are private (0700).
+
+- See it: `pr-chain status` and `pr-chain doctor` print each account's budget left or its pause (`github-paused`
+  row). The loop reads `GET /rate_limit`, which is free, once a minute and logs each pause once.
+- Clear a pause by hand: only when you know GitHub lifted it, delete that account's file in `gh-limit/`. An early
+  retry makes GitHub extend a secondary limit.
+- A loop slot (a build or `resume`) that ends without a `RESULT` line twice in a row waits 30 s, then 60 s, up to
+  10 minutes; `pr-chain status` shows the streak and its last line (`<work>/loop-slots.json`).
+- Running the kit's tests on a host whose loops are live: set both `PR_CHAIN_STATE_DIR` and `XDG_STATE_HOME` to a
+  throwaway folder. Some tests start child scripts with every `PR_CHAIN_` variable removed, and those children
+  would otherwise write the live accounts' guard files.
+
 ## Guards
 
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
@@ -462,6 +512,14 @@ without an attempt ID cannot prove an exit status and may be recreated after the
 - Never push to a branch the chain owns while its status is `running`.
 - Never move a chain PR forward by hand: no skip flags over a UI FAIL, no editing STATE.json or verdict
   files. A PR that stalls is a chain bug: fix the brief or the script, then rerun.
+
+### Board actions and activity
+
+The Issues and Pull Requests lists cache previously viewed details in the browser tab and refresh them in the background. They also prefetch listed items with limited concurrency. The board's 24-hour activity shows merged PRs from GitHub and locally recorded issue starts and completed PR runs; older issue starts are estimated from completed builder durations when available.
+
+The board's pick button reads the next eligible PRs. Per-item buttons can start an issue build, run a PR chain, or invoke the landing path; landing can approve and merge, and prompts for confirmation. The action result and exit code appear in the board, with logs under `work/logs/board-actions/`. Built-in actions require a standalone configuration file; a host-configured board cannot safely pass its in-memory settings to a separate chain process.
+
+To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml`, using `[[board.actions]]` tables with a unique `id`, human-readable `label`, `scope` (`global`, `pr`, or `issue`), and an `argv` array. Commands run in the target checkout when a person clicks and confirms the button. Arguments are passed directly, without shell expansion; a whole argument can be `{pr}` or `{issue}` for the matching scope. For example, `argv = ["./scripts/prepare-release.sh"]` runs an operator-provided release preparation script. Restart the board after changing configuration.
 
 ### Builder launch failures
 

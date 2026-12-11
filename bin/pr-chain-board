@@ -17,11 +17,13 @@ import shlex
 import urllib.request
 import os
 import re
+import secrets
 import subprocess
 import sys
 import shutil
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,13 +41,18 @@ class BoardHTTPServer(ThreadingHTTPServer):
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
+import agent_mailbox  # noqa: E402
+import agent_registry  # noqa: E402
 import config  # noqa: E402
 import budgets  # noqa: E402
+import github  # chain/github.py: the one place gh starts (#353)
 try:
     import dependencies  # noqa: E402
 except ImportError:
     dependencies = None  # minimal synthetic release archives omit chain/dependencies.py
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
+import board_actions  # noqa: E402
+import procs  # noqa: E402
 config.ensure_standalone()
 
 WORK = CONF.work
@@ -65,6 +72,8 @@ NO_BUILD = WORK / "NO-BUILD"
 CONFIG_PAGE = PC / "board" / "config.html"
 PROFILES_FILE = MODELS_FILE.with_name("profiles.json")
 COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a stage value cmd:<name> runs one
+PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
+RATES_FILE = MODELS_FILE.with_name("rates.json")
 # keep in sync with MODEL_ROLES in bin/pr-chain
 BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
                   "redesign": "opus", "escalate": "opus", "addendum": "opus"}
@@ -105,8 +114,187 @@ def read_commands():
         return {}
 
 
+def read_providers():
+    try:
+        data = json.loads(PROVIDERS_FILE.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def validate_provider(provider):
+    if not isinstance(provider, dict):
+        return "provider must be an object"
+    name = provider.get("name")
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        return "provider name must use letters, digits, . _ - (max 32)"
+    if provider.get("billing") not in ("subscription", "per-token"):
+        return "billing must be subscription or per-token"
+    command = provider.get("command")
+    if not isinstance(command, str) or not re.fullmatch(r"cmd:[A-Za-z0-9][A-Za-z0-9._-]{0,31}", command):
+        return "provider command must be a cmd:<name> reference"
+    fallbacks = provider.get("fallbacks", [])
+    providers = read_providers()
+    duplicate = next((other for other, saved in providers.items()
+                      if other != name and isinstance(saved, dict) and saved.get("command") == command), None)
+    if duplicate:
+        return f"provider command is already used by {duplicate}"
+    if not isinstance(fallbacks, list) or any(not isinstance(item, str) or item == name for item in fallbacks):
+        return "fallbacks must be a list of other provider names"
+    if any(item not in providers and item != name for item in fallbacks):
+        return "fallbacks must name saved providers"
+    prices = provider.get("prices", {})
+    if not isinstance(prices, dict):
+        return "prices must be a model-to-price table"
+    for model, price in prices.items():
+        if not isinstance(model, str) or not model or not isinstance(price, dict):
+            return "each price needs a model name and price object"
+        for key in ("input", "output", "cached_input", "cache_write"):
+            value = price.get(key)
+            if value is None and key in ("cached_input", "cache_write"):
+                continue
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                return f"{model}: {key} price must be a non-negative number"
+    updated = provider.get("price_updated", "")
+    if updated:
+        try:
+            if not isinstance(updated, str) or datetime.fromisoformat(updated).date().isoformat() != updated:
+                return "price_updated must be YYYY-MM-DD"
+        except ValueError:
+            return "price_updated must be YYYY-MM-DD"
+    return None
+
+
+def command_available(command):
+    """Check effective CLI arguments with a local help request, without running its prompt."""
+    try:
+        words = shlex.split(command.replace("<brief.md>", "brief.md"))
+    except (TypeError, ValueError):
+        return False
+    if not words:
+        return False
+    shells = {"sh", "bash", "zsh", "fish"}
+    probe_words = words
+    if Path(words[0]).name in shells:
+        command_index = next((i + 1 for i, value in enumerate(words[1:], 1)
+                              if value.startswith("-") and "c" in value[1:]), None)
+        if command_index is None or command_index >= len(words):
+            return False
+        try:
+            probe_words = shlex.split(words[command_index])
+        except ValueError:
+            return False
+        if not probe_words or any(value in {"&&", "||", ";", "|", "&", ">", "<"}
+                                  for value in probe_words if value != "</dev/null"):
+            return False
+        probe_words = [value for value in probe_words if value != "</dev/null"]
+    tool = probe_words[0]
+    name = Path(tool).name
+    args = probe_words[1:]
+    wrappers = {"env", "timeout", "nice", "nohup", "sudo", "doas", "xargs", "command", "exec"}
+    interpreters = {"python", "python2", "python3", "node", "ruby", "perl"}
+    if name in wrappers or name in interpreters:
+        return False
+    # A successful --help response alone is not proof of an agent command: printf, for example,
+    # treats --help as a format operand and exits successfully. Only check supported agent CLIs.
+    if name not in {"claude", "codex"} or any(value in {"--help", "--version"} for value in args):
+        return False
+    if name == "claude" and not any(value in {"-p", "--print"} for value in args):
+        return False
+    if name == "codex" and (not args or args[0] != "exec"):
+        return False
+    if any(Path(value).suffix in {".js", ".mjs", ".pl", ".py", ".rb"} for value in probe_words[1:]):
+        return False
+    executable = shutil.which(tool)
+    if not executable:
+        return False
+    try:
+        version = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=8)
+        probe = subprocess.run([executable, *probe_words[1:], "--help"], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=8)
+        invalid_option = f"--pr-chain-validation-{secrets.token_hex(8)}-invalid-option"
+        invalid_args = ([executable, invalid_option] if name == "claude"
+                        else [executable, invalid_option, *probe_words[1:], "--help"])
+        invalid = subprocess.run(invalid_args, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    version_text = f"{version.stdout}\n{version.stderr}"
+    version_brand = "Claude Code" if name == "claude" else "codex-cli"
+    if (version.returncode != 0 or not re.search(r"\b\d+\.\d+\.\d+\b", version_text)
+            or not re.search(re.escape(version_brand), version_text, re.IGNORECASE)):
+        return False
+    # Claude masks unknown flags when --help is present, so probe its parser without
+    # help or prompt arguments. Both CLIs must reject the randomized invalid option.
+    if invalid.returncode == 0:
+        return False
+    help_text = f"{probe.stdout}\n{probe.stderr}"
+    # Some CLIs print help and return zero even when another option is invalid.
+    # Verify long options against the CLI's reported options without running a prompt.
+    offered = set(re.findall(r"(?<![\w-])--[A-Za-z][\w-]*", help_text))
+    requested = {value.split("=", 1)[0] for value in args if value.startswith("--")}
+    if not requested <= offered:
+        return False
+    has_help_signature = re.search(r"(?im)^\s*(usage|options|commands)\s*[:\n]|\B--help\b", help_text)
+    if name == "claude":
+        cli_signature = "--print" in help_text and "--model" in help_text
+    else:
+        cli_signature = re.search(r"(?i)\bexec\b", help_text) and "--model" in help_text
+    return probe.returncode == 0 and bool(has_help_signature and cli_signature)
+
+
+def provider_state(today=None):
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    providers = read_providers()
+    out = {}
+    for name, provider in providers.items():
+        if not isinstance(provider, dict):
+            out[name] = {"price_warning": "provider configuration is invalid"}
+            continue
+        warning = "price table missing" if not provider.get("prices") else None
+        updated = provider.get("price_updated")
+        if warning is None:
+            try:
+                age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(updated).date()).days
+                if age > 30:
+                    warning = f"prices are {age} days old"
+            except (TypeError, ValueError):
+                warning = "price date missing or invalid"
+        out[name] = {**provider, "price_warning": warning}
+    return {"providers": out, "unknown_cost": None}
+
+
+def provider_rate(provider_name, model):
+    """Return (rate, configured); a configured provider with no current matching rate is unknown, never zero."""
+    if not provider_name:
+        return None, False
+    provider = read_providers().get(provider_name)
+    if not isinstance(provider, dict):
+        return None, True
+    if provider_state()["providers"].get(provider_name, {}).get("price_warning"):
+        return None, True
+    prices = provider.get("prices")
+    if not isinstance(prices, dict):
+        return None, True
+    target = re.sub(r"\[.*?\]$", "", str(model).strip().lower())
+    target = target.removeprefix("codex:")
+    candidates = {target, target.removeprefix("claude-")}
+    matches = [key for key in prices if isinstance(key, str) and
+               any(value == key.lower() or value.startswith(key.lower()) for value in candidates)]
+    if not matches:
+        return None, True
+    entry = prices[max(matches, key=len)]
+    if not isinstance(entry, dict) or not isinstance(entry.get("input"), (int, float)) or not isinstance(entry.get("output"), (int, float)):
+        return None, True
+    rate = {"input": entry["input"], "cached_input": entry.get("cached_input", entry["input"]),
+            "cache_write": entry.get("cache_write", entry["input"]), "output": entry["output"]}
+    rate_used[str(model)] = dict(rate, src=f"provider:{provider_name}")
+    return rate, True
+
+
 def command_uses(name):
-    """Where cmd:<name> is referenced: stage names in models.json and profile names."""
+    """Where cmd:<name> is referenced by stages, profiles, or provider entries."""
     ref = f"cmd:{name}"
     try:
         cur = json.loads(MODELS_FILE.read_text())
@@ -114,7 +302,8 @@ def command_uses(name):
         cur = {}
     stages = sorted(r for r, v in cur.items() if v == ref)
     profiles = sorted(n for n, p in read_profiles().items() if isinstance(p, dict) and ref in p.values())
-    return stages, profiles
+    providers = sorted(n for n, p in read_providers().items() if isinstance(p, dict) and p.get("command") == ref)
+    return stages, profiles, providers
 
 
 def validate_command(name, cmd):
@@ -239,7 +428,8 @@ def config_state():
     return {"prompts": [dict(name=f.name, text=f.read_text(), use=PROMPT_USE.get(f.name, "")) for f in prompt_files()],
             "models": models, "builtins": BUILTIN_MODELS, "models_file": str(MODELS_FILE),
             "commands": commands, "labels": labels, "profiles": profiles,
-            "named": {n: {"cmd": c, "uses": dict(zip(("stages", "profiles"), command_uses(n)))}
+            "provider_state": provider_state(),
+            "named": {n: {"cmd": c, "uses": dict(zip(("stages", "profiles", "providers"), command_uses(n)))}
                       for n, c in sorted(read_commands().items())},
             "threads": read_threads(), "prs_at_once": read_prs_at_once(), "build_issues": not NO_BUILD.exists(), "land_mode": CONF.land_mode,
             "running": {"chains": len(chains), "agents": agents, "loop_cmd": loop_cmd, "chain_cmds": chains}}
@@ -295,6 +485,29 @@ def apply_config(body):
     Profile operations run first and return before anything else writes, so a rejected
     request never touches models.json."""
     saved = []
+    if "save_provider" in body:
+        provider = body["save_provider"]
+        err = validate_provider(provider)
+        if err:
+            return False, err
+        providers = read_providers()
+        providers[provider["name"]] = provider
+        write_atomic(PROVIDERS_FILE, json.dumps(providers, indent=2, sort_keys=True) + "\n")
+        return True, f"provider saved: {provider['name']}"
+    if "set_stage_provider" in body:
+        choice = body["set_stage_provider"] if isinstance(body["set_stage_provider"], dict) else {}
+        role, name = choice.get("role"), choice.get("provider")
+        if role not in BUILTIN_MODELS:
+            return False, "unknown stage"
+        provider = read_providers().get(name)
+        if not provider:
+            return False, "unknown provider"
+        command_ref = provider.get("command")
+        command = read_commands().get(command_ref[4:]) if isinstance(command_ref, str) and command_ref.startswith("cmd:") else None
+        if not isinstance(command, str) or not command_available(command):
+            return False, "provider command failed its local argument check; stage was not changed"
+        write_models({role: provider["command"]})
+        return True, f"local command argument check passed and saved {role} -> {name}"
     if "save_prompt" in body:  # a stage brief; the old text is kept in prompts/.history, and no {{SLOT}} may disappear
         c = body["save_prompt"] if isinstance(body["save_prompt"], dict) else {}
         name, text = c.get("name"), c.get("text")
@@ -329,10 +542,11 @@ def apply_config(body):
         cmds = read_commands()
         if not isinstance(name, str) or name not in cmds:
             return False, f"no such command: {name!r}"
-        stages, profs = command_uses(name)
-        if stages or profs:
+        stages, profs, providers = command_uses(name)
+        if stages or profs or providers:
             return False, f"{name} is still used by " + ", ".join(
-                ([f"stages {', '.join(stages)}"] if stages else []) + ([f"profiles {', '.join(profs)}"] if profs else []))
+                ([f"stages {', '.join(stages)}"] if stages else []) + ([f"profiles {', '.join(profs)}"] if profs else [])
+                + ([f"providers {', '.join(providers)}"] if providers else []))
         del cmds[name]
         write_atomic(COMMANDS_FILE, json.dumps(cmds, indent=2, sort_keys=True) + "\n")
         return True, f"command deleted: {name}"
@@ -410,12 +624,39 @@ def start_loop():
     return True, "loop started"
 
 
+action_jobs = {}
+action_lock = threading.Lock()
+
+
+def start_action(name, number=None):
+    if config.CFG_PATH is None and config.CONFIGURED and name in ('pick', 'run', 'land', 'build'):
+        raise ValueError('built-in actions require a standalone configuration file')
+    action, argv = board_actions.command(CONF.board_actions, name, number, CHAIN, sys.executable)
+    slot = (action['scope'], number)
+    with action_lock:
+        if any(j['slot'] == slot and j['status'] == 'running' for j in action_jobs.values()):
+            raise ValueError('an action is already running for this item')
+        run_id = uuid.uuid4().hex
+        job = {'id': run_id, 'label': action['label'], 'status': 'running', 'slot': slot, 'output': ''}
+        action_jobs[run_id] = job
+
+    def work():
+        try:
+            (WORK / 'logs' / 'board-actions').mkdir(parents=True, exist_ok=True)
+            path = WORK / 'logs' / 'board-actions' / (run_id + '.log')
+            env = {k: v for k, v in os.environ.items() if k not in ('VIRTUAL_ENV', 'PYTHONHOME', 'PYTHONPATH')}
+            with path.open('w') as out:
+                result = subprocess.run(argv, cwd=str(CONF.checkout), env=env, stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=subprocess.STDOUT, check=False)
+            job.update(status='finished' if result.returncode == 0 else 'failed', exit_code=result.returncode, output=tail(path, 6000))
+        except Exception as exc:
+            job.update(status='failed', output=f'{type(exc).__name__}: {exc}')
+    threading.Thread(target=work, daemon=True).start()
+    return {'id': run_id, 'status': 'running'}
+
+
 def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except Exception:
-        return False
+    return _pid_alive(pid)
 
 
 def tail(path, size=8000):
@@ -572,7 +813,7 @@ def refresh_pick():
                         rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
                                          author=m.group(5), owner=m.group(6).strip()))
             pick_cache["rows"] = rows
-        except Exception:
+        except (Exception, github.Limited):
             pass
         pick_cache["at"] = time.time()
         pick_cache["busy"] = False
@@ -757,7 +998,11 @@ def run_usage(row):
     f = min(near, key=lambda x: x[0])[1]
     st = f.stat()
     rates()
-    key = (str(f), st.st_mtime_ns, st.st_size)
+    try:
+        provider_stat = (PROVIDERS_FILE.stat().st_mtime_ns, PROVIDERS_FILE.stat().st_size)
+    except OSError:
+        provider_stat = None
+    key = (str(f), st.st_mtime_ns, st.st_size, provider_stat, str(row.get("model", "")), row.get("provider"))
     if key not in tok_cache:
         val = usd = None
         real = ""
@@ -765,11 +1010,17 @@ def run_usage(row):
         if codex:
             m = TOK_CODEX.findall(text)
             val = int(m[-1].replace(",", "")) if m else None
-            u, rate = codex_usage(text), rate_for(str(row.get("model", "")).replace("codex:", ""))
+            model = str(row.get("model", "")).replace("codex:", "")
+            u = codex_usage(text)
+            rate, has_provider = provider_rate(row.get("provider"), model)
+            if not has_provider:
+                rate = rate_for(model)
             if u and rate:
                 cached = int(u.get("cached_input_tokens") or 0)
                 usd = priced(rate, max(int(u.get("input_tokens") or 0) - cached, 0), cached,
                              int(u.get("cache_write_input_tokens") or 0), int(u.get("output_tokens") or 0))
+            elif has_provider:
+                usd = None
         else:
             for ln in reversed(text.splitlines()):
                 if '"type":"result"' in ln.replace(" ", ""):
@@ -783,10 +1034,17 @@ def run_usage(row):
                             top = max(mu, key=lambda k: int(mu[k].get("outputTokens") or 0))
                             real = re.sub(r"\[.*?\]$", "", top).replace("claude-", "")
                             for mname, x in mu.items():
-                                rate = override_for(mname) or (None if x.get("costUSD") is not None else table_for(mname))
-                                usd += priced(rate, int(x.get("inputTokens") or 0), int(x.get("cacheReadInputTokens") or 0),
-                                              int(x.get("cacheCreationInputTokens") or 0), int(x.get("outputTokens") or 0)) \
-                                    if rate else float(x.get("costUSD") or 0)
+                                rate, has_provider = provider_rate(row.get("provider"), mname)
+                                if not has_provider:
+                                    rate = override_for(mname) or (None if x.get("costUSD") is not None else table_for(mname))
+                                if rate:
+                                    usd += priced(rate, int(x.get("inputTokens") or 0), int(x.get("cacheReadInputTokens") or 0),
+                                                  int(x.get("cacheCreationInputTokens") or 0), int(x.get("outputTokens") or 0))
+                                elif x.get("costUSD") is not None and not has_provider:
+                                    usd += float(x["costUSD"])
+                                else:
+                                    usd = None
+                                    break
                         elif j.get("total_cost_usd") is not None:
                             usd = float(j["total_cost_usd"])
                     except (ValueError, TypeError, AttributeError):
@@ -809,14 +1067,20 @@ def spend_runs():
         st = f.stat()
     except OSError:
         return []
-    key = (st.st_mtime_ns, st.st_size)
+    try:
+        provider_stat = (PROVIDERS_FILE.stat().st_mtime_ns, PROVIDERS_FILE.stat().st_size)
+    except OSError:
+        provider_stat = None
+    key = (st.st_mtime_ns, st.st_size, provider_stat)
     rates()
     with spend_lock:
         if spend_cache["key"] != key:
             # The ledger only grows: read just the lines added since the last read. A new file, a shorter one or a
             # cleared cache (rates changed) reads it all again.
             gen = spend_cache["gen"]
-            pos = spend_cache["pos"] if spend_cache["key"] and spend_cache["ino"] == st.st_ino and st.st_size >= spend_cache["pos"] else 0
+            providers_match = spend_cache["key"] and spend_cache["key"][2] == provider_stat
+            pos = spend_cache["pos"] if providers_match and spend_cache["ino"] == st.st_ino \
+                and st.st_size >= spend_cache["pos"] else 0
             with f.open("rb") as fh:
                 fh.seek(pos)
                 data = fh.read()
@@ -844,27 +1108,41 @@ def spend_runs():
 def spend(cur=None, started=""):
     """Token totals: today, per PR (all time), per finished chain run (keyed pr + end time), and the PR in flight."""
     today = time.strftime("%Y-%m-%d")
-    out = dict(today=0, today_usd=0.0, today_runs=0, today_missing=0, by_pr={}, by_end={}, by_end_usd={}, cur=0, cur_usd=0.0, cur_runs=[])
-    open_run, open_usd = {}, {}
+    out = dict(today=0, today_usd=0.0, today_unpriced=0, today_runs=0, today_missing=0, by_pr={}, by_end={},
+               by_end_usd={}, by_end_unpriced={}, cur=0, cur_usd=0.0, cur_unpriced=0, cur_runs=[])
+    open_run, open_usd, open_unpriced = {}, {}, {}
     for r in spend_runs():
         pr = r["pr"]
         if r["end"]:
             out["by_end"][f"{pr}@{r['ts']}"] = open_run.pop(pr, 0)
-            out["by_end_usd"][f"{pr}@{r['ts']}"] = round(open_usd.pop(pr, 0.0), 4)
+            key = f"{pr}@{r['ts']}"
+            unknown = open_unpriced.pop(pr, 0)
+            out["by_end_unpriced"][key] = unknown
+            out["by_end_usd"][key] = None if unknown else round(open_usd.pop(pr, 0.0), 4)
+            if unknown:
+                open_usd.pop(pr, None)
             continue
-        tok, usd = r["tok"], r["usd"] or 0.0
+        tok, raw_usd = r["tok"], r["usd"]
+        usd = raw_usd or 0.0
         if r["ts"].startswith(today):
             out["today_runs"] += 1
             out["today_missing"] += tok is None
             out["today"] += tok or 0
             out["today_usd"] += usd
+            out["today_unpriced"] += raw_usd is None
         out["by_pr"][pr] = out["by_pr"].get(pr, 0) + (tok or 0)
         open_run[pr] = open_run.get(pr, 0) + (tok or 0)
         open_usd[pr] = open_usd.get(pr, 0.0) + usd
+        open_unpriced[pr] = open_unpriced.get(pr, 0) + (raw_usd is None)
         if cur is not None and pr == cur and r["ts"] >= started:
             out["cur"] += tok or 0
             out["cur_usd"] += usd
+            out["cur_unpriced"] += raw_usd is None
             out["cur_runs"].append(dict(role=r["role"], model=r["model"], tok=tok, usd=r["usd"], ts=r["ts"][11:16]))
+    if out["today_unpriced"]:
+        out["today_usd"] = None
+    if out["cur_unpriced"]:
+        out["cur_usd"] = None
     return out
 
 
@@ -912,8 +1190,12 @@ def state(pick_pr=None):
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
+    until = github.paused_until()  # GitHub refused this account: the page header says until when (#353)
+    if until:
+        out["github_paused_until"] = until
     sp = spend()
-    out["tok"] = dict(today=sp["today"], usd=round(sp["today_usd"], 2), runs=sp["today_runs"], missing=sp["today_missing"])
+    out["tok"] = dict(today=sp["today"], usd=None if sp["today_usd"] is None else round(sp["today_usd"], 2),
+                       runs=sp["today_runs"], missing=sp["today_missing"])
     try:  # pr-chain doctor's last findings (it runs every loop lap)
         out["problems"] = json.loads((WORK / "doctor.json").read_text()).get("rows", [])
     except (OSError, ValueError):
@@ -989,7 +1271,7 @@ def state(pick_pr=None):
     out["current"] = dict(pr=cur, title=title, step=step, round=st.get("round"), head=(st.get("head") or "")[:8], started=started[11:16],
                           ui=row.get("ui", False), agent=agent, done=done)
     sp = spend(cur, started)
-    out["current"].update(tok=sp["cur"], usd=round(sp["cur_usd"], 2), tok_runs=sp["cur_runs"])
+    out["current"].update(tok=sp["cur"], usd=None if sp["cur_usd"] is None else round(sp["cur_usd"], 2), tok_runs=sp["cur_runs"])
     return out
 
 
@@ -1069,15 +1351,19 @@ h2 b{font-weight:500;display:flex;gap:14px;align-items:baseline}
 @media(max-width:520px){.lr{grid-template-columns:46px minmax(0,1fr) 28px;row-gap:1px;padding:6px 0}.lr .a{grid-column:3;grid-row:1}.lr .s{grid-column:2;grid-row:2;text-align:left}}
 #tg{all:unset;cursor:pointer;color:var(--muted);letter-spacing:.02em;text-transform:none;font-size:11px}#tg:hover{color:var(--fg)}
 .startloop{margin-left:6px;background:none;border:1px solid #3a3a3a;border-radius:3px;padding:0 6px;font:inherit;color:#9be03a;cursor:pointer}.startloop:hover{border-color:#9be03a}.startloop:disabled{color:#6b6b6b;cursor:default}
+.activity-bars{display:grid;grid-template-columns:repeat(24,minmax(8px,1fr));gap:3px;align-items:end;height:42px}.activity-bars div{display:flex;flex-direction:column-reverse;justify-content:start;height:100%}.activity-bars i{display:block}.activity-bars .m{background:var(--hi)}.activity-bars .i{background:var(--warn)}.activity-bars .p{background:var(--muted)}.activity-hours{display:flex;justify-content:space-between;color:var(--faint);font:10px var(--mono)}
+
+.board-action{border:1px solid var(--raise);border-radius:4px;background:var(--card);color:var(--mid);font:12px var(--sans);padding:1px 4px;cursor:pointer}.board-action:hover,.board-action:focus-visible{color:var(--hi);border-color:var(--hi)}.board-action:disabled{opacity:.45}.row-actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px}#action-result{position:fixed;z-index:2000;right:16px;bottom:16px;max-width:min(520px,90vw);max-height:30vh;overflow:auto;white-space:pre-wrap;background:var(--raise);color:var(--fg);border:1px solid var(--muted);border-radius:6px;padding:12px;font:11px var(--mono);box-shadow:0 4px 18px #0009;cursor:pointer}
 .agsw{margin-left:14px}.agsw button{background:none;border:0;padding:0 8px 0 0;font:inherit;color:#6b6b6b;cursor:pointer}.agsw button:hover{color:#bdbdbd}.agsw button.on{color:#9be03a}
 </style></head><body><main>
 <div id="pin"><div class="top"><div class="brand"><a class="on" href="/">Board</a><a href="/prs">Pull Requests</a><a href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta" id="meta"></div></div>
 <div class="pr" id="cur"></div>
 <div id="stage"></div><div class="rz y" data-rz="sh" title="Drag to resize. Double-click to reset."></div></div>
-<div class="band">
+<div class="band"><div><h2>Actions</h2><div id="board-actions"></div></div>
  <div><h2><b><a href="/prs">Pull Requests</a></b><span id="prc"></span></h2><div class="lst" id="prl"><div class="dim">Reading GitHub…</div></div><div class="rz y" data-rz="ph" title="Drag to resize. Double-click to reset."></div></div>
  <div><h2><b><a href="/issues">Issues</a></b><span id="isc"></span></h2><div class="lst" id="isl"><div class="dim">Reading GitHub…</div></div><div class="rz y" data-rz="ih" title="Drag to resize. Double-click to reset."></div></div>
 </div>
+<div><h2>Last 24 Hours <span id="activity-summary"></span></h2><div id="activity"><span class="dim">Loading activity…</span></div></div>
 <div class="grid">
  <div class="feedwrap"><h2><b>Agent Output<button id="tg" title="Hide or show the commands the agent ran and their output. Its own words always stay."></button></b><span id="agsw" class="agsw"></span><span id="who"></span></h2><div id="feed"></div><div class="rz y" data-rz="fh" title="Drag to resize. Double-click to reset."></div></div>
  <div class="rz x" data-rz="sw" title="Drag to resize. Double-click to reset."></div>
@@ -1091,7 +1377,7 @@ h2 b{font-weight:500;display:flex;gap:14px;align-items:baseline}
 </div>
 </main>
 <script src="/repo.js" defer></script>
-<script type="module">
+<script src="/cache.js"></script><script src="/actions.js"></script><script type="module">
 const STEPS=['Update Branch','Review','Fix','Audit','UI Review','Human Gate','CI','Merge'],SHORT=['Update','Review','Fix','Audit','UI','Gate','CI','Merge'],N=STEPS.length;
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const stage=$('stage');
@@ -1113,10 +1399,10 @@ function nodeStates(s){const c=s.current,st=Array(N).fill('pending'),sub=Array(N
 
 let feedKey='',curPr=0,prRows=null,isRows=null;
 const low=s=>String(s||'').toLowerCase().replace(/_/g,' ');
-const ago=t=>{const s=(Date.now()-new Date(t))/1e3;return s<3600?Math.max(1,Math.round(s/60))+'m':s<86400?Math.round(s/3600)+'h':Math.round(s/86400)+'d'};
+const ago=t=>{if(!t)return '';const s=(Date.now()-new Date(t))/1e3;return s<3600?Math.max(1,Math.round(s/60))+'m':s<86400?Math.round(s/3600)+'h':Math.round(s/86400)+'d'};
 const vcls=v=>/PASS|APPROVED|^READY|BATCH-READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|POLICY|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
-const us=n=>n?' · ~$'+(n>=100?Math.round(n):n>=0.01?n.toFixed(2):'0.01'):'';
+const us=n=>n==null?' · cost unknown':' · ~$'+(n>=100?Math.round(n):n>=0.01?n.toFixed(2):n>0?'0.01':'0.00');
 const w=(t,c)=>`<span class="${c||''}">${esc(t)}</span>`;
 function prBits(p){const b=[];
  if(p.n===curPr||p.chain==='running')b.push(w('in the chain now','ok'));else if(p.batch)b.push(w('in batch #'+p.batch,'ok'));else if(p.chain)b.push(w(low(p.chain),vcls(String(p.chain).toUpperCase())));
@@ -1146,10 +1432,18 @@ function paintBatch(){if(!batchS)return;const o=batchS.open,rd=batchS.ready||[],
  h+=rc.length?'<table>'+rc.map(r=>{const why=[r.why,r.result].filter(Boolean).join(' · ');return `<tr><td class="f k">${esc(String(r.ts||'').slice(5,16).replace('T',' '))}</td><td class="k">${esc(r.stage)}</td><td class="k">${r.batch?plink([r.batch]):''}</td><td class="k">${plink(r.prs)}</td><td><div class="why" title="${esc(why)}">${esc(why)}</div></td></tr>`}).join('')+'</table>':'<div class="dim">No batch rows yet.</div>';
  $('batch').innerHTML=h}
 async function batchTick(){try{batchS=await (await fetch('/api/batch')).json();paintBatch()}catch(e){}}
+const pausedText=u=>'GitHub rate limit: paused until '+new Date(u*1000).toTimeString().slice(0,5)+'.';  // one wording for every empty view during a pause (#353)
+async function activityTick(){try{const a=await (await fetch('/api/activity')).json();BoardCache.write('board:activity',a);paintActivity(a)}catch(e){if(!BoardCache.read('board:activity'))$('activity').textContent='Activity unavailable'}}
+function paintActivity(a){const h=a.hours||[];if(h.length!==24)return;
+ const sum=k=>h.reduce((v,x)=>v+x[k],0),max=Math.max(1,...h.map(x=>x.merged+x.issues_started+x.pr_runs));
+ $('activity-summary').textContent=`${a.merges_available?sum('merged')+(a.merges_truncated?'+':''):'?'} merged · ${sum('issues_started')} issue starts · ${sum('pr_runs')} PR runs`;
+ $('activity').innerHTML=`<div class="activity-bars">${h.map(x=>{const title=`${x.at}: ${a.merges_available?x.merged+' merged':'merges unavailable'}, ${x.issues_started} issue starts, ${x.pr_runs} PR runs`;return `<div title="${esc(title)}" aria-label="${esc(title)}"><i class="m" style="height:${x.merged/max*100}%"></i><i class="i" style="height:${x.issues_started/max*100}%"></i><i class="p" style="height:${x.pr_runs/max*100}%"></i></div>`}).join('')}</div><div class="activity-hours"><span>24 hours ago</span><span>now</span></div><div class="dim">Green: merged · amber: issue starts · gray: PR runs. Issue starts include ${sum('issues_estimated')} estimates from completed builder durations.${a.merges_available?(a.merges_age==null?'':` GitHub merge data ${a.merges_age}s old.`):' GitHub merge count unavailable.'}</div><details><summary>Hourly counts</summary><table><tr><th>From</th><th>Merged</th><th>Issue starts</th><th>PR runs</th></tr>${h.map(x=>`<tr><td>${esc(x.at)}</td><td>${a.merges_available?x.merged:'?'}</td><td>${x.issues_started}</td><td>${x.pr_runs}</td></tr>`).join('')}</table></details>`;
+}
 async function lists(){const get=async u=>{try{const d=await (await fetch(u)).json();return d.error?null:d}catch(e){return null}};
  const [a,b]=await Promise.all([get('/api/prs?state=open'),get('/api/issues?state=open')]);
- if(a){prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML='<div class="dim">GitHub did not answer. Trying again in a minute.</div>';
- if(b){isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML='<div class="dim">GitHub did not answer. Trying again in a minute.</div>'}
+ const u=(window.lastS||{}).github_paused_until,none='<div class="dim">'+(u?pausedText(u):'GitHub did not answer. Trying again in a minute.')+'</div>';
+ if(a){BoardCache.write('board:prs',a);BoardCache.write('prs:list:open',a);BoardCache.prefetch('pr',a.prs.map(p=>p.n));prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML=none;
+ if(b){BoardCache.write('board:issues',b);BoardCache.write('issues:list:open',b);BoardCache.prefetch('issue',b.issues.map(i=>i.n));isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML=none}
 function feed(a){const el=$('feed'),ev=(a&&a.events)||[];
  $('who').textContent=a&&a.dir?a.dir+(a.idle!=null?(a.idle<90?' · writing now':' · quiet '+Math.max(1,Math.round(a.idle/60))+' min'):''):'';
  $('who').className=a&&a.idle!=null&&a.idle<90?'live':'';
@@ -1165,17 +1459,21 @@ let agPick=0;
 document.addEventListener('click',e=>{const b=e.target.closest('#agsw button');if(!b)return;agPick=+b.dataset.pr;feedKey='';tick()});
 window.startLoop=async function(b){  // module script: inline onclick needs it on window
 b.disabled=true;b.textContent='Starting';try{const r=await fetch('/api/loop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"action":"start"}'});if(!r.ok)b.textContent='Failed: '+((await r.json()).error||r.status)}catch(e){b.textContent='Failed'}setTimeout(tick,1500)}
-async function tick(){let s;try{s=window.lastS=await (await fetch('/api/state'+(agPick?'?pr='+agPick:''))).json()}catch(e){$('meta').innerHTML='<b class="off">Board server not answering</b>';return}
+let tickStarted=0,tickApplied=0;
+async function tick(){const request=++tickStarted,picked=agPick;let s;try{s=await (await fetch('/api/state'+(picked?'?pr='+picked:''))).json()}catch(e){if(request>=tickApplied)$('meta').innerHTML='<b class="off">Board server not answering</b>';return}
+ if(request<tickApplied||picked!==agPick)return;tickApplied=request;
  if(s.error){$('meta').innerHTML='<b class="warn">'+esc(s.error)+'</b>';return}
+ BoardCache.write('board:state',s);paintState(s)}
+function paintState(s){window.lastS=s;
  if(s.build&&s.build!==BUILD){try{if(sessionStorage.getItem('rl')!==s.build){sessionStorage.setItem('rl',s.build);location.reload();return}}catch(e){}}
  const c=s.current;if((c?c.pr:0)!==curPr){curPr=c?c.pr:0;paintPrs()}
- $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?'<span><b class="warn">stop requested</b></span>':''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span><span>${s.now}</span>`;
+ $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?'<span><b class="warn">stop requested</b></span>':''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}<span>${s.now}</span>`;
  $('cur').className='pr'+(c?'':' idle');
  $('cur').innerHTML=c?`<span class="num"><a href="/prs#${c.pr}">#${c.pr}</a></span><span class="title">${esc(c.title.replace(/^#?\d+:\s*/,''))}</span><span class="facts">head ${esc(c.head)} · started ${esc(c.started)} · ${c.ui?'UI PR, stops for your review':'no UI, merges after Audit and CI'} · <span title="${esc((c.tok_runs||[]).map(r=>r.ts+' '+r.role+' '+r.model+' '+(r.tok==null?'no count':tk(r.tok)+us(r.usd))).join('\n'))}">${tk(c.tok)} tokens so far${us(c.usd)}</span></span>`:`<span class="title">No PR in flight${s.loop_on?'. The loop is between PRs or waiting for a free one.':''}</span>`;
  nodeStates(s);feed(c&&c.agent);
  const q=s.queue.filter(x=>!c||x.pr!==c.pr);let nx=false;
  $('queue').innerHTML=s.queue.length?'<table>'+q.map(x=>{const free=x.owner==='FREE',n=free&&!nx;if(n)nx=true;
-  return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">Loading the PR list…</div>';
+  return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">'+(s.github_paused_until?pausedText(s.github_paused_until):'Loading the PR list…')+'</div>';
  $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>`<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}</div></td><td class="f k">${esc(q.action)}</td></tr>`).join('')+'</table>':'<div class="why">No Problems Found</div>';
  $('ended').innerHTML='<table>'+s.ended.map(e=>`<tr><td class="k"><a href="/prs#${e.pr}">#${e.pr}</a></td><td class="k ${e.status==='MERGED'?'ok':/HUMAN|POLICY/.test(e.status)?'warn':/RESTING|CLOSED/.test(e.status)?'dim':'bad'}">${esc(String(e.status).toLowerCase())}</td><td class="f k">${esc(e.ts)}</td><td class="f k" title="Tokens this chain run used, with its API-rate estimate">${e.tok?tk(e.tok)+us(e.usd):''}</td><td><div class="why">${esc(e.why)}</div></td></tr>`).join('')+'</table>';
  const lg=$('log'),bot=lg.scrollHeight-lg.scrollTop-lg.clientHeight<30;lg.textContent=s.log.map(l=>l.replace(/cwd=\S+/,'').slice(0,150)).join('\n');if(bot)lg.scrollTop=lg.scrollHeight}
@@ -1196,7 +1494,7 @@ document.querySelectorAll('.rz').forEach(h=>{const k=h.dataset.rz,r=RZ[k];let a=
  h.addEventListener('pointermove',e=>{if(!a)return;const d=(r.x?e.clientX:e.clientY)-a.p,v=Math.round(Math.max(r.min,Math.min(r.max(),a.v+(r.x?-d:d))));sizes[k]=v;r.set(v)});
  const end=()=>{if(a){a=null;h.classList.remove('on');keep()}};h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end);
  h.addEventListener('dblclick',()=>{delete sizes[k];r.set(null);keep()})});
-tick();setInterval(tick,3000);lists();setInterval(lists,60000);batchTick();setInterval(batchTick,10000);
+BoardActions.load(()=>{$('board-actions').innerHTML=BoardActions.buttons('global')});const cachedState=BoardCache.read('board:state'),cachedPrs=BoardCache.read('board:prs'),cachedIssues=BoardCache.read('board:issues');if(cachedPrs){prRows=cachedPrs.prs;paintPrs()}if(cachedIssues){isRows=cachedIssues.issues;paintIs()}if(cachedState)paintState(cachedState);const cachedActivity=BoardCache.read('board:activity');if(cachedActivity)paintActivity(cachedActivity);tick();setInterval(tick,3000);lists();setInterval(lists,60000);batchTick();setInterval(batchTick,10000);activityTick();setInterval(activityTick,60000);
 
 let THREE;try{THREE=await import('three')}catch(e){stage.classList.add('flat')}
 if(THREE){
@@ -1314,6 +1612,9 @@ ISSUES_PAGE = PRS_PAGE.with_name("issues.html")
 ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt,createdAt,closedAt,closedByPullRequestsReferences"
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
 gh_cache = {}
+gh_errors = set()
+# gh paginates until the list ends; this limit exceeds GitHub repository item counts.
+ALL_ITEMS = str(2**31 - 1)
 LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
 VIEW_FIELDS = ("number,title,body,author,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,labels,additions,"
                "deletions,changedFiles,files,commits,comments,reviews,statusCheckRollup,closingIssuesReferences,url,createdAt,updatedAt,mergedAt,closedAt")
@@ -1329,6 +1630,13 @@ try:
 except (OSError, ValueError):
     pass
 
+# Older persisted list snapshots were capped; do not mistake them for complete lists.
+if gh_cache.get("board-list-version", (0, None))[1] != 2:
+    for cache_key in list(gh_cache):
+        if cache_key.startswith(("list:", "ilist:")) or cache_key == "issue-pr-references":
+            gh_cache.pop(cache_key, None)
+    gh_cache["board-list-version"] = (time.time(), 2)
+
 
 def gh_save():
     try:
@@ -1339,12 +1647,23 @@ def gh_save():
         pass
 
 
+def _gh_spawn(argv, env=None, cwd=None, timeout=300, input=None):
+    """The process runner github.py uses here: subprocess.run, undecodable bytes replaced (pr_diff always read them so)."""
+    return subprocess.run(argv, env=env, cwd=cwd, timeout=timeout, input=input, capture_output=True, text=True,
+                          errors="replace", check=False)
+
+
 def gh_fetch(key, args):
-    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
-    if p.returncode:
-        raise RuntimeError((p.stderr or "gh failed").strip()[:300])
-    data = json.loads(p.stdout or "null")
+    """One read, kept in gh_cache. args: the gh arguments, or a callable that answers from the GitHub client instead.
+    github.run checks the rate-limit guard first: while it is blocked this raises github.Limited and no gh starts."""
+    if callable(args):
+        data = args()
+    else:
+        list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
+        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=300 if list_read else 60, check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
+    gh_errors.discard(key)
+    gh_errors.discard(key)
     gh_save()
     return data
 
@@ -1359,15 +1678,15 @@ def repo_view():
         got = gh_json("repocounts", 60, ["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"])
         repo = got["data"]["repository"]
         return {"repo": CONF.slug, "issues": repo["issues"]["totalCount"], "prs": repo["pullRequests"]["totalCount"]}
-    except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, github.Limited):
         return {"repo": CONF.slug, "issues": None, "prs": None}
 
 
 def gh_refresh(key, args):
     try:
         gh_fetch(key, args)
-    except Exception:
-        pass
+    except (Exception, github.Limited):  # a limit or a failure ends this refresh; the last good answer stays
+        gh_errors.add(key)
     finally:
         gh_busy.discard(key)
 
@@ -1377,7 +1696,8 @@ STALE_MAX = 600  # a saved GitHub answer older than this is never shown first: t
 
 def gh_json(key, ttl, args, fresh=False):
     """Read-only gh call, cached. A stale answer is served at once while a background thread refetches it,
-    so only the first read of a key (or fresh=True) waits on GitHub. On a gh failure the last good answer is reused."""
+    so only the first read of a key (or fresh=True) waits on GitHub. On a gh failure or a rate limit (github.Limited)
+    the last good answer is reused."""
     hit = gh_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < STALE_MAX:
         if time.time() - hit[0] >= ttl and key not in gh_busy:
@@ -1386,7 +1706,8 @@ def gh_json(key, ttl, args, fresh=False):
         return hit[1]
     try:
         return gh_fetch(key, args)
-    except Exception:
+    except (Exception, github.Limited):  # a limit or a failure: the last good answer stays, flagged as stale
+        gh_errors.add(key)
         if hit:
             return hit[1]
         raise
@@ -1398,11 +1719,12 @@ def pr_diff(n, fresh=False):
     hit = gh_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < 60:
         return hit[1]
-    p = subprocess.run([config.gh_bin(), "pr", "diff", str(n)], cwd=str(CHECKOUT), capture_output=True, text=True, errors="replace", timeout=90)
-    if p.returncode:
+    try:
+        p = github.run(["pr", "diff", str(n)], cwd=str(CHECKOUT), timeout=90, check=True)
+    except (Exception, github.Limited):
         if hit:
             return hit[1]
-        raise RuntimeError((p.stderr or "gh failed").strip()[:300])
+        raise
     files = {}
     for chunk in re.split(r"(?m)^(?=diff --git )", p.stdout):
         m = re.match(r"diff --git a/(.*?) b/(.*)\n", chunk)
@@ -1450,11 +1772,105 @@ def chain_state(n):
         return None
 
 
+_gh_clients = {}
+
+
+def gh_client():
+    """The board's one GitHub client (repo and work folder): conditional reads behind the rate-limit guard (#353)."""
+    if "client" not in _gh_clients:
+        _gh_clients["client"] = github.Client(CONF.slug, WORK)
+    return _gh_clients["client"]
+
+
+def pr_rows(which):
+    """PRs in `gh pr list --json LIST_FIELDS` shape, read through the client. The client lists closed PRs, merged ones
+    included, so merged keeps only the MERGED ones. Closing links and review decisions come from GraphQL, which covers
+    open PRs only."""
+    client = gh_client()  # merge state of open PRs rides on the 10-minute links query: no per-PR read for a list
+    # Open PRs are listed in full (#170); closed and merged keep the newest 100 to bound per-PR reads (#353).
+    rows = client.prs(state="open" if which == "open" else "closed", max_pages=10 if which == "open" else 1,
+                      limit=None if which == "open" else 100, files=True, links=which == "open")
+    if which == "merged":
+        rows = [r for r in rows if r["state"] == "MERGED"]
+    for r in rows:
+        r["statusCheckRollup"] = client.checks(r["headRefOid"], settled_max_age=600)
+    return rows
+
+
+def _pid_alive(value):
+    try:
+        return procs.pid_alive(value)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError, OverflowError):
+        return False
+
+
+def lock_info(n):
+    """Report live locks and durable cleanup holds without changing either."""
+    claim = WORK / "claims" / str(n)
+    hold = claim / "control-hold.json"
+    if hold.exists():
+        try:
+            record = json.loads(hold.read_text())
+            pid = int((claim / "pid").read_text().strip())
+            if (pid > 0 and record.get("pid") == pid and type(record.get("start")) is int
+                    and record["start"] == agent_registry.process_start(pid)):
+                return {"locked": True}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return {"locked": True, "cleanup_required": True}
+    for kind in ("locks", "claims"):
+        try:
+            pid = (WORK / kind / str(n) / "pid").read_text().strip()
+        except (OSError, UnicodeError):
+            continue
+        if _pid_alive(pid):
+            return {"locked": True}
+    return {"locked": False}
+
+
+def control_view(n):
+    record = agent_registry.AgentRegistry(WORK).current(n)
+    return {"run": record["run"]} if record else None
+
+
+def control_submit(n, body):
+    action = body.get("action")
+    if action not in ("stop", "save", "message"):
+        raise ValueError("unknown control action")
+    if action == "stop" and body.get("confirmed") is not True:
+        raise ValueError("stop requires confirmation")
+    request = agent_registry.AgentRegistry(WORK).submit(n, body.get("run"), action, body.get("message", ""))
+    row = {"pr": n, "stage": "agent-control-request", "actor": "board", "action": action,
+           "request": request["id"], "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    try:
+        with (WORK / "ledger.jsonl").open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+    except OSError:
+        request["warning"] = "request queued but the ledger could not be written"
+    return {"id": request["id"], "status": request["status"], "warning": request.get("warning", "")}
+
+
+def control_status(n, run, request_id):
+    base = (WORK / "prs" / str(n)).resolve()
+    for path in base.glob(f"*/control/{run}"):
+        resolved = path.resolve()
+        if base not in resolved.parents:
+            continue
+        mailbox = agent_mailbox.AgentMailbox(resolved.parent, run, create=False)
+        result = mailbox.status(request_id)
+        if result:
+            return {key: result.get(key, "") for key in ("id", "action", "status", "detail")}
+    raise ValueError("control request not found")
+
+
 def pr_list(which, fresh=False):
     which = which if which in ("open", "merged", "closed") else "open"
-    rows = gh_json("list:" + which, 60, ["pr", "list", "--state", which, "--limit", "40", "--json", LIST_FIELDS], fresh)
+    rows = gh_json("list:" + which, 60, lambda: pr_rows(which), fresh)
     pick = {q["pr"]: q for q in pick_cache["rows"]}
     ptok = tok_maps()[0]
+    pusd = usd_maps()[0]
     out = []
     for r in rows:
         n = r["number"]
@@ -1464,10 +1880,11 @@ def pr_list(which, fresh=False):
                         state=r["state"], merge=r.get("mergeStateStatus") or "", review=r.get("reviewDecision") or "",
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
-                        chain=st.get("status", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
-                        usd=usd_maps()[0].get(n, 0)))
+                        chain=st.get("status", ""), chain_why=st.get("why", ""), chain_head=st.get("head", ""), head=r.get("headRefOid", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
+                        usd=pusd.get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
+    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]),
+                warning="GitHub refresh failed; showing cached pull requests" if "list:" + which in gh_errors else "")
 
 
 # --- merge-flow batch: <work>/batch.json (the open batch PR), the BATCH-READY statuses, and the batch-* ledger rows (they carry no pr) ---
@@ -1579,6 +1996,7 @@ def pr_detail(n, fresh=False):
                 chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 dep=(dependencies.classify_dependency_pr(d, CONF).to_dict() if dependencies
                      else {"is_dep": False, "bump": "", "needs_human": False, "human_reason": "", "packages": []}),
+                lock=lock_info(n), control=control_view(n),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -1618,11 +2036,9 @@ def shot_file(n, round_name, file_name):
 
 
 def gh_write(args):
-    """Run a board-owned GitHub write, raising with the command's failure reason."""
-    p = subprocess.run([config.gh_bin(), *args], cwd=str(CHECKOUT), capture_output=True, text=True, timeout=60)
-    if p.returncode:
-        raise RuntimeError((p.stderr or "gh failed").strip()[:300])
-    return p.stdout
+    """Run a board-owned GitHub write. github.run checks the rate-limit guard first: while it is blocked this raises
+    github.Limited and no gh process starts. Any other failure raises with the command's failure reason."""
+    return github.run(args, cwd=str(CHECKOUT), timeout=60, check=True).stdout
 
 
 def approve(n, body, origin=None, host=None):
@@ -1797,7 +2213,7 @@ def issue_pr_references(fresh=False):
         else:
             prs = gh_json("issue-pr-references", 90, ["api", "--paginate", "--slurp",
                                                         f"repos/{CONF.slug}/pulls?state=open&per_page=100"], fresh)
-    except Exception:
+    except (Exception, github.Limited):
         return {}
     if prs and isinstance(prs[0], list):
         prs = [pr for page in prs if isinstance(page, list) for pr in page]
@@ -1823,15 +2239,24 @@ def issue_row(r, referenced_prs=()):
         numbers.add(int(recorded))
     return dict(n=r["number"], title=r["title"], author=(r.get("author") or {}).get("login", ""), state=r["state"], reason=r.get("stateReason") or "",
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
-                at=r["updatedAt"], created=r["createdAt"], closed=r.get("closedAt"),
+                at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
                 chain=build.get("status", ""))
 
 
+def issue_rows(which):
+    """Issues in `gh issue list --json ILIST_FIELDS` shape. Open ones (the page's timed list) through the client's
+    conditional reads; closed ones keep the one gh read, which alone has the closing PRs."""
+    if which == "open":
+        return gh_client().issues(state="open", max_pages=10)
+    return json.loads(github.run(["issue", "list", "--state", which, "--limit", ALL_ITEMS, "--json", ILIST_FIELDS],
+                                 cwd=str(CHECKOUT), timeout=300, check=True).stdout or "[]")
+
+
 def issue_list(which, fresh=False):
-    """Read-only `gh issue list`, cached 90 s. Open: up to 300. Closed: the 80 most recent."""
+    """Read-only `gh issue list`, cached for 90 seconds."""
     which = which if which in ("open", "closed") else "open"
-    rows = gh_json("ilist:" + which, 90, ["issue", "list", "--state", which, "--limit", "300" if which == "open" else "80", "--json", ILIST_FIELDS], fresh)
+    rows = gh_json("ilist:" + which, 90, lambda: issue_rows(which), fresh)
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
     refs = issue_pr_references(fresh)
@@ -1840,7 +2265,9 @@ def issue_list(which, fresh=False):
         for row in out:
             row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]))
+    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]),
+                warning="GitHub refresh failed; issue data may be incomplete"
+                if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else "")
 
 
 def issue_detail(n, fresh=False):
@@ -2008,7 +2435,7 @@ def _board_update_background_loop():
             interval_fn = getattr(config, "updates_check_interval_seconds", None)
             interval = interval_fn() if callable(interval_fn) else 6 * 3600
             UPDATE_MODULE.maybe_check(UPDATE_ROOT, interval=interval, config_path=cfg_path)
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, github.Limited):
             pass
 
 
@@ -2283,14 +2710,14 @@ def spend_table():
     if table_cache["data"] and time.time() - table_cache["at"] < 5:
         return table_cache["data"]
     today = time.strftime("%Y-%m-%d")
-    per, days, dusd, by_model = {}, {}, {}, {}
+    per, days, dusd, days_unpriced, by_model = {}, {}, {}, {}, {}
     compute_overflow, compute_overflow_today = set(), set()
     for r in spend_runs():
         if r["end"]:
             continue
         d = per.setdefault(r["pr"], dict(tok=0, today=0, usd=0.0, usd_today=0.0, compute_sum=0.0,
                                           compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
-                                          compute_unknown=0, compute_runs=0, compute_stages=[], unpriced=0,
+                                          compute_unknown=0, compute_runs=0, compute_stages=[], unpriced=0, unpriced_today=0,
                                           runs=0, missing=0, today_missing=0, last="", models={}))
         tok, usd = r["tok"] or 0, r["usd"] or 0.0
         d["tok"] += tok
@@ -2316,22 +2743,25 @@ def spend_table():
         if r["ts"].startswith(today):
             d["today"] += tok
             d["usd_today"] += usd
+            d["unpriced_today"] += r["usd"] is None
             d["today_missing"] += r["tok"] is None
         m = r.get("real") or str(r["model"]).replace("codex:", "")
         for bag in (d["models"], by_model):
-            e = bag.setdefault(m, [0, 0.0])
+            e = bag.setdefault(m, [0, 0.0, 0])
             e[0] += tok
             e[1] += usd
+            e[2] += r["usd"] is None
         days[r["ts"][:10]] = days.get(r["ts"][:10], 0) + tok
         dusd[r["ts"][:10]] = dusd.get(r["ts"][:10], 0.0) + usd
+        days_unpriced[r["ts"][:10]] = days_unpriced.get(r["ts"][:10], 0) + (r["usd"] is None)
     try:
         idx = {q["number"]: q for q in gh_json("spendidx", 600, ["pr", "list", "--state", "all", "--limit", "400", "--json",
                                                                   "number,title,state,headRefName,closingIssuesReferences"])}
-    except Exception:
+    except (Exception, github.Limited):
         idx = {}
     try:
         names = {q["number"]: q for q in gh_json("spendiss", 600, ["issue", "list", "--state", "all", "--limit", "700", "--json", "number,title,state"])}
-    except Exception:
+    except (Exception, github.Limited):
         names = {}
     prs, iss = [], {}
     for n, d in per.items():
@@ -2347,7 +2777,7 @@ def spend_table():
         del d["compute_sum_today"]
         if isinstance(n, str):
             if n[:1] == "i" and n[1:].isdigit():
-                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0,
+                e = iss.setdefault(int(n[1:]), dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, unpriced_today=0, runs=0,
                                                     compute_sum=0.0,
                                                     compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
                                                     compute_unknown=0, compute_runs=0, prs=[], build=0,
@@ -2357,6 +2787,7 @@ def spend_table():
                 e["usd"] += d["usd"]
                 e["usd_today"] += d["usd_today"]
                 e["unpriced"] += d["unpriced"]
+                e["unpriced_today"] += d["unpriced_today"]
                 e["runs"] += d["runs"]
                 e["compute_sum"] += d["compute_usd"] or 0.0
                 e["compute_unknown"] += d["compute_unknown"]
@@ -2380,7 +2811,7 @@ def spend_table():
         prs.append(dict(n=n, title=q.get("title", ""), state=q.get("state", ""), chain=(chain_state(n) or {}).get("status", ""),
                         issues=sorted(links), **d))
         for i in links:
-            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, runs=0, compute_sum=0.0,
+            e = iss.setdefault(i, dict(tok=0, today=0, usd=0.0, usd_today=0.0, unpriced=0, unpriced_today=0, runs=0, compute_sum=0.0,
                                        compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
                                        compute_unknown=0, compute_runs=0, prs=[], build=0,
                                        missing=0, today_missing=0))
@@ -2403,6 +2834,7 @@ def spend_table():
             e["missing"] += d["missing"]
             e["today_missing"] += d["today_missing"]
             e["prs"].append(n)
+            e["unpriced_today"] = e.get("unpriced_today", 0) + d["unpriced_today"]
     if WORK.joinpath("issues").exists():
         for state_file in (WORK / "issues").glob("*/STATE.json"):
             try:
@@ -2416,7 +2848,7 @@ def spend_table():
             if (isinstance(budget, dict) and type(budget.get("usd")) in (int, float)
                     and type(budget.get("tokens")) is int and (names.get(issue) or {}).get("state") == "OPEN"):
                 iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
-                                           unpriced=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
+                                           unpriced=0, unpriced_today=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
                                            compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
                                            compute_unknown=0, compute_runs=0))
     previews = {}
@@ -2426,7 +2858,7 @@ def spend_table():
         try:
             open_issues = gh_json("spend-budget-issues", 600, ["issue", "list", "--state", "open", "--limit", "500",
                                                                  "--json", "number,title,body,state"])
-        except Exception:
+        except (Exception, github.Limited):
             open_issues = []
             budget_preview_available = False
         for issue_data in open_issues:
@@ -2437,7 +2869,7 @@ def spend_table():
             selected.update(basis=planned["basis"], estimate=planned)
             previews[issue] = selected
             iss.setdefault(issue, dict(tok=0, today=0, usd=0.0, usd_today=0.0, prs=[], build=0,
-                                       unpriced=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
+                                       unpriced=0, unpriced_today=0, runs=0, missing=0, today_missing=0, compute_sum=0.0,
                                        compute_sum_today=0.0, compute_unknown_today=0, compute_runs_today=0,
                                        compute_unknown=0, compute_runs=0))
     issues = []
@@ -2487,9 +2919,10 @@ def spend_table():
                 compute_unknown=compute_unknown,
                 compute_unknown_today=compute_unknown_today,
                 unpriced=sum(d["unpriced"] for d in per.values()), runs=sum(d["runs"] for d in per.values()),
-                models=[dict(model=k, tok=v[0], usd=v[1]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
+                unpriced_today=sum(d["unpriced_today"] for d in per.values()),
+                models=[dict(model=k, tok=v[0], usd=v[1], unpriced=v[2]) for k, v in sorted(by_model.items(), key=lambda x: -x[1][1])],
                 rates=dict(rate_used), rates_at=time.strftime("%Y-%m-%d %H:%M", time.localtime(table["at"])) if table["at"] else "",
-                days=[dict(day=k, tok=v, usd=dusd.get(k, 0.0)) for k, v in sorted(days.items())][-10:], since=min((r["ts"] for r in spend_runs()), default="")[:10],
+                days=[dict(day=k, tok=v, usd=dusd.get(k, 0.0), unpriced=days_unpriced.get(k, 0)) for k, v in sorted(days.items())][-10:], since=min((r["ts"] for r in spend_runs()), default="")[:10],
                 unlinked=sum(1 for q in prs if not q["issues"]), budget_summary=budget_summary)
     table_cache.update(at=time.time(), data=data)
     return data
@@ -2522,7 +2955,74 @@ def tok_maps():
 
 def usd_maps():
     t = spend_table()
-    return {q["n"]: round(q["usd"], 2) for q in t["prs"]}, {i["n"]: round(i["usd"], 2) for i in t["issues"]}
+    return ({q["n"]: None if q.get("unpriced") else round(q["usd"], 2) for q in t["prs"]},
+            {i["n"]: None if i.get("unpriced") else round(i["usd"], 2) for i in t["issues"]})
+
+
+def activity_view(now=None):
+    """Rolling 24 one-hour buckets: GitHub merges and locally recorded chain runs."""
+    now = time.time() if now is None else now
+    start = now - 24 * 3600
+    hours = [dict(at=datetime.fromtimestamp(start + i * 3600).isoformat(timespec='minutes'), merged=0,
+                  issues_started=0, issues_estimated=0, pr_runs=0) for i in range(24)]
+
+    def epoch(stamp):
+        try:
+            return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
+
+    def bucket(value):
+        if value is None:
+            return None
+        if not start <= value <= now:
+            return None
+        return min(23, int((value - start) // 3600))
+
+    starts, builds = {}, []
+    for row in _full_ledger():
+        if not isinstance(row, dict):
+            continue
+        stamp = epoch(row.get('ts'))
+        i = bucket(stamp)
+        if row.get('stage') == 'issue-start':
+            if isinstance(row.get('issue'), int) and stamp is not None and start - 24 * 3600 <= stamp <= now:
+                starts.setdefault(row['issue'], []).append(stamp)
+            if i is not None:
+                hours[i]['issues_started'] += 1
+        elif i is not None and row.get('stage') == 'end' and isinstance(row.get('pr'), int):
+            hours[i]['pr_runs'] += 1
+        elif row.get('stage') == 'agent' and row.get('role') == 'build' and stamp is not None:
+            key, secs = str(row.get('pr') or ''), row.get('secs')
+            if re.fullmatch(r'i\d+', key) and isinstance(secs, (int, float)) and not isinstance(secs, bool) and 0 <= secs <= 1_000_000_000 and not row.get('sandbox_error'):
+                estimated = stamp - secs
+                if bucket(estimated) is not None:
+                    builds.append((int(key[1:]), estimated))
+    # Older ledgers have no issue-start row. Estimate from completed builder duration,
+    # matching each explicit start at most once to avoid counting the same attempt twice.
+    for number, stamp in sorted(builds, key=lambda x: x[1]):
+        unmatched = starts.get(number, [])
+        matches = [(abs(t - stamp), j) for j, t in enumerate(unmatched) if t - 5 <= stamp <= t + 24 * 3600]
+        if matches:
+            unmatched.pop(min(matches)[1])
+        elif (i := bucket(stamp)) is not None:
+            hours[i]['issues_started'] += 1
+            hours[i]['issues_estimated'] += 1
+    try:
+        merged = gh_json('activity:merged', 90, ['pr', 'list', '--state', 'merged', '--limit', '1000', '--json', 'number,mergedAt'])
+    except Exception:
+        merged = None
+    if merged is not None:
+        for pr in merged:
+            if not isinstance(pr, dict):
+                continue
+            i = bucket(epoch(pr.get('mergedAt')))
+            if i is not None:
+                hours[i]['merged'] += 1
+    cached_at = gh_cache.get('activity:merged', (None,))[0]
+    return dict(hours=hours, merges_available=merged is not None,
+                merges_age=max(0, int(time.time() - cached_at)) if cached_at is not None else None,
+                merges_truncated=merged is not None and len(merged) >= 1000)
 
 
 class H(BaseHTTPRequestHandler):
@@ -2547,22 +3047,44 @@ class H(BaseHTTPRequestHandler):
         elif path.startswith("/shots/"):
             self.send_error(404)
             return
+        elif (cm := re.fullmatch(r"/api/pr/(\d+)/control/([0-9a-f]{32})/([0-9a-f]{32})", path)):
+            try:
+                data = control_status(int(cm.group(1)), cm.group(2), cm.group(3))
+            except (ValueError, OSError, agent_mailbox.MailboxError) as exc:
+                data = {"error": str(exc)[:300]}
+            body, ctype = json.dumps(data).encode(), "application/json"
+        elif re.match(r"/api/pr/\d+/control(?:/|$)", path):
+            self.send_error(404)
+            return
         elif (rm := re.fullmatch(r"/api/(pr|issue)/(\d+)/runs", path)):
             try:
                 data = runs_view(rm.group(1), int(rm.group(2)))
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif path.startswith("/api/run/"):
             try:
                 data = run_detail(path[len("/api/run/"):])
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif path == "/runs.js":
             body, ctype = RUNS_JS.read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/actions.js":
+            body, ctype = (REPO_JS.parent / "actions.js").read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/cache.js":
+            body, ctype = (REPO_JS.parent / "cache.js").read_text().replace("__BOARD_REPO_SCOPE__", json.dumps(CONF.slug)).encode(), "text/javascript; charset=utf-8"
         elif path == "/repo.js":
             body, ctype = REPO_JS.read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/api/actions":
+            body, ctype = json.dumps([{k: v for k, v in a.items() if k != 'argv'} for a in board_actions.catalog(CONF.board_actions)]).encode(), "application/json"
+        elif (am := re.fullmatch(r"/api/actions/([0-9a-f]{32})", path)):
+            job = action_jobs.get(am.group(1))
+            body, ctype = json.dumps({k: v for k, v in job.items() if k != 'slot'} if job else {'error': 'unknown action run'}).encode(), "application/json"
+        elif path == "/api/repo":
+            body, ctype = json.dumps(repo_view()).encode(), "application/json"
+        elif path == "/api/activity":
+            body, ctype = json.dumps(activity_view()).encode(), "application/json"
         elif path == "/upgrade.js":
             if not UPGRADE_JS.is_file():
                 self.send_error(404)
@@ -2573,13 +3095,13 @@ class H(BaseHTTPRequestHandler):
         elif path == "/api/updates":
             try:
                 data = updates_view()
-            except Exception as e:  # noqa: BLE001
+            except (Exception, github.Limited) as e:  # noqa: BLE001
                 data = {"managed": False, "status": "error", "error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.startswith("/api/state"):
             try:
                 body, ctype = json.dumps({**state(int(m.group(1)) if (m := re.search(r"[?&]pr=(\d+)", self.path)) else None), "build": BUILD}).encode(), "application/json"
-            except Exception as e:  # a half-written file must not kill the page
+            except (Exception, github.Limited) as e:  # a half-written file, or a rate limit, must not kill the page
                 body, ctype = json.dumps({"error": str(e)}).encode(), "application/json"
         elif self.path.startswith("/api/issue"):
             q = self.path.split("?")
@@ -2591,7 +3113,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     w = re.search(r"state=(\w+)", q[1]) if len(q) > 1 else None
                     data = issue_list(w.group(1) if w else "open", fresh)
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.startswith("/api/pr"):
@@ -2608,13 +3130,13 @@ class H(BaseHTTPRequestHandler):
                     w = re.search(r"state=(\w+)", q[1]) if len(q) > 1 else None
                     refresh_pick()
                     data = pr_list(w.group(1) if w else "open", fresh)
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/api/spend":
             try:
                 data = spend_table()
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/api/batch":  # the merge-flow batch: open batch, BATCH-READY PRs, batch ledger rows
@@ -2626,7 +3148,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.split("?")[0].rstrip("/") == "/api/flow":  # the chain's program (pr-chain/flow.json); the wiki draws it
             try:
                 data = config.load_flow()
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/wiki":
@@ -2638,7 +3160,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.split("?")[0].rstrip("/") == "/api/config":
             try:
                 data = config_state()
-            except Exception as e:
+            except (Exception, github.Limited) as e:
                 data = {"error": str(e)[:300]}
             body, ctype = json.dumps(data).encode(), "application/json"
         elif self.path.split("?")[0].rstrip("/") == "/issues":
@@ -2675,7 +3197,8 @@ class H(BaseHTTPRequestHandler):
         )
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
         retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match:
+        control_match = re.fullmatch(r"/api/pr/(\d+)/control", route)
+        if route not in ("/api/config", "/api/loop", "/api/actions") and not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
             self.send_error(404)
             return
         hosts = self.headers.get_all("Host", [])
@@ -2690,11 +3213,19 @@ class H(BaseHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if control_match and (n <= 0 or n > 16384):
+                raise ValueError("invalid control request size")
             body = json.loads(self.rfile.read(n).decode() or "{}")
             if not isinstance(body, dict):
                 raise ValueError("body must be a JSON object")
-            if approve_match:
+            if control_match:
+                data = control_submit(int(control_match.group(1)), body)
+                status = 200
+            elif approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
+            elif route == "/api/actions":
+                data = start_action(body.get('action'), body.get('number'))
+                ok, msg = True, 'action started'
             elif updates_post:
                 status, data = handle_updates_post(route, body)
             elif runs_match:
@@ -2707,9 +3238,11 @@ class H(BaseHTTPRequestHandler):
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not updates_post and not runs_match and not retries_match:
+            if not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
+        except github.Limited as lim:  # GitHub is paused: the write did not run, so answer with the pause, not a 500
+            status, data = 503, {"error": str(lim)[:300], "github_paused_until": lim.until}
         except Exception as e:
             status, data = 400, {"error": f"bad request: {e}"[:300]}
         payload = json.dumps(data).encode()
@@ -2723,6 +3256,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8790
+    github.set_spawn(_gh_spawn)  # every gh start in this process runs through github.py (#353)
     BOARD_SERVER = BoardHTTPServer(("127.0.0.1", port), H)
     if UPDATE_ROOT is not None and UPDATE_MODULE is not None:
         threading.Thread(target=_board_update_background_loop, daemon=True).start()

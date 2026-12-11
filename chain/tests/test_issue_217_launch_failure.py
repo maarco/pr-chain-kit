@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     loader = importlib.machinery.SourceFileLoader("pc217", str(ROOT / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("pc217", loader))
     loader.exec_module(pc)
+    __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
     pc.WORK.mkdir(parents=True)
     pc.WT_ROOT.mkdir()
     checkout = root / "checkout"

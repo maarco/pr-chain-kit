@@ -10,6 +10,7 @@ src = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
 loader = importlib.machinery.SourceFileLoader("prchain", str(src))
 sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
+__import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 pc.WORK.mkdir(parents=True, exist_ok=True)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 fails = []
