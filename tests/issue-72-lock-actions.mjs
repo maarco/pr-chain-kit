@@ -21,6 +21,9 @@ const server = createServer(async (req, res) => {
   const send = (status, type, body) => { res.writeHead(status, { 'content-type': type }); res.end(body); };
   const path = new URL(req.url, 'http://localhost').pathname;
   if (path === '/prs') return send(200, 'text/html', page);
+  if (path === '/cache.js') return send(200, 'text/javascript', (await readFile(resolve(root, 'chain/board/cache.js'), 'utf8')).replace('__BOARD_REPO_SCOPE__', '"owner/repo"'));
+  if (path === '/actions.js') return send(200, 'text/javascript', await readFile(resolve(root, 'chain/board/actions.js')));
+  if (path === '/api/actions') return send(200, 'application/json', '[]');
   if (path === '/runs.js') return send(200, 'text/javascript', await readFile(resolve(root, 'chain/board/runs.js')));
   if (path === '/repo.js') return send(200, 'text/javascript', await readFile(resolve(root, 'chain/board/repo.js')));
   if (path === `/api/pr/${pr.n}/control` && req.method === 'POST') {
