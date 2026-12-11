@@ -22,14 +22,21 @@ const mins = s => s == null ? '' : s < 90 ? Math.round(s) + 's' : Math.round(s /
 const KINDS = [['ledger', 'ledger'], ['commit', 'commits'], ['comment', 'comments']];
 const R = { kind: '', n: 0, groups: null, tl: [], err: '', cache: {}, open: {}, tabs: {}, kinds: { ledger: 1, commit: 1, comment: 1 } };
 
+R.select = (kind, n) => {
+  if (R.kind === kind && R.n === n) return;
+  const cached = n && window.BoardCache ? BoardCache.read(`runs:${kind}:${n}`) : null;
+  R.kind = kind; R.n = n; R.groups = cached?.groups || null; R.tl = cached?.timeline || [];
+  R.open = {}; R.tabs = {}; R.err = ''; R.cache = {};
+};
 R.load = async (kind, n, cb) => {
-  if (R.kind !== kind || R.n !== n) { R.groups = null; R.tl = []; R.open = {}; R.tabs = {}; }
-  R.kind = kind; R.n = n; R.err = ''; R.cache = {};
+  R.select(kind, n);
+  R.err = ''; R.cache = {};
   try {
     const r = await (await fetch(`/api/${kind}/${n}/runs`)).json();
     if (R.kind !== kind || R.n !== n) return;
-    if (r.error) R.err = r.error; else { R.groups = r.groups; R.tl = r.timeline; }
-  } catch (e) { R.err = String(e); }
+    if (r.error) { if (!R.groups) R.err = r.error; }
+    else { R.groups = r.groups; R.tl = r.timeline; if (window.BoardCache) BoardCache.write(`runs:${kind}:${n}`, r); }
+  } catch (e) { if (R.kind !== kind || R.n !== n) return; if (!R.groups) R.err = String(e); }
   cb();
   Object.keys(R.open).forEach(id => R.get(id, cb));
 };
