@@ -142,9 +142,12 @@ class Cfg:
         tools = data.get("tools", {})
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
-        board = data.get("board", {})
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
+        compute = data.get("compute", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
+        self.compute_enabled = compute.get("enabled", False) is True
+        self.compute_instance_type = str(compute.get("instance_type") or "")
+        self.compute_storage_gb = compute.get("storage_gb")
         self.budgets = {
             "enabled": budgets.get("enabled", False) is True,
             "sizes": budgets.get("sizes", {}),

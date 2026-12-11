@@ -115,7 +115,9 @@ function chainNote(why){
 }
 const P=Object.assign({which:'open',q:'',sort:'updated',flt:{},wrap:false,chg:false,shut:{}},JSON.parse(localStorage.getItem('prs.prefs')||'{}')),seen=JSON.parse(localStorage.getItem('prs.seen')||'{}');
 const save=()=>{localStorage.setItem('prs.prefs',JSON.stringify(P));localStorage.setItem('prs.seen',JSON.stringify(seen))};let cq='';
+
 let which=P.which,prs=[],sel=null,det=null,openC=new Set(),only=false,bodyOpen=false,openF=new Set(),diff=null,diffErr='',gallery=null,galleryScroll=0,galleryOverflow='',approvalMsg=null,runMore=12,runMsg=null;
+
 function ago(t){if(!t)return'';const s=(Date.now()-new Date(t))/1e3;if(s<90)return'now';if(s<5400)return Math.round(s/60)+'m';if(s<129600)return Math.round(s/3600)+'h';return Math.round(s/86400)+'d'}
 const since=t=>{const a=ago(t);return !a?'':a==='now'?'just now':a+' ago'};
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
@@ -151,6 +153,7 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${{updated:'Updated',number:'Number',size:'Size'}[P.sort]}</a>${[['human','Needs Human'],['fail','Failing'],['ui','UI']].map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===prs.length?'':rows.length+' of '+prs.length}</span>`;
  $('list').innerHTML=rows.length?rows.map(p=>`<div class="row${p.n===sel?' sel':''}" data-n="${p.n}"><span class="n">#${p.n}<span class="row-actions">${p.state==='OPEN'?BoardActions.buttons('pr',p.n):''}</span></span><span class="t">${esc(p.title)}</span><span class="a${seen[p.n]&&p.at>seen[p.n]&&p.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(p.at)}</span>
   <span class="s">${ck(p)} · ${p.draft?'draft · ':''}${p.merge&&p.state==='OPEN'?`<span class="${vcls(p.merge)}">${low(p.merge)}</span> · `:''}+${p.add} −${p.rem}${p.ui?' · UI':''}${p.tok?' · '+tk(p.tok)+' tokens'+us(p.usd):''}${p.chain?` · chain <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}</span></div>`).join('')
+
   :`<div class="empty">${prs.length?'No pull request matches the filter.':listHtml.loaded?'No '+which+' pull requests.':'Loading pull requests from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 let listStarted=0,listApplied=0;
