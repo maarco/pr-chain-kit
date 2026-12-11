@@ -488,7 +488,7 @@ def agent_run_cap(pr):
 
 
 ESCALATE_ROLE = "escalate"
-ESCALATE_MODEL = None  # run_chain sets it to the gate model; without it the cap parks the PR as before
+ESCALATE_MODEL = None  # run_chain sets it to the escalate model; without it the cap parks the PR as before
 
 
 def cap_stop(pr):
@@ -571,7 +571,8 @@ def escalate(pr, runs, cap, dispute=None):
 
 def state_path(pr):
     d = WORK / "prs" / str(pr)
-    d.mkdir(parents=True, exist_ok=True)
+    if pr:  # no PR (None or 0) has no folder, so no prs/None (#348)
+        d.mkdir(parents=True, exist_ok=True)
     return d / "STATE.json"
 
 
@@ -604,6 +605,8 @@ def chain_label_lock(pr):
 
 
 def set_state(pr, **kw):
+    if not pr:  # no PR to record on (#348): nothing is written
+        return {}
     p = state_path(pr)
     cur = json.loads(p.read_text()) if p.exists() else {}
     cur.update(kw, updated=now())
@@ -1086,7 +1089,8 @@ def release(pr):
 # ---------------------------------------------------------------- agents
 
 # --- model defaults: CLI flag > env PR_CHAIN_<ROLE>_MODEL > chain/models.json > built-in ---
-MODEL_ROLES = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku"}
+MODEL_ROLES = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
+               "redesign": "opus", "escalate": "opus", "addendum": "opus"}
 MODELS_FILE = CFG.models_file  # [paths] models_file or env PR_CHAIN_MODELS_FILE; commands.json sits beside it
 
 
@@ -2996,9 +3000,9 @@ def cover_moved_head(pr, a, old, tag, first_head):
         return "FETCH-FAILED", None, info["headRefOid"], "addendum"
     cur = branch_head(info)
     if main_only_move(old, cur):
-        g, gp, h = review(pr, tag, "addendum", a.gate_model, not a.no_post, old=old)
-        log(f"#{pr} merge-only addendum {old[:8]} -> {(h or cur)[:8]} ({a.gate_model}): {g}")
-        ledger(pr=pr, stage="addendum", old=old, head=h, verdict=g, model=a.gate_model)
+        g, gp, h = review(pr, tag, "addendum", a.addendum_model, not a.no_post, old=old)
+        log(f"#{pr} merge-only addendum {old[:8]} -> {(h or cur)[:8]} ({a.addendum_model}): {g}")
+        ledger(pr=pr, stage="addendum", old=old, head=h, verdict=g, model=a.addendum_model)
         if g == "FETCH-FAILED":
             return g, gp, h, "addendum"
         if g in ("PASS", "BEHIND"):
@@ -3034,7 +3038,7 @@ def _carried(pr, cur, review):
 
 
 REDESIGN_TRIES = LIM["redesign_tries"]  # strong redesign attempts before a whack-a-mole PR is STUCK
-REDESIGN_MODEL = "cmd:codex-sol-high"  # a strong agent triages and redesigns stuck PRs
+REDESIGN_MODEL = MODEL_ROLES["redesign"]  # run_chain sets it from the redesign stage setting
 REST_STOP = LIM["rest_stop"]  # rests across all heads before a PR stops as STUCK (whack-a-mole: #1036 found a new hole 7 cycles running)
 
 
@@ -3127,7 +3131,9 @@ def run_chain(pr, a, from_gate=False, approved=None, seed=None):
     """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
     loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
     global ESCALATE_MODEL
-    ESCALATE_MODEL = getattr(a, "gate_model", None)
+    global REDESIGN_MODEL
+    ESCALATE_MODEL = getattr(a, "escalate_model", None)
+    REDESIGN_MODEL = getattr(a, "redesign_model", None) or REDESIGN_MODEL
     for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit, on both paths
         if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
@@ -3566,7 +3572,7 @@ def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
                     return die(pr, "RESTING" if g == "FAIL" else "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
                                f"{how} of the moved head: {g}; see {gp}")
                 if how == "addendum" and "addendum" not in reviewer:
-                    reviewer += f", {a.gate_model} merge-only addendum"
+                    reviewer += f", {a.addendum_model} merge-only addendum"
                 if ui and ui_vp and not approved and not a.vision_ok:
                     # The screenshots belong to an older head. They still hold when the head moved only by merging main and
                     # main brought in no UI file (#1057, 11-14: UI PASS, then a reshoot of the same screen at a main-only
@@ -4510,7 +4516,7 @@ def doctor():
             rows.append(dict(pr=n, kind="stray-label", what=f"{HUMAN_LABEL} left on a {states[n]} PR", action="label removed"))
     history = build_history()
     for sp in (WORK / "issues").glob("*/STATE.json"):
-        if sp.parent.name.isdigit():
+        if sp.parent.name.isascii() and sp.parent.name.isdigit():
             migrate_build_failure(int(sp.parent.name), json.loads(sp.read_text()), history)
     recent = history[-3:]
     broken = len(recent) == 3 and all(
@@ -5310,6 +5316,9 @@ def main():
         s.add_argument("--max-ui", type=int, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
         s.add_argument("--build-model", default=MD["build"][0])
         s.add_argument("--scout-model", default=MD["scout"][0])
+        s.add_argument("--redesign-model", default=MD["redesign"][0], help="agent that redesigns a PR stuck on one class of finding")
+        s.add_argument("--escalate-model", default=MD["escalate"][0], help="agent that decides continue or park at the run cap")
+        s.add_argument("--addendum-model", default=MD["addendum"][0], help="agent that checks a head moved only by merging main")
         s.add_argument("--scout-max", type=int, default=5, help="most issues one scout run may file")
         s.add_argument("--no-post", action="store_true")
         s.add_argument("--dry-run", action="store_true")

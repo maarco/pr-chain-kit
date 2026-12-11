@@ -69,7 +69,8 @@ COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a
 PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 RATES_FILE = MODELS_FILE.with_name("rates.json")
 # keep in sync with MODEL_ROLES in bin/pr-chain
-BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku"}
+BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
+                  "redesign": "opus", "escalate": "opus", "addendum": "opus"}
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
@@ -1726,7 +1727,7 @@ def batch_ready():
     """PR numbers whose STATE.json status is BATCH-READY: approved at the audited head, waiting for a batch."""
     out = []
     for d in (WORK / "prs").glob("*"):
-        if d.name.isdigit():
+        if d.name.isascii() and d.name.isdigit():
             try:
                 st = json.loads((d / "STATE.json").read_text())
             except (OSError, ValueError):

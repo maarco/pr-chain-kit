@@ -233,6 +233,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   needs at least three usable samples per stage or the total is shown as unknown. Effort scales recorded tokens,
   dollars and time by 0.75 (low), 1.0 (medium) or 1.5 (high). Parallelism changes elapsed time only. It is a
   planning estimate, not a charge or a live query of issue state.
+- Stages with a model setting: review, fix, gate, ui, build, scout, redesign (rewrites a PR stuck on one class of finding), escalate (continue or park at the run cap) and addendum (checks a head moved only by merging main). No agent picks its model any other way.
 - Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
   A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
   contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
@@ -285,7 +286,7 @@ is missing from this page or the README.
 | `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
-| | `env_allowlist` | unset | when set, an agent sees only these names plus `env`; token-like values are dropped |
+| | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
