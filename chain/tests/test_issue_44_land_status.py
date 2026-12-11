@@ -24,10 +24,14 @@ def check(name, got, want):
         fails.append(name)
 
 
+# Only land_pr.py's own sleeps are virtual: subprocess's busy wait while it reaps a gh child sleeps for real.
 CLOCK_SHIM = """
-import runpy, sys, time
+import os, runpy, sys, time
 now = [1_800_000_000.0]
+real_sleep, land = time.sleep, os.path.realpath(sys.argv[1])
 def fake_sleep(seconds):
+    if os.path.realpath(sys._getframe(1).f_code.co_filename) != land:
+        return real_sleep(seconds)
     now[0] += seconds
 time.time = lambda: now[0]
 time.sleep = fake_sleep

@@ -24,10 +24,16 @@ def check(name, got, want):
 
 # land_pr.py polls every 15 s and gives up 300 s after it starts waiting. This shim runs it on a virtual clock:
 # sleep() only advances the clock; the total slept seconds are written to $CLOCK_OUT.
+# Only land_pr.py's own sleeps are virtual. subprocess also calls time.sleep while it reaps a gh child started with
+# a timeout (a busy wait of 0.5 to 50 ms steps); on a loaded host that loop spins many times, and counting it as
+# polling failed this test although land_pr polled no more than before.
 CLOCK_SHIM = """
 import json, os, runpy, sys, time
 now, slept = [1_800_000_000.0], [0.0]
+real_sleep, land = time.sleep, os.path.realpath(sys.argv[1])
 def fake_sleep(seconds):
+    if os.path.realpath(sys._getframe(1).f_code.co_filename) != land:
+        return real_sleep(seconds)
     now[0] += seconds
     slept[0] += seconds
 time.time = lambda: now[0]
