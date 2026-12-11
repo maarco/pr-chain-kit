@@ -68,6 +68,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
 import config  # noqa: E402
+import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
@@ -1505,10 +1506,20 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
         if tokens is None:
             tokens = agent_tokens(outdir, kind)
         res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens}
+        compute_fields = {}
+        if CFG.compute_enabled:
+            try:
+                price_table = json.loads((ROOT / "chain" / "compute-rates.json").read_text())
+            except (OSError, ValueError):
+                price_table = {}
+            compute_fields = compute.estimate(CFG.compute_instance_type, res["secs"], CFG.compute_storage_gb, price_table)
+            compute_fields.update(instance_type=CFG.compute_instance_type or "unknown", storage_gb=CFG.compute_storage_gb,
+                                  compute_unknown=compute_fields["compute_usd"] is None)
         if runner_error:
             res["runner_error"] = runner_error
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
-               sandbox_profile=profile["name"] if profile else None, **res)
+               sandbox_profile=profile["name"] if profile else None,
+               **res, **compute_fields)
         return res
     finally:
         if recovery_lock is not None:

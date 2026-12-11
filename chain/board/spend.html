@@ -21,11 +21,13 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 30px}
 h2{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:18px 0 6px;font-weight:500;display:flex;justify-content:space-between;gap:10px}
 h2 span{letter-spacing:.02em;text-transform:none;color:var(--muted)}
 .r{display:grid;grid-template-columns:46px minmax(0,1fr) 54px 58px;gap:0 10px;padding:3px 0;align-items:baseline;font-variant-numeric:tabular-nums}
+.compute .r{grid-template-columns:46px minmax(0,1fr) 118px 58px}
 .r .n{font:11px var(--mono);color:var(--muted)}.r:hover .n{color:var(--hi)}
 .r .t{color:var(--mid);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.r:hover .t{color:var(--fg)}
 .r .k{font:11.5px var(--mono);color:var(--fg);text-align:right}
 .r .c{font:11.5px var(--mono);color:var(--mid);text-align:right}
 .r .s{grid-column:2/5;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:520px){.r .compute-stages{display:block;white-space:normal;overflow-wrap:anywhere}}
 .r .s a{color:var(--muted)}.r .s a:hover{color:var(--fg)}
 .r.budget{grid-template-columns:46px minmax(0,1fr) 120px 100px}
 .ok{color:var(--hi)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--muted)}
@@ -39,32 +41,34 @@ h2 span{letter-spacing:.02em;text-transform:none;color:var(--muted)}
 </main><script>
 const $=i=>document.getElementById(i),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const tk=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
-const usd=n=>n==null?'':'$'+(n>=100?Math.round(n):n>=0.005?n.toFixed(2):n>0?'0.01':'0.00');
+const usd=n=>n==null?'unknown':'$'+(n>=100?Math.round(n):n>=0.005?n.toFixed(2):n>0?'0.01':'0.00');
+const modelUsd=n=>n==null?(D.compute_enabled?'unknown':''):usd(n);
 const low=s=>String(s||'').toLowerCase().replace(/_/g,' ');
 const vcls=v=>/PASS|APPROVED|^READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 let P={};try{P=JSON.parse(localStorage.getItem('spend.p')||'{}')}catch(e){}
 let D=null;
-function paint(){if(!D)return;const f=P.win==='today'?'today':'tok',g=f==='today'?'usd_today':'usd',by=P.sort==='recent',byc=P.sort==='cost';
+function paint(){if(!D)return;document.body.classList.toggle('compute',D.compute_enabled);const f=P.win==='today'?'today':'tok',g=f==='today'?'usd_today':'usd',cg=f==='today'?'compute_usd_today':'compute_usd',cu=f==='today'?'compute_unknown_today':'compute_unknown',by=P.sort==='recent',byc=P.sort==='cost';
  const ord=(a,b)=>by?(a.last<b.last?1:-1):byc?b[g]-a[g]:b[f]-a[f];
- $('meta').innerHTML=`<span>Today <b>${tk(D.today)}</b> ~${usd(D.usd_today)}</span><span>Since ${esc(D.since)} <b>${tk(D.total)}</b> ~${usd(D.usd)}</span>`;
+ $('meta').innerHTML=D.compute_enabled?`<span>Today <b>${tk(D.today)}</b> · model ${modelUsd(D.usd_today)} · compute ${usd(D.compute_usd_today)}${D.compute_unknown_today?` · ${D.compute_unknown_today} stage prices unknown`:''}</span><span>Since ${esc(D.since)} <b>${tk(D.total)}</b> · model ${modelUsd(D.usd)}</span><span>Compute ${usd(D.compute_usd)}${D.compute_unknown?` · ${D.compute_unknown} stage prices unknown`:''}</span>`:`<span>Today <b>${tk(D.today)}</b> ~${modelUsd(D.usd_today)}</span><span>Since ${esc(D.since)} <b>${tk(D.total)}</b> ~${modelUsd(D.usd)}</span>`;
  const bs=D.budget_summary||{open_issues:0,estimated_usd:0,actual_usd:0};
  $('meta').innerHTML+=bs.available===false?'<span>Open issue budgets unavailable</span>':`<span>Open issue budgets <b>${bs.open_issues}</b> · estimate ${usd(bs.estimated_usd)} · actual ${bs.actual_usd==null?'unknown':usd(bs.actual_usd)}</span>`;
  $('sw').innerHTML=`<a data-w="all"${f==='tok'?' class="on"':''}>All Time</a><a data-w="today"${f==='today'?' class="on"':''}>Today</a><span>·</span><a data-s="tok"${by||byc?'':' class="on"'}>Most Tokens First</a><a data-s="cost"${byc?' class="on"':''}>Highest Cost First</a><a data-s="recent"${by?' class="on"':''}>Latest Run First</a>`;
- $('days').innerHTML=D.days.map(d=>`<span>${esc(d.day.slice(5))} <b>${tk(d.tok)}</b> <i>${usd(d.usd)}</i></span>`).join('');
- $('mods').innerHTML=D.models.filter(m=>m.tok||m.usd).map(m=>`<span>${esc(m.model)} <b>${tk(m.tok)}</b> <i>${usd(m.usd)}</i></span>`).join('');
+ $('days').innerHTML=D.days.map(d=>`<span>${esc(d.day.slice(5))} <b>${tk(d.tok)}</b> <i>${modelUsd(d.usd)}</i></span>`).join('');
+ $('mods').innerHTML=D.models.filter(m=>m.tok||m.usd).map(m=>`<span>${esc(m.model)} <b>${tk(m.tok)}</b> <i>${modelUsd(m.usd)}</i></span>`).join('');
  const prs=D.prs.filter(p=>p[f]>0||(f==='tok'&&p.runs)).sort(ord);
  const last=Object.fromEntries(D.prs.map(p=>[p.n,p.last]));
  const iss=D.issues.filter(i=>i[f]>0||f==='tok').map(i=>({...i,last:i.prs.map(n=>last[n]||'').sort().pop()||''})).sort(ord);
  $('pc').textContent=prs.length+' with agent runs';$('ic').textContent=iss.length+' tied to those runs';
- $('prs').className='';$('prs').innerHTML=prs.length?prs.map(p=>{const st=p.chain||p.state,m=Object.entries(p.models).filter(e=>e[1][0]).sort((a,b)=>b[1][1]-a[1][1]).map(e=>esc(e[0])+' '+tk(e[1][0])+' '+usd(e[1][1])).join(', ');
-  return `<div class="r"><a class="n" href="/prs#${p.n}">#${p.n}</a><a class="t" href="/prs#${p.n}" title="${esc(p.title)}">${esc(p.title||'title not read from GitHub')}</a><span class="c" title="API-rate estimate, not a charge">${usd(p[g])}</span><span class="k">${tk(p[f])}</span>
-  <span class="s">${st?`<span class="${vcls(String(st).toUpperCase())}">${low(st)}</span> · `:''}${p.runs} runs${p.missing?`, ${p.missing} with no count`:''}${p.unpriced>p.missing?`, ${p.unpriced} unpriced`:''}${m?' · '+m:''} · last ${esc(p.last.slice(5,16).replace('T',' '))}${p.issues.length?' · '+p.issues.map(i=>`<a href="/issues#${i}">issue #${i}</a>`).join(' '):' · no issue found'}</span></div>`}).join(''):'<div class="dim">No agent runs in this window.</div>';
- $('iss').innerHTML=iss.length?iss.map(i=>{const actual=i.budget?(i.actual_usd==null?'unknown':usd(i.actual_usd))+'/'+usd(i.budget.usd):usd(i[g]);const tokenActual=f==='today'?i.today_actual_tokens:i.actual_tokens;const tokens=i.budget?(tokenActual==null?'unknown':tk(tokenActual))+'/'+tk(i.budget.tokens):tk(i[f]);return `<div class="r${i.budget?' budget':''}"><a class="n" href="/issues#${i.n}">#${i.n}</a><a class="t" href="/issues#${i.n}" title="${esc(i.title)}">${esc(i.title||'title not read from GitHub')}</a><span class="c" title="Actual spend / issue budget">${actual}</span><span class="k" title="Tokens spent / issue budget">${tokens}</span>
-  <span class="s">${i.budget?`${esc(i.budget.size)} ${esc(i.budget.kind)} · `:''}${i.state?`<span class="${i.state==='OPEN'?'ok':'dim'}">${low(i.state)}</span> · `:''}${i.prs.sort((a,b)=>a-b).map(n=>`<a href="/prs#${n}">PR #${n}</a>`).join(' ')}${i.build?(i.prs.length?' · ':'')+'issue build '+tk(i.build):''}</span></div>`}).join(''):'<div class="dim">No issue spend in this window.</div>';
+ $('prs').className='';$('prs').innerHTML=prs.length?prs.map(p=>{const st=p.chain||p.state,m=Object.entries(p.models).filter(e=>e[1][0]).sort((a,b)=>b[1][1]-a[1][1]).map(e=>esc(e[0])+' '+tk(e[1][0])+' '+modelUsd(e[1][1])).join(', ');
+  return `<div class="r"><a class="n" href="/prs#${p.n}">#${p.n}</a><a class="t" href="/prs#${p.n}" title="${esc(p.title)}">${esc(p.title||'title not read from GitHub')}</a><span class="c" title="Model API-rate estimate">${D.compute_enabled?`model ${modelUsd(p[g])}<br>compute ${p[cu]?'unknown':usd(p[cg])}`:modelUsd(p[g])}</span><span class="k">${tk(p[f])}</span>
+  <span class="s">${st?`<span class="${vcls(String(st).toUpperCase())}">${low(st)}</span> · `:''}${p.runs} runs${p.missing?`, ${p.missing} with no count`:''}${p.unpriced>p.missing?`, ${p.unpriced} unpriced`:''}${p.compute_runs?`, ${p.compute_unknown} compute prices unknown`:''}${D.compute_enabled&&p.compute_stages.length?`<span class="compute-stages"> · ${p.compute_stages.map(s=>`${esc(s.role)} ${esc(s.instance_type)} ${s.secs==null?'unknown':tk(s.secs)+'s'} ${s.storage_gb==null?'unknown':s.storage_gb+'GB'} ${s.compute_usd==null?'unknown':usd(s.compute_usd)}`).join('; ')}</span>`:''}${m?' · '+m:''} · last ${esc(p.last.slice(5,16).replace('T',' '))}${p.issues.length?' · '+p.issues.map(i=>`<a href="/issues#${i}">issue #${i}</a>`).join(' '):' · no issue found'}</span></div>`}).join(''):'<div class="dim">No agent runs in this window.</div>';
+ $('iss').innerHTML=iss.length?iss.map(i=>{const actual=i.budget?(i.actual_usd==null?'unknown':usd(i.actual_usd))+'/'+usd(i.budget.usd):usd(i[g]);const tokenActual=f==='today'?i.today_actual_tokens:i.actual_tokens;const tokens=i.budget?(tokenActual==null?'unknown':tk(tokenActual))+'/'+tk(i.budget.tokens):tk(i[f]);const model=i[g],compute=i[cu]?null:i[cg],total=model==null||compute==null?'unknown':usd(model+compute);const estimates=D.compute_enabled?`model ${modelUsd(i[g])} · compute ${usd(compute)} · total ${total} · `:'';return `<div class="r${i.budget?' budget':''}"><a class="n" href="/issues#${i.n}">#${i.n}</a><a class="t" href="/issues#${i.n}" title="${esc(i.title)}">${esc(i.title||'title not read from GitHub')}</a><span class="c" title="Actual spend / issue budget">${actual}</span><span class="k" title="Tokens spent / issue budget">${tokens}</span>
+  <span class="s">${estimates}${i.budget?`${esc(i.budget.size)} ${esc(i.budget.kind)} · `:''}${i.state?`<span class="${i.state==='OPEN'?'ok':'dim'}">${low(i.state)}</span> · `:''}${i.prs.sort((a,b)=>a-b).map(n=>`<a href="/prs#${n}">PR #${n}</a>`).join(' ')}${i.build?(i.prs.length?' · ':'')+'issue build '+tk(i.build):''}</span></div>`}).join(''):'<div class="dim">No issue spend in this window.</div>';
  const rt=Object.entries(D.rates||{}).map(([k,v])=>`${k} $${v.input} in, $${v.cached_input} cached in, $${v.output} out (${v.src==='litellm'?'LiteLLM':'rates.json'})`).join('; ');
  $('note').textContent=`Dollar figures are an estimate of what these runs would cost at pay-per-token API rates. Nothing was charged: the runs go through subscriptions. A token is not one price: output costs about five times fresh input, and cached input about a tenth of it, so the dollar column weighs each kind by its own rate and counts cached input, which the token column leaves out. Rates per million tokens: ${rt}. LiteLLM is the public price table, downloaded once a day${D.rates_at?', last on '+D.rates_at:', not downloaded yet'}; an entry in chain/rates.json wins over it. Claude models use the dollar figure the Claude harness reports for the run. ${D.unpriced} of ${D.runs} runs have no price because their log has no usage record. Token column, counted when an agent run ends. Codex: the total its log prints. Claude: input, cache writes and output, cache reads left out. A pull request tied to two issues counts in full under each, so the issue column does not add up to the total. ${D.unlinked} pull requests have no issue found. Issue budgets are estimates; unknown actual cost stays unknown.`}
 $('sw').onclick=e=>{const a=e.target.closest('a');if(!a)return;if(a.dataset.w)P.win=a.dataset.w;if(a.dataset.s)P.sort=a.dataset.s;localStorage.setItem('spend.p',JSON.stringify(P));paint()};
-async function load(){try{const r=await (await fetch('/api/spend')).json();if(!r.error){D=r;paint()}}catch(e){}}
+function showError(message){$('meta').innerHTML=`<span class="bad">${esc(message)}</span>`;$('prs').textContent='';$('iss').textContent=''}
+async function load(){try{const r=await (await fetch('/api/spend')).json();if(r.error){showError(r.error);return}D=r;paint()}catch(e){showError('Board server not answering')}}
 load();setInterval(load,30000);
 </script><script src="/repo.js" defer></script>
 </body></html>
