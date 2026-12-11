@@ -934,7 +934,7 @@ def owner_reason(p, ps_text):
         if not released and st.get("status") not in (None, "running") and st.get("head") == p["headRefOid"] \
                 and st.get("status") not in ("CLAIMED", "STOPPED", "RESTING", "WAITING-CI"):
             tried = (st.get("retries") or {}).get(st.get("head") or "", 0)
-            if st.get("status") not in RETRYABLE:
+            if st.get("status") not in RETRYABLE or (st.get("status") == "STACK-DOWN" and not UI_STACK):  # no stack script: a retry cannot pass (#361)
                 return f"chain already ended {st.get('status')} at this head ({st.get('why', '')[:50]})"
             if tried >= RETRY_CAP:
                 return f"chain ended {st.get('status')} {tried} times at this head; needs a person ({st.get('why', '')[:50]})"
