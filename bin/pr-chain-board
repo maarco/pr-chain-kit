@@ -23,6 +23,7 @@ import sys
 import shutil
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,6 +41,8 @@ class BoardHTTPServer(ThreadingHTTPServer):
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "chain"))
+import agent_mailbox  # noqa: E402
+import agent_registry  # noqa: E402
 import config  # noqa: E402
 import budgets  # noqa: E402
 import github  # chain/github.py: the one place gh starts (#353)
@@ -48,6 +51,8 @@ try:
 except ImportError:
     dependencies = None  # minimal synthetic release archives omit chain/dependencies.py
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
+import board_actions  # noqa: E402
+import procs  # noqa: E402
 config.ensure_standalone()
 
 WORK = CONF.work
@@ -619,12 +624,39 @@ def start_loop():
     return True, "loop started"
 
 
+action_jobs = {}
+action_lock = threading.Lock()
+
+
+def start_action(name, number=None):
+    if config.CFG_PATH is None and config.CONFIGURED and name in ('pick', 'run', 'land', 'build'):
+        raise ValueError('built-in actions require a standalone configuration file')
+    action, argv = board_actions.command(CONF.board_actions, name, number, CHAIN, sys.executable)
+    slot = (action['scope'], number)
+    with action_lock:
+        if any(j['slot'] == slot and j['status'] == 'running' for j in action_jobs.values()):
+            raise ValueError('an action is already running for this item')
+        run_id = uuid.uuid4().hex
+        job = {'id': run_id, 'label': action['label'], 'status': 'running', 'slot': slot, 'output': ''}
+        action_jobs[run_id] = job
+
+    def work():
+        try:
+            (WORK / 'logs' / 'board-actions').mkdir(parents=True, exist_ok=True)
+            path = WORK / 'logs' / 'board-actions' / (run_id + '.log')
+            env = {k: v for k, v in os.environ.items() if k not in ('VIRTUAL_ENV', 'PYTHONHOME', 'PYTHONPATH')}
+            with path.open('w') as out:
+                result = subprocess.run(argv, cwd=str(CONF.checkout), env=env, stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=subprocess.STDOUT, check=False)
+            job.update(status='finished' if result.returncode == 0 else 'failed', exit_code=result.returncode, output=tail(path, 6000))
+        except Exception as exc:
+            job.update(status='failed', output=f'{type(exc).__name__}: {exc}')
+    threading.Thread(target=work, daemon=True).start()
+    return {'id': run_id, 'status': 'running'}
+
+
 def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except Exception:
-        return False
+    return _pid_alive(pid)
 
 
 def tail(path, size=8000):
@@ -1319,15 +1351,19 @@ h2 b{font-weight:500;display:flex;gap:14px;align-items:baseline}
 @media(max-width:520px){.lr{grid-template-columns:46px minmax(0,1fr) 28px;row-gap:1px;padding:6px 0}.lr .a{grid-column:3;grid-row:1}.lr .s{grid-column:2;grid-row:2;text-align:left}}
 #tg{all:unset;cursor:pointer;color:var(--muted);letter-spacing:.02em;text-transform:none;font-size:11px}#tg:hover{color:var(--fg)}
 .startloop{margin-left:6px;background:none;border:1px solid #3a3a3a;border-radius:3px;padding:0 6px;font:inherit;color:#9be03a;cursor:pointer}.startloop:hover{border-color:#9be03a}.startloop:disabled{color:#6b6b6b;cursor:default}
+.activity-bars{display:grid;grid-template-columns:repeat(24,minmax(8px,1fr));gap:3px;align-items:end;height:42px}.activity-bars div{display:flex;flex-direction:column-reverse;justify-content:start;height:100%}.activity-bars i{display:block}.activity-bars .m{background:var(--hi)}.activity-bars .i{background:var(--warn)}.activity-bars .p{background:var(--muted)}.activity-hours{display:flex;justify-content:space-between;color:var(--faint);font:10px var(--mono)}
+
+.board-action{border:1px solid var(--raise);border-radius:4px;background:var(--card);color:var(--mid);font:12px var(--sans);padding:1px 4px;cursor:pointer}.board-action:hover,.board-action:focus-visible{color:var(--hi);border-color:var(--hi)}.board-action:disabled{opacity:.45}.row-actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px}#action-result{position:fixed;z-index:2000;right:16px;bottom:16px;max-width:min(520px,90vw);max-height:30vh;overflow:auto;white-space:pre-wrap;background:var(--raise);color:var(--fg);border:1px solid var(--muted);border-radius:6px;padding:12px;font:11px var(--mono);box-shadow:0 4px 18px #0009;cursor:pointer}
 .agsw{margin-left:14px}.agsw button{background:none;border:0;padding:0 8px 0 0;font:inherit;color:#6b6b6b;cursor:pointer}.agsw button:hover{color:#bdbdbd}.agsw button.on{color:#9be03a}
 </style></head><body><main>
 <div id="pin"><div class="top"><div class="brand"><a class="on" href="/">Board</a><a href="/prs">Pull Requests</a><a href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta" id="meta"></div></div>
 <div class="pr" id="cur"></div>
 <div id="stage"></div><div class="rz y" data-rz="sh" title="Drag to resize. Double-click to reset."></div></div>
-<div class="band">
+<div class="band"><div><h2>Actions</h2><div id="board-actions"></div></div>
  <div><h2><b><a href="/prs">Pull Requests</a></b><span id="prc"></span></h2><div class="lst" id="prl"><div class="dim">Reading GitHub…</div></div><div class="rz y" data-rz="ph" title="Drag to resize. Double-click to reset."></div></div>
  <div><h2><b><a href="/issues">Issues</a></b><span id="isc"></span></h2><div class="lst" id="isl"><div class="dim">Reading GitHub…</div></div><div class="rz y" data-rz="ih" title="Drag to resize. Double-click to reset."></div></div>
 </div>
+<div><h2>Last 24 Hours <span id="activity-summary"></span></h2><div id="activity"><span class="dim">Loading activity…</span></div></div>
 <div class="grid">
  <div class="feedwrap"><h2><b>Agent Output<button id="tg" title="Hide or show the commands the agent ran and their output. Its own words always stay."></button></b><span id="agsw" class="agsw"></span><span id="who"></span></h2><div id="feed"></div><div class="rz y" data-rz="fh" title="Drag to resize. Double-click to reset."></div></div>
  <div class="rz x" data-rz="sw" title="Drag to resize. Double-click to reset."></div>
@@ -1341,7 +1377,7 @@ h2 b{font-weight:500;display:flex;gap:14px;align-items:baseline}
 </div>
 </main>
 <script src="/repo.js" defer></script>
-<script type="module">
+<script src="/cache.js"></script><script src="/actions.js"></script><script type="module">
 const STEPS=['Update Branch','Review','Fix','Audit','UI Review','Human Gate','CI','Merge'],SHORT=['Update','Review','Fix','Audit','UI','Gate','CI','Merge'],N=STEPS.length;
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const stage=$('stage');
@@ -1397,11 +1433,17 @@ function paintBatch(){if(!batchS)return;const o=batchS.open,rd=batchS.ready||[],
  $('batch').innerHTML=h}
 async function batchTick(){try{batchS=await (await fetch('/api/batch')).json();paintBatch()}catch(e){}}
 const pausedText=u=>'GitHub rate limit: paused until '+new Date(u*1000).toTimeString().slice(0,5)+'.';  // one wording for every empty view during a pause (#353)
+async function activityTick(){try{const a=await (await fetch('/api/activity')).json();BoardCache.write('board:activity',a);paintActivity(a)}catch(e){if(!BoardCache.read('board:activity'))$('activity').textContent='Activity unavailable'}}
+function paintActivity(a){const h=a.hours||[];if(h.length!==24)return;
+ const sum=k=>h.reduce((v,x)=>v+x[k],0),max=Math.max(1,...h.map(x=>x.merged+x.issues_started+x.pr_runs));
+ $('activity-summary').textContent=`${a.merges_available?sum('merged')+(a.merges_truncated?'+':''):'?'} merged · ${sum('issues_started')} issue starts · ${sum('pr_runs')} PR runs`;
+ $('activity').innerHTML=`<div class="activity-bars">${h.map(x=>{const title=`${x.at}: ${a.merges_available?x.merged+' merged':'merges unavailable'}, ${x.issues_started} issue starts, ${x.pr_runs} PR runs`;return `<div title="${esc(title)}" aria-label="${esc(title)}"><i class="m" style="height:${x.merged/max*100}%"></i><i class="i" style="height:${x.issues_started/max*100}%"></i><i class="p" style="height:${x.pr_runs/max*100}%"></i></div>`}).join('')}</div><div class="activity-hours"><span>24 hours ago</span><span>now</span></div><div class="dim">Green: merged · amber: issue starts · gray: PR runs. Issue starts include ${sum('issues_estimated')} estimates from completed builder durations.${a.merges_available?(a.merges_age==null?'':` GitHub merge data ${a.merges_age}s old.`):' GitHub merge count unavailable.'}</div><details><summary>Hourly counts</summary><table><tr><th>From</th><th>Merged</th><th>Issue starts</th><th>PR runs</th></tr>${h.map(x=>`<tr><td>${esc(x.at)}</td><td>${a.merges_available?x.merged:'?'}</td><td>${x.issues_started}</td><td>${x.pr_runs}</td></tr>`).join('')}</table></details>`;
+}
 async function lists(){const get=async u=>{try{const d=await (await fetch(u)).json();return d.error?null:d}catch(e){return null}};
  const [a,b]=await Promise.all([get('/api/prs?state=open'),get('/api/issues?state=open')]);
  const u=(window.lastS||{}).github_paused_until,none='<div class="dim">'+(u?pausedText(u):'GitHub did not answer. Trying again in a minute.')+'</div>';
- if(a){prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML=none;
- if(b){isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML=none}
+ if(a){BoardCache.write('board:prs',a);BoardCache.write('prs:list:open',a);BoardCache.prefetch('pr',a.prs.map(p=>p.n));prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML=none;
+ if(b){BoardCache.write('board:issues',b);BoardCache.write('issues:list:open',b);BoardCache.prefetch('issue',b.issues.map(i=>i.n));isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML=none}
 function feed(a){const el=$('feed'),ev=(a&&a.events)||[];
  $('who').textContent=a&&a.dir?a.dir+(a.idle!=null?(a.idle<90?' · writing now':' · quiet '+Math.max(1,Math.round(a.idle/60))+' min'):''):'';
  $('who').className=a&&a.idle!=null&&a.idle<90?'live':'';
@@ -1417,8 +1459,12 @@ let agPick=0;
 document.addEventListener('click',e=>{const b=e.target.closest('#agsw button');if(!b)return;agPick=+b.dataset.pr;feedKey='';tick()});
 window.startLoop=async function(b){  // module script: inline onclick needs it on window
 b.disabled=true;b.textContent='Starting';try{const r=await fetch('/api/loop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"action":"start"}'});if(!r.ok)b.textContent='Failed: '+((await r.json()).error||r.status)}catch(e){b.textContent='Failed'}setTimeout(tick,1500)}
-async function tick(){let s;try{s=window.lastS=await (await fetch('/api/state'+(agPick?'?pr='+agPick:''))).json()}catch(e){$('meta').innerHTML='<b class="off">Board server not answering</b>';return}
+let tickStarted=0,tickApplied=0;
+async function tick(){const request=++tickStarted,picked=agPick;let s;try{s=await (await fetch('/api/state'+(picked?'?pr='+picked:''))).json()}catch(e){if(request>=tickApplied)$('meta').innerHTML='<b class="off">Board server not answering</b>';return}
+ if(request<tickApplied||picked!==agPick)return;tickApplied=request;
  if(s.error){$('meta').innerHTML='<b class="warn">'+esc(s.error)+'</b>';return}
+ BoardCache.write('board:state',s);paintState(s)}
+function paintState(s){window.lastS=s;
  if(s.build&&s.build!==BUILD){try{if(sessionStorage.getItem('rl')!==s.build){sessionStorage.setItem('rl',s.build);location.reload();return}}catch(e){}}
  const c=s.current;if((c?c.pr:0)!==curPr){curPr=c?c.pr:0;paintPrs()}
  $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?'<span><b class="warn">stop requested</b></span>':''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}<span>${s.now}</span>`;
@@ -1448,7 +1494,7 @@ document.querySelectorAll('.rz').forEach(h=>{const k=h.dataset.rz,r=RZ[k];let a=
  h.addEventListener('pointermove',e=>{if(!a)return;const d=(r.x?e.clientX:e.clientY)-a.p,v=Math.round(Math.max(r.min,Math.min(r.max(),a.v+(r.x?-d:d))));sizes[k]=v;r.set(v)});
  const end=()=>{if(a){a=null;h.classList.remove('on');keep()}};h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end);
  h.addEventListener('dblclick',()=>{delete sizes[k];r.set(null);keep()})});
-tick();setInterval(tick,3000);lists();setInterval(lists,60000);batchTick();setInterval(batchTick,10000);
+BoardActions.load(()=>{$('board-actions').innerHTML=BoardActions.buttons('global')});const cachedState=BoardCache.read('board:state'),cachedPrs=BoardCache.read('board:prs'),cachedIssues=BoardCache.read('board:issues');if(cachedPrs){prRows=cachedPrs.prs;paintPrs()}if(cachedIssues){isRows=cachedIssues.issues;paintIs()}if(cachedState)paintState(cachedState);const cachedActivity=BoardCache.read('board:activity');if(cachedActivity)paintActivity(cachedActivity);tick();setInterval(tick,3000);lists();setInterval(lists,60000);batchTick();setInterval(batchTick,10000);activityTick();setInterval(activityTick,60000);
 
 let THREE;try{THREE=await import('three')}catch(e){stage.classList.add('flat')}
 if(THREE){
@@ -1566,7 +1612,10 @@ ISSUES_PAGE = PRS_PAGE.with_name("issues.html")
 ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt,createdAt,closedAt,closedByPullRequestsReferences"
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
 gh_cache = {}
-LIST_FIELDS = "number,title,author,headRefName,headRefOid,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
+gh_errors = set()
+# gh paginates until the list ends; this limit exceeds GitHub repository item counts.
+ALL_ITEMS = str(2**31 - 1)
+LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
 VIEW_FIELDS = ("number,title,body,author,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,labels,additions,"
                "deletions,changedFiles,files,commits,comments,reviews,statusCheckRollup,closingIssuesReferences,url,createdAt,updatedAt,mergedAt,closedAt")
 HTMLC = re.compile(r"<!--.*?-->", re.S)
@@ -1580,6 +1629,13 @@ try:
     gh_cache.update({k: tuple(v) for k, v in json.loads(GH_CACHE_FILE.read_text()).items()})
 except (OSError, ValueError):
     pass
+
+# Older persisted list snapshots were capped; do not mistake them for complete lists.
+if gh_cache.get("board-list-version", (0, None))[1] != 2:
+    for cache_key in list(gh_cache):
+        if cache_key.startswith(("list:", "ilist:")) or cache_key == "issue-pr-references":
+            gh_cache.pop(cache_key, None)
+    gh_cache["board-list-version"] = (time.time(), 2)
 
 
 def gh_save():
@@ -1605,6 +1661,7 @@ def gh_fetch(key, args):
     else:
         data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=60, check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
+    gh_errors.discard(key)
     gh_save()
     return data
 
@@ -1626,8 +1683,10 @@ def repo_view():
 def gh_refresh(key, args):
     try:
         gh_fetch(key, args)
-    except (Exception, github.Limited):  # a limit ends this refresh; the last good answer stays
+    except github.Limited:  # a limit ends this refresh; the last good answer stays
         pass
+    except Exception:
+        gh_errors.add(key)
     finally:
         gh_busy.discard(key)
 
@@ -1647,7 +1706,10 @@ def gh_json(key, ttl, args, fresh=False):
         return hit[1]
     try:
         return gh_fetch(key, args)
-    except (Exception, github.Limited):
+    except github.Limited:  # a limit ends this refresh; the last good answer stays
+        pass
+    except Exception:
+        gh_errors.add(key)
         if hit:
             return hit[1]
         raise
@@ -1737,11 +1799,80 @@ def pr_rows(which):
     return rows
 
 
+def _pid_alive(value):
+    try:
+        return procs.pid_alive(value)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError, OverflowError):
+        return False
+
+
+def lock_info(n):
+    """Report live locks and durable cleanup holds without changing either."""
+    claim = WORK / "claims" / str(n)
+    hold = claim / "control-hold.json"
+    if hold.exists():
+        try:
+            record = json.loads(hold.read_text())
+            pid = int((claim / "pid").read_text().strip())
+            if (pid > 0 and record.get("pid") == pid and type(record.get("start")) is int
+                    and record["start"] == agent_registry.process_start(pid)):
+                return {"locked": True}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return {"locked": True, "cleanup_required": True}
+    for kind in ("locks", "claims"):
+        try:
+            pid = (WORK / kind / str(n) / "pid").read_text().strip()
+        except (OSError, UnicodeError):
+            continue
+        if _pid_alive(pid):
+            return {"locked": True}
+    return {"locked": False}
+
+
+def control_view(n):
+    record = agent_registry.AgentRegistry(WORK).current(n)
+    return {"run": record["run"]} if record else None
+
+
+def control_submit(n, body):
+    action = body.get("action")
+    if action not in ("stop", "save", "message"):
+        raise ValueError("unknown control action")
+    if action == "stop" and body.get("confirmed") is not True:
+        raise ValueError("stop requires confirmation")
+    request = agent_registry.AgentRegistry(WORK).submit(n, body.get("run"), action, body.get("message", ""))
+    row = {"pr": n, "stage": "agent-control-request", "actor": "board", "action": action,
+           "request": request["id"], "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    try:
+        with (WORK / "ledger.jsonl").open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+    except OSError:
+        request["warning"] = "request queued but the ledger could not be written"
+    return {"id": request["id"], "status": request["status"], "warning": request.get("warning", "")}
+
+
+def control_status(n, run, request_id):
+    base = (WORK / "prs" / str(n)).resolve()
+    for path in base.glob(f"*/control/{run}"):
+        resolved = path.resolve()
+        if base not in resolved.parents:
+            continue
+        mailbox = agent_mailbox.AgentMailbox(resolved.parent, run, create=False)
+        result = mailbox.status(request_id)
+        if result:
+            return {key: result.get(key, "") for key in ("id", "action", "status", "detail")}
+    raise ValueError("control request not found")
+
+
 def pr_list(which, fresh=False):
     which = which if which in ("open", "merged", "closed") else "open"
     rows = gh_json("list:" + which, 60, lambda: pr_rows(which), fresh)
     pick = {q["pr"]: q for q in pick_cache["rows"]}
     ptok = tok_maps()[0]
+    pusd = usd_maps()[0]
     out = []
     for r in rows:
         n = r["number"]
@@ -1752,9 +1883,10 @@ def pr_list(which, fresh=False):
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
                         chain=st.get("status", ""), chain_why=st.get("why", ""), chain_head=st.get("head", ""), head=r.get("headRefOid", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
-                        usd=usd_maps()[0].get(n, 0)))
+                        usd=pusd.get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]))
+    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]),
+                warning="GitHub refresh failed; showing cached pull requests" if "list:" + which in gh_errors else "")
 
 
 # --- merge-flow batch: <work>/batch.json (the open batch PR), the BATCH-READY statuses, and the batch-* ledger rows (they carry no pr) ---
@@ -1866,6 +1998,7 @@ def pr_detail(n, fresh=False):
                 chain=chain_state(n), retry_capped=retry_capped(chain_state(n), d["headRefOid"]), runs=run_use(n) if capped(chain_state(n)) else None, ui=next((q.get("ui") for q in pick_cache["rows"] if q["pr"] == n), None),
                 dep=(dependencies.classify_dependency_pr(d, CONF).to_dict() if dependencies
                      else {"is_dep": False, "bump": "", "needs_human": False, "human_reason": "", "packages": []}),
+                lock=lock_info(n), control=control_view(n),
                 screens=screens_of(n), human_label=CONF.human_label,
                 ledger=[dict(ts=str(r.get("ts", ""))[5:16].replace("T", " "), stage=r.get("stage", ""), role=r.get("role", ""), model=r.get("model", ""),
                              rc=r.get("rc"), secs=r.get("secs"), status=r.get("status", ""), why=str(r.get("why") or "")[:160]) for r in led],
@@ -2123,7 +2256,7 @@ def issue_rows(which):
 
 
 def issue_list(which, fresh=False):
-    """Read-only `gh issue list`, cached 90 s. Open: up to 300. Closed: the 80 most recent."""
+    """Read-only `gh issue list`, cached for 90 seconds."""
     which = which if which in ("open", "closed") else "open"
     rows = gh_json("ilist:" + which, 90, lambda: issue_rows(which), fresh)
     itok = tok_maps()[1]
@@ -2134,7 +2267,9 @@ def issue_list(which, fresh=False):
         for row in out:
             row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]))
+    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]),
+                warning="GitHub refresh failed; issue data may be incomplete"
+                if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else "")
 
 
 def issue_detail(n, fresh=False):
@@ -2826,6 +2961,72 @@ def usd_maps():
             {i["n"]: None if i.get("unpriced") else round(i["usd"], 2) for i in t["issues"]})
 
 
+def activity_view(now=None):
+    """Rolling 24 one-hour buckets: GitHub merges and locally recorded chain runs."""
+    now = time.time() if now is None else now
+    start = now - 24 * 3600
+    hours = [dict(at=datetime.fromtimestamp(start + i * 3600).isoformat(timespec='minutes'), merged=0,
+                  issues_started=0, issues_estimated=0, pr_runs=0) for i in range(24)]
+
+    def epoch(stamp):
+        try:
+            return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
+
+    def bucket(value):
+        if value is None:
+            return None
+        if not start <= value <= now:
+            return None
+        return min(23, int((value - start) // 3600))
+
+    starts, builds = {}, []
+    for row in _full_ledger():
+        if not isinstance(row, dict):
+            continue
+        stamp = epoch(row.get('ts'))
+        i = bucket(stamp)
+        if row.get('stage') == 'issue-start':
+            if isinstance(row.get('issue'), int) and stamp is not None and start - 24 * 3600 <= stamp <= now:
+                starts.setdefault(row['issue'], []).append(stamp)
+            if i is not None:
+                hours[i]['issues_started'] += 1
+        elif i is not None and row.get('stage') == 'end' and isinstance(row.get('pr'), int):
+            hours[i]['pr_runs'] += 1
+        elif row.get('stage') == 'agent' and row.get('role') == 'build' and stamp is not None:
+            key, secs = str(row.get('pr') or ''), row.get('secs')
+            if re.fullmatch(r'i\d+', key) and isinstance(secs, (int, float)) and not isinstance(secs, bool) and 0 <= secs <= 1_000_000_000 and not row.get('sandbox_error'):
+                estimated = stamp - secs
+                if bucket(estimated) is not None:
+                    builds.append((int(key[1:]), estimated))
+    # Older ledgers have no issue-start row. Estimate from completed builder duration,
+    # matching each explicit start at most once to avoid counting the same attempt twice.
+    for number, stamp in sorted(builds, key=lambda x: x[1]):
+        unmatched = starts.get(number, [])
+        matches = [(abs(t - stamp), j) for j, t in enumerate(unmatched) if t - 5 <= stamp <= t + 24 * 3600]
+        if matches:
+            unmatched.pop(min(matches)[1])
+        elif (i := bucket(stamp)) is not None:
+            hours[i]['issues_started'] += 1
+            hours[i]['issues_estimated'] += 1
+    try:
+        merged = gh_json('activity:merged', 90, ['pr', 'list', '--state', 'merged', '--limit', '1000', '--json', 'number,mergedAt'])
+    except Exception:
+        merged = None
+    if merged is not None:
+        for pr in merged:
+            if not isinstance(pr, dict):
+                continue
+            i = bucket(epoch(pr.get('mergedAt')))
+            if i is not None:
+                hours[i]['merged'] += 1
+    cached_at = gh_cache.get('activity:merged', (None,))[0]
+    return dict(hours=hours, merges_available=merged is not None,
+                merges_age=max(0, int(time.time() - cached_at)) if cached_at is not None else None,
+                merges_truncated=merged is not None and len(merged) >= 1000)
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -2848,6 +3049,15 @@ class H(BaseHTTPRequestHandler):
         elif path.startswith("/shots/"):
             self.send_error(404)
             return
+        elif (cm := re.fullmatch(r"/api/pr/(\d+)/control/([0-9a-f]{32})/([0-9a-f]{32})", path)):
+            try:
+                data = control_status(int(cm.group(1)), cm.group(2), cm.group(3))
+            except (ValueError, OSError, agent_mailbox.MailboxError) as exc:
+                data = {"error": str(exc)[:300]}
+            body, ctype = json.dumps(data).encode(), "application/json"
+        elif re.match(r"/api/pr/\d+/control(?:/|$)", path):
+            self.send_error(404)
+            return
         elif (rm := re.fullmatch(r"/api/(pr|issue)/(\d+)/runs", path)):
             try:
                 data = runs_view(rm.group(1), int(rm.group(2)))
@@ -2862,8 +3072,21 @@ class H(BaseHTTPRequestHandler):
             body, ctype = json.dumps(data).encode(), "application/json"
         elif path == "/runs.js":
             body, ctype = RUNS_JS.read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/actions.js":
+            body, ctype = (REPO_JS.parent / "actions.js").read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/cache.js":
+            body, ctype = (REPO_JS.parent / "cache.js").read_text().replace("__BOARD_REPO_SCOPE__", json.dumps(CONF.slug)).encode(), "text/javascript; charset=utf-8"
         elif path == "/repo.js":
             body, ctype = REPO_JS.read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/api/actions":
+            body, ctype = json.dumps([{k: v for k, v in a.items() if k != 'argv'} for a in board_actions.catalog(CONF.board_actions)]).encode(), "application/json"
+        elif (am := re.fullmatch(r"/api/actions/([0-9a-f]{32})", path)):
+            job = action_jobs.get(am.group(1))
+            body, ctype = json.dumps({k: v for k, v in job.items() if k != 'slot'} if job else {'error': 'unknown action run'}).encode(), "application/json"
+        elif path == "/api/repo":
+            body, ctype = json.dumps(repo_view()).encode(), "application/json"
+        elif path == "/api/activity":
+            body, ctype = json.dumps(activity_view()).encode(), "application/json"
         elif path == "/upgrade.js":
             if not UPGRADE_JS.is_file():
                 self.send_error(404)
@@ -2976,7 +3199,8 @@ class H(BaseHTTPRequestHandler):
         )
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
         retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
-        if route not in ("/api/config", "/api/loop") and not approve_match and not updates_post and not runs_match and not retries_match:
+        control_match = re.fullmatch(r"/api/pr/(\d+)/control", route)
+        if route not in ("/api/config", "/api/loop", "/api/actions") and not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
             self.send_error(404)
             return
         hosts = self.headers.get_all("Host", [])
@@ -2991,11 +3215,19 @@ class H(BaseHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if control_match and (n <= 0 or n > 16384):
+                raise ValueError("invalid control request size")
             body = json.loads(self.rfile.read(n).decode() or "{}")
             if not isinstance(body, dict):
                 raise ValueError("body must be a JSON object")
-            if approve_match:
+            if control_match:
+                data = control_submit(int(control_match.group(1)), body)
+                status = 200
+            elif approve_match:
                 status, data = approve(int(approve_match.group(1)), body, origin, self.headers.get("Host"))
+            elif route == "/api/actions":
+                data = start_action(body.get('action'), body.get('number'))
+                ok, msg = True, 'action started'
             elif updates_post:
                 status, data = handle_updates_post(route, body)
             elif runs_match:
@@ -3008,7 +3240,7 @@ class H(BaseHTTPRequestHandler):
             else:
                 ok, msg = apply_config(body)
                 data = config_state() if ok else {"error": msg}
-            if not approve_match and not updates_post and not runs_match and not retries_match:
+            if not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
                 data["saved"] = msg
                 status = 200 if ok else 400
         except github.Limited as lim:  # GitHub is paused: the write did not run, so answer with the pause, not a 500
