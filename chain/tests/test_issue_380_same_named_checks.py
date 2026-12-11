@@ -1,9 +1,9 @@
 """Distinct same-named check runs must all pass before merge flow proceeds."""
 
-from merge_flow import green, ready_prs
-
 
 def test_distinct_same_named_runs_cannot_hide_failures_or_pending_checks():
+    from merge_flow import green, ready_prs
+
     failed = {"__typename": "CheckRun", "name": "ci", "conclusion": "FAILURE", "startedAt": "1", "databaseId": 11}
     passed = {"__typename": "CheckRun", "name": "ci", "conclusion": "SUCCESS", "startedAt": "2", "databaseId": 22}
     pending = {"__typename": "CheckRun", "name": "ci", "conclusion": None, "startedAt": None, "databaseId": 33}
