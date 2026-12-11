@@ -35,6 +35,8 @@ At landing, the helper reads the active required status checks for the PR's base
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
 treats rulesets as empty and still checks classic branch protection. Other ruleset API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
+Merge-flow requires every distinct check run sharing a required name to pass; with no required names,
+every reported check must pass.
 A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance

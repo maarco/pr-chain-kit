@@ -197,13 +197,18 @@ def plan(repo: Path, base: str, heads: list[Head], agents: int = FIX_AGENTS) -> 
 
 
 def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
-    """The result per check name, newest run only: a rerun replaces the run before it, and a queued one is newest."""
-    latest: dict[str, str | None] = {}
+    """Aggregate results by name without hiding distinct identified check runs."""
+    runs: dict[tuple[str, Any], str | None] = {}
     for check in sorted(
         checks, key=lambda c: (c.get("startedAt") is None, c.get("startedAt") or "")
     ):  # queued = newest
         name = check.get("name") or check.get("context") or ""
-        latest[name] = check.get("conclusion") or check.get("state")
+        run_id = check.get("databaseId") if check.get("__typename") == "CheckRun" else None
+        runs[name, run_id] = check.get("conclusion") or check.get("state")
+    latest: dict[str, str | None] = {}
+    for (name, _), result in runs.items():
+        if name not in latest or latest[name] == "SUCCESS":
+            latest[name] = result
     return latest
 
 
