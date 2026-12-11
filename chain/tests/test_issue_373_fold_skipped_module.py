@@ -60,6 +60,8 @@ config.write_text(f'''[repo]\nslug = "o/r"\ndefault_branch = "main"\ncheckout = 
 def fold(name):
     stub = tmp / f"{name}.json"
     stub.write_text(json.dumps(dict(headRefName=name, headRefOid=heads[name], state="OPEN", baseRefName="main", closingIssuesReferences=[])))
+    subprocess.run(["git", "reset", "--hard", "-q", "origin/main"], cwd=train, env=env, capture_output=True, check=True)
+    subprocess.run(["git", "clean", "-fdq"], cwd=train, env=env, capture_output=True, check=True)
     subprocess.run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=train, env=env, capture_output=True, check=True)
     fold_env = {
         **env,

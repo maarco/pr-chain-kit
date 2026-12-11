@@ -236,7 +236,8 @@ for f in tests:
 for part in groups.values():
     t = dev_run("python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *part, check=False, env=env, timeout=900)
     print("pytest:", t.stdout.strip().splitlines()[-1] if t.stdout.strip() else t.stderr[-300:])
-    if t.returncode:
+    # pytest exits 5 when no test ran, e.g. after a module-level skip.
+    if t.returncode not in (0, 5):
         bad.append("pytest: " + t.stdout[-1500:])
 print(f"#{pr} {branch}: {head[:8]} + main {main[:8]} -> {new[:8]}; {len(changed)} files, "
       + (f"checks {', '.join(c['name'] for c in CFG.merge_checks)}" if CFG.merge_checks else f"ruff on {len(pys)}, tests {len(tests)}"))
