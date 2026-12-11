@@ -1,10 +1,10 @@
 """The default fold check accepts pytest's no-tests exit but rejects failures."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 kit = Path(__file__).resolve().parents[2]
 
