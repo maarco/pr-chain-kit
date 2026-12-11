@@ -6,7 +6,6 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='board-refresh-') as tmp:
@@ -17,13 +16,20 @@ with tempfile.TemporaryDirectory(prefix='board-refresh-') as tmp:
     board.gh_cache['list:open'] = (time.time(), [])
     board.tok_maps = lambda: ({}, {})
     board.usd_maps = lambda: ({}, {})
-    with patch.object(board.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stderr='offline')):
-        assert board.pr_list('open', fresh=True)['warning'] == 'GitHub refresh failed; showing cached pull requests'
-    with patch.object(board.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='[]')):
-        assert board.pr_list('open', fresh=True)['warning'] == ''
+    def offline(*_a, **_k):
+        raise RuntimeError('offline')
+
+    # Lists come through the GitHub client (#353); a failed read flags the cached list, a good read clears the flag.
+    board.pr_rows = offline
+    assert board.pr_list('open', fresh=True)['warning'] == 'GitHub refresh failed; showing cached pull requests'
+    board.pr_rows = lambda which: []
+    assert board.pr_list('open', fresh=True)['warning'] == ''
     board.gh_cache['ilist:open'] = (time.time(), [])
-    with patch.object(board.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stderr='offline')):
-        assert board.issue_list('open', fresh=True)['warning'] == 'GitHub refresh failed; issue data may be incomplete'
-    with patch.object(board.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='[]')):
-        assert board.issue_list('open', fresh=True)['warning'] == ''
+    board.gh_cache['issue-pr-references'] = (time.time(), [])
+    board.issue_rows = offline
+    board.github.run = offline
+    assert board.issue_list('open', fresh=True)['warning'] == 'GitHub refresh failed; issue data may be incomplete'
+    board.issue_rows = lambda which: []
+    board.github.run = lambda *a, **k: SimpleNamespace(returncode=0, stdout='[]')
+    assert board.issue_list('open', fresh=True)['warning'] == ''
 print('board refresh failure: PASS')

@@ -1659,8 +1659,10 @@ def gh_fetch(key, args):
     if callable(args):
         data = args()
     else:
-        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=60, check=True).stdout or "null")
+        list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
+        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=300 if list_read else 60, check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
+    gh_errors.discard(key)
     gh_errors.discard(key)
     gh_save()
     return data
@@ -1683,9 +1685,7 @@ def repo_view():
 def gh_refresh(key, args):
     try:
         gh_fetch(key, args)
-    except github.Limited:  # a limit ends this refresh; the last good answer stays
-        pass
-    except Exception:
+    except (Exception, github.Limited):  # a limit or a failure ends this refresh; the last good answer stays
         gh_errors.add(key)
     finally:
         gh_busy.discard(key)
@@ -1706,9 +1706,7 @@ def gh_json(key, ttl, args, fresh=False):
         return hit[1]
     try:
         return gh_fetch(key, args)
-    except github.Limited:  # a limit ends this refresh; the last good answer stays
-        pass
-    except Exception:
+    except (Exception, github.Limited):  # a limit or a failure: the last good answer stays, flagged as stale
         gh_errors.add(key)
         if hit:
             return hit[1]
@@ -1789,11 +1787,11 @@ def pr_rows(which):
     included, so merged keeps only the MERGED ones. Closing links and review decisions come from GraphQL, which covers
     open PRs only."""
     client = gh_client()  # merge state of open PRs rides on the 10-minute links query: no per-PR read for a list
-    rows = client.prs(state="open" if which == "open" else "closed", max_pages=1, limit=40 if which == "open" else 100,
-                      files=True, links=which == "open")
+    # Open PRs are listed in full (#170); closed and merged keep the newest 100 to bound per-PR reads (#353).
+    rows = client.prs(state="open" if which == "open" else "closed", max_pages=10 if which == "open" else 1,
+                      limit=None if which == "open" else 100, files=True, links=which == "open")
     if which == "merged":
         rows = [r for r in rows if r["state"] == "MERGED"]
-    rows = rows[:40]
     for r in rows:
         r["statusCheckRollup"] = client.checks(r["headRefOid"], settled_max_age=600)
     return rows
@@ -2250,9 +2248,9 @@ def issue_rows(which):
     """Issues in `gh issue list --json ILIST_FIELDS` shape. Open ones (the page's timed list) through the client's
     conditional reads; closed ones keep the one gh read, which alone has the closing PRs."""
     if which == "open":
-        return gh_client().issues(state="open", max_pages=10, limit=300)
-    return json.loads(github.run(["issue", "list", "--state", which, "--limit", "80", "--json", ILIST_FIELDS],
-                                 cwd=str(CHECKOUT), timeout=60, check=True).stdout or "[]")
+        return gh_client().issues(state="open", max_pages=10)
+    return json.loads(github.run(["issue", "list", "--state", which, "--limit", ALL_ITEMS, "--json", ILIST_FIELDS],
+                                 cwd=str(CHECKOUT), timeout=300, check=True).stdout or "[]")
 
 
 def issue_list(which, fresh=False):

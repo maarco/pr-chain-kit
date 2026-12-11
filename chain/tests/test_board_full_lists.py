@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
@@ -29,17 +30,34 @@ with tempfile.TemporaryDirectory() as tmp:
               for n in range(1, 321)]
     references = [{'number': n, 'body': f'Refs #{n}'} for n in range(1, 321)]
 
+    class FakeClient:  # the board lists open PRs and issues through the GitHub client (#353)
+        def prs(self, state="open", max_pages=10, limit=None, **_):
+            rows = [dict(r, headRefOid=f"sha{r['number']}") for r in prs]
+            return rows[:limit] if limit else rows
+
+        def issues(self, state="open", max_pages=10, limit=None, **_):
+            return issues[:limit] if limit else issues
+
+        def checks(self, sha, **_):
+            return []
+
+    board.gh_client = lambda: FakeClient()
+
+    def fake_run(args, **_):
+        limit = int(args[args.index('--limit') + 1])
+        return SimpleNamespace(stdout=json.dumps(issues[:limit]))
+
+    board.github.run = fake_run
+
     def fake_gh(key, ttl, args, fresh=False):
         if key == 'repocounts':
             data = {'data': {'repository': {'issues': {'totalCount': 320}, 'pullRequests': {'totalCount': 320}}}}
             board.gh_cache[key] = (time.time(), data)
             return data
         board.gh_cache[key] = (time.time(), [])
+        if callable(args):
+            return args()
         limit = int(args[args.index('--limit') + 1])
-        if key.startswith('list:'):
-            return prs[:limit]
-        if key.startswith('ilist:'):
-            return issues[:limit]
         if key == 'issue-pr-references':
             return references[:limit]
         raise AssertionError(key)
