@@ -262,7 +262,7 @@ is missing from this page or the README.
 
 | Section | Key | Default | Meaning |
 | --- | --- | --- | --- |
-| `[repo]` | `slug` | unset | `owner/name`; env `KIT_REPO` wins |
+| `[repo]` | `slug` | unset | String `owner/name`; env `KIT_REPO` wins. Non-string values are rejected. |
 | | `default_branch` | `"main"` | the branch PRs merge into |
 | | `checkout` | `~/dev/repo` | a local checkout of `slug`, its default branch kept read-only; env `KIT_CHECKOUT` wins |
 | | `python` | `<checkout>/.venv/bin/python` | interpreter with the repo's dev deps; env `KIT_PYTHON` wins |
