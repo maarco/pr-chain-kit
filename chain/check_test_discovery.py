@@ -9,6 +9,8 @@ PYTEST_MODULES = {
     "test_issue_151_unverifiable_complete_outcome.py",
     "test_issue_353_limit_status.py",
     "test_issue_353_merge_flow_client.py",
+    "test_issue_379_merge_check_timeout.py",
+    "test_issue_380_same_named_checks.py",
     "test_issue_81_remote_home.py",
     "test_issue_81_remote_output.py",
     "test_issue_83_fast_worker_exit_scheduling.py",
