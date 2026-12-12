@@ -51,7 +51,7 @@ def launch(tmp, execute=False):
             seen.update(command=list(command), tmpdir=env["TMPDIR"])
             if not execute:
                 return 0
-            return subprocess.run(command, cwd=workspace, env=env, stdout=stdout, stderr=stderr).returncode
+            return subprocess.run(command, cwd=workspace, env=env, stdout=stdout, stderr=stderr, check=False).returncode
 
     pc.stage_runner = Runner
     pc.agent_cmd = lambda model, prompt, brief: [sys.executable, "-c", PROBE, str(stage_wt / "blocked.txt")]
@@ -75,8 +75,8 @@ def test_stage_tmp_is_bound_writable_after_the_read_only_root():
         stage_wt, wt_root = seen["stage_wt"], seen["wt_root"]
         assert tmpdir == str(wt_root / (stage_wt.name + ".tmp")), tmpdir
         sandbox = command[:command.index("--")]
-        binds = [(i, sandbox[i], sandbox[i + 2]) for i, arg in enumerate(sandbox)
-                 if arg in ("--bind", "--ro-bind", "--dev-bind")]
+        binds = [(i, kind, target) for i, (kind, target) in enumerate(zip(sandbox, sandbox[2:]))
+                 if kind in ("--bind", "--ro-bind", "--dev-bind")]
         read_only_root = [i for i, kind, target in binds if kind == "--ro-bind" and target == str(wt_root)]
         writable_tmp = [i for i, kind, target in binds if kind == "--bind" and target == tmpdir]
         assert read_only_root, sandbox
