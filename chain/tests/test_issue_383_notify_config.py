@@ -1,4 +1,5 @@
 """Malformed notify sections report a configuration error."""
+import importlib
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import config  # noqa: E402
+config = importlib.import_module("config")
 
 
 def main():
