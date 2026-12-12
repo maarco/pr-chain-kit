@@ -61,7 +61,7 @@ timeout = 1
         [sys.executable, "-B", str(kit / "agent-kit/land/fold.py"), "379"],
         env={**env, "PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_STUB": str(stub),
              "PR_CHAIN_CONFIG": str(config), "KIT_TRAIN": str(train), "KIT_REPO": "o/r",
-             "KIT_PYTHON": sys.executable}, capture_output=True, text=True,
+             "KIT_PYTHON": sys.executable}, capture_output=True, text=True, check=False,
     )
     assert result.returncode == 3, result.stdout + result.stderr
     assert "slow-check: timed out after 1 s" in result.stdout
