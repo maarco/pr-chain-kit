@@ -61,6 +61,25 @@ class ResumeExcluded(unittest.TestCase):
                 self.assertEqual(log.call_count, 1)
                 self.assertIn("excluded", log.call_args.args[0])
 
+    def test_unreadable_exclusion_file_skips_waiting_pr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            state = {"status": "AWAIT-HUMAN", "head": "h1", "gate_head": "h1"}
+            path = work / "prs" / "7" / "STATE.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(state))
+            exclude = work / "exclude.txt"
+            exclude.write_text("7 held\n")
+            exclude.chmod(0)
+            with patch.object(pc, "WORK", work), patch.object(pc, "EXCLUDE", exclude), \
+                    patch.object(pc, "STOPFILE", work / "STOP"), patch.object(pc.CFG, "land_mode", "pr"), \
+                    patch.object(pc, "pr_info") as info, patch.object(pc, "log") as log:
+                self.assertEqual(pc.resume_all(types.SimpleNamespace()), [])
+                info.assert_not_called()
+                self.assertEqual(json.loads(path.read_text()), state)
+                self.assertEqual(log.call_count, 1)
+                self.assertIn("exclude.txt", log.call_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()
