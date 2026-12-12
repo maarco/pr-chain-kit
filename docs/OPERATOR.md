@@ -120,6 +120,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    A push that changes no UI file (`[ui] paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
+   When a required Actions check is red, the fixer receives failure lines and error annotations from failed jobs
+   in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line.
 
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
