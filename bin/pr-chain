@@ -1367,6 +1367,15 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
+def bind_stage_tmp(cmd, env):
+    """Rebind the stage's own temp folder writable after the read-only binds of a bwrap command."""
+    tmp = env.get("TMPDIR")
+    if Path(cmd[0]).name != "bwrap" or not tmp or Path(tmp).parent != Path(WT_ROOT).resolve():
+        return cmd
+    boundary = cmd.index("--")
+    return [*cmd[:boundary], "--bind", tmp, tmp, *cmd[boundary:]]
+
+
 class AgentRunLimit(Exception):
     """An agent launch would exceed the PR-wide run limit."""
 
@@ -1515,6 +1524,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     if read_only or profile is not None:
         try:
             cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home)
+            cmd = bind_stage_tmp(cmd, env)
         except Exception as e:
             log(f"#{pr} {role} agent not started: {e}")
             result = dict(rc=125, secs=0, turns=None, cost=None, provider=provider_for_model(model)[0],
