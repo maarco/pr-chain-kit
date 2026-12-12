@@ -306,7 +306,7 @@ is missing from this page or the README.
 | | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; selected profiles require Linux bubblewrap, while unlisted stages keep the existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
-| `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off |
+| `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |

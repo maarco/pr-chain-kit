@@ -137,6 +137,8 @@ class Cfg:
         trip = data.get("tripwire", {})
         proj = data.get("project", {})
         notify = data.get("notify", {})
+        if not isinstance(notify, dict):
+            raise SystemExit("pr-chain.toml [notify] must be a table")
         updates = data.get("updates", {})
         budgets = data.get("budgets", {})
         tools = data.get("tools", {})
