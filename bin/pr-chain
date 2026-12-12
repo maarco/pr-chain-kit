@@ -4755,7 +4755,13 @@ def resume_all(a):
         if STOPFILE.exists():
             break
         try:
+            if why := exclusion(pr, ""):
+                log(f"#{pr} {why}")
+                continue
             info = pr_info(pr)
+            if why := exclusion(pr, info.get("headRefName") or ""):
+                log(f"#{pr} {why}")
+                continue
             if info["state"] != "OPEN":
                 results.append((pr, die(pr, "MERGED" if info["state"] == "MERGED" else "CLOSED", f"PR is {info['state']}")))
                 continue

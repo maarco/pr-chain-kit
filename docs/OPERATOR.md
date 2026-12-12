@@ -481,7 +481,9 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
 - Agents and commands run from a stage worktree use a private temp folder beside that worktree. An existing symlink at that
   temp folder is rejected; fresh stage setup removes the link itself. Removing the worktree removes the temp folder too;
   `pr-chain doctor` reports when system temp usage is above 80%.
-- `<work>/exclude.txt` lists PRs `pick` must skip, one per line as `<pr> <reason>`.
+- `<work>/exclude.txt` lists PRs that `pick`, `resume`, and batch landing skip, one per line as `<pr> <reason>` or
+  `branch:<prefix> <reason>` to skip every PR whose head branch starts with that prefix. Resume logs the exclusion and
+  leaves the PR's waiting state unchanged.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 
 ### Recovering a stage after a controller crash
