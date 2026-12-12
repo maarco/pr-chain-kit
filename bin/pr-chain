@@ -900,11 +900,15 @@ def chain_pushed(head):
 
 def exclusion(n, branch):
     """Why exclude.txt keeps PR n (head branch `branch`) out, or None."""
-    if n in excluded():
-        return "excluded: " + excluded()[n]
-    for prefix, why in excluded_branches().items():
-        if branch.startswith(prefix):
-            return f"excluded: branch {prefix}*: {why}"
+    try:
+        numbered = excluded()
+        if n in numbered:
+            return "excluded: " + numbered[n]
+        for prefix, why in excluded_branches().items():
+            if branch.startswith(prefix):
+                return f"excluded: branch {prefix}*: {why}"
+    except (OSError, UnicodeError):
+        return "excluded: exclude.txt is unreadable; skipping to preserve operator exclusions"
     return None
 
 
