@@ -71,9 +71,38 @@ def seed(work, python_executable):
     shim = work / "bin"
     shim.mkdir(exist_ok=True)
     gh = shim / "gh"
-    gh_code = '''import json, os, sys
+    # The board reads lists through chain/github.py: REST with headers (`api -i <path>`), one GraphQL links query,
+    # `api user` for the login. Answer those from the same fixture, in GitHub's REST shapes.
+    gh_code = '''import json, os, re, sys
 data=json.load(open(os.environ["KIT_GH_FIXTURE"]))
 args=sys.argv[1:]
+def rest_pr(p):
+    return {"number": p["number"], "title": p["title"], "body": "", "state": "open", "draft": p["isDraft"],
+            "user": {"login": p["author"]["login"]}, "labels": p["labels"], "updated_at": p["updatedAt"],
+            "head": {"ref": p["headRefName"], "sha": p["headRefOid"], "repo": {"full_name": "fixture/board"}},
+            "base": {"ref": p["baseRefName"], "repo": {"full_name": "fixture/board"}}, "mergeable_state": "clean"}
+def rest(path):
+    m = re.search(r"/pulls/(\\d+)", path); n = int(m.group(1)) if m else None
+    pr = next((x for x in data["prs"] if x["number"] == n), None)
+    if "/check-runs" in path: return {"total_count": 1, "check_runs": [{"name": "ci", "status": "completed", "conclusion": "success", "id": 1}]}
+    if path.split("?")[0].endswith("/status"): return {"total_count": 0, "statuses": []}
+    if "/files" in path: return [{"filename": f["path"], "additions": f["additions"], "deletions": f["deletions"]} for f in pr["files"]]
+    if "/pulls/" in path: return rest_pr(pr)
+    if "/pulls?" in path: return [rest_pr(x) for x in data["prs"]] if "state=open" in path else []
+    if "/issues?" in path:
+        return [{"number": i["number"], "title": i["title"], "state": "open", "labels": i["labels"], "assignees": [],
+                 "user": i["author"], "created_at": i["createdAt"], "updated_at": i["updatedAt"]} for i in data["issues"]] if "state=open" in path else []
+    return {}
+if args[:2] == ["auth", "token"]: raise SystemExit(1)
+if args[:2] == ["api", "user"]: print("fixture"); raise SystemExit
+if args[:2] == ["api", "rate_limit"]: print(json.dumps({"resources": {}})); raise SystemExit
+if args[:2] == ["api", "graphql"]:
+    nodes = [{"number": x["number"], "reviewDecision": x["reviewDecision"], "mergeStateStatus": x["mergeStateStatus"],
+              "closingIssuesReferences": {"nodes": []}} for x in data["prs"]]
+    print(json.dumps({"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}))
+    raise SystemExit
+if args[:1] == ["api"] and "-i" in args:
+    print("HTTP/2.0 200 OK\\r\\n\\r\\n" + json.dumps(rest(args[-1]))); raise SystemExit
 if args[:2] == ["pr", "list"]: out=data["prs"]
 elif args[:2] == ["issue", "list"]: out=data["issues"]
 elif args[:2] == ["pr", "view"]:

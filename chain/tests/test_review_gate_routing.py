@@ -22,6 +22,8 @@ loader = importlib.machinery.SourceFileLoader("prchain_review_gate_probe", str(s
 spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)
 loader.exec_module(module)
+sys.path.insert(0, {str(root / 'chain/tests')!r})
+__import__('gh_legacy').legacy(module)
 {assertions}
 """
     env = os.environ.copy()

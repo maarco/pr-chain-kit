@@ -24,6 +24,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "chain"))
 import kit  # noqa: E402
 import config  # noqa: E402
+import github
 from config import CFG  # noqa: E402
 config.ensure_standalone()
 kit.configure(CFG)
@@ -117,9 +118,15 @@ def move_changelog_entries(issue):
     print(f"#{pr}: moved {len(moved)} changelog lines to changes/{issue}.<section>.md ({', '.join(added)})")
 
 
-info = json.loads(subprocess.run([kit.gh_bin(), "pr", "view", pr, "-R", R, "--json",
+try:
+    info = json.loads(github.run(["pr", "view", pr, "-R", R, "--json",
                                   "headRefName,headRefOid,state,baseRefName,closingIssuesReferences"],
-                                 capture_output=True, text=True, check=True).stdout)
+                                 check=True).stdout)
+except github.Limited as lim:  # GitHub paused this account: the chain reads RESULT and retries after `until`
+    print(f"RESULT: {lim.result()}")
+    sys.exit(github.EX_LIMITED)
+except github.GitHubError as err:
+    sys.exit(f"STOP: gh pr view {pr} failed: {str(err)[:300]}")
 branch, head = info["headRefName"], info["headRefOid"]
 if info["state"] != "OPEN" or info["baseRefName"] != BASE:
     sys.exit(f"STOP: #{pr} is {info['state']} against {info['baseRefName']}")

@@ -24,6 +24,7 @@ src = root / "bin/pr-chain"
 loader = importlib.machinery.SourceFileLoader("prchain", str(src))
 sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
+__import__("gh_legacy").offline()  # no test reaches the real gh (#353)
 import chain_engine, chain_steps  # noqa: E402  on sys.path once pr-chain is loaded
 flow = json.loads(chain_engine.FLOW_PATH.read_text())
 steps_src = (root / "chain/chain_steps.py").read_text()

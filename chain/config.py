@@ -142,6 +142,7 @@ class Cfg:
         tools = data.get("tools", {})
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
+        self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         compute = data.get("compute", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
         self.compute_enabled = compute.get("enabled", False) is True
@@ -243,6 +244,10 @@ class Cfg:
             raise SystemExit("pr-chain.toml [agent].env_allowlist must be a list of names")
         self.env_allowlist = tuple(allowlist) if allowlist is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
+        controls = agent.get("supervised_controls", False)
+        if not isinstance(controls, bool):
+            raise SystemExit("pr-chain.toml [agent].supervised_controls must be a boolean")
+        self.supervised_controls = controls
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))

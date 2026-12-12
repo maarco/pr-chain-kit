@@ -278,8 +278,9 @@ def test_state_asks_gh_only_about_the_configured_repo():
         got = child(code, data, args=[settings, data], extra=extra)
         calls = log.read_text().splitlines() if log.exists() else []
     assert not got["busy"], "the pick refresh did not finish"
-    assert calls, "state() never reached gh, so the check proves nothing"
-    assert all("-R acme/widgets" in c for c in calls), calls
+    repo_calls = [c for c in calls if not c.startswith(("auth token", "api user", "api rate_limit"))]  # whose token: no repo
+    assert repo_calls, "state() never reached gh, so the check proves nothing"
+    assert all("-R acme/widgets" in c or "repos/acme/widgets/" in c for c in repo_calls), calls
 
 
 def test_a_repo_without_a_checkout_answers_with_a_clear_message():

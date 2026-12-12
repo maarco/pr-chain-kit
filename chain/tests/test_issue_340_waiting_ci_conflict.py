@@ -14,6 +14,7 @@ os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
 loader = importlib.machinery.SourceFileLoader("issue340_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
+__import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 
 
 class WaitingCiConflict(unittest.TestCase):

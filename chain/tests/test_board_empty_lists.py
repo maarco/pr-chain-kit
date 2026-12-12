@@ -18,14 +18,17 @@ const document = {querySelectorAll: () => []};
 const P = {sort:'updated', flt:{}, which:'open'};
 const seen = {}, FLT = [], SORT = {updated:'Updated'};
 const esc = s => String(s), markSeen = () => {}, save = () => {};
+let cacheWrites = 0, prefetches = 0;
+const BoardActions = {buttons: () => ''};
+const BoardCache = {read: () => null, write(){cacheWrites++},prefetch(){prefetches++}};
 let which = 'open', prs = [], items = [], sel = null;
 let pending = [];
 const fetch = () => new Promise(resolve => pending.push(resolve));
 function reply(data) { pending.shift()({json: async () => data}); }
-const api = new Function('$','document','P','seen','FLT','SORT','esc','markSeen','save','fetch',
+const api = new Function('$','document','P','seen','FLT','SORT','esc','markSeen','save','fetch','BoardCache','BoardActions',
   `let which='open', prs=[], items=[], sel=null; ${code}\n${switchLine}
    return {listHtml, loadList, switchTo: s => $('sw').onclick({target:{dataset:{s}}})};`)
-  ($,document,P,seen,FLT,SORT,esc,markSeen,save,fetch);
+  ($,document,P,seen,FLT,SORT,esc,markSeen,save,fetch,BoardCache,BoardActions);
 (async () => {
   api.listHtml();
   assert.match(elements.list.innerHTML, /Loading/);
@@ -33,6 +36,8 @@ const api = new Function('$','document','P','seen','FLT','SORT','esc','markSeen'
   reply({state:'open', [kind]:[], age:0});
   await first;
   assert.match(elements.list.innerHTML, kind === 'prs' ? /No open pull requests/ : /No open issues/);
+  assert.equal(cacheWrites, 1, kind + ': empty list cached');
+  assert.equal(prefetches, 1, kind + ': details prefetched');
   const again = api.loadList();
   reply({state:'open', [kind]:[], age:0});
   await again;

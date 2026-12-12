@@ -44,11 +44,18 @@ def make_archive(version="0.2.0", *, manifest=None, config_py: str | None = None
         "bin/pr-chain": "#!/bin/sh\n",
         "bin/pr-chain-loop": "#!/bin/sh\n",
         "chain/budgets.py": (ROOT / "chain" / "budgets.py").read_text(encoding="utf-8"),
+        "chain/github.py": (ROOT / "chain" / "github.py").read_text(encoding="utf-8"),  # the board reads GitHub through it
+        "chain/atomic.py": (ROOT / "chain" / "atomic.py").read_text(encoding="utf-8"),
         "chain/board/config.html": "board fixture\n",
         "chain/board/wiki.html": "wiki fixture\n",
         "chain/board/spend.html": "spend fixture\n",
         "chain/board/prs.html": "prs fixture\n",
         "chain/board/issues.html": "issues fixture\n",
+        "chain/board/actions.js": (ROOT / "chain/board/actions.js").read_text(encoding="utf-8"),
+        "chain/board/cache.js": (ROOT / "chain/board/cache.js").read_text(encoding="utf-8"),
+        "chain/board/runs.js": (ROOT / "chain/board/runs.js").read_text(encoding="utf-8"),
+        "chain/board/repo.js": (ROOT / "chain/board/repo.js").read_text(encoding="utf-8"),
+        "chain/board_actions.py": (ROOT / "chain/board_actions.py").read_text(encoding="utf-8"),
         "chain/config.py": config_py or """from pathlib import Path
 class C:
  work=Path('/tmp'); models_file=Path('/dev/null'); board_config=''; checkout=Path('/tmp'); worktree_root=Path('/tmp'); slug=''
@@ -59,7 +66,9 @@ def gh_bin(): return 'gh'
 def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
+        "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(encoding="utf-8"),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(encoding="utf-8"),
+        **{f"chain/{name}": (ROOT / "chain" / name).read_text(encoding="utf-8") for name in (*updates.CONTROL_MODULES, "atomic.py")},
     }
     if manifest is not None:
         files["chain/migrations.json"] = json.dumps(manifest)

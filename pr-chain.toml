@@ -80,6 +80,8 @@ playwright_browsers_path = ""        # browser cache for agents with a scratch H
 # gh = "/usr/local/bin/gh"
 
 [agent]
+# Linux user-systemd only; opt in after all chain processes use this version.
+supervised_controls = false
 # Extra env every agent command runs with (the app's "don't touch my real config" switches).
 env = {}
 # Extra variable prefixes a stage agent never inherits, added to GH_/GITHUB_/KIT_/PR_CHAIN_ (e.g. your app's own settings).
@@ -190,3 +192,12 @@ authors = ["dependabot[bot]", "app/dependabot", "renovate[bot]", "app/renovate"]
 land_policy = "major_human"
 # Optional regex over changed paths that always require human approval on dependency PRs.
 human_paths_regex = ""
+
+# Optional board buttons. Commands run only after a person clicks and confirms the button;
+# argv is an argument array, not a shell command. The working directory is [repo].checkout.
+# Use scope "global", "pr", or "issue". A whole argument may be "{pr}" or "{issue}".
+# [[board.actions]]
+# id = "prepare-release"
+# label = "Prepare release"
+# scope = "global"
+# argv = ["./scripts/prepare-release.sh"]

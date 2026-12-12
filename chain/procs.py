@@ -38,6 +38,34 @@ def proc_cwds(own_only=False):
     return out
 
 
+def pid_alive(pid):
+    """Return whether pid belongs to a live process, treating unreaped exits as dead."""
+    if isinstance(pid, str):
+        if not pid.isascii() or not pid.isdecimal():
+            return False
+        pid = int(pid)
+    elif isinstance(pid, bool) or not isinstance(pid, int):
+        return False
+    if pid <= 0:
+        return False
+    os.kill(pid, 0)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        stat = ""
+    fields = stat.rpartition(")")[2].split()
+    if fields:
+        return fields[0] != "Z"
+    try:
+        result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    status = result.stdout.strip()
+    if result.returncode and not status:
+        return False
+    return not status.startswith("Z")
+
+
 def kill_group(pgid, sig):
     """Send sig to process group pgid. True when it was sent, False when the group is already gone.
 
