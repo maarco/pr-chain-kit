@@ -2882,9 +2882,21 @@ def ci_findings(pr, rnd, head, bad, foreign=None):
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
         if m:
-            log_ = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-            lines = ([re.sub(r"^.*?Z ", "", ln) for ln in log_.splitlines()] if foreign else
-                     [msg[:300] for ln in log_.splitlines() if CI_FAILURE_LINE_RE.search(msg := re.sub(r"^.*?Z ", "", ln))][-25:])
+            result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--log-failed", timeout=180)
+            if result.returncode or not result.stdout:
+                result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120)
+            entries = []
+            for ln in result.stdout.splitlines():
+                msg = re.sub(r"^.*?Z ", "", ln)
+                job = ln.split("\t", 1)[0] if "\t" in ln else ""
+                entries.append((msg, f"{job}: {msg}" if job else msg))
+            if foreign:
+                lines = [line for _, line in entries]
+            else:
+                failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
+                recent = failures[-25:]
+                lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
+                         if "##[error]" in msg or (msg, line) in recent]
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
