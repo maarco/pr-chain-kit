@@ -128,6 +128,7 @@ assert diagnosis_for(jobs(unavailable=False)) is None
 assert pc.batch_runner_diagnosis(["ci/tests", "ci/standards-check"], ROLLUP) is None
 
 # A real test-job failure bypasses the runner diagnosis and keeps the existing fixer route.
+pc.gh_json = batch_api
 current_jobs[0] = jobs(real_failure=True)
 batch_red_calls = []
 pc.batch_red = lambda b, bad, rollup, live, rows: batch_red_calls.append(bad)
