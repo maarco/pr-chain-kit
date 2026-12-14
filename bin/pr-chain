@@ -577,11 +577,30 @@ def escalate(pr, runs, cap, dispute=None):
             findings = "(the findings file could not be read)"
         (d / "dispute.md").write_text(f"## Findings the chain wrote\n{findings}\n\n## The fixer's dispute\n{(note or '')[:4000]}\n")
     brief.write_text(render("escalate-dispute.md" if dispute else "escalate.md", PR=pr, RUNS=runs, CAP=f"{cap:g}", DIR=d))
+    decision_file = d / "decision.md"
+    log_snapshot = escalation_log_snapshot(d)
     try:
+        decision_file.unlink(missing_ok=True)
         res = run_agent(ESCALATE_ROLE, ESCALATE_MODEL, brief, d, d, pr)
-        lines = (d / "decision.md").read_text().strip().splitlines()
     except Exception as e:  # noqa: BLE001 - an escalation that cannot run leaves the PR to a person
-        return "ESCALATE", f"the escalation agent did not decide ({type(e).__name__})"
+        res, error = None, e
+    else:
+        error = None
+    if error is not None or not decision_file.is_file() or (res or {}).get("rc") not in (None, 0):
+        reason = escalation_failure_reason(d, ESCALATE_MODEL, res=res, error=error, log_snapshot=log_snapshot)
+        ledger(pr=pr, stage="escalation", kind="dispute" if dispute else "cap", decision="ERROR",
+               reason=reason, rc=(res or {}).get("rc"), error=type(error).__name__ if error else None,
+               runs=runs, cap=cap)
+        log(f"#{pr} escalation failed: {reason}")
+        return "ESCALATE", reason
+    try:
+        lines = decision_file.read_text().strip().splitlines()
+    except OSError as e:
+        reason = escalation_failure_reason(d, ESCALATE_MODEL, res=res, error=e, log_snapshot=log_snapshot)
+        ledger(pr=pr, stage="escalation", kind="dispute" if dispute else "cap", decision="ERROR",
+               reason=reason, rc=(res or {}).get("rc"), error=type(e).__name__, runs=runs, cap=cap)
+        log(f"#{pr} escalation failed: {reason}")
+        return "ESCALATE", reason
     decision = lines[0].strip().strip("`*").upper() if lines else ""
     reason = " ".join(" ".join(lines[1:]).split())[:300] or "no reason given"
     ledger(pr=pr, stage="escalation", kind="dispute" if dispute else "cap", decision=decision, reason=reason, rc=res.get("rc"),
@@ -589,6 +608,58 @@ def escalate(pr, runs, cap, dispute=None):
     if decision != "CONTINUE":
         return "ESCALATE", reason if decision == "ESCALATE" else f"the escalation agent did not decide ({decision[:40] or 'empty'})"
     return "CONTINUE", reason
+
+
+def escalation_log_snapshot(outdir):
+    """Fingerprint existing agent logs so retries cannot reuse a previous attempt's authentication error."""
+    snapshot = {}
+    for name in ("err.txt", "out.jsonl"):
+        try:
+            with (outdir / name).open("rb") as log_file:
+                stat = os.fstat(log_file.fileno())
+                digest = hashlib.file_digest(log_file, "sha256").digest()
+            snapshot[name] = (stat.st_ino, stat.st_size, stat.st_mtime_ns, digest)
+        except OSError:
+            snapshot[name] = None
+    return snapshot
+
+
+def escalation_failure_reason(outdir, model, res=None, error=None, log_snapshot=None):
+    """Describe a missing escalation decision without copying private agent output into chain state or PR comments."""
+    snippets = []
+    for name in ("err.txt", "out.jsonl"):
+        try:
+            with (outdir / name).open("rb") as log_file:
+                stat = os.fstat(log_file.fileno())
+                before = (log_snapshot or {}).get(name)
+                offset = 0
+                if before and stat.st_ino == before[0] and stat.st_size >= before[1]:
+                    prefix_digest = hashlib.sha256(log_file.read(before[1])).digest()
+                    same_prefix = prefix_digest == before[3]
+                    if same_prefix and stat.st_mtime_ns == before[2] and stat.st_size == before[1]:
+                        continue
+                    if same_prefix and stat.st_size > before[1]:
+                        offset = before[1]
+                log_file.seek(max(offset, stat.st_size - 12000))
+                snippets.append(log_file.read().decode("utf-8", errors="replace"))
+        except OSError:
+            pass
+    if ESCALATION_AUTH_ERROR.search("\n".join(snippets)):
+        try:
+            kind, _ = runner(model)
+        except Exception:  # noqa: BLE001 - a bad model label must still produce a useful failure
+            kind = None
+        if kind == "claude":
+            return "Claude CLI authentication failed; run `claude auth login` on the chain host, then retry"
+        return "the configured escalation agent could not authenticate; refresh its login on the chain host, then retry"
+    if res is not None:
+        rc = res.get("rc")
+        if rc not in (None, 0):
+            return f"the escalation agent exited with code {rc} without writing a decision.md"
+        return "the escalation agent exited without writing a decision.md"
+    if error is not None:
+        return f"the escalation agent failed before writing a decision.md ({type(error).__name__})"
+    return "the escalation agent returned without writing a decision.md"
 
 
 def state_path(pr):
@@ -1190,6 +1261,12 @@ def provider_for_model(model):
 
 
 QUOTA_ERROR = re.compile(r"\b429\b|too many requests|quota|rate.?limit|insufficient[_ ]quota|usage limit|billing limit|out of credits", re.I)
+ESCALATION_AUTH_ERROR = re.compile(
+    r"\b(?:authentication_error|authentication failed|authentication required|unauthorized|http 401|401 unauthorized|"
+    r"not logged in|login required)\b|\b(?:oauth|access|refresh|bearer)?\s*token.{0,60}\b(?:expired|invalid|revoked)\b|"
+    r"\blogin.{0,30}\b(?:expired|invalid|required)\b|please.{0,40}\b(?:/login|claude auth login)\b",
+    re.IGNORECASE,
+)
 
 
 class Cmd(str):
@@ -4977,6 +5054,8 @@ def batch_settle_red(b, rows):
         set_state(c["pr"], batch_reds={**reds, c["head"]: c["n"]})
     if "rest" in red:
         rows.append((red["rest"]["pr"], die(red["rest"]["pr"], "RESTING", red["rest"]["why"])))
+    for rest in red.get("rests") or []:
+        rows.append((rest["pr"], die(rest["pr"], "RESTING", rest["why"])))
     for c in red.get("strikes") or []:
         path = state_path(c["pr"])
         strikes = (json.loads(path.read_text()) if path.exists() else {}).get("batch_strikes") or {}
@@ -5058,6 +5137,175 @@ def batch_close(b, why):
     log(f"batch #{b['pr']} closed: {why}")
     ledger(stage="batch-close", batch=b["pr"], prs=sorted(int(n) for n in b["heads"]), why=why)
     return True
+
+
+def batch_runner_diagnosis(bad, rollup):
+    """Find a failed ci/tests aggregate whose only failed work is a job cancelled before runner assignment."""
+    if DRY or sorted(str(name).casefold() for name in bad) != ["ci/tests"]:
+        return None
+    checks = [c for c in rollup if str(c.get("name") or c.get("context") or "").casefold() == "ci/tests"
+              and str(c.get("conclusion") or c.get("state") or "").upper() in BATCH_RED]
+    refs = [(c, re.search(r"/runs/(\d+)(?:/job/(\d+))?", c.get("detailsUrl") or c.get("targetUrl") or ""))
+            for c in checks]
+    run_ids = {match.group(1) for _, match in refs if match}
+    if len(run_ids) != 1:
+        return None
+    run_id = next(iter(run_ids))
+    try:
+        payload = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100")
+    except RuntimeError:
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+        return None
+    unavailable, underlying = [], []
+    aggregate_failed = False
+    real_failures = ("failure", "timed_out", "startup_failure", "action_required")
+    for job in payload["jobs"]:
+        name = str(job.get("name") or "")
+        conclusion = str(job.get("conclusion") or "").casefold()
+        steps = job.get("steps") or []
+        failed_steps = [str(step.get("name") or "").strip().casefold() for step in steps
+                        if str(step.get("conclusion") or "").casefold() == "failure"]
+        aggregate = (name.casefold() == "ci/tests" and conclusion in real_failures and bool(failed_steps)
+                     and all(step == "fail unless every required test job passed" for step in failed_steps))
+        if aggregate:
+            aggregate_failed = True
+            continue
+        if conclusion in real_failures:
+            return None
+        if name.casefold() != "ci/tests":
+            underlying.append({"name": name, "conclusion": conclusion or str(job.get("status") or "unknown")})
+        runner_id = job.get("runner_id")
+        runner_name = str(job.get("runner_name") or "").strip()
+        if (conclusion == "cancelled" and runner_id in (None, 0, "") and not runner_name and not steps
+                and name.casefold() != "ci/tests"):
+            unavailable.append({"name": name, "runner_id": runner_id,
+                                "labels": [str(label) for label in (job.get("labels") or [])]})
+    if not aggregate_failed:
+        return None
+    try:
+        run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
+    except RuntimeError:
+        run = {}
+    if not isinstance(run, dict):
+        run = {}
+    url = next((c.get("detailsUrl") or c.get("targetUrl") for c, match in refs if match),
+               f"https://github.com/{REPO}/actions/runs/{run_id}")
+    return {"run_id": run_id, "run_attempt": run.get("run_attempt"), "run_status": run.get("status"),
+            "run_url": url, "jobs": unavailable, "underlying": underlying}
+
+
+def batch_runner_reason(diagnosis):
+    jobs = []
+    for job in diagnosis["jobs"]:
+        runner_id = job.get("runner_id")
+        labels = ", ".join(job.get("labels") or [])
+        platform = f"; labels={labels}" if labels else ""
+        jobs.append(f"{job['name']} was cancelled before runner assignment "
+                    f"(runner_id={runner_id!r}{platform}; no steps ran)")
+    if jobs:
+        evidence = "; ".join(jobs)
+    else:
+        states = ", ".join(f"{job['name']}={job['conclusion']}" for job in diagnosis["underlying"])
+        evidence = f"no non-aggregate job reported failure ({states or 'no underlying jobs returned'})"
+    return f"required ci/tests aggregate failed at {diagnosis['run_url']}; {evidence}; no test job reported a failure"
+
+
+def batch_rest_runner_failure(b, why, rows):
+    rests = [{"pr": int(n), "why": why} for n in sorted(b["heads"], key=int)]
+    b = {**b, "red": {"rests": rests}}
+    message = f"Closed: {why}."
+    if DRY:
+        batch_close(b, message)
+        return dict(b, pr=None)
+    batch_save(b)
+    if not batch_close(b, message):
+        return b
+    ledger(stage="batch-ci-runner", batch=b["pr"], prs=[r["pr"] for r in rests],
+           run=(b.get("runner_retry") or {}).get("run_id"), decision="RESTING", why=why)
+    return batch_settle_red(b, rows)
+
+
+def batch_runner_retry_pending(b, bad, rollup, rows):
+    """Keep an old aggregate failure from becoming a fixer seed while its one Actions rerun is queued or running."""
+    retry = b.get("runner_retry")
+    if not retry or sorted(str(name).casefold() for name in bad) != ["ci/tests"]:
+        return None
+    run_ids = {m.group(1) for c in rollup
+               if (c.get("name") or c.get("context") or "").casefold() == "ci/tests"
+               and (m := re.search(r"/runs/(\d+)", c.get("detailsUrl") or c.get("targetUrl") or ""))}
+    if retry.get("run_id") not in run_ids:
+        return None
+    try:
+        run = gh_json("api", f"repos/{REPO}/actions/runs/{retry['run_id']}")
+    except RuntimeError:
+        run = {}
+    if not isinstance(run, dict):
+        run = {}
+    attempt, before = run.get("run_attempt"), retry.get("run_attempt")
+    completed_retry = (run.get("status") == "completed" and type(attempt) is int and type(before) is int
+                       and attempt > before)
+    limit = float(LIM["ci_wait_max_minutes"]) * 60
+    waited = max(0, time.time() - float(retry.get("requested_at") or time.time()))
+    if completed_retry and run.get("conclusion") == "success":
+        if waited <= limit:
+            log(f"batch #{b['pr']} is waiting for the successful Actions retry to refresh ci/tests")
+            return b
+        why = (f"the one Actions rerun succeeded at attempt {attempt}, but the ci/tests check stayed red for "
+               f"{int(limit // 60)} min; no test job reported a failure")
+        return batch_rest_runner_failure(b, why, rows)
+    if completed_retry:
+        return None
+    if waited <= limit:
+        log(f"batch #{b['pr']} is waiting for its runner retry to start or finish ({int(waited)}s)")
+        return b
+    why = (f"{retry.get('reason') or 'the ci/tests aggregate had no recorded test failure'}; "
+           f"the one rerun did not produce a verifiable completed attempt within {int(limit // 60)} min")
+    return batch_rest_runner_failure(b, why, rows)
+
+
+def batch_retry_runner(b, diagnosis, rows):
+    """Retry a runnerless aggregate once, then rest its members with the observed CI evidence."""
+    detail = batch_runner_reason(diagnosis)
+    retry = b.get("runner_retry")
+    if not retry:
+        if diagnosis.get("run_status") not in (None, "completed"):
+            log(f"batch #{b['pr']} is waiting for the aggregate Actions run to complete")
+            return b
+        if DRY:
+            log(f"[dry] would rerun batch #{b['pr']} after {detail}")
+            return b
+        retry = {"run_id": diagnosis["run_id"], "run_attempt": diagnosis.get("run_attempt"),
+                 "requested_at": time.time(), "reason": detail, "status": "requesting"}
+        b = dict(b, runner_retry=retry)
+        batch_save(b)
+        result = sh("gh", "run", "rerun", str(diagnosis["run_id"]), "-R", REPO, "--failed", timeout=120)
+        if result.returncode:
+            return batch_rest_runner_failure(b, f"{detail}; the one rerun request failed (exit code {result.returncode})", rows)
+        retry["status"] = "requested"
+        b = dict(b, runner_retry=retry)
+        batch_save(b)
+        ledger(stage="batch-ci-runner-retry", batch=b["pr"], run=retry["run_id"], attempt=1,
+               jobs=[j["name"] for j in diagnosis["jobs"]], why=detail)
+        log(f"batch #{b['pr']} runner was not assigned; requested its one bounded rerun")
+        return b
+
+    limit = float(LIM["ci_wait_max_minutes"]) * 60
+    waited = max(0, time.time() - float(retry.get("requested_at") or time.time()))
+    attempt = diagnosis.get("run_attempt")
+    before = retry.get("run_attempt")
+    if diagnosis["run_id"] != retry.get("run_id"):
+        why = f"{detail}; a different run also lacked a runner after the single rerun was used"
+    elif (diagnosis.get("run_status") != "completed" or type(attempt) is not int or type(before) is not int
+          or attempt <= before):
+        if waited <= limit:
+            log(f"batch #{b['pr']} is waiting for its runner retry to start or finish ({int(waited)}s)")
+            return b
+        why = (f"{detail}; the single rerun did not produce a verifiable completed attempt within "
+               f"{int(limit // 60)} min")
+    else:
+        why = f"{detail}; rerun attempt {attempt} also ended before runner assignment"
+    return batch_rest_runner_failure(b, why, rows)
 
 
 def batch_landed(b, rows):
@@ -5163,6 +5411,11 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         return b, False
     if b.pop("draft", None):
         batch_save(b)
+    if (b.get("red") or {}).get("rests"):
+        why = b["red"]["rests"][0]["why"]
+        if batch_close(b, f"Closed: {why}."):
+            return batch_settle_red(b, rows), False
+        return b, False
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", CFG.branch, check=True)
     main = sh("git", "-C", str(CHECKOUT), "rev-parse", f"origin/{CFG.branch}", check=True).stdout.strip()
     moved = [int(n) for n, sha in b["heads"].items() if live.get(int(n)) != sha or ready[int(n)].get("gate_head") != sha]
@@ -5180,6 +5433,12 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
     res = merge_flow.latest_results(rollup)
     bad = [c for c in kit.CHECKS if res.get(c) in BATCH_RED]
     if bad:
+        pending = batch_runner_retry_pending(b, bad, rollup, rows)
+        if pending is not None:
+            return pending, False
+        diagnosis = batch_runner_diagnosis(bad, rollup)
+        if diagnosis:
+            return batch_retry_runner(b, diagnosis, rows), False
         batch_red(b, bad, rollup, live, rows)
         return b, False
     unfinished = [c for c in kit.CHECKS if res.get(c) not in BATCH_PASS]
