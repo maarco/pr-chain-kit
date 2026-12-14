@@ -1296,9 +1296,13 @@ def _docker_stop(runtime: str, name: str, env: Mapping[str, str]) -> None:
 
 
 def _docker_remove(runtime: str, name: str, env: Mapping[str, str]) -> bool:
-    result = subprocess.run([runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
-    return result.returncode == 0
+    result = subprocess.run(
+        [runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False, text=True,
+    )
+    # Some Docker versions silently return zero for a missing name. Only
+    # an actual removal prints the name of the container.
+    return result.returncode == 0 and name in result.stdout.splitlines()
 
 
 def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env: Mapping[str, str]) -> None:

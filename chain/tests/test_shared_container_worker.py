@@ -117,7 +117,9 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
         with patch("chain.shared_worker._docker_stop"), \
              patch("chain.shared_worker.time.sleep") as sleep, \
              patch("chain.shared_worker.subprocess.run", side_effect=[
-                 SimpleNamespace(returncode=code) for code in (1, 1, 0)
+                 SimpleNamespace(returncode=1, stdout=""),
+                 SimpleNamespace(returncode=0, stdout=""),
+                 SimpleNamespace(returncode=0, stdout="fixture\n"),
              ]) as remove:
             _stop_container_child(child, "docker", "fixture", env)
         self.assertEqual(remove.call_count, 3)
