@@ -66,7 +66,8 @@ def _p(v: str, near: Path, fallback: Path) -> Path:
     return near / p if (near / p).exists() else fallback / p
 
 
-def _parse_checks(raw: str) -> tuple[str, ...]:
+def parse_checks(raw: str, *, strip_legacy: bool = True) -> tuple[str, ...]:
+    """Only a json: array of strings opts in. A name like json:ci/tests is still literal."""
     if raw.startswith("json:"):
         try:
             parsed = json.loads(raw[5:])
@@ -74,7 +75,10 @@ def _parse_checks(raw: str) -> tuple[str, ...]:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
             return tuple(parsed)
-    return tuple(check.strip() for check in raw.split(",") if check.strip())
+    checks = raw.split(",")
+    if strip_legacy:
+        checks = [check.strip() for check in checks]
+    return tuple(filter(None, checks))
 
 
 def _sandbox_profiles(raw):
@@ -177,7 +181,7 @@ class Cfg:
         self.approver_of = dict(acc.get("approver_of", {}))
         raw_checks = env.get("KIT_CHECKS")
         if raw_checks:
-            self.checks = _parse_checks(raw_checks)
+            self.checks = parse_checks(raw_checks)
         else:
             self.checks = tuple(acc.get("checks", []))
 

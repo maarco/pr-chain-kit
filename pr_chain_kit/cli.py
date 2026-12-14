@@ -32,9 +32,9 @@ def ask(label, default=""):
 
 def init(args):
     sys.path.insert(0, str(KIT / "chain"))
-    from config import user_config_path  # noqa: E402
-    config = sys.modules["config"]
-    USER_CFG = user_config_path()
+    import config
+
+    USER_CFG = config.user_config_path()
     dry_run = "--dry-run" in args
     force = "--force" in args
     if USER_CFG.exists() and not force and not dry_run:
@@ -50,7 +50,7 @@ def init(args):
     checkout = ask("Local checkout of that repo", f"~/dev/{slug.split('/')[-1]}" if "/" in slug else "")
     author = ask("Account that opens PRs (you)")
     merger = ask("Account that approves and merges (a bot or second account)")
-    checks = ask("Required CI checks, comma separated", "ci/tests")
+    checks = config.parse_checks(ask('Required CI checks, comma separated or json:["tests (linux, 3.11)"]', "ci/tests"))
     if not (checkout and author and merger):
         sys.exit("repo, checkout and both accounts are required")
     if not Path(checkout).expanduser().is_absolute():
@@ -63,7 +63,7 @@ def init(args):
                  ('merger = "your-bot"', f"merger = {json.dumps(merger)}"),
                  ('approver_of = { "your-bot" = "you" }',
                   f"approver_of = {{ {json.dumps(merger)} = {json.dumps(author)}, {json.dumps(author)} = {json.dumps(merger)} }}"),
-                 ('checks = ["ci/tests"]', f"checks = {q(checks.split(','))}"),
+                 ('checks = ["ci/tests"]', f"checks = {json.dumps(checks, ensure_ascii=False)}"),
                  ('models_file = ""  ', f"models_file = {json.dumps(str(USER_CFG.parent / 'models.json'))}  "),
                  ('# daily_token_cap = 500000', 'daily_token_cap = 500000')):
         assert a in text, a
