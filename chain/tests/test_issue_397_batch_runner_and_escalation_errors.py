@@ -61,31 +61,6 @@ def diagnosis_for(job_rows, attempt=1, status="completed"):
     return pc.batch_runner_diagnosis(["ci/tests"], ROLLUP)
 
 
-diagnosis = diagnosis_for(jobs())
-assert diagnosis["run_id"] == RUN_ID and diagnosis["run_attempt"] == 1
-assert diagnosis["jobs"] == [{"name": "ci/agent-shell-sandbox-macos", "runner_id": 0, "labels": ["macos-15"]}]
-assert "runner_id=0" in pc.batch_runner_reason(diagnosis)
-assert "labels=macos-15" in pc.batch_runner_reason(diagnosis)
-assert "no steps ran" in pc.batch_runner_reason(diagnosis)
-assert "no test job reported a failure" in pc.batch_runner_reason(diagnosis)
-
-# A separate cancelled job that did run steps is still incomplete, not a recorded test failure.
-sibling_jobs = jobs()
-sibling_jobs.append({"id": 151865886697, "name": "ci/tests (heavy a)", "conclusion": "cancelled",
-                     "runner_id": 1004, "runner_name": "GitHub Actions 1004", "labels": ["ubuntu-latest"],
-                     "steps": [{"name": "Run tests", "conclusion": "success"}]})
-sibling = diagnosis_for(sibling_jobs)
-assert sibling["jobs"] == [{"name": "ci/agent-shell-sandbox-macos", "runner_id": 0, "labels": ["macos-15"]}]
-assert {job["name"] for job in sibling["underlying"]} >= {"ci/tests (heavy a)"}
-sibling_reason = pc.batch_runner_reason(sibling)
-assert "other non-aggregate jobs were unfinished (ci/tests (heavy a)=cancelled)" in sibling_reason, sibling_reason
-
-# An actual child-job failure, or a failure in a non-aggregate step, remains a real CI finding.
-assert diagnosis_for(jobs(real_failure=True)) is None
-assert diagnosis_for(jobs(bad_aggregate_step=True)) is None
-assert diagnosis_for(jobs(unavailable=False)) is None
-assert pc.batch_runner_diagnosis(["ci/tests", "ci/standards-check"], ROLLUP) is None
-
 # The first observation requests one rerun and persists its attempt before the next chain lap.
 batch = {"pr": 900, "commit": "a" * 40, "base": "e" * 40, "branch": "merge-flow/batch",
          "opened": "2026-12-14T00:00:00Z", "heads": {"1": "c" * 40, "2": "d" * 40}, "queue": [], "held": []}
@@ -120,11 +95,37 @@ saved, may_plan = pc.batch_open_step(batch, {1: "c" * 40, 2: "d" * 40},
                                      {1: {"gate_head": "c" * 40}, 2: {"gate_head": "d" * 40}},
                                      rows, {}, set())
 assert may_plan is False
+assert any(call[:3] == ("gh", "run", "rerun") and "--failed" in call for call in batch_calls), \
+    "runnerless aggregate must request its bounded Actions retry instead of routing to a fixer"
 assert saved["runner_retry"]["run_id"] == RUN_ID and saved["runner_retry"]["run_attempt"] == 1
 assert saved["runner_retry"]["status"] == "requested"
 assert json.loads(pc.BATCH.read_text())["runner_retry"]["run_id"] == RUN_ID
-assert any(call[:3] == ("gh", "run", "rerun") and "--failed" in call for call in batch_calls)
 assert rows == []
+
+diagnosis = diagnosis_for(jobs())
+assert diagnosis["run_id"] == RUN_ID and diagnosis["run_attempt"] == 1
+assert diagnosis["jobs"] == [{"name": "ci/agent-shell-sandbox-macos", "runner_id": 0, "labels": ["macos-15"]}]
+assert "runner_id=0" in pc.batch_runner_reason(diagnosis)
+assert "labels=macos-15" in pc.batch_runner_reason(diagnosis)
+assert "no steps ran" in pc.batch_runner_reason(diagnosis)
+assert "no test job reported a failure" in pc.batch_runner_reason(diagnosis)
+
+# A separate cancelled job that did run steps is still incomplete, not a recorded test failure.
+sibling_jobs = jobs()
+sibling_jobs.append({"id": 151865886697, "name": "ci/tests (heavy a)", "conclusion": "cancelled",
+                     "runner_id": 1004, "runner_name": "GitHub Actions 1004", "labels": ["ubuntu-latest"],
+                     "steps": [{"name": "Run tests", "conclusion": "success"}]})
+sibling = diagnosis_for(sibling_jobs)
+assert sibling["jobs"] == [{"name": "ci/agent-shell-sandbox-macos", "runner_id": 0, "labels": ["macos-15"]}]
+assert {job["name"] for job in sibling["underlying"]} >= {"ci/tests (heavy a)"}
+sibling_reason = pc.batch_runner_reason(sibling)
+assert "other non-aggregate jobs were unfinished (ci/tests (heavy a)=cancelled)" in sibling_reason, sibling_reason
+
+# An actual child-job failure, or a failure in a non-aggregate step, remains a real CI finding.
+assert diagnosis_for(jobs(real_failure=True)) is None
+assert diagnosis_for(jobs(bad_aggregate_step=True)) is None
+assert diagnosis_for(jobs(unavailable=False)) is None
+assert pc.batch_runner_diagnosis(["ci/tests", "ci/standards-check"], ROLLUP) is None
 
 # A real test-job failure bypasses the runner diagnosis and keeps the existing fixer route.
 current_jobs[0] = jobs(real_failure=True)
