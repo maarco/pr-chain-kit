@@ -2001,9 +2001,9 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if command_template_value is None and kind_for_model(model) == "codex":
             if runner_type != "container" and not shutil.which("codex", path="/usr/local/bin:/usr/bin:/bin"):
                 raise WorkerIsolationError("worker executable unavailable: `codex` is not installed in /usr/local/bin or /usr/bin")
-            if "OPENAI_API_KEY" not in credential_names:
+            if not {"OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"}.intersection(credential_names):
                 raise WorkerIsolationError(
-                    "provider auth unavailable for Codex: host login files are hidden; explicitly allowlist and provide OPENAI_API_KEY"
+                    "provider auth unavailable for Codex: host login files are hidden; allowlist and provide CODEX_ACCESS_TOKEN or OPENAI_API_KEY"
                 )
             cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "-m", name,
                    "-c", "model_reasoning_effort=high", prompt]
@@ -2150,7 +2150,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                               for name in ("err.txt", "out.jsonl") if (outdir / name).exists())
         auth_error = bool(rc and re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|unauthorized|\b401\b)", log_text))
         if auth_error:
-            sandbox_error = "provider auth unavailable inside the isolated worker; configure an explicit provider API key or isolated runner credential"
+            sandbox_error = "provider auth unavailable inside the isolated worker; configure an explicit model credential for the worker"
         else:
             sandbox_error = None
         turns = cost = tokens = None

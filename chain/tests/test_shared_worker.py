@@ -97,6 +97,7 @@ class SharedWorkerTest(unittest.TestCase):
             ["/usr/bin/python3", "-c", code], self.workspace,
             {"HOME": str(self.fake_home), "GH_TOKEN": "fixture-publisher-credential",
              "GITHUB_TOKEN": "fixture-publisher-credential", "OPENAI_API_KEY": "fixture-model-api-key",
+             "CODEX_ACCESS_TOKEN": "fixture-codex-subscription-credential",
              "SSH_AUTH_SOCK": "/tmp/nonexistent-fixture-socket", "PATH": "/host/credential/bin"},
             writable_paths=(self.output,), read_only_paths=(self.evidence,),
             cwd=self.workspace, workspace_writable=not read_only_workspace,
@@ -111,6 +112,7 @@ class SharedWorkerTest(unittest.TestCase):
             "import json, os, pathlib; "
             "print(json.dumps({'home':os.environ.get('HOME'), 'gh':os.environ.get('GH_TOKEN'), "
             "'github':os.environ.get('GITHUB_TOKEN'), 'api':os.environ.get('OPENAI_API_KEY'), "
+            "'codex':os.environ.get('CODEX_ACCESS_TOKEN'), "
             f"'host_gh':pathlib.Path({str(self.fake_home / '.config/gh/hosts.yml')!r}).exists(), "
             "'controller_log':pathlib.Path('/writable/0/out.jsonl').exists(), "
             "'control':pathlib.Path('/writable/0/control-handoff.md').exists(), "
@@ -127,6 +129,7 @@ class SharedWorkerTest(unittest.TestCase):
             self.assertIsNone(data["gh"])
             self.assertIsNone(data["github"])
             self.assertIsNone(data["api"])
+            self.assertIsNone(data["codex"])
             self.assertFalse(data["host_gh"])
             self.assertFalse(data["controller_log"])
             self.assertFalse(data["control"])
@@ -139,14 +142,18 @@ class SharedWorkerTest(unittest.TestCase):
 
     def test_explicit_model_key_is_separate_and_publisher_tokens_stay_hidden(self) -> None:
         sandbox = self.run_worker(
-            "import os; print(os.getenv('OPENAI_API_KEY')); print(os.getenv('GH_TOKEN'))",
-            model_credentials=("OPENAI_API_KEY",),
+            "import os; print(os.getenv('OPENAI_API_KEY')); "
+            "print(os.getenv('CODEX_ACCESS_TOKEN')); print(os.getenv('GH_TOKEN'))",
+            model_credentials=("OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"),
         )
         try:
             proc = subprocess.run(sandbox.argv, cwd=sandbox.cwd, env=sandbox.env,
                                   capture_output=True, text=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.splitlines(), ["fixture-model-api-key", "None"])
+            self.assertEqual(proc.stdout.splitlines(),
+                             ["fixture-model-api-key", "fixture-codex-subscription-credential", "None"])
+            self.assertNotIn("fixture-model-api-key", " ".join(sandbox.argv))
+            self.assertNotIn("fixture-codex-subscription-credential", " ".join(sandbox.argv))
         finally:
             sandbox.close()
 

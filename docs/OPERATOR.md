@@ -268,6 +268,14 @@ sections relative to the manifest. Model profiles define all nine roles, includi
 escalation. The board and CLI load prompts from the same referenced Markdown files.
 The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 
+For an isolated Codex worker, a ChatGPT workspace that supports Codex access
+tokens can supply `CODEX_ACCESS_TOKEN` through the controller's service
+environment. Add the variable name to `settings.agent.env_allowlist` or to the
+stage's sandbox profile when it has its own allowlist. Keep the value in the
+service's secret store. The worker receives this model credential through its
+environment. The controller's GitHub credentials and Codex home remain outside
+the worker. See [Codex access tokens](https://developers.openai.com/docs/enterprise/access-tokens).
+
 In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed.
 
 In the generated `github.json`, map the claim time, worker, heartbeat, checkpoint and PR number to issue field IDs belonging to the repository owner. The run ID and working branch have optional mappings. Use a `text` field for UTC millisecond timestamps to preserve every digit. The live sandbox recovered all 13 digits from its Text field. Its Number field accepted 42 but returned an error for the same kind of millisecond timestamp. The authoritative claim keeps its integer timestamp. Use `number` or `text` for PR numbers and `text` for the other values. A null ID skips that field. The controller updates only the mapped fields. After handoff the issue keeps its original claim timestamp and receives updates from the active PR. [Manage issue fields](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-and-managing-issue-fields) and [issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#add-issue-field-values-to-an-issue).

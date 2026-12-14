@@ -42,7 +42,7 @@ _SECRET_NAMES = frozenset({
     "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
 })
 _MODEL_AUTH_ENV = frozenset({
-    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AZURE_OPENAI_API_KEY", "GOOGLE_API_KEY",
+    "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "AZURE_OPENAI_API_KEY", "GOOGLE_API_KEY",
     "GEMINI_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "COHERE_API_KEY",
 })
 _SECRET_FILE = re.compile(r"(?i)(^|[/\\])(?:\.env(?:\.|$)|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)$|.*\.(?:pem|key|p12|pfx))")
@@ -556,7 +556,7 @@ def _safe_environment(environment: Mapping[str, str] | None,
     clean = {name: value for name, value in source.items() if name in _SAFE_ENV}
     selected = set(model_credentials)
     if selected - _MODEL_AUTH_ENV:
-        raise WorkerIsolationError("only explicitly named model-provider API key variables may enter a shared worker")
+        raise WorkerIsolationError("only explicitly named model credential variables may enter a shared worker")
     for name in selected:
         if name in source:
             clean[name] = source[name]
@@ -739,8 +739,10 @@ class IsolatedCommand:
         self.argv = self._bwrap_argv(self.command, network=network) if backend == "bwrap" else self.command
 
     def _bwrap_argv(self, command: Sequence[str], *, network: bool) -> list[str]:
+        # The launcher passes the already filtered self.env as the full process
+        # environment. Keeping it out of argv keeps credentials out of ps output.
         args = [self.bwrap, "--unshare-user", "--unshare-pid", "--die-with-parent", "--new-session",
-                "--clearenv", *_bwrap_system_root_args(),
+                *_bwrap_system_root_args(),
                 "--dir", "/etc", "--dir", "/etc/ssl", "--dir", "/etc/ssl/certs",
                 "--dir", "/etc/pki", "--dir", "/etc/pki/tls", "--dir", "/etc/pki/tls/certs",
                 "--dir", "/home", "--tmpfs", "/home", "--dir", "/home/worker",
@@ -784,8 +786,6 @@ class IsolatedCommand:
                 args += ["--dir", str(parent)]
                 made_dirs.add(str(parent))
             args += ["--bind" if mount.writable else "--ro-bind", str(mount.copied), mount.target]
-        for name, value in self.env.items():
-            args += ["--setenv", name, str(value)]
         args += ["--chdir", self._inside_cwd, "--", *command]
         return args
 
