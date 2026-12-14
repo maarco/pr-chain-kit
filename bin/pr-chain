@@ -5173,14 +5173,14 @@ def batch_runner_diagnosis(bad, rollup):
             continue
         if conclusion in real_failures:
             return None
-        if name.casefold() != "ci/tests":
-            underlying.append({"name": name, "conclusion": conclusion or str(job.get("status") or "unknown")})
         runner_id = job.get("runner_id")
         runner_name = str(job.get("runner_name") or "").strip()
         if (conclusion == "cancelled" and runner_id in (None, 0, "") and not runner_name and not steps
                 and name.casefold() != "ci/tests"):
             unavailable.append({"name": name, "runner_id": runner_id,
                                 "labels": [str(label) for label in (job.get("labels") or [])]})
+        elif name.casefold() != "ci/tests":
+            underlying.append({"name": name, "conclusion": conclusion or str(job.get("status") or "unknown")})
     if not aggregate_failed:
         return None
     try:
@@ -5208,6 +5208,10 @@ def batch_runner_reason(diagnosis):
     else:
         states = ", ".join(f"{job['name']}={job['conclusion']}" for job in diagnosis["underlying"])
         evidence = f"no non-aggregate job reported failure ({states or 'no underlying jobs returned'})"
+    unfinished = [job for job in diagnosis["underlying"] if job["conclusion"] not in ("success", "skipped")]
+    if jobs and unfinished:
+        states = ", ".join(f"{job['name']}={job['conclusion']}" for job in unfinished)
+        evidence += f"; other non-aggregate jobs were unfinished ({states})"
     return f"required ci/tests aggregate failed at {diagnosis['run_url']}; {evidence}; no test job reported a failure"
 
 

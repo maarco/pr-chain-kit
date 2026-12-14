@@ -77,6 +77,8 @@ sibling_jobs.append({"id": 151865886697, "name": "ci/tests (heavy a)", "conclusi
 sibling = diagnosis_for(sibling_jobs)
 assert sibling["jobs"] == [{"name": "ci/agent-shell-sandbox-macos", "runner_id": 0, "labels": ["macos-15"]}]
 assert {job["name"] for job in sibling["underlying"]} >= {"ci/tests (heavy a)"}
+sibling_reason = pc.batch_runner_reason(sibling)
+assert "other non-aggregate jobs were unfinished (ci/tests (heavy a)=cancelled)" in sibling_reason, sibling_reason
 
 # An actual child-job failure, or a failure in a non-aggregate step, remains a real CI finding.
 assert diagnosis_for(jobs(real_failure=True)) is None
