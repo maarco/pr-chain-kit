@@ -24,6 +24,7 @@ from chain.shared_checkpoint import capture_checkpoint
 from chain.shared_worker import (
     WorkerIsolationError,
     _container_supervisor,
+    _stop_container_child,
     current_runner_supported,
     isolated_command,
     start_container_worker,
@@ -109,6 +110,21 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
             self._preflight(context_host="ssh://docker.example.invalid")
         with self.assertRaisesRegex(WorkerIsolationError, "Linux Docker server"):
             self._preflight(server_os="windows")
+
+    def test_cleanup_retries_when_daemon_finishes_create_after_cli_exits(self) -> None:
+        env = {"DOCKER_HOST": f"unix://{self.socket_path}"}
+        child = SimpleNamespace(poll=lambda: 1)
+        with patch("chain.shared_worker._docker_stop"), \
+             patch("chain.shared_worker.time.sleep") as sleep, \
+             patch("chain.shared_worker.subprocess.run", side_effect=[
+                 SimpleNamespace(returncode=code) for code in (1, 1, 0)
+             ]) as remove:
+            _stop_container_child(child, "docker", "fixture", env)
+        self.assertEqual(remove.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        for call in remove.call_args_list:
+            self.assertEqual(call.args[0], ["docker", "rm", "-f", "fixture"])
+            self.assertEqual(call.kwargs["env"], env)
 
     def test_container_launch_and_cleanup_stay_on_resolved_socket(self) -> None:
         other_socket = Path(self.temp.name) / "other.sock"

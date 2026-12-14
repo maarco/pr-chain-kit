@@ -1295,9 +1295,10 @@ def _docker_stop(runtime: str, name: str, env: Mapping[str, str]) -> None:
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
 
 
-def _docker_remove(runtime: str, name: str, env: Mapping[str, str]) -> None:
-    subprocess.run([runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
+def _docker_remove(runtime: str, name: str, env: Mapping[str, str]) -> bool:
+    result = subprocess.run([runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    return result.returncode == 0
 
 
 def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env: Mapping[str, str]) -> None:
@@ -1315,7 +1316,12 @@ def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env:
             except ProcessLookupError:
                 pass
             child.wait(timeout=3)
-    _docker_remove(runtime, name, env)
+    # Docker may finish creating the named container after the CLI exits.
+    # Give the daemon time to publish it before the final supervisor sweep.
+    for delay in (0.1, 0.2, 0.4, 0.8, 1.6):
+        if _docker_remove(runtime, name, env):
+            break
+        time.sleep(delay)
 
 
 def _container_supervisor(spec_path: Path) -> int:
