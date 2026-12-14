@@ -64,6 +64,27 @@ class TestManifest(unittest.TestCase):
         self.write("settings", {"updates": {"enabled": False}})
         self.assertFalse(config.updates_enabled())
 
+    def test_reject_runtime_budget_errors_before_dispatch(self):
+        original = (self.dir / "workflow.json").read_text()
+        for section, key, bad in (
+            ("limits", "agent_timeout_minutes", -1),
+            ("limits", "rest_stop", {}),
+            ("limits", "retry_cap", None),
+            ("limits", "prs_at_once", {"value": True}),
+            ("limits", "rest_hours_max", {"value": "0.25"}),
+            ("agent_calls", "escalate", -2),
+            ("agent_calls", "gate", float("inf")),
+        ):
+            with self.subTest(section=section, key=key):
+                workflow = json.loads(original)
+                if bad is None:
+                    del workflow[section][key]
+                else:
+                    workflow[section][key] = bad
+                self.write("workflow", workflow)
+                with self.assertRaisesRegex(ValueError, key):
+                    shared_config.load_manifest(self.manifest)
+
     def test_environment_discovery_configuration_is_validated_before_git(self):
         supported = json.loads((ROOT / "docs/specs/github-coordination/proposed/environments.json").read_text())
         supported["discovery"]["enabled"] = False

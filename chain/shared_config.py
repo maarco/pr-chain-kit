@@ -161,6 +161,16 @@ def load_manifest(path):
     delay = flow.get("ownership_verification", {}).get("wait_seconds")
     if type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0:
         raise ValueError("workflow.ownership_verification.wait_seconds must be finite and nonnegative")
+    limits = flow.get("limits")
+    if not isinstance(limits, dict):
+        raise TypeError("workflow.limits must be an object")
+    required_limits = read_object(Path(__file__).with_name("flow.json"))["limits"]
+    if missing := required_limits.keys() - limits.keys():
+        raise ValueError(f"workflow.limits is missing: {', '.join(sorted(missing))}")
+    for name, entry in limits.items():
+        value = entry.get("value") if isinstance(entry, dict) else None
+        if type(value) not in (int, float) or not math.isfinite(value) or (value < 0 and value != -1):
+            raise ValueError(f"workflow.limits.{name} must be an object with a finite nonnegative value or -1")
     if set(flow.get("agent_calls", {})) != ROLES:
         raise ValueError("workflow.agent_calls must specify all nine role budgets")
     templates = sections["prompts"].get("templates")
