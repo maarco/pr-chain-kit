@@ -80,3 +80,7 @@ For a stale claim, retain the last durable stage and event history. Review, audi
 ## Verification
 
 The [CLI recovery test](../../../chain/tests/test_shared_cli_build.py) interrupts a controller, takes over from a second checkout, restores the checkpoint, and verifies that a single draft PR receives the handoff. Run the [acceptance checks](review-checklist.md) with the destination’s worker runtime and publisher permissions before enabling issue builds.
+
+### Container worker verification
+
+The rehearsal ran a Linux ARM64 worker through Docker Desktop on an Apple silicon Mac. A second controller on Linux recovered the accepted checkpoint, including distinct staged and working versions of a tracked file and an untracked file. To check a destination installation, run the [container worker tests](../../../chain/tests/test_shared_container_worker.py) with its locally available worker image, then rehearse a handoff against a disposable repository.
