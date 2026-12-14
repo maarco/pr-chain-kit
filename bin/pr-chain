@@ -5181,7 +5181,7 @@ def batch_runner_diagnosis(bad, rollup):
                                 "labels": [str(label) for label in (job.get("labels") or [])]})
         elif name.casefold() != "ci/tests":
             underlying.append({"name": name, "conclusion": conclusion or str(job.get("status") or "unknown")})
-    if not aggregate_failed:
+    if not aggregate_failed or not unavailable:
         return None
     try:
         run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
