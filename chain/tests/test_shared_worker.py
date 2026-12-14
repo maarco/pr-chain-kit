@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 from chain.shared_worker import (
     WorkerIsolationError,
+    _bwrap_system_root_args,
     current_runner_supported,
     isolated_command,
 )
@@ -59,6 +60,36 @@ class SharedWorkerTest(unittest.TestCase):
         gh = self.fake_home / ".config" / "gh"
         gh.mkdir(parents=True)
         (gh / "hosts.yml").write_text("oauth_token: fixture-publisher-credential\n", encoding="utf-8")
+
+    def test_bwrap_mounts_multiarch_lib_and_lib64_paths(self) -> None:
+        distro = self.root / "ubuntu-layout"
+        usr = distro / "usr"
+        (usr / "bin").mkdir(parents=True)
+        (usr / "lib" / "x86_64-linux-gnu").mkdir(parents=True)
+        (usr / "lib64").mkdir()
+        loader = usr / "lib" / "x86_64-linux-gnu" / "ld-linux-x86-64.so.2"
+        loader.write_text("fixture loader", encoding="ascii")
+        (usr / "lib64" / "ld-linux-x86-64.so.2").symlink_to(
+            "../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+        )
+        (distro / "lib").symlink_to("usr/lib")
+        (distro / "lib64").symlink_to("usr/lib64")
+
+        args = _bwrap_system_root_args(distro)
+
+        self.assertEqual(
+            args,
+            [
+                "--ro-bind", str(distro / "usr"), "/usr",
+                "--symlink", "usr/bin", "/bin",
+                "--ro-bind-try", str(distro / "lib"), "/lib",
+                "--ro-bind-try", str(distro / "lib64"), "/lib64",
+            ],
+        )
+        self.assertEqual(
+            (distro / "lib64" / "ld-linux-x86-64.so.2").read_text(encoding="ascii"),
+            "fixture loader",
+        )
 
     def run_worker(self, code: str, *, model_credentials=(), read_only_workspace=False,
                    allow_untracked=(), exclusions=()):

@@ -529,8 +529,7 @@ def _require_bwrap() -> str:
     if not bwrap:
         raise WorkerIsolationError("shared workers require bubblewrap (`bwrap`); install it or use a supported isolated runner")
     probe = subprocess.run([bwrap, "--unshare-user", "--unshare-pid", "--die-with-parent",
-                            "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
-                            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+                            *_bwrap_system_root_args(),
                             "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--",
                             "/usr/bin/true"],
                             stdin=subprocess.DEVNULL, capture_output=True,
@@ -539,6 +538,16 @@ def _require_bwrap() -> str:
         detail = probe.stderr.decode("utf-8", "replace").strip()[-300:]
         raise WorkerIsolationError(f"bubblewrap is installed but user/pid namespaces are unavailable: {detail}")
     return bwrap
+
+
+def _bwrap_system_root_args(root: Path = Path("/")) -> list[str]:
+    """Mount system executables and libraries while preserving distro loader paths."""
+    return [
+        "--ro-bind", str(root / "usr"), "/usr",
+        "--symlink", "usr/bin", "/bin",
+        "--ro-bind-try", str(root / "lib"), "/lib",
+        "--ro-bind-try", str(root / "lib64"), "/lib64",
+    ]
 
 
 def _safe_environment(environment: Mapping[str, str] | None,
@@ -731,8 +740,7 @@ class IsolatedCommand:
 
     def _bwrap_argv(self, command: Sequence[str], *, network: bool) -> list[str]:
         args = [self.bwrap, "--unshare-user", "--unshare-pid", "--die-with-parent", "--new-session",
-                "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
-                "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+                "--clearenv", *_bwrap_system_root_args(),
                 "--dir", "/etc", "--dir", "/etc/ssl", "--dir", "/etc/ssl/certs",
                 "--dir", "/etc/pki", "--dir", "/etc/pki/tls", "--dir", "/etc/pki/tls/certs",
                 "--dir", "/home", "--tmpfs", "/home", "--dir", "/home/worker",
