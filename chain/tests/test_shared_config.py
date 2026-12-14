@@ -18,7 +18,7 @@ class TestManifest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.dir = Path(temp.name)
+        self.dir = Path(temp.name).resolve()
         # Build a portable manifest from shipped assets. The examples directory is
         # not required for this test in an installed package.
         self.manifest = self.dir / "config.json"

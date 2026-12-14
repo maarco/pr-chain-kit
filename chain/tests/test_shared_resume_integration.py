@@ -703,7 +703,7 @@ class SharedResumeIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="shared-resume-integration-"
         ) as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             _remote, clone_a, clone_b = build_fixture(root)
             controller_a = root / "a-run-1"
             controller_b = root / "b-run-1"
