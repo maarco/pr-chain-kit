@@ -369,6 +369,9 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
         pc.is_our_author = lambda author: author == "controller"
         pc.exclusion = lambda *_args, **_kwargs: None
         if mode == "single":
+            # This graph dispatches a controller-side GitHub write and starts no model worker.
+            # The worker entry and container suites exercise host capability checks.
+            pc.shared_validate_runner = lambda: None
             def publish_probe(ctx, _args):
                 proc = ctx.pc.sh(
                     "gh", "pr", "edit", str(ctx.pr), "-R", REPO,
