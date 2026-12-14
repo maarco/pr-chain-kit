@@ -96,6 +96,7 @@ class FoldRed(Exception):
     pass
 pc = types.SimpleNamespace(FoldRed=FoldRed, FoldResource=type("FoldResource", (FoldRed,), {}),
                            fold_or_red=lambda pr: FoldRed(r.stdout[-3000:]),
+                           base_remote_ref=lambda: "origin/main", CFG=types.SimpleNamespace(branch="main"),
                            branch_head=lambda info: heads["good"], pr_info=lambda pr: {}, WORK=work,
                            log=lambda *args: None, DRY=False, set_state=lambda *args, **kwargs: None)
 ctx = types.SimpleNamespace(pc=pc, pr=1, counts={"rounds": 1})

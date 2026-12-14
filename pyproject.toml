@@ -39,6 +39,11 @@ packages = ["pr_chain_kit"]
 exclude = ["chain/tests", "**/__pycache__"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"docs/specs/github-coordination/proposed/approval.json" = "pr_chain_kit/kit/docs/specs/github-coordination/proposed/approval.json"
+"docs/specs/github-coordination/proposed/github.json" = "pr_chain_kit/kit/docs/specs/github-coordination/proposed/github.json"
+"docs/specs/github-coordination/proposed/security.json" = "pr_chain_kit/kit/docs/specs/github-coordination/proposed/security.json"
+"docs/specs/github-coordination/proposed/workflow.json" = "pr_chain_kit/kit/docs/specs/github-coordination/proposed/workflow.json"
+"docs/specs/github-coordination/proposed/environments.json" = "pr_chain_kit/kit/docs/specs/github-coordination/proposed/environments.json"
 "bin" = "pr_chain_kit/kit/bin"
 "chain" = "pr_chain_kit/kit/chain"
 "agent-kit" = "pr_chain_kit/kit/agent-kit"

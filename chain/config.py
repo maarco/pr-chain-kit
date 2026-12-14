@@ -25,6 +25,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+import shared_config
 from atomic import write_json_atomic
 from dependencies import DEFAULT_DEP_AUTHORS, VALID_LAND_POLICIES
 from mise_env import keep_mise_home
@@ -66,7 +67,7 @@ def _p(v: str, near: Path, fallback: Path) -> Path:
     return near / p if (near / p).exists() else fallback / p
 
 
-def _parse_checks(raw: str) -> tuple[str, ...]:
+def parse_required_checks(raw: str, *, strict_json: bool = False) -> tuple[str, ...]:
     if raw.startswith("json:"):
         try:
             parsed = json.loads(raw[5:])
@@ -74,6 +75,8 @@ def _parse_checks(raw: str) -> tuple[str, ...]:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
             return tuple(parsed)
+        if strict_json:
+            raise ValueError("Required CI checks must be a JSON array of check names (strings).")
     return tuple(check.strip() for check in raw.split(",") if check.strip())
 
 
@@ -177,7 +180,7 @@ class Cfg:
         self.approver_of = dict(acc.get("approver_of", {}))
         raw_checks = env.get("KIT_CHECKS")
         if raw_checks:
-            self.checks = _parse_checks(raw_checks)
+            self.checks = parse_required_checks(raw_checks)
         else:
             self.checks = tuple(acc.get("checks", []))
 
@@ -307,11 +310,39 @@ PROMPTS_BASE = CHAIN_DIR / "prompts"
 PROMPTS_USER = UNSET / "prompts"  # where a user's prompt edits live; set by either configure call
 
 
+SHARED_CONFIG = None
+SHARED_PATHS = {}
+SHARED_PROMPTS = {}
+
+
+def _configure_manifest(path):
+    global SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS, CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED
+    try:
+        sections, paths, prompts, guide = shared_config.load_manifest(path)
+        shared_config.validate_workflow(sections["workflow"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SystemExit(f"invalid shared configuration: {exc}") from exc
+    settings = sections["settings"]
+    CFG.load(settings, env=dict(os.environ), near=path.parent, fallback=ROOT)
+    CFG.field_guide = guide
+    CFG.models_file = paths["models"]
+    CFG_PATH = path
+    FLOW_FILE = paths["workflow"]
+    PROMPTS_USER = path.parent / "prompts"
+    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = sections, paths, prompts
+    CONFIGURED = True
+    return CFG
+
+
 def configure_standalone() -> Cfg:
     """The bin/ scripts' entry: pr-chain.toml, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED
+    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
+    path = _cfg_path()
+    if path.suffix.lower() == ".json":
+        return _configure_manifest(path.resolve())
+    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
     CONFIGURED = True
-    CFG_PATH = _cfg_path()
+    CFG_PATH = path
     if os.environ.get("PR_CHAIN_CONFIG") and not CFG_PATH.exists():
         raise SystemExit(f"PR_CHAIN_CONFIG points at {CFG_PATH}, which does not exist")
     data = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")) if CFG_PATH.exists() else {}
@@ -350,14 +381,20 @@ def ensure_standalone() -> Cfg:
     return CFG if CONFIGURED else configure_standalone()
 
 
+def _updates_table():
+    if SHARED_CONFIG is not None:
+        return shared_config.read_object(SHARED_PATHS["settings"]).get("updates", {})
+    return tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+
+
 def updates_enabled() -> bool:
     """Read the opt-in toggle fresh so `pr-chain updates disable` takes effect in a live loop."""
     if CFG_PATH is None or not CFG_PATH.is_file():
         return False
     try:
-        updates = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+        updates = _updates_table()
         return isinstance(updates, dict) and updates.get("enabled", False) is True
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):
         return False
 
 
@@ -367,13 +404,13 @@ def updates_check_interval_seconds() -> int:
     if CFG_PATH is None or not CFG_PATH.is_file():
         return default
     try:
-        updates = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+        updates = _updates_table()
         if not isinstance(updates, dict):
             return default
         hours = updates.get("check_interval_hours", 6)
         if type(hours) in (int, float) and 0 < hours <= sys.float_info.max / 3600:
             return max(60, round(hours * 3600))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):
         pass
     return default
 
@@ -381,7 +418,8 @@ def updates_check_interval_seconds() -> int:
 def configure(settings: dict, data_dir) -> Cfg:
     """The host plugin's entry: settings as a dict, every folder under data_dir. Reads no environment
     variable and no file, so two installs on one host never share settings or folders."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED
+    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
+    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
     CONFIGURED = True
     data = Path(data_dir)
     CFG.load(dict(settings or {}), env={}, near=data, fallback=data, folder=data)
@@ -394,11 +432,15 @@ def configure(settings: dict, data_dir) -> Cfg:
 
 def prompt_file(name: str) -> Path:
     """The prompt the chain uses: the user's edited copy when there is one, else the kit's."""
+    if SHARED_CONFIG is not None:
+        return SHARED_PROMPTS[name]
     mine = PROMPTS_USER / name
     return mine if mine.is_file() else PROMPTS_BASE / name
 
 
 def prompt_names() -> list:
+    if SHARED_CONFIG is not None:
+        return sorted(SHARED_PROMPTS)
     return sorted({f.name for d in (PROMPTS_BASE, PROMPTS_USER) if d.is_dir() for f in d.glob("*.md") if f.is_file()})
 
 

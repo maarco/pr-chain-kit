@@ -16,6 +16,7 @@ import calendar
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -30,17 +31,45 @@ REPO = kit.REPO
 FIELDS = "state,isDraft,author,headRefOid,baseRefOid,baseRefName,mergeStateStatus,reviewDecision,statusCheckRollup,mergedBy,mergeCommit"
 LOG = kit.work("landings.jsonl")
 APPROVE_ONLY = "--approve-only" in sys.argv[6:]
-# GitHub treats skipped and neutral checks as non-failures for required status checks.
-PASSING = ("SUCCESS", "SKIPPED", "NEUTRAL")
-RED_RESULTS = ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED")
+PASSING = kit.PASSING_RESULTS
+RED_RESULTS = kit.RED_RESULTS
+PLAN_UNAVAILABLE = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
 number, head, approver, reviewed, reviewer = sys.argv[1:6]
 if reviewed != head:
     sys.exit(f"STOP: reviewed {reviewed[:8]} is not the head {head[:8]}; the review must pin the exact head")
 
 
+shared_publisher = None
+expected_base = None
+if os.environ.get("PR_CHAIN_LANDING_OWNERS") or os.environ.get("PR_CHAIN_CONFIG", "").lower().endswith(".json"):
+    import config
+    import shared_landing
+
+    config.configure_standalone()
+    if config.SHARED_CONFIG is not None:
+        expected_base = config.CFG.branch
+        shared_publisher = shared_landing.publisher_from_context(config, os.environ.get(shared_landing.CONTEXT, "{}"),
+                                                                REPO, int(number), head)
+
+
 def gh(user, *args, check=True):
     try:
-        proc = github.run(list(args), env=kit.gh_env(user), check=True)
+        env = kit.gh_env(user)
+        mutating = args[:2] in (("pr", "ready"), ("pr", "merge")) or args[:3] == ("api", "-X", "POST")
+        if shared_publisher is not None and mutating:
+            current = state()
+            if current["headRefOid"] != head or current["state"] != "OPEN":
+                sys.exit(f"STOP: #{number} is {current['state']} at {current['headRefOid']}, expected OPEN at {head}")
+            proc = shared_landing.run(shared_publisher, REPO, int(number), head, user, args, env, base=expected_base)
+        else:
+            proc = github.run(list(args), env=env, check=check)
+            if (not check and proc.returncode == github.EX_LIMITED
+                    and proc.stderr.startswith("GitHub rate limit: paused until ")):
+                # check=False preserves the raw gh response for policy reads. Consult only the local guard so a rate
+                # limit still follows RESULT/LIMITED without starting gh a second time.
+                resource = github.resource_of(args) or "core"
+                github.guard_for(env).check(resource)
+                raise github.Limited(resource, time.time() + github.MIN_BLOCK)
     except github.Limited as lim:  # GitHub paused this account: the chain reads RESULT and retries after `until`
         print(f"RESULT: {lim.result()}")
         sys.exit(github.EX_LIMITED)
@@ -52,7 +81,10 @@ def gh(user, *args, check=True):
 
 
 def state():
-    return json.loads(gh(approver, "pr", "view", number, "-R", REPO, "--json", FIELDS))
+    row = json.loads(gh(approver, "pr", "view", number, "-R", REPO, "--json", FIELDS))
+    if expected_base is not None and row.get("baseRefName") != expected_base:
+        sys.exit(f"STOP: #{number} targets {row.get('baseRefName')}, expected {expected_base}")
+    return row
 
 
 def results(s):
@@ -64,24 +96,36 @@ def required_checks(s):
     branch = quote(s["baseRefName"], safe="")
     endpoint = f"repos/{REPO}/rules/branches/{branch}"
     response = gh(approver, "api", endpoint, check=False)
+    rules_plan_unavailable = False
     if response.returncode:
-        plan_message = "Upgrade to GitHub Pro or make this repository public to enable this feature."
-        if "HTTP 403" not in response.stderr or plan_message not in response.stderr:
+        rules_plan_unavailable = response.stderr.strip() == PLAN_UNAVAILABLE
+        if not rules_plan_unavailable:
             sys.exit(f"STOP: gh api {endpoint} failed: {response.stderr[:300]}")
         rules = []
     else:
         rules = json.loads(response.stdout)
     if not isinstance(rules, list):
         sys.exit(f"STOP: required checks for base {s['baseRefName']} returned an invalid rules response")
-    required = {
-        check.get("context") or check.get("name")
-        for rule in rules if rule.get("type") == "required_status_checks"
-        for check in (rule.get("parameters") or {}).get("required_status_checks", [])
-        if isinstance(check, dict) and (check.get("context") or check.get("name"))
-    }
+    required = set()
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("type"), str) or not rule["type"]:
+            sys.exit(f"STOP: required checks for base {s['baseRefName']} returned an invalid rules response")
+        if rule["type"] != "required_status_checks":
+            continue
+        parameters = rule.get("parameters")
+        if not isinstance(parameters, dict) or not isinstance(parameters.get("required_status_checks"), list):
+            sys.exit(f"STOP: required checks for base {s['baseRefName']} returned an invalid rules response")
+        for check in parameters["required_status_checks"]:
+            context = check.get("context") or check.get("name") if isinstance(check, dict) else None
+            if not isinstance(check, dict) or not isinstance(context, str) or not context:
+                sys.exit(f"STOP: required checks for base {s['baseRefName']} returned an invalid rules response")
+            required.add(context)
     protection = gh(approver, "api", f"repos/{REPO}/branches/{branch}/protection/required_status_checks", check=False)
-    if protection.returncode and "HTTP 404" not in protection.stderr:
-        sys.exit(f"STOP: classic required checks for base {s['baseRefName']} failed: {protection.stderr[:300]}")
+    classic_plan_unavailable = False
+    if protection.returncode:
+        classic_plan_unavailable = protection.stderr.strip() == PLAN_UNAVAILABLE
+        if not classic_plan_unavailable and "HTTP 404" not in protection.stderr:
+            sys.exit(f"STOP: classic required checks for base {s['baseRefName']} failed: {protection.stderr[:300]}")
     classic = json.loads(protection.stdout) if protection.returncode == 0 else {}
     if not isinstance(classic, dict):
         sys.exit(f"STOP: classic required checks for base {s['baseRefName']} returned an invalid response")
@@ -96,12 +140,31 @@ def required_checks(s):
         if not isinstance(context, str) or not context:
             sys.exit(f"STOP: classic required checks for base {s['baseRefName']} returned an invalid response")
         required.add(context)
+    if rules_plan_unavailable and classic_plan_unavailable:
+        # This installation has no server-side gate to report. Keep the chain's configured checks blocking
+        # on the exact PR head instead of silently treating two unavailable policy sources as no requirements.
+        required.update(kit.CHECKS)
+        if not required:
+            sys.exit(f"STOP: GitHub required-check policy for base {s['baseRefName']} is unavailable and no checks are configured")
     return required
 
 
 def not_passing(s, required):
     found = results(s)
     return {name: found.get(name) for name in required if found.get(name) not in PASSING}
+
+
+def require_green(s):
+    required = required_checks(s)
+    missing = not_passing(s, required)
+    if missing:
+        sys.exit(f"STOP: required checks not green on {head[:8]}: {missing}")
+    return required
+
+
+def check_urls(s, required):
+    latest = kit.latest_checks(s["statusCheckRollup"])
+    return {name: latest[name].get("detailsUrl") or latest[name].get("targetUrl") for name in required}
 
 
 def report_optional_red(s, required, reported):
@@ -126,18 +189,15 @@ def latest_dod():
 
 
 s = state()
+expected_base = s["baseRefName"]
 if s["state"] != "OPEN" or s["headRefOid"] != head:
     sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
 if s["author"]["login"] == approver:
     sys.exit(f"STOP: {approver} wrote #{number} and cannot approve it")
-required = required_checks(s)
-missing = not_passing(s, required)
-if missing:
-    sys.exit(f"STOP: required checks not green on {head[:8]}: {missing}")
+required = require_green(s)
 reported_optional = {}
 report_optional_red(s, required, reported_optional)
-ci_runs = {c.get("name") or c.get("context"): c.get("detailsUrl") or c.get("targetUrl")
-           for c in s["statusCheckRollup"] if (c.get("name") or c.get("context")) in required}
+ci_runs = check_urls(s, required)
 print(f"#{number} required checks green on {head[:8]}:", "; ".join(f"{k} {v}" for k, v in sorted(ci_runs.items())))
 if s["mergeStateStatus"] in ("BEHIND", "DIRTY") and not APPROVE_ONLY:
     sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
@@ -156,7 +216,7 @@ print(f"review/independent posted as {status_poster}")
 approved = f"{approver} {head}" in gh(  # one approval per account and commit, however often a land is retried
     approver, "api", "--paginate", f"repos/{REPO}/pulls/{number}/reviews",
     "--jq", '.[] | select(.state == "APPROVED") | "\\(.user.login) \\(.commit_id)"').splitlines()
-if not approved and APPROVE_ONLY:  # pinned to the reviewed commit: a push in these seconds is not approved
+if not approved and (APPROVE_ONLY or shared_publisher is not None):  # pinned to the reviewed commit: a push in these seconds is not approved
     gh(approver, "api", "-X", "POST", f"repos/{REPO}/pulls/{number}/reviews", "-f", f"commit_id={head}",
        "-f", "event=APPROVE", "-f", f"body=Reviewed at {head}")
 elif not approved:
@@ -174,6 +234,10 @@ def record(**row):
 
 
 if APPROVE_ONLY:
+    s = state()
+    if s["state"] != "OPEN" or s["headRefOid"] != head:
+        sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
+    ci_runs = check_urls(s, require_green(s))
     record(base=s.get("baseRefOid"), state=s["state"], approve_only=True,
            optional_red_checks=reported_optional)
     sys.exit(0)
@@ -224,17 +288,24 @@ while True:
 # The merge bot merges an approved, ready, CLEAN PR on its own; merging here too races it
 # ("Merge already in progress"). Wait for the bot, and merge directly only if it has not acted.
 end = time.time() + 240
-while time.time() < end:
+while True:
     s = state()
-    if s["state"] == "MERGED" or s["headRefOid"] != head:
+    if s["state"] != "OPEN" or s["headRefOid"] != head or time.time() >= end:
         break
     time.sleep(15)
 if s["state"] == "OPEN" and s["headRefOid"] == head:
+    review_blocked = s.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
+    if s.get("isDraft") or s["mergeStateStatus"] not in ("CLEAN", "UNSTABLE") or review_blocked:
+        sys.exit(f"STOP: #{number} is no longer ready to merge ({s['mergeStateStatus']}, {s.get('reviewDecision')})")
+    ci_runs = check_urls(s, require_green(s))
     print("the merge bot did not merge within 4 min; merging directly")
     gh(kit.MERGER, "pr", "merge", number, "-R", REPO, "--merge", "--match-head-commit", head)
     time.sleep(3)
 s = state()
 merge = (s.get("mergeCommit") or {}).get("oid")
+if (s["state"] != "MERGED" or s["headRefOid"] != head
+        or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", merge or "")):
+    sys.exit(f"STOP: GitHub has not confirmed a merge of #{number} at {head} into {expected_base}")
 print(f"#{number} {s['state']} by {(s.get('mergedBy') or {}).get('login')} merge commit {merge}")
 record(base=s.get("baseRefOid"), state=s["state"], merge_commit=merge,
        optional_red_checks=reported_optional)

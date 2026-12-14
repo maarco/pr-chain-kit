@@ -6,7 +6,7 @@ anything else. You never push and never post. Edit files in the worktree only if
 tells you to, and only after the verdict is written.
 
 Pinned head: {{HEAD}}
-Current main (base): {{MAIN}}
+Current base branch {{BASE_BRANCH}}: {{MAIN}}
 Worktree, detached at the head: {{WT}}
 PR text: {{DIR}}/pr.md    Linked issues: {{DIR}}/issues.md
 Your scratch folder for probes and notes: {{DIR}}/probes (create it; never put a probe inside the worktree)
@@ -52,21 +52,21 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
 - FAIL only for a defect this PR adds, or a part of its own issue it leaves unfixed. Any P0, P1 or P2 the PR adds is FAIL.
   If every check you ran passed and no probe found anything, write PASS. A defect in code the PR does not touch never fails
   the PR: list it under `Follow-up:` with its P level; the script files each one as its own issue and harmful ones are built first.
-- Follow-up, not FAIL: a part of the issue left unfixed when all three hold: main already has the same gap (the PR does not add
+- Follow-up, not FAIL: a part of the issue left unfixed when all three hold: {{BASE_BRANCH}} already has the same gap (the PR does not add
   it or make it worse), no change inside this PR can close it (an OS or platform limit; show the evidence), and the PR does not
   hide it (an xfail or skip with a reason, or its text names the gap). List it under `Follow-up:`; the script files it as an
   issue. A hold the PR itself declares (do not merge, waiting on a person) is never a follow-up: it stays FAIL.
 - Process drift is never a FAIL. Project rules change while PRs are open (the changelog moved to `changes/` fragments in #855).
   When the code follows the CURRENT rule and only the PR text or checklist describes the older one, that is a P3 note.
-- A commit SHA in the PR text (base, head, a reviewed head) that main or a later fix has moved past is a P3 note: every merge of
-  main makes it stale.
+- A commit SHA in the PR text (base, head, a reviewed head) that {{BASE_BRANCH}} or a later fix has moved past is a P3 note: every merge of
+  {{BASE_BRANCH}} makes it stale.
 - The ORDER of commits that already exist (a test and its fix in one commit, a test after its fix) cannot be changed. Report it
-  as a P3 note and never FAIL for it; red-first is proven in step 6 by restoring main's code. Commits added during this review's
+  as a P3 note and never FAIL for it; red-first is proven in step 6 by restoring {{BASE_BRANCH}}'s code. Commits added during this review's
   own fix round must be red-first (a failing test committed alone before the fix); breaking that is a P2.
 - The UI vision review is NOT your job and its absence is never a finding. This chain shoots fresh screenshots (desktop, 820px,
   390px) after your PASS and a person looks at them before any merge. A PR text that says "UI unreviewed", "held" or
   "screenshots not attached" is expected at this stage: note it under `Not read:` and decide on the code.
-- A merge of main in the history is normal (the script folds main in). Judge `{{MAIN}}...{{HEAD}}`, the PR's own change.
+- A merge of {{BASE_BRANCH}} in the history is normal (the script folds {{BASE_BRANCH}} in). Judge `{{MAIN}}...{{HEAD}}`, the PR's own change.
 - Never FAIL for "I ran out of calls": say what you did not read and decide on what you did.
 
 ## Write the verdict

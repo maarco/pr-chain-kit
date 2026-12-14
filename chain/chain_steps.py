@@ -179,8 +179,9 @@ def agent_redesign(ctx, args):
     pc.set_state(pr, redesigns=tries)
     hv = pc.WORK / "prs" / str(pr) / f"rd{tries}-history.md"
     hv.write_text(f"FAIL\nhead {ctx.first_head}\nFindings:\n" + "\n".join(pc.finding_history(pr, 25)) + "\n")
-    pc.log(f"#{pr} rested {ctx.rested} times: redesign {tries} of {pc.REDESIGN_TRIES} ({pc.REDESIGN_MODEL})")
-    model = pc.resolve_cmd(pc.REDESIGN_MODEL) if not pc.DRY else pc.REDESIGN_MODEL
+    selected = getattr(ctx.a, "redesign_model", None) or pc.REDESIGN_MODEL
+    pc.log(f"#{pr} rested {ctx.rested} times: redesign {tries} of {pc.REDESIGN_TRIES} ({selected})")
+    model = pc.resolve_cmd(selected) if not pc.DRY else selected
     new_head, note = pc.fix(pr, f"rd{tries}", model, hv, ctx.first_head, None, prompt="redesign.md")
     pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
     if new_head == "FETCH-FAILED":
@@ -260,15 +261,17 @@ def fold_main(ctx, args):
     if isinstance(folded, pc.FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
         ctx.head = _head(ctx)
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
-        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n- P1 fold:0 - tests fail once origin/main is merged into this branch - "
-                          "merge origin/main, reproduce, fix; say BLOCKED when main alone fails the same way\n"
+        base_ref = pc.base_remote_ref()
+        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
+                          f"merge {base_ref}, reproduce, fix; say BLOCKED when {pc.CFG.branch} alone fails the same way\n"
                           + "\n".join("    " + ln for ln in str(folded).splitlines()[-40:]) + "\n")
         ctx.verdict, ctx.src = "FAIL", "review replaced by red tests in the fold"
         return "dry" if _verdict(ctx) else "tests_red"
     if folded is None:  # conflict: the fixer resolves it
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-conflict.md"
-        ctx.vp.write_text("FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with main - "
-                          "`git merge origin/main` stops with conflicts; resolve them, keep both sides' intent\n")
+        base_ref = pc.base_remote_ref()
+        ctx.vp.write_text(f"FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with {pc.CFG.branch} - "
+                          f"`git merge {base_ref}` stops with conflicts; resolve them, keep both sides' intent\n")
         ctx.verdict, ctx.head, ctx.src = "FAIL", _head(ctx), "review replaced by a merge conflict"
         return "dry" if _verdict(ctx) else "conflict"
     return "clean"
@@ -680,6 +683,8 @@ def agent_ui_final(ctx, args):
 def mark_ready(ctx, args):
     pc, a = ctx.pc, ctx.a
     pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
+    if getattr(getattr(ctx, "shared", None), "enabled", False) and ctx.dep and ctx.dep.needs_human and not ctx.approved:
+        return "human_gate"  # shared workflow never lets --no-human waive a dependency PR's human gate
     if ((ctx.ui and not a.vision_ok) or (ctx.dep and ctx.dep.needs_human)) and not ctx.approved and not a.no_human:
         return "human_gate"
     if not a.land:

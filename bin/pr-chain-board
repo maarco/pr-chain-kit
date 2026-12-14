@@ -108,7 +108,7 @@ _chain_mod.cache = None
 
 def read_commands():
     try:
-        data = json.loads(COMMANDS_FILE.read_text())
+        data = config.shared_config.read_object(MODELS_FILE)["commands"] if config.SHARED_CONFIG is not None else json.loads(COMMANDS_FILE.read_text())
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -293,11 +293,23 @@ def provider_rate(provider_name, model):
     return rate, True
 
 
+def read_role_models():
+    models = config.shared_config.read_object(MODELS_FILE)
+    return models["role_models"] if config.SHARED_CONFIG is not None else models
+
+
+def save_model_entry(section, key, value, legacy_path, legacy_data):
+    if config.SHARED_CONFIG is not None:
+        config.shared_config.update_model_entries(MODELS_FILE, section, {key: value})
+    else:
+        write_atomic(legacy_path, json.dumps(legacy_data, indent=2, sort_keys=True) + "\n")
+
+
 def command_uses(name):
     """Where cmd:<name> is referenced by stages, profiles, or provider entries."""
     ref = f"cmd:{name}"
     try:
-        cur = json.loads(MODELS_FILE.read_text())
+        cur = read_role_models()
     except Exception:
         cur = {}
     stages = sorted(r for r, v in cur.items() if v == ref)
@@ -325,7 +337,7 @@ def validate_command(name, cmd):
 
 def read_profiles():
     try:
-        data = json.loads(PROFILES_FILE.read_text())
+        data = config.shared_config.read_object(MODELS_FILE)["profiles"] if config.SHARED_CONFIG is not None else json.loads(PROFILES_FILE.read_text())
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -389,16 +401,12 @@ PROMPT_USE = {"review.md": "review and audit agents", "review-fix.md": "added to
               "addendum.md": "merge-only addendum after main moves", "build.md": "issue builder", "scout.md": "issue scout"}
 
 
-def prompt_files():
-    return [config.prompt_file(n) for n in config.prompt_names()]
-
-
 def config_state():
     models = {}
     cfg = {}
     if MODELS_FILE.exists():
         try:
-            cfg = json.loads(MODELS_FILE.read_text())
+            cfg = read_role_models()
         except Exception:
             cfg = {}
     chain = _chain_mod()
@@ -425,7 +433,8 @@ def config_state():
     profiles = [{"name": n, "models": p, "active": p == file_map}
                 for n, p in sorted(read_profiles().items())]
     chains, agents, loop_cmd = running_chains()
-    return {"prompts": [dict(name=f.name, text=f.read_text(), use=PROMPT_USE.get(f.name, "")) for f in prompt_files()],
+    return {"prompts": [dict(name=name, text=config.prompt_file(name).read_text(), use=PROMPT_USE.get(name, ""))
+                        for name in config.prompt_names()],
             "models": models, "builtins": BUILTIN_MODELS, "models_file": str(MODELS_FILE),
             "commands": commands, "labels": labels, "profiles": profiles,
             "provider_state": provider_state(),
@@ -466,10 +475,13 @@ def backup_models():
 def write_models(m):
     """Write a full role->model map (empty values drop the role)."""
     backup_models()
+    if config.SHARED_CONFIG is not None:
+        config.shared_config.update_model_entries(MODELS_FILE, "role_models", m)
+        return
     cur = {}
     if MODELS_FILE.exists():
         try:
-            cur = json.loads(MODELS_FILE.read_text())
+            cur = read_role_models()
         except Exception:
             cur = {}
     cur.update({k: v for k, v in m.items() if v})
@@ -480,6 +492,13 @@ def write_models(m):
 
 
 def apply_config(body):
+    try:
+        return _apply_config(body)
+    except (KeyError, ValueError) as exc:
+        return False, str(exc)
+
+
+def _apply_config(body):
     """Validate and apply one POST from the config page. Returns (ok, saved-message).
 
     Profile operations run first and return before anything else writes, so a rejected
@@ -523,7 +542,7 @@ def apply_config(body):
         hist = PROMPT_DIR / ".history"
         hist.mkdir(parents=True, exist_ok=True)
         (hist / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}").write_text(old)
-        write_atomic(PROMPT_DIR / name, text if text.endswith("\n") else text + "\n")  # the user's copy; the kit's stays as shipped
+        write_atomic(f if config.SHARED_CONFIG is not None else PROMPT_DIR / name, text if text.endswith("\n") else text + "\n")  # the user's copy; the kit's stays as shipped
         return True, f"prompt saved: {name} (old copy in prompts/.history)"
     if "save_command" in body:
         c = body["save_command"] if isinstance(body["save_command"], dict) else {}
@@ -534,7 +553,7 @@ def apply_config(body):
         cmds = read_commands()
         existed = name in cmds
         cmds[name] = cmd
-        write_atomic(COMMANDS_FILE, json.dumps(cmds, indent=2, sort_keys=True) + "\n")
+        save_model_entry("commands", name, cmds.get(name), COMMANDS_FILE, cmds)
         saved.append(f"command {'updated' if existed else 'added'}: {name}")
         return True, "; ".join(saved)
     if "delete_command" in body:
@@ -548,7 +567,7 @@ def apply_config(body):
                 ([f"stages {', '.join(stages)}"] if stages else []) + ([f"profiles {', '.join(profs)}"] if profs else [])
                 + ([f"providers {', '.join(providers)}"] if providers else []))
         del cmds[name]
-        write_atomic(COMMANDS_FILE, json.dumps(cmds, indent=2, sort_keys=True) + "\n")
+        save_model_entry("commands", name, cmds.get(name), COMMANDS_FILE, cmds)
         return True, f"command deleted: {name}"
     if "save_profile" in body:
         name = body["save_profile"]
@@ -560,7 +579,7 @@ def apply_config(body):
         profiles = read_profiles()
         existed = name in profiles
         profiles[name] = {k: v for k, v in sorted(body["models"].items()) if v}
-        write_atomic(PROFILES_FILE, json.dumps(profiles, indent=2, sort_keys=True) + "\n")
+        save_model_entry("profiles", name, profiles.get(name), PROFILES_FILE, profiles)
         saved.append(f"profile {'overwrote' if existed else 'saved'}: {name}")
     if "apply_profile" in body:
         name = body["apply_profile"]
@@ -575,7 +594,7 @@ def apply_config(body):
         if not isinstance(name, str) or name not in profiles:
             return False, f"no such profile: {name!r}"
         del profiles[name]
-        write_atomic(PROFILES_FILE, json.dumps(profiles, indent=2, sort_keys=True) + "\n")
+        save_model_entry("profiles", name, profiles.get(name), PROFILES_FILE, profiles)
         saved.append(f"profile deleted: {name}")
     if "models" in body and "save_profile" not in body:
         err = validate_models(body["models"])

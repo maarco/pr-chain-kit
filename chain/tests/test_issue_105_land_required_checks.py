@@ -33,6 +33,8 @@ def fake_sleep(seconds):
     if os.path.realpath(sys._getframe(1).f_code.co_filename) != land:
         return real_sleep(seconds)
     now[0] += seconds
+    if now[0] >= 1_800_000_240:
+        open(os.path.join(os.environ["FAKE_GH"], "bot-wait-elapsed"), "a").close()
 time.time = lambda: now[0]
 time.sleep = fake_sleep
 sys.argv = sys.argv[1:]
@@ -61,6 +63,15 @@ elif a[:2] == ["pr", "view"]:
     pr = dict(world["pr"])
     if world["required_red"]:
         pr["statusCheckRollup"][0]["conclusion"] = "FAILURE"
+    if world["changes_after"] and os.path.exists(d + "/" + world["changes_after"]):
+        if world["change"] == "red":
+            pr["statusCheckRollup"][0]["conclusion"] = "FAILURE"
+        elif world["change"] == "dismiss":
+            pr["reviewDecision"] = "REVIEW_REQUIRED"
+        else:
+            # The API does not promise chronological order; the older green is listed last.
+            pr["statusCheckRollup"].insert(0, {"name": "ci/tests", "conclusion": "SUCCESS",
+                "startedAt": "2026-12-14T10:01:00Z", "detailsUrl": "https://example.com/new-run"})
     if os.path.exists(d + "/merged"):
         pr.update(state="MERGED", mergeStateStatus="UNKNOWN", mergedBy={"login": "bot"}, mergeCommit={"oid": "c" * 40})
     print(json.dumps(pr))
@@ -69,15 +80,17 @@ elif a[:2] == ["pr", "review"]:
 elif a[:2] == ["pr", "merge"]:
     open(d + "/merged", "w").close()
 elif a[0] == "api" and any(x.endswith("/reviews") for x in a):
+    if "event=APPROVE" in a:
+        open(d + "/approved", "w").close()
     print("")
 else:
     print("{}")
 '''
 
 
-def land(required_red=False, required_result="SUCCESS", classic_required=False, approve_only=False):
+def land(required_red=False, required_result="SUCCESS", classic_required=False, approve_only=False, changes_after=None, change="red"):
     mode = "classic-required" if classic_required else "required-red" if required_red else "required-" + required_result.lower()
-    fake = tmp / mode
+    fake = tmp / (f"{changes_after}-{change}" if changes_after else mode)
     fake.mkdir(exist_ok=True)
     gh = fake / "gh"
     gh.write_text(fake_gh)
@@ -86,13 +99,16 @@ def land(required_red=False, required_result="SUCCESS", classic_required=False, 
         "required_red": required_red,
         "required_result": required_result,
         "classic_required": classic_required,
+        "changes_after": changes_after,
+        "change": change,
         "pr": {
             "state": "OPEN", "isDraft": False, "author": {"login": "contributor"},
             "headRefOid": head, "baseRefOid": base, "baseRefName": "main",
             "mergeStateStatus": "UNSTABLE", "reviewDecision": "APPROVED",
             "mergedBy": None, "mergeCommit": None,
             "statusCheckRollup": [
-                {"name": "ci/tests", "conclusion": required_result},
+                {"name": "ci/tests", "conclusion": required_result, "startedAt": "2026-12-14T10:00:00Z",
+                 "detailsUrl": "https://example.com/old-run"},
                 {"name": "import-smoke", "conclusion": "FAILURE"},
                 {"name": "voice-smoke", "conclusion": "SKIPPED"},
                 {"name": "neutral-smoke", "conclusion": "NEUTRAL"},
@@ -123,6 +139,20 @@ check("optional FAILURE is reported in the land output for the ledger",
 check("optional FAILURE is persisted in the landing ledger", rows[-1].get("optional_red_checks"),
       {"import-smoke": "FAILURE"})
 
+for event, approve_only in (("bot-wait-elapsed", False), ("approved", True)):
+    code, output, writes, landed, audit = land(approve_only=approve_only, changes_after=event)
+    check(f"{event}: a required check that turned red stops landing",
+          (code != 0, "ci/tests" in output and "not green" in output), (True, True))
+    check(f"{event}: no merge request or successful landing record",
+          (any(call[:2] == ["pr", "merge"] for call in writes), landed, audit), (False, False, []))
+
+    code, output, writes, landed, audit = land(approve_only=approve_only, changes_after=event, change="rerun")
+    check(f"{event}: the ledger links the newest passing run at the final check",
+          (code, (audit[-1]["ci"] if audit else {})), (0, {"ci/tests": "https://example.com/new-run"}))
+
+rc, out, calls, merged, rows = land(changes_after="bot-wait-elapsed", change="dismiss")
+check("dismissed approval blocks direct merge", (rc != 0, merged, rows), (True, False, []))
+
 rc, out, calls, merged, rows = land(required_red=True)
 check("required FAILURE stops before approval or merge", (rc != 0, merged,
       any(call[:2] == ["pr", "review"] for call in calls)), (True, False, False))
@@ -130,6 +160,11 @@ check("required FAILURE stops before approval or merge", (rc != 0, merged,
 for result in ("SKIPPED", "NEUTRAL"):
     rc, out, calls, merged, rows = land(required_result=result)
     check(f"required {result} is not treated as red", (rc, merged), (0, True))
+
+for result in ("ACTION_REQUIRED", "STARTUP_FAILURE"):
+    rc, out, calls, merged, rows = land(required_result=result)
+    check(f"required {result} stops the final landing wait", (rc != 0, "ci/tests" in out, merged),
+          (True, True, False))
 
 rc, out, calls, merged, rows = land(required_red=True, classic_required=True, approve_only=True)
 protection_read = any(call[0] == "api" and "/protection/required_status_checks" in call[1] for call in calls)

@@ -54,6 +54,8 @@ elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
     print(json.dumps({"contexts": [], "checks": []}))
 elif a[:2] == ["pr", "view"]:
     w = json.load(open(d + "/world.json")); pr = dict(w["pr"])
+    if os.path.exists(d + "/approved"):
+        pr["reviewDecision"] = "APPROVED"
     if os.path.exists(d + "/merged"):
         pr.update(state="MERGED", mergeStateStatus="UNKNOWN", reviewDecision="APPROVED",
                   mergedBy={"login": "owner"}, mergeCommit={"oid": "e" * 40})

@@ -3,13 +3,16 @@ It holds no chain logic: every routing decision is a step's outcome word plus an
 import json
 import os
 from collections import defaultdict
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 
 import chain_steps
+import shared_steps
 
 import config  # noqa: E402
 FLOW_PATH = config.FLOW_FILE  # PR_CHAIN_FLOW: try a variant; [limits] in pr-chain.toml applies on top
+STEPS = {**chain_steps.STEPS, **shared_steps.STEPS}
 
 
 class Live:
@@ -29,13 +32,36 @@ def limit_of(ctx, key):
     v = getattr(ctx.a, key, None)  # --max-rounds and friends override flow.json for one run; -1 = no limit
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return float("inf") if v == -1 else v
+    if key in ctx.limits:
+        return ctx.limits[key]
     return ctx.pc.LIM[key]
 
 
-def check(flow):
+def stage_arguments(arguments, node):
+    """Resolve this step's model from the selected profile and per-run CLI overrides."""
+    requested = node.get("settings", {}).get("model_role")
+    if requested is None:
+        return arguments
+    target = (node.get("args") or {}).get("role") or {
+        "shared_build": "build", "shared_scout": "scout"
+    }.get(node["do"])
+    if target is None:
+        raise ValueError(f"{node['do']} has no agent role to configure")
+    if requested == target:
+        return arguments
+    model = getattr(arguments, f"{requested}_model", None)
+    if not model:
+        raise ValueError(f"no model is configured for role {requested}")
+    scoped = copy(arguments)
+    setattr(scoped, f"{target}_model", model)
+    return scoped
+
+
+def check(flow, steps=None):
     """Problems that would stop the engine mid-run, found before it starts: unknown steps, edges to nowhere."""
+    steps = STEPS if steps is None else steps
     nodes, ends = flow["nodes"], flow["end_states"]
-    bad = [f"{k}: unknown step {v['do']!r}" for k, v in nodes.items() if v["do"] not in chain_steps.STEPS]
+    bad = [f"{k}: unknown step {v['do']!r}" for k, v in nodes.items() if v["do"] not in steps]
     bad += [f"{k}: {o} -> {t} goes nowhere" for k, v in nodes.items() for o, t in v["next"].items() if t not in nodes and t not in ends]
     bad += [f"{k}: on_limit -> {v['on_limit']} goes nowhere" for k, v in nodes.items() if v.get("on_limit") and v["on_limit"] not in nodes
             and v["on_limit"] not in ends]
@@ -122,31 +148,72 @@ def dead_ends(flow):
     return bad
 
 
-def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None):
+def load_flow():
+    """Load the shared graph only when the split manifest loader opted in; otherwise preserve flow.json."""
+    shared = getattr(config, "SHARED_CONFIG", None)
+    if not isinstance(shared, dict):
+        return config.load_flow()
+    flow = shared.get("workflow")
+    if not isinstance(flow, dict):
+        raise TypeError("split configuration workflow must be an object")
+    # Do not mutate the configuration snapshot held by the loader. The normal config's explicit
+    # limit overrides retain their old precedence over the values in the workflow file.
+    flow = json.loads(json.dumps(flow))
+    for key, value in getattr(config.CFG, "limits", {}).items():
+        if key not in flow.get("limits", {}):
+            raise ValueError(f"configured limit {key!r} is absent from shared workflow")
+        flow["limits"][key]["value"] = value
+    for name in ("agent_timeout_minutes", "daily_token_cap"):
+        if name in flow.get("limits", {}):
+            config.agent_limit(flow["limits"][name]["value"], name)
+    for role, value in flow.get("agent_calls", {}).items():
+        config.agent_limit(value, f"agent_calls.{role}")
+    return flow
+
+
+def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry=None, context=None):
     pc = Live(g)
-    flow = flow or config.load_flow()
+    flow = flow or load_flow()
     problems = check(flow)
     if problems:
+        if getattr(config, "SHARED_CONFIG", None) is not None:
+            pc.log("shared workflow is invalid: " + "; ".join(problems)[:300])
+            return "ERROR"
         return pc.die(pr, "ERROR", "flow.json: " + "; ".join(problems)[:300])
     nodes, ends = flow["nodes"], flow["end_states"]
-    ctx = SimpleNamespace(pc=pc, pr=pr, a=a, from_gate=from_gate, approved=approved, seed=seed, counts=defaultdict(int), why="",
-                          ended=None, node=None)
+    limits = {k: (float("inf") if v["value"] == -1 else v["value"]) for k, v in flow.get("limits", {}).items()}
+    ctx = SimpleNamespace(pc=pc, pr=pr, a=a, from_gate=from_gate, approved=approved, seed=seed,
+                          counts=defaultdict(int), why="", ended=None, node=None,
+                          external_entry=entry, limits=limits, external_context=dict(context or {}))
     chain_steps.init(ctx)
+    shared_steps.init(ctx)
     at, steps = flow["start"], 0
     while True:
+        # An issue can hand off to a different numbered PR during this run.
+        pr = ctx.pr
         if at in ends:
             if ends[at].get("no_die"):
+                if ctx.shared.enabled:
+                    return shared_steps.finish(ctx, at, ends[at])
                 return at
+            if ctx.shared.enabled:
+                return shared_steps.finish(ctx, at, ends[at])
             return pc.die(pr, at, ctx.why or ends[at]["means"])
         steps += 1
-        if steps > pc.LIM["max_steps"]:
+        if steps > limits.get("max_steps", pc.LIM["max_steps"]):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
             continue
         node, ctx.node = nodes[at], at
+        if ctx.shared.enabled and node.get("settings", {}).get("enabled") is False:
+            ctx.why, at = f"workflow step {at} is disabled in the shared configuration", "STOPPED"
+            continue
         if node.get("kind") == "agent":
             why = pc.cap_stop(pr)
             if why:
                 ctx.why = why
+                if ctx.shared.enabled:
+                    at = "NEEDS-PERSON"
+                    continue
                 return pc.die(pr, "NEEDS-PERSON", ctx.why)
         if node.get("uncount"):
             ctx.counts[node["uncount"]] -= 1
@@ -160,8 +227,37 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None):
         if node.get("kind") == "agent" and pc.STOPFILE.exists():
             ctx.why, at = "STOP file", "STOPPED"
             continue
-        outcome = chain_steps.STEPS[node["do"]](ctx, node.get("args") or {})
+        if ctx.shared.enabled:
+            scope = getattr(pc, "set_shared_operation_scope", None)
+            if callable(scope):
+                counts = ",".join(f"{key}={value}" for key, value in sorted(ctx.counts.items()))
+                scope(f"{at}:{counts}")
+        if ctx.shared.enabled and not shared_steps.before_node(ctx, node):
+            at = "CLAIMED"
+            continue
+        # Keep legacy tests and plugins that replace chain_steps.STEPS live. The shared registry contains
+        # only the split-manifest handlers, while validation uses the merged registry above.
+        handler = chain_steps.STEPS.get(node["do"])
+        if handler is None:
+            handler = shared_steps.STEPS[node["do"]]
+        try:
+            if ctx.shared.enabled:
+                ctx.a = stage_arguments(a, node)
+            outcome = handler(ctx, node.get("args") or {})
+        except Exception as exc:
+            if not ctx.shared.enabled:
+                raise
+            ctx.why = f"shared workflow step {at} failed safely: {str(exc)[:160]}"
+            pc.log(f"#{pr} {ctx.why}")
+            at = "RECOVERY-RETRY"
+            continue
+        finally:
+            if ctx.shared.enabled:
+                ctx.a = a
         if outcome == "ended":  # the step ended the run itself (the human gate posts and parks); its status stands
+            if ctx.shared.enabled:
+                status = str(ctx.ended or "RECOVERY-RETRY")
+                return shared_steps.finish(ctx, status, ends.get(status, {"group": "parked", "means": ctx.why or status}))
             return ctx.ended
         pc.log(f"#{pr} [{at}] {outcome}")
         nxt = node["next"].get(outcome)

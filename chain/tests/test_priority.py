@@ -25,6 +25,17 @@ check("label_prio none", pc.label_prio(L("bug")), 9)
 check("label_prio plain names", pc.label_prio(["priority/p2", "priority/p1"]), 1)
 check("linked_issues all sources", pc.linked_issues({"closingIssuesReferences": [{"number": 1}], "body": "Fixes #2",
       "title": "x (#3)", "headRefName": "fix/issue-4-y"}), {1, 2, 3, 4})
+check("linked_issues excludes foreign closing references", pc.linked_issues({
+      "closingIssuesReferences": [
+          {"number": 5, "repository": {"nameWithOwner": pc.REPO}},
+          {"number": 6, "repository": {"nameWithOwner": "someone/else"}},
+      ],
+      "body": "Fixes #7 and closes someone/else#8",
+}), {5, 7})
+check("legacy linked_issues retains unknown owner", pc.linked_issues({
+      "closingIssuesReferences": [{"number": 8}]}), {8})
+check("shared linked_issues rejects unknown owner", pc.linked_issues({
+      "closingIssuesReferences": [{"number": 8}]}, require_repository=True), set())
 check("linked_issues missing fields", pc.linked_issues({}), set())
 
 # ---- pick_issue: priority beats ready-for-agent; nothing else taken
