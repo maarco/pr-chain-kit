@@ -83,6 +83,7 @@ assert "other non-aggregate jobs were unfinished (ci/tests (heavy a)=cancelled)"
 # An actual child-job failure, or a failure in a non-aggregate step, remains a real CI finding.
 assert diagnosis_for(jobs(real_failure=True)) is None
 assert diagnosis_for(jobs(bad_aggregate_step=True)) is None
+assert diagnosis_for(jobs(unavailable=False)) is None
 assert pc.batch_runner_diagnosis(["ci/tests", "ci/standards-check"], ROLLUP) is None
 
 # The first observation requests one rerun and persists its attempt before the next chain lap.
