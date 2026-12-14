@@ -900,11 +900,15 @@ def chain_pushed(head):
 
 def exclusion(n, branch):
     """Why exclude.txt keeps PR n (head branch `branch`) out, or None."""
-    if n in excluded():
-        return "excluded: " + excluded()[n]
-    for prefix, why in excluded_branches().items():
-        if branch.startswith(prefix):
-            return f"excluded: branch {prefix}*: {why}"
+    try:
+        numbered = excluded()
+        if n in numbered:
+            return "excluded: " + numbered[n]
+        for prefix, why in excluded_branches().items():
+            if branch.startswith(prefix):
+                return f"excluded: branch {prefix}*: {why}"
+    except (OSError, UnicodeError):
+        return "excluded: exclude.txt is unreadable; skipping to preserve operator exclusions"
     return None
 
 
@@ -1367,6 +1371,15 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
+def bind_stage_tmp(cmd, env):
+    """Rebind the stage's own temp folder writable after the read-only binds of a bwrap command."""
+    tmp = env.get("TMPDIR")
+    if Path(cmd[0]).name != "bwrap" or not tmp or Path(tmp).parent != Path(WT_ROOT).resolve():
+        return cmd
+    boundary = cmd.index("--")
+    return [*cmd[:boundary], "--bind", tmp, tmp, *cmd[boundary:]]
+
+
 class AgentRunLimit(Exception):
     """An agent launch would exceed the PR-wide run limit."""
 
@@ -1515,6 +1528,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None):
     if read_only or profile is not None:
         try:
             cmd = readonly_agent_command(role, cmd, outdir, profile=profile, home=home)
+            cmd = bind_stage_tmp(cmd, env)
         except Exception as e:
             log(f"#{pr} {role} agent not started: {e}")
             result = dict(rc=125, secs=0, turns=None, cost=None, provider=provider_for_model(model)[0],
@@ -2882,9 +2896,21 @@ def ci_findings(pr, rnd, head, bad, foreign=None):
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
         if m:
-            log_ = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-            lines = ([re.sub(r"^.*?Z ", "", ln) for ln in log_.splitlines()] if foreign else
-                     [msg[:300] for ln in log_.splitlines() if CI_FAILURE_LINE_RE.search(msg := re.sub(r"^.*?Z ", "", ln))][-25:])
+            result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--log-failed", timeout=180)
+            if result.returncode or not result.stdout:
+                result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120)
+            entries = []
+            for ln in result.stdout.splitlines():
+                msg = re.sub(r"^.*?Z ", "", ln)
+                job = ln.split("\t", 1)[0] if "\t" in ln else ""
+                entries.append((msg, f"{job}: {msg}" if job else msg))
+            if foreign:
+                lines = [line for _, line in entries]
+            else:
+                failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
+                recent = failures[-25:]
+                lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
+                         if "##[error]" in msg or (msg, line) in recent]
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
@@ -4733,7 +4759,13 @@ def resume_all(a):
         if STOPFILE.exists():
             break
         try:
+            if why := exclusion(pr, ""):
+                log(f"#{pr} {why}")
+                continue
             info = pr_info(pr)
+            if why := exclusion(pr, info.get("headRefName") or ""):
+                log(f"#{pr} {why}")
+                continue
             if info["state"] != "OPEN":
                 results.append((pr, die(pr, "MERGED" if info["state"] == "MERGED" else "CLOSED", f"PR is {info['state']}")))
                 continue

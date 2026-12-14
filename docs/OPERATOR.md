@@ -35,6 +35,8 @@ At landing, the helper reads the active required status checks for the PR's base
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
 treats rulesets as empty and still checks classic branch protection. Other ruleset API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
+Merge-flow requires every distinct check run sharing a required name to pass; with no required names,
+every reported check must pass.
 A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
@@ -118,6 +120,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    A push that changes no UI file (`[ui] paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
+   When a required Actions check is red, the fixer receives failure lines and error annotations from failed jobs
+   in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line.
 
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
@@ -258,7 +262,7 @@ is missing from this page or the README.
 
 | Section | Key | Default | Meaning |
 | --- | --- | --- | --- |
-| `[repo]` | `slug` | unset | `owner/name`; env `KIT_REPO` wins |
+| `[repo]` | `slug` | unset | String `owner/name`; env `KIT_REPO` wins. Non-string values are rejected. |
 | | `default_branch` | `"main"` | the branch PRs merge into |
 | | `checkout` | `~/dev/repo` | a local checkout of `slug`, its default branch kept read-only; env `KIT_CHECKOUT` wins |
 | | `python` | `<checkout>/.venv/bin/python` | interpreter with the repo's dev deps; env `KIT_PYTHON` wins |
@@ -302,7 +306,7 @@ is missing from this page or the README.
 | | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; selected profiles require Linux bubblewrap, while unlisted stages keep the existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
-| `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off |
+| `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
@@ -477,7 +481,9 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
 - Agents and commands run from a stage worktree use a private temp folder beside that worktree. An existing symlink at that
   temp folder is rejected; fresh stage setup removes the link itself. Removing the worktree removes the temp folder too;
   `pr-chain doctor` reports when system temp usage is above 80%.
-- `<work>/exclude.txt` lists PRs `pick` must skip, one per line as `<pr> <reason>`.
+- `<work>/exclude.txt` lists PRs that `pick`, `resume`, and batch landing skip, one per line as `<pr> <reason>` or
+  `branch:<prefix> <reason>` to skip every PR whose head branch starts with that prefix. Resume logs the exclusion and
+  leaves the PR's waiting state unchanged.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 
 ### Recovering a stage after a controller crash

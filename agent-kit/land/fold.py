@@ -183,7 +183,13 @@ def configured_checks():
         if not files:
             continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
-        t = dev_run(*cmd, check=False, env=env, timeout=c["timeout"], merge_output=True)
+        try:
+            t = dev_run(*cmd, check=False, env=env, timeout=c["timeout"], merge_output=True)
+        except subprocess.TimeoutExpired as exc:
+            output = exc.stdout or b""
+            out = output.decode(errors="replace") if isinstance(output, bytes) else output
+            bad.append(f"{c['name']}: {out[-1500:]}\n{c['name']}: timed out after {c['timeout']} s")
+            continue
         out = t.stdout.strip()
         print(f"{c['name']}:", out.splitlines()[-1] if out else f"exit {t.returncode}")
         if t.returncode:

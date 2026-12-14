@@ -137,6 +137,8 @@ class Cfg:
         trip = data.get("tripwire", {})
         proj = data.get("project", {})
         notify = data.get("notify", {})
+        if not isinstance(notify, dict):
+            raise SystemExit("pr-chain.toml [notify] must be a table")
         updates = data.get("updates", {})
         budgets = data.get("budgets", {})
         tools = data.get("tools", {})
@@ -155,7 +157,9 @@ class Cfg:
             "overrides": budgets.get("overrides", {}),
         }
 
-        self.slug = env.get("KIT_REPO") or repo.get("slug") or ""
+        self.slug = env.get("KIT_REPO") or repo.get("slug", "")
+        if not isinstance(self.slug, str):
+            raise SystemExit("pr-chain.toml [repo] slug must be a string")
         self.owner, _, self.name = self.slug.partition("/")
         # unset, malformed or the template placeholder: not configured. Nothing crashes; callers check this flag.
         self.configured = bool(SLUG_RE.match(self.slug)) and self.slug != TEMPLATE_SLUG
