@@ -640,7 +640,12 @@ def escalation_failure_reason(outdir, model, res=None, error=None, log_snapshot=
                         continue
                     if same_prefix and stat.st_size > before[1]:
                         offset = before[1]
-                log_file.seek(max(offset, stat.st_size - 12000))
+                if stat.st_size - offset > 24000:
+                    log_file.seek(offset)
+                    snippets.append(log_file.read(12000).decode("utf-8", errors="replace"))
+                    log_file.seek(stat.st_size - 12000)
+                else:
+                    log_file.seek(offset)
                 snippets.append(log_file.read().decode("utf-8", errors="replace"))
         except OSError:
             pass
