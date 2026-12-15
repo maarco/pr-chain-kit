@@ -17,7 +17,6 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name
 loader.exec_module(pc)
 __import__("gh_legacy").legacy(pc)
 import chain_steps
-import shared_steps
 
 
 def check(name, result, *, state=None, started=None, created=None, url=""):
@@ -179,6 +178,8 @@ class CiStatusOutcomes(unittest.TestCase):
             self.assertEqual(pc.wait_ci(7, "head"), "HEAD-MOVED")
 
     def test_shared_review_ci_checkpoint_uses_the_folded_head(self):
+        import shared_steps
+
         saved = {}
         pc_stub = types.SimpleNamespace(
             DRY=False, ci_pending=lambda _pr, head: head == "folded-head",
