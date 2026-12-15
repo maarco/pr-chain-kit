@@ -339,7 +339,7 @@ def ci_pending_review(ctx, args):
         pending, unreadable = True, True
     if not pending:
         return "settled"
-    h = _head(ctx)  # ci_wait_at: when this head started waiting; resume rechecks without launching an agent
+    ctx.head = h = _head(ctx)  # Keep the portable checkpoint pinned to the head saved for CI resume.
     pc.set_state(ctx.pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (ctx.st0.get("ci_wait_at") or {}).get(h) or pc.time.time()},
                  ci_wait_round=_rnd(ctx), ci_wait_key=ctx.prev_key)  # the next run goes on from this round
     ctx.why = ("required CI status is unreadable; resume retries the read" if unreadable
