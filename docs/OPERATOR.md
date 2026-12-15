@@ -101,6 +101,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
 3. FAIL → FIX (new agent, red-first, commits locally; the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
+   When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
+   the pinned base in its private checkout. The controller verifies that the fix includes that base before publishing the branch.
 4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,

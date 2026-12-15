@@ -834,7 +834,7 @@ class IsolatedCommand:
         return self.workspace_git_root or self.workspace_mount.copied
 
     def prepare_conflicted_merge(self, merge_head: str) -> None:
-        """Recreate the pinned merge for a fixer in its private worktree."""
+        """Replay the controller's pending merge in the private fixer worktree."""
         root = self.workspace_git_root
         if root is None or self.workspace_head is None or not self.workspace_mount.writable:
             raise WorkerIsolationError("a conflicted merge requires a writable private Git worktree")
@@ -856,8 +856,10 @@ class IsolatedCommand:
         except checkpoint.CheckpointError as exc:
             raise WorkerIsolationError(f"private merge base failed checkpoint policy: {exc}") from exc
         result = _run(["git", "-C", str(root), "merge", "--no-edit", "--no-commit", merge_head], check=False)
-        if result.returncode != 1 or not _git(root, "ls-files", "-u", "-z"):
-            raise WorkerIsolationError("private checkout could not reproduce the expected merge conflict")
+        if result.returncode not in (0, 1) or _git(
+            root, "rev-parse", "--verify", "-q", "MERGE_HEAD", check=False,
+        ) != merge_head:
+            raise WorkerIsolationError("private checkout did not start the pinned merge")
 
     def sync_git_workspace(self) -> str:
         """Import a descendant commit and its exact staged, working, and allowed untracked state."""

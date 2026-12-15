@@ -3377,16 +3377,19 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             shared_worker = config.SHARED_CONFIG is not None
             m = sh("git", "-C", str(wt), "merge", "--no-edit", main if shared_worker else base_ref)
             if m.returncode:
-                files = sh("git", "-C", str(wt), "diff", "--name-only", "--diff-filter=U").stdout.split()
                 # rerere can stage the resolution while leaving MERGE_HEAD in place.
                 if shared_worker and sh(
                     "git", "-C", str(wt), "rev-parse", "--verify", "-q", "MERGE_HEAD",
                 ).stdout.strip() == main:
                     sh("git", "-C", str(wt), "merge", "--abort", check=True)
                     worker_merge_head = main
-                merge_target = worker_merge_head or base_ref
-                state = (f"`git merge {merge_target}` stopped with CONFLICTS. Resolve them first, keep both sides' intent, "
-                         f"`git commit --no-edit`. Conflicted files: {', '.join(files)}")
+                    state = (f"The private checkout has a pending merge of `{main}`. "
+                             "Run `git status`, resolve any conflicts while keeping both sides' intent, "
+                             "and run `git commit --no-edit`.")
+                else:
+                    files = sh("git", "-C", str(wt), "diff", "--name-only", "--diff-filter=U").stdout.split()
+                    state = (f"`git merge {base_ref}` stopped with CONFLICTS. Resolve them first, keep both sides' intent, "
+                             f"`git commit --no-edit`. Conflicted files: {', '.join(files)}")
             else:
                 state = f"{base_ref} was merged in cleanly (merge commit made)."
         brief = d / "brief.md"
