@@ -23,10 +23,10 @@ runners = importlib.import_module("runners")
 class ContainerEgressProfileTest(unittest.TestCase):
     def test_profile_allowlist_is_validated_and_normalized(self) -> None:
         profiles = config._sandbox_profiles({
-            "build": {"egress_allowlist": ["API.Example.com", "packages.example.org"]},
+            "build": {"egress_allowlist": ["API.Example.com", "packages.example.org", "bücher.example"]},
         })
         self.assertEqual(profiles["build"]["egress_allowlist"],
-                         ("api.example.com", "packages.example.org"))
+                         ("api.example.com", "packages.example.org", "xn--bcher-kva.example"))
         self.assertIsNone(config._sandbox_profiles({"legacy": {}})["legacy"]["egress_allowlist"])
         self.assertEqual(config._sandbox_profiles({"closed": {"egress_allowlist": []}})["closed"]["egress_allowlist"], ())
         with self.assertRaisesRegex(SystemExit, "egress_allowlist"):
@@ -53,6 +53,9 @@ class ContainerEgressProfileTest(unittest.TestCase):
 
         self.assertTrue(any(command[1:3] == ["network", "create"] and "--internal" in command
                             for command in commands))
+        network_create = next(command for command in commands if command[1:3] == ["network", "create"])
+        self.assertIn("com.docker.network.bridge.gateway_mode_ipv4=isolated", network_create)
+        self.assertIn("com.docker.network.bridge.gateway_mode_ipv6=isolated", network_create)
         self.assertTrue(any(command[1:3] == ["network", "connect"] for command in commands))
         worker = next(command for command in commands
                       if command[1:2] == ["run"] and command[-1:] == ["agent"])
@@ -92,6 +95,16 @@ class EgressProxyTest(unittest.TestCase):
 
         response, logs = self._request(
             allowlist=("api.example.com",), authority="api.example.com:443", resolver=metadata_dns,
+        )
+        self.assertIn("403", response)
+        self.assertIn("non-public-address", logs)
+
+    def test_allowed_hostname_resolving_to_private_range_is_blocked(self) -> None:
+        def private_dns(_host, _port, **_kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.3.2.1", 443))]
+
+        response, logs = self._request(
+            allowlist=("api.example.com",), authority="api.example.com:443", resolver=private_dns,
         )
         self.assertIn("403", response)
         self.assertIn("non-public-address", logs)
