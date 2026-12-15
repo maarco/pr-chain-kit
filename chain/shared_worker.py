@@ -405,11 +405,17 @@ def _validate_worker_commit_history(
     exclusions: Iterable[str],
     *,
     max_file_bytes: int,
+    merge_head: str | None = None,
 ) -> set[str]:
     checkpoint = _checkpoint_module()
     touched: set[str] = set()
     effective_exclusions = tuple(checkpoint.DEFAULT_EXCLUSIONS) + tuple(exclusions)
-    commits = _git(root, "rev-list", "--reverse", f"{base_oid}..{head_oid}").splitlines()
+    revisions = [f"{base_oid}..{head_oid}"]
+    starting_entries = {}
+    if merge_head is not None:
+        revisions.append(f"^{merge_head}")
+        starting_entries = checkpoint._tree_entries(root, base_oid)
+    commits = _git(root, "rev-list", "--reverse", *revisions).splitlines()
     for commit in commits:
         parent_row = _git(root, "rev-list", "--parents", "-n", "1", commit).split()
         parents = parent_row[1:]
@@ -419,7 +425,7 @@ def _validate_worker_commit_history(
         current_entries = checkpoint._tree_entries(root, current_tree)
         changed: set[str] = set()
         for parent in parents:
-            changed.update(_git_paths(
+            parent_changes = _git_paths(
                 root,
                 "diff-tree",
                 "--no-commit-id",
@@ -429,7 +435,15 @@ def _validate_worker_commit_history(
                 "-z",
                 parent,
                 commit,
-            ))
+            )
+            if len(parents) > 1 and parent == merge_head:
+                # The pinned parent's diff also lists content from the starting PR tree.
+                # Diffs against the other parents still cover worker edits to that content.
+                parent_changes = tuple(
+                    path for path in parent_changes
+                    if current_entries.get(path) != starting_entries.get(path)
+                )
+            changed.update(parent_changes)
         for relative in changed:
             try:
                 checkpoint._safe_relative(relative)
@@ -700,6 +714,7 @@ class IsolatedCommand:
             self.close()
             raise
         self.workspace_head = private[1] if private else None
+        self.workspace_merge_head: str | None = None
         workspace_alias = raw_workspace.absolute()
         for _part in self.workspace_subdir.parts:
             workspace_alias = workspace_alias.parent
@@ -833,6 +848,36 @@ class IsolatedCommand:
         """The independent Git repository path visible to the controller."""
         return self.workspace_git_root or self.workspace_mount.copied
 
+    def prepare_conflicted_merge(self, merge_head: str) -> None:
+        """Replay the controller's pending merge in the private fixer worktree."""
+        root = self.workspace_git_root
+        if root is None or self.workspace_head is None or not self.workspace_mount.writable:
+            raise WorkerIsolationError("a conflicted merge requires a writable private Git worktree")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge_head):
+            raise WorkerIsolationError("worker merge requires an exact commit ID")
+        _run(["git", "-C", str(root), "fetch", "--quiet", "--no-tags",
+              str(self.workspace_original), merge_head])
+        if _git(root, "rev-parse", "FETCH_HEAD") != merge_head:
+            raise WorkerIsolationError("private merge fetched a different base revision")
+        merge_base = _git(root, "merge-base", self.workspace_head, merge_head)
+        checkpoint = _checkpoint_module()
+        exclusions = tuple(checkpoint.DEFAULT_EXCLUSIONS) + self.workspace_exclusions
+        try:
+            checkpoint._tree_inventory(
+                root, merge_base, (_git(root, "rev-parse", f"{merge_head}^{{tree}}"),),
+                exclusions=exclusions, max_file_bytes=self.workspace_max_file_bytes,
+                max_total_bytes=self.workspace_max_total_bytes,
+                inherited_oid=self.workspace_head,
+            )
+        except checkpoint.CheckpointError as exc:
+            raise WorkerIsolationError(f"private merge base failed checkpoint policy: {exc}") from exc
+        result = _run(["git", "-C", str(root), "merge", "--no-edit", "--no-commit", merge_head], check=False)
+        if result.returncode not in (0, 1) or _git(
+            root, "rev-parse", "--verify", "-q", "MERGE_HEAD", check=False,
+        ) != merge_head:
+            raise WorkerIsolationError("private checkout did not start the pinned merge")
+        self.workspace_merge_head = merge_head
+
     def sync_git_workspace(self) -> str:
         """Import a descendant commit and its exact staged, working, and allowed untracked state."""
         if not self.workspace_git_root or self.workspace_head is None:
@@ -870,6 +915,7 @@ class IsolatedCommand:
             worker_head,
             exclusions,
             max_file_bytes=max_file_bytes,
+            merge_head=self.workspace_merge_head,
         )
         allowlisted, ignored = checkpoint._allowed_untracked(
             worker_root, worker_root, allow_untracked, effective_exclusions

@@ -1871,7 +1871,8 @@ class AgentStopped(BaseException):
     """A verified operator stop; preserve the active worktree."""
 
 
-def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True, worker_read_only_paths=()):
+def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
+              worker_read_only_paths=(), worker_merge_head=None):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
     if not DRY:
         issue_budget_check(pr, role)
@@ -1887,15 +1888,14 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True, worke
                 raise AgentRunLimit(why)
         home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
         try:
-            if profile:
-                if worker_read_only_paths:
-                    return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile,
-                                      worker_read_only_paths=worker_read_only_paths)
-                return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile)
+            worker_options = {}
             if worker_read_only_paths:
-                return _run_agent(role, selected, brief, cwd, outdir, pr, home,
-                                  worker_read_only_paths=worker_read_only_paths)
-            return _run_agent(role, selected, brief, cwd, outdir, pr, home)
+                worker_options["worker_read_only_paths"] = worker_read_only_paths
+            if worker_merge_head is not None:
+                worker_options["worker_merge_head"] = worker_merge_head
+            if profile:
+                return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile, **worker_options)
+            return _run_agent(role, selected, brief, cwd, outdir, pr, home, **worker_options)
         finally:
             config.remove_stage_home(home)
 
@@ -2031,7 +2031,7 @@ def _shared_agent_failure(role, model, pr, outdir, profile, message, *, auth=Fal
 
 
 def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, prompt,
-                      worker_read_only_paths=()):
+                      worker_read_only_paths=(), worker_merge_head=None):
     from shared_worker import (WorkerIsolationError, current_runner_supported, isolated_command,
                                 start_container_worker)
 
@@ -2136,6 +2136,8 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             max_file_bytes=int(checkpoint.get("max_file_bytes", 8 * 1024 * 1024)),
             max_total_bytes=int(checkpoint.get("max_total_bytes", 64 * 1024 * 1024)),
         )
+        if worker_merge_head is not None:
+            sandbox.prepare_conflicted_merge(worker_merge_head)
         visible_executable = sandbox.command[0]
         if not host_runner and Path(visible_executable).is_absolute():
             visible = (visible_executable.startswith(("/usr/", "/bin/", "/workspace/", "/writable/", "/readonly/"))
@@ -2298,7 +2300,8 @@ def kind_for_model(model):
     return runner(model)[0]
 
 
-def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_read_only_paths=()):
+def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_read_only_paths=(),
+               worker_merge_head=None):
     kind, name = runner(model)
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
@@ -2311,7 +2314,7 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
     supervised = bool(getattr(CFG, "supervised_controls", False)) and type(pr) is int and not DRY
     if config.SHARED_CONFIG is not None and not DRY:
         return _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, prompt,
-                                 worker_read_only_paths=worker_read_only_paths)
+                                 worker_read_only_paths=worker_read_only_paths, worker_merge_head=worker_merge_head)
     if supervised:
         run_id = uuid.uuid4().hex
         mailbox = agent_mailbox.AgentMailbox(outdir / "control", run_id)
@@ -3341,6 +3344,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         return None, "fork PR: only the author can push"
     if branch_head(info) != head:
         return None, "branch moved since the review"
+    worker_merge_head = None
     if done_in:  # review-fix: the reviewer already fixed it in its own worktree; only the checks and the push run here
         d, wt, res = done_in, wt_for(done_in), {}
         if not wt.exists():
@@ -3370,11 +3374,22 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if not take and not contains_main(head, main):
             state = f"{base_ref} was not merged in: the branch merges cleanly with it. Do not merge it."
         if take:
-            m = sh("git", "-C", str(wt), "merge", "--no-edit", base_ref)
+            shared_worker = config.SHARED_CONFIG is not None
+            m = sh("git", "-C", str(wt), "merge", "--no-edit", main if shared_worker else base_ref)
             if m.returncode:
-                files = sh("git", "-C", str(wt), "diff", "--name-only", "--diff-filter=U").stdout.split()
-                state = (f"`git merge {base_ref}` stopped with CONFLICTS. Resolve them first, keep both sides' intent, "
-                         f"`git commit --no-edit`. Conflicted files: {', '.join(files)}")
+                # rerere can stage the resolution while leaving MERGE_HEAD in place.
+                if shared_worker and sh(
+                    "git", "-C", str(wt), "rev-parse", "--verify", "-q", "MERGE_HEAD",
+                ).stdout.strip() == main:
+                    sh("git", "-C", str(wt), "merge", "--abort", check=True)
+                    worker_merge_head = main
+                    state = (f"The private checkout has a pending merge of `{main}`. "
+                             "Run `git status`, resolve any conflicts while keeping both sides' intent, "
+                             "and run `git commit --no-edit`.")
+                else:
+                    files = sh("git", "-C", str(wt), "diff", "--name-only", "--diff-filter=U").stdout.split()
+                    state = (f"`git merge {base_ref}` stopped with CONFLICTS. Resolve them first, keep both sides' intent, "
+                             f"`git commit --no-edit`. Conflicted files: {', '.join(files)}")
             else:
                 state = f"{base_ref} was merged in cleanly (merge commit made)."
         brief = d / "brief.md"
@@ -3385,7 +3400,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                                 RUFF_GATE=ROOT / "chain/ruff_gate.py",
                                 CALLS=CAPS["redesign" if prompt == "redesign.md" else "fix"], CALLS_SOFT=CAPS["redesign" if prompt == "redesign.md" else "fix"] - 10)
                          + pr_body_guidance(info, d))
-        res = run_agent("fix", model, brief, wt, d, pr)
+        if worker_merge_head is None:
+            res = run_agent("fix", model, brief, wt, d, pr)
+        else:
+            res = run_agent("fix", model, brief, wt, d, pr, worker_merge_head=worker_merge_head)
     rep = d / "fix-report.md"
     status = (rep.read_text().strip().splitlines()[-1] if rep.exists() and rep.read_text().strip() else "NO-REPORT")
     new = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
@@ -3409,6 +3427,8 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             if status == "FIXED" and nb.exists():
                 return head, "body-only fix posted"
             return None, "fixer made no commit"
+        if worker_merge_head is not None and not contains_main(new, worker_merge_head):
+            return None, "fixer did not merge the pinned base revision"
         changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
         # A merge of main drags main's own files into head..new; a release commit there edits CHANGELOG.md.
         # Blame the fixer only for a changelog file that is also in the PR's own delta (merge-base(main)..new).

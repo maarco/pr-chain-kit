@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import math
 import os
 import shutil
 import subprocess
@@ -139,6 +140,203 @@ class SharedWorkerEntryTest(unittest.TestCase):
         self.assertEqual((self.workspace / "tracked.txt").read_text(), "host worker edit")
         self.assertEqual(output.read_text(), "host report")
         self.assertEqual(pc.shared_active_worker(), (None, None))
+
+    def test_host_fixer_resolves_a_private_merge_conflict(self) -> None:
+        git(self.workspace, "branch", "base")
+        (self.workspace / "tracked.txt").write_text("pull request\n")
+        git(self.workspace, "commit", "-am", "PR edit")
+        pr_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "base")
+        (self.workspace / "tracked.txt").write_text("updated base\n")
+        git(self.workspace, "commit", "-am", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        output = self.outdir / "fix-report.md"
+        script = (
+            "import pathlib, subprocess; "
+            f"assert subprocess.check_output(['git', 'rev-parse', 'MERGE_HEAD'], text=True).strip() == {merge_head!r}; "
+            "assert '<<<<<<<' in pathlib.Path('tracked.txt').read_text(); "
+            "pathlib.Path('tracked.txt').write_text('both edits\\n'); "
+            "subprocess.run(['git', 'add', 'tracked.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True); "
+            f"pathlib.Path({str(output)!r}).write_text('FIXED')"
+        )
+        with self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable):
+            result = self.pc._run_shared_agent(
+                "fix", "fixture:model", self.brief, self.workspace, self.outdir,
+                7, None, None, {"PATH": "/usr/bin"}, "fixture prompt", worker_merge_head=merge_head,
+            )
+        self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+        self.assertEqual(git(self.workspace, "show", "-s", "--format=%P", "HEAD").split(), [pr_head, merge_head])
+        self.assertEqual(git(self.workspace, "status", "--porcelain"), "")
+        self.assertEqual((self.workspace / "tracked.txt").read_text(), "both edits\n")
+        self.assertEqual(output.read_text(), "FIXED")
+
+    def _run_controller_fix(self, merge_head, script, *, checkpoint=None):
+        pc = self.pc
+        work = self.root / "controller"
+        worktrees = work / "worktrees"
+        worktrees.mkdir(parents=True)
+        output = work / "prs" / "7" / "r1-fix" / "fix-report.md"
+        verdict = work / "verdict.md"
+        verdict.write_text("FAIL\n", encoding="utf-8")
+        head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "update-ref", "refs/remotes/origin/main", merge_head)
+        publications = []
+        script = (
+            "from pathlib import Path; import subprocess; "
+            f"{script}; Path({str(output)!r}).write_text('FIXED')"
+        )
+
+        def record_publication(argv, **_options):
+            stage = Path(argv[2])
+            publications.append((
+                git(stage, "rev-parse", "HEAD"),
+                git(stage, "show", "-s", "--format=%P", "HEAD").split(),
+                git(stage, "status", "--porcelain"),
+            ))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable) as stack:
+            pc.CFG.branch = "main"
+            pc.CFG.land_mode = "pr"
+            pc.CFG.ui_frontend_dir = None
+            pc.CFG.changelog_forbidden = set()
+            shared = {"workflow": {"parallel_services": {"checkpoint": checkpoint or {}}}}
+            stack.enter_context(patch.multiple(
+                pc, WORK=work, WT_ROOT=worktrees, CHECKOUT=self.workspace, SHARED_OWNER=None,
+                LIM={**pc.LIM, "daily_token_cap": math.inf}, CODE_INDEX=work / "indexes",
+            ))
+            for name, value in (
+                ("pr_info", {"state": "OPEN", "isCrossRepository": False, "headRefName": "pr"}),
+                ("branch_head", head), ("fetch", merge_head), ("issues_text", ""), ("pr_body_guidance", ""),
+                ("issue_budget_check", None), ("cap_stop", None), ("install_hook", None), ("stop_procs_in", None),
+            ):
+                stack.enter_context(patch.object(pc, name, return_value=value))
+            stack.enter_context(patch.object(pc, "render", side_effect=lambda _prompt, **data: data["MERGE_STATE"]))
+            stack.enter_context(patch.object(pc, "_shared_git_push", side_effect=record_publication))
+            stack.enter_context(patch.object(pc.config, "SHARED_CONFIG", shared))
+            stack.enter_context(patch.object(pc.config, "profile_for_stage", return_value=None))
+            stack.enter_context(patch.object(pc.config, "make_stage_home", return_value=None))
+            env = {"PATH": os.defpath, "HOME": os.environ.get("HOME", str(self.root))}
+            stack.enter_context(patch.object(pc.config, "stage_env", return_value=env))
+            new_head, note = pc.fix(7, 1, "fixture:model", verdict, head, None)
+
+        self.assertEqual(note, "pushed", (output.parent / "err.txt").read_text(encoding="utf-8"))
+        self.assertEqual(publications, [(new_head, [head, merge_head], "")])
+        return new_head
+
+    def test_controller_fixer_ignores_large_blob_deleted_before_merge(self) -> None:
+        (self.workspace / "archive.txt").write_bytes(b"x" * 257)
+        git(self.workspace, "add", "archive.txt")
+        git(self.workspace, "commit", "-qm", "old archive")
+        git(self.workspace, "branch", "base")
+        git(self.workspace, "rm", "archive.txt")
+        (self.workspace / "tracked.txt").write_text("pull request\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "PR edit and archive removal")
+        git(self.workspace, "checkout", "base")
+        (self.workspace / "tracked.txt").write_text("updated base\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        script = (
+            "assert '<<<<<<<' in Path('tracked.txt').read_text(); "
+            "Path('tracked.txt').write_text('resolved\\n'); "
+            "subprocess.run(['git', 'add', 'tracked.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True)"
+        )
+        new_head = self._run_controller_fix(merge_head, script, checkpoint={"max_file_bytes": 256})
+        self.assertNotIn("archive.txt", git(self.workspace, "ls-tree", "--name-only", new_head).splitlines())
+
+    def _merge_with_large_archive(self, *, archive_in_pr: bool, archive_in_base: bool) -> str:
+        git(self.workspace, "branch", "base")
+        archive = self.workspace / "archive.txt"
+        if archive_in_pr:
+            archive.write_bytes(b"x" * 257)
+            git(self.workspace, "add", "archive.txt")
+        (self.workspace / "tracked.txt").write_text("pull request\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "PR edit")
+        git(self.workspace, "checkout", "base")
+        if archive_in_base:
+            archive.write_bytes(b"x" * 257)
+            git(self.workspace, "add", "archive.txt")
+            git(self.workspace, "commit", "-qm", "add base archive")
+            if not archive_in_pr:
+                git(self.workspace, "rm", "archive.txt")
+        (self.workspace / "tracked.txt").write_text("updated base\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        script = (
+            "assert '<<<<<<<' in Path('tracked.txt').read_text(); "
+            "Path('tracked.txt').write_text('resolved\\n'); "
+            "subprocess.run(['git', 'add', 'tracked.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True)"
+        )
+        return self._run_controller_fix(merge_head, script, checkpoint={"max_file_bytes": 256})
+
+    def test_controller_fixer_imports_a_merge_after_base_archive_removal(self) -> None:
+        new_head = self._merge_with_large_archive(archive_in_pr=False, archive_in_base=True)
+        self.assertNotIn("archive.txt", git(self.workspace, "ls-tree", "--name-only", new_head).splitlines())
+
+    def test_controller_fixer_imports_a_merge_with_archive_from_pr_head(self) -> None:
+        new_head = self._merge_with_large_archive(archive_in_pr=True, archive_in_base=False)
+        self.assertEqual(git(self.workspace, "show", f"{new_head}:archive.txt"), "x" * 257)
+
+    def test_controller_fixer_starts_with_an_identical_archive_in_both_heads(self) -> None:
+        new_head = self._merge_with_large_archive(archive_in_pr=True, archive_in_base=True)
+        self.assertEqual(git(self.workspace, "show", f"{new_head}:archive.txt"), "x" * 257)
+
+    def test_controller_fixer_recreates_an_autostaged_conflict(self) -> None:
+        git(self.workspace, "branch", "base")
+        (self.workspace / "tracked.txt").write_text("pull request\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "PR edit")
+        git(self.workspace, "checkout", "base")
+        (self.workspace / "tracked.txt").write_text("updated base\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        git(self.workspace, "config", "rerere.enabled", "true")
+        git(self.workspace, "config", "rerere.autoupdate", "true")
+        recorded = self.root / "recorded-resolution"
+        git(self.workspace, "worktree", "add", "--detach", str(recorded), "HEAD")
+        merge_command = ["git", "-C", str(recorded), "merge", "--no-edit", merge_head]
+        first = subprocess.run(merge_command, check=False, capture_output=True, text=True)
+        self.assertEqual(first.returncode, 1, first.stderr)
+        (recorded / "tracked.txt").write_text("recorded resolution\n", encoding="utf-8")
+        git(recorded, "rerere")
+        git(recorded, "merge", "--abort")
+        replay = subprocess.run(merge_command, check=False, capture_output=True, text=True)
+        self.assertEqual(replay.returncode, 1, replay.stderr)
+        self.assertEqual(git(recorded, "ls-files", "-u"), "")
+        self.assertEqual(git(recorded, "rev-parse", "MERGE_HEAD"), merge_head)
+        git(recorded, "merge", "--abort")
+        script = (
+            "assert subprocess.check_output(['git', 'rev-parse', 'MERGE_HEAD'], text=True).strip() "
+            f"== {merge_head!r}; "
+            "assert '<<<<<<<' in Path('tracked.txt').read_text(); "
+            "Path('tracked.txt').write_text('worker resolution\\n'); "
+            "subprocess.run(['git', 'add', 'tracked.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True)"
+        )
+        self._run_controller_fix(merge_head, script)
+
+    def test_controller_fixer_can_commit_a_clean_private_merge(self) -> None:
+        git(self.workspace, "branch", "base")
+        git(self.workspace, "mv", "tracked.txt", "renamed.txt")
+        git(self.workspace, "commit", "-qm", "rename tracked file")
+        git(self.workspace, "checkout", "base")
+        (self.workspace / "tracked.txt").write_text("updated base\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        git(self.workspace, "config", "merge.renames", "false")
+        script = (
+            "assert subprocess.check_output(['git', 'ls-files', '-u'], text=True) == ''; "
+            "assert Path('renamed.txt').read_text() == 'updated base\\n'; "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True)"
+        )
+        self._run_controller_fix(merge_head, script)
 
     @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
                          "host review requires the platform's normal read-only wrapper")
