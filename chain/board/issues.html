@@ -26,7 +26,7 @@ main{max-width:1360px;margin:0 auto;padding:12px 20px 0;height:100%;display:flex
 .row .n{font:11px var(--mono);color:var(--muted)}.row.sel .n{color:var(--hi)}
 .row .t{display:flex;align-items:center;gap:8px;min-width:0;color:var(--mid)}.row.sel .t,.row:hover .t{color:var(--fg)}
 .row .title-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-.row .pr-badge{flex:none;border:1px solid rgba(120,190,33,.45);border-radius:4px;padding:0 5px;color:var(--hi);font:10px/1.5 var(--mono);white-space:nowrap}
+.row .pr-badge{flex:none;background:color-mix(in oklab,var(--hi) 16%,var(--bg));border-radius:4px;padding:0 5px;color:var(--hi);font:10px/1.5 var(--mono);white-space:nowrap}
 .row .a{font:10.5px var(--mono);color:var(--faint);white-space:nowrap}
 .row .s{grid-column:2/4;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .budget{grid-column:2/4;display:block;font-size:11px;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
@@ -85,7 +85,7 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 @keyframes detail-refresh{from{opacity:.65}to{opacity:1}}
 #det.updated{animation:detail-refresh .35s ease-out}@media(prefers-reduced-motion:reduce){#det.updated{animation:none}}
 
-.board-action{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--raise);border-radius:4px;background:var(--card);color:var(--mid);font:12px var(--sans);padding:1px 4px;cursor:pointer}.board-action svg{width:12px;height:12px;flex:none}.board-action span{overflow-wrap:anywhere}.board-action:hover,.board-action:focus-visible{color:var(--hi);border-color:var(--hi)}.board-action:disabled{opacity:.45}.row-actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px;width:max-content;max-width:calc(100vw - 64px)}#action-result{position:fixed;z-index:2000;right:16px;bottom:16px;max-width:min(520px,90vw);max-height:30vh;overflow:auto;white-space:pre-wrap;background:var(--raise);color:var(--fg);border:1px solid var(--muted);border-radius:6px;padding:12px;font:11px var(--mono);box-shadow:0 4px 18px #0009;cursor:pointer}
+.board-action{display:inline-flex;align-items:center;gap:4px;min-height:20px;padding:0 7px;border:0;border-radius:4px;background:var(--raise);color:var(--mid);font:600 11.5px var(--sans);cursor:pointer}.board-action svg{width:12px;height:12px;flex:none}.board-action span{overflow-wrap:anywhere}.board-action:not(:disabled):hover{color:var(--fg);filter:brightness(1.15)}.board-action:focus-visible{outline:0;background:var(--hi);color:var(--bg)}.board-action:disabled{opacity:.45}.row-actions{grid-column:2/4;display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;min-width:0}.row-actions:empty{display:none}#action-result{position:fixed;z-index:2000;right:16px;bottom:16px;max-width:min(520px,90vw);max-height:30vh;overflow:auto;white-space:pre-wrap;background:var(--raise);color:var(--fg);border-radius:6px;padding:12px;font:11px var(--mono);box-shadow:0 4px 18px #0009;cursor:pointer}
 </style></head><body><main>
 <div class="top"><div class="brand"><a href="/">Board</a><a href="/prs">Pull Requests</a><a class="on" href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta"><span id="meta"></span> · <span title="j / k: next or previous issue&#10;/: filter the list&#10;o: open on GitHub&#10;r: read GitHub again&#10;Esc: back to the list" style="cursor:help">Keys</span></div></div>
 <div class="grid">
@@ -155,8 +155,8 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
    if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));const meta=bits.join(' · ')||'no labels';
 
    const badge=i.prs.length?`<span class="pr-badge" title="${i.prs.length===1?'Linked pull request':'Linked pull requests'}">${i.prs.length===1?'PR #'+i.prs[0].n:i.prs.length+' PRs'}</span>`:'';
-   return `<div class="row${i.n===sel?' sel':''}" data-n="${i.n}"><span class="n">#${i.n}<span class="row-actions">${i.state==='OPEN'?BoardActions.buttons('issue',i.n):''}</span></span><span class="t"><span class="title-text">${esc(i.title)}</span>${badge}</span><span class="a${seen[i.n]&&i.at>seen[i.n]&&i.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(i.at)}</span>
-  <span class="s">${meta}</span>${budget}</div>`}).join('')
+   return `<div class="row${i.n===sel?' sel':''}" data-n="${i.n}"><span class="n">#${i.n}</span><span class="t"><span class="title-text">${esc(i.title)}</span>${badge}</span><span class="a${seen[i.n]&&i.at>seen[i.n]&&i.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(i.at)}</span>
+  <span class="s">${meta}</span>${budget}<span class="row-actions">${i.state==='OPEN'?BoardActions.buttons('issue',i.n):''}</span></div>`}).join('')
   :`<div class="empty">${items.length?'No issue matches the filter.':listHtml.loaded?'No '+which+' issues.':'Loading issues from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 let listStarted=0,listApplied=0;

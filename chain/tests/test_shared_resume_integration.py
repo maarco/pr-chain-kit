@@ -727,6 +727,8 @@ class SharedResumeIntegrationTest(unittest.TestCase):
             )
             try:
                 wait_for(root / "controller-a-ready.json", first)
+                active = [read_json(path) for path in (controller_a / "work/active-runs").glob("*.json")]
+                self.assertEqual([(row["kind"], row["number"], row["pid"]) for row in active], [("issue", ISSUE, first.pid)])
             finally:
                 first.kill()
                 first.communicate(timeout=10)
@@ -750,6 +752,8 @@ class SharedResumeIntegrationTest(unittest.TestCase):
             )
             try:
                 wait_for(root / "controller-b-ready.json", takeover)
+                active = [read_json(path) for path in (controller_b / "work/active-runs").glob("*.json")]
+                self.assertEqual([(row["kind"], row["number"], row["pid"]) for row in active], [("pr", PR, takeover.pid)])
             finally:
                 takeover.kill()
                 takeover.communicate(timeout=10)
@@ -780,6 +784,7 @@ class SharedResumeIntegrationTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(resume.returncode, 0, resume.stdout + resume.stderr)
+            self.assertEqual(list((controller_a2 / "work/active-runs").glob("*.json")), [])
 
             consumed = read_json(controller_a2 / "resume-consumption.json")
             self.assertIsNotNone(consumed, resume.stdout + resume.stderr)

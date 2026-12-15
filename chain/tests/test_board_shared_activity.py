@@ -1,0 +1,55 @@
+"""The Board reads verified local runs, including across launcher processes."""
+import importlib.machinery
+import importlib.util
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+loader = importlib.machinery.SourceFileLoader("board_shared_activity", str(ROOT / "bin/pr-chain-board"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+board = importlib.util.module_from_spec(spec)
+loader.exec_module(board)
+
+child = """
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from shared_activity import Activity
+work = Path(sys.argv[1])
+with Activity(work) as activity:
+    activity.update(SimpleNamespace(kind="pr", number=409, generation="review"), "review")
+    print("ready", flush=True)
+    sys.stdin.readline()
+    os._exit(1)
+"""
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    with subprocess.Popen(
+        [sys.executable, "-c", child, temp], cwd=ROOT / "chain",
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as controller:
+        assert controller.stdout.readline() == "ready\n"
+        with patch.object(board.config, "SHARED_CONFIG", {}), patch.multiple(
+            board, WORK=work, refresh_pick=lambda: None, ledger_rows=list,
+            github=SimpleNamespace(paused_until=lambda: None),
+        ):
+            with board.shared_activity.Activity(work) as build:
+                build.update(SimpleNamespace(kind="issue", number=34, generation="build"), "shared_build")
+                state = board.state()
+                assert state["live"] == [409]
+                assert state["current"]["step"] == "Review"
+                assert state["building_all"] == [34]
+                controller.stdin.write("\n")
+                controller.stdin.flush()
+                assert controller.wait(timeout=5) == 1
+                assert board.state()["current"] is None
+                assert len(list((work / "active-runs").glob("*.json"))) == 2
+            assert board.state()["building"] is None
+            assert len(list((work / "active-runs").glob("*.json"))) == 1
+print("ok  board shared activity, including controller death")

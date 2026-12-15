@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import chain_steps
+import shared_activity
 import shared_steps
 
 import config  # noqa: E402
@@ -187,7 +188,14 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
                           external_entry=entry, limits=limits, external_context=dict(context or {}))
     chain_steps.init(ctx)
     shared_steps.init(ctx)
-    at, steps = flow["start"], 0
+    work = getattr(pc, "WORK", None) if ctx.shared.enabled and not pc.DRY else None
+    with shared_activity.Activity(work) as activity:
+        return _run_nodes(ctx, a, flow["start"], nodes, ends, activity)
+
+
+def _run_nodes(ctx, a, start, nodes, ends, activity):
+    pc, limits = ctx.pc, ctx.limits
+    at, steps = start, 0
     while True:
         # An issue can hand off to a different numbered PR during this run.
         pr = ctx.pr
@@ -233,8 +241,11 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
                 counts = ",".join(f"{key}={value}" for key, value in sorted(ctx.counts.items()))
                 scope(f"{at}:{counts}")
         if ctx.shared.enabled and not shared_steps.before_node(ctx, node):
+            activity.clear()
             at = "CLAIMED"
             continue
+        if ctx.shared.enabled:
+            activity.update(ctx.shared.owner, at)
         # Keep legacy tests and plugins that replace chain_steps.STEPS live. The shared registry contains
         # only the split-manifest handlers, while validation uses the merged registry above.
         handler = chain_steps.STEPS.get(node["do"])
