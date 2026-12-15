@@ -283,6 +283,10 @@ class SharedWorkerEntryTest(unittest.TestCase):
         new_head = self._merge_with_large_archive(archive_in_pr=True, archive_in_base=False)
         self.assertEqual(git(self.workspace, "show", f"{new_head}:archive.txt"), "x" * 257)
 
+    def test_controller_fixer_starts_with_an_identical_archive_in_both_heads(self) -> None:
+        new_head = self._merge_with_large_archive(archive_in_pr=True, archive_in_base=True)
+        self.assertEqual(git(self.workspace, "show", f"{new_head}:archive.txt"), "x" * 257)
+
     def test_controller_fixer_recreates_an_autostaged_conflict(self) -> None:
         git(self.workspace, "branch", "base")
         (self.workspace / "tracked.txt").write_text("pull request\n", encoding="utf-8")
