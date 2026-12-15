@@ -834,6 +834,37 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertEqual(git(restored.worktree, "rev-parse", "HEAD"), head)
         self.assertEqual(git(restored.worktree, "status", "--porcelain"), "")
 
+    def test_final_review_park_rejects_head_movement_after_ci_read(self):
+        import chain_steps
+
+        _, repo, resource, head, _, policy, _, authority, info = make_pr_claim_fixture(
+            self.tmp / "review-ci-remote", 9
+        )
+        ctx, _ = make_finish_context(
+            self.tmp / "review-ci-host", repo, authority, resource, policy, info, head, "run-a", {"head": head}
+        )
+        ctx.node, ctx.st0, ctx.prev_key = "ci_pending", {}, None
+        ctx.pc.time = SimpleNamespace(time=lambda: 123.0)
+
+        def pending(_number, checked_head):
+            self.assertEqual(checked_head, head)
+            git(repo, "commit", "--allow-empty", "-m", "Move PR during status read")
+            git(repo, "push", "origin", info["headRefName"])
+            info["headRefOid"] = git(repo, "rev-parse", "HEAD")
+            return True
+
+        ctx.pc.ci_pending = pending
+        self.assertEqual(chain_steps.ci_pending_review(ctx, {}), "pending")
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
+            self.assertEqual(
+                shared_steps.finish(ctx, "WAITING-CI", {"group": "waiting", "means": "pending checks"}),
+                "RECOVERY-RETRY",
+            )
+
+        current = authority.read(resource)
+        self.assertEqual(current.record.lifecycle.value, "working")
+        self.assertIsNone(current.record.checkpoint_oid)
+
     def test_final_park_rejects_pr_head_movement_during_capture_without_worktree_leak(self):
         _remote, repo, resource, head, _workflow, policy, _config_version, authority, info = make_pr_claim_fixture(
             self.tmp / "moving-remote", 9
