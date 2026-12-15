@@ -33,6 +33,7 @@ class Reconsideration(unittest.TestCase):
             state.write_text(json.dumps({
                 "status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",
                 "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000)),
+                "issue_fingerprint": "old",
             }))
             issue = {"number": 701, "title": "Example", "body": "Report", "state": "OPEN"}
             commands, branches = [], []
@@ -64,15 +65,19 @@ class Reconsideration(unittest.TestCase):
             state = root / "issues/701/STATE.json"
             state.parent.mkdir(parents=True)
             st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",
-                  "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000))}
+                  "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - 1000))}
             state.write_text(json.dumps(st))
             claims = root / "claims"
             ref = ["a" * 40]
             def git(*args, **kwargs):
                 return SimpleNamespace(stdout=f"{ref[0]}\trefs/heads/{pc.CFG.branch}\n")
-            with patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", claims), patch.object(pc, "sh", side_effect=git):
+            with (patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", claims),
+                  patch.object(pc, "sh", side_effect=git), patch.object(pc, "gh_json", return_value={"title": "CI", "body": "report"}),
+                  patch.object(pc, "main_red_infra_reason", return_value=None) as classify):
                 self.assertIn("already tried", pc.local_issue_work(701))
                 ref[0] = "b" * 40
+                self.assertIn("already tried", pc.local_issue_work(701))
+                classify.return_value = "main CI incomplete: current base passed"
                 self.assertIsNone(pc.local_issue_work(701))
                 claim = claims / "i701/pid"
                 claim.parent.mkdir(parents=True)
@@ -88,7 +93,9 @@ class Reconsideration(unittest.TestCase):
               "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000))}
         self.assertFalse(pc.issue_retry_allowed(st, "a" * 40, None, 2000))
         self.assertFalse(pc.issue_retry_allowed(st, "b" * 40, None, 1001))
-        self.assertTrue(pc.issue_retry_allowed(st, "b" * 40, None, 2000))
+        self.assertFalse(pc.issue_retry_allowed(st, "b" * 40, None, 2000))
+        self.assertTrue(pc.issue_retry_allowed(st, "b" * 40, None, 2000, base_relevant=True))
+        self.assertFalse(pc.issue_retry_allowed(st, "b" * 40, None, 1000 + 25 * 3600, base_relevant=True))
         self.assertFalse(pc.issue_retry_allowed(dict(st, reconsiderations=2), "b" * 40, None, 2000))
         self.assertFalse(pc.issue_retry_allowed(dict(st, why="builder said: BLOCKED needs design"), "b" * 40, None, 2000))
         self.assertFalse(pc.issue_retry_allowed(dict(st, status="PR-OPENED"), "b" * 40, None, 2000))
