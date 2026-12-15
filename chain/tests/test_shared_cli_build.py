@@ -242,6 +242,17 @@ class SharedBuildCLI(unittest.TestCase):
                 self.assertNotEqual(state.get("issue_state"), "CLOSED", detail)
                 self.assertFalse(state["pulls"], detail)
                 self.assertIn("RESULT: BUILD-ERROR", result.stdout, detail)
+                other_env = dict(env, PR_CHAIN_ENVIRONMENT_ID="second-controller",
+                                 PR_CHAIN_STATE_DIR=str(root / "state-two"))
+                other = subprocess.run([str(ROOT / "bin/pr-chain"), "issue", "34"], env=other_env, cwd=checkout,
+                                       text=True, capture_output=True, timeout=90, check=False)
+                other_detail = other.stdout + other.stderr
+                self.assertIn("retry cooldown", other_detail)
+                self.assertIn("RESULT: CLAIMED", other_detail)
+                self.assertNotIn("review local worker start", other_detail)
+                after = json.loads(git("--git-dir", bare, "show", "refs/heads/pr-chain-state/issue-34:record.json"))
+                self.assertEqual(after["generation"], record["generation"])
+                self.assertEqual(after["wake_condition"], record["wake_condition"])
                 return
             self.assertEqual(state.get("issue_state"), "CLOSED", detail)
             self.assertFalse(state["pulls"], detail)

@@ -1698,6 +1698,10 @@ def _explicit_issue_pick_outcome(ctx, number, route):
 
     snapshot = ctx.shared.issue_snapshot
     lifecycle = _claim_lifecycle(snapshot)
+    condition = _record_value(snapshot, "wake_condition") or ""
+    if lifecycle == "waiting" and re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition):
+        ctx.why = f"issue #{number} is waiting for its shared retry cooldown"
+        return "unavailable"
     if lifecycle in _LIVE_CLAIM_LIFECYCLES:
         if _record_value(snapshot, "pending_effect"):
             ctx.why = f"issue #{number} has a pending provider effect that must be reconciled"

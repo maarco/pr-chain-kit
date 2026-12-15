@@ -26,6 +26,9 @@ class SharedIntakeTest(unittest.TestCase):
             self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "unavailable")
             self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
             self.assertIsNone(shared_steps._first_available(self.ctx, "issue", [{"number": 34}]))
+            self.ctx.shared.issue_snapshot = parked
+            self.assertEqual(shared_steps._explicit_issue_pick_outcome(self.ctx, 34, "unavailable"), "unavailable")
+            self.assertIn("retry cooldown", self.ctx.why)
         with patch("shared_steps.time.time", return_value=2000):
             self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "ready")
             self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, True))
