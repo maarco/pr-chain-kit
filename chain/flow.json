@@ -95,6 +95,7 @@
   }
  },
  "agent_calls": {
+  "escalate": -1,
   "review": -1,
   "gate": -1,
   "addendum": -1,

@@ -1,11 +1,13 @@
 """Issue #78: init explains prerequisites, supports a no-write preview, and seeds safe defaults."""
 import atexit
+import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -54,6 +56,26 @@ config = (cfg_dir / "pr-chain.toml").read_text()
 assert "daily_token_cap = 500000" in config, config
 assert "require_sandbox = true" in config, config
 assert 'slug = "owner/project"' in config, config
+
+# Matrix job names can contain commas. Pasting GitHub's JSON array must preserve
+# each name in either installation format, including when the wizard seeds an empty list.
+matrix = ["package", "tests (ubuntu-latest, 3.11)", "tests (macos-latest, 3.13)"]
+for check_input, expected in ((json.dumps(matrix), matrix), ("package, ci/tests", ["package", "ci/tests"]),
+                              ("json:" + json.dumps(matrix), matrix), ("[]", [])):
+    check_answers = (*answers[:-1], check_input)
+    result, cfg_dir = run_init((), check_answers, path="stubs")
+    assert result.returncode == 0, result.stderr
+    assert tomllib.loads((cfg_dir / "pr-chain.toml").read_text())["accounts"]["checks"] == expected
+    with tempfile.TemporaryDirectory() as tmp:
+        destination = pathlib.Path(tmp) / "shared"
+        result, _ = run_init(("--shared", str(destination)), check_answers, path="stubs")
+        assert result.returncode == 0, result.stderr
+        assert json.loads((destination / "settings.json").read_text())["accounts"]["checks"] == expected
+
+for invalid in ('["unfinished"', '["package", 2]'):
+    result, cfg_dir = run_init((), (*answers[:-1], invalid), path="stubs")
+    assert result.returncode != 0 and "JSON array of" in result.stderr, result.stderr
+    assert not cfg_dir.exists()
 
 # Missing prerequisites must be reported before normal setup writes configuration.
 result, cfg_dir = run_init((), answers, path="")

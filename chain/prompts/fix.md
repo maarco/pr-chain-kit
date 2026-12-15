@@ -30,7 +30,7 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
    - `confirmed`: you saw the wrong behavior. Fix it.
    - `not reproduced`: the trigger does not show the defect on this head. Do not change code for it. Keep the command and its
      output; this is DISPUTE evidence.
-   - `cannot fix here`: real, but no change inside this PR can close it (an OS limit that main shares, a rule that forbids the
+   - `cannot fix here`: real, but no change inside this PR can close it (an OS limit that {{BASE_BRANCH}} shares, a rule that forbids the
      only fix). Keep the evidence.
    - P3: optional. Skip it unless it sits on a line you already change. A P3 never makes the status BLOCKED.
 2. Find the cause, then the class. For a confirmed finding, find where the wrong value is produced, not where it is noticed.
@@ -55,7 +55,7 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
    - `git -C {{WT}} diff --stat {{HEAD}}..HEAD`, then read your own diff once. Every hunk must belong to a finding. Remove
      anything else (debug prints, reformatting, unrelated cleanup) with a new commit, never by rewriting history.
    - `git -C {{WT}} status --short` shows nothing uncommitted.
-7. Conflicts with main (see "Merge state"): resolve them first, keep both sides' intent, `git commit --no-edit`, rerun the tests
+7. Conflicts with {{BASE_BRANCH}} (see "Merge state"): resolve them first, keep both sides' intent, `git commit --no-edit`, rerun the tests
    of every conflicted file.
 
 Rules that never bend: commit by explicit paths; never edit a changelog file (the project section names them); no AI

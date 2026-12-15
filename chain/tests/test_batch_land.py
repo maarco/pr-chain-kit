@@ -123,9 +123,11 @@ class World:
 
     def view(self, n):
         p = self.prs[n]
-        rollup = [dict(name=c, conclusion="" if p["checks"] == "PENDING" else p["checks"],
-                       state="PENDING" if p["checks"] == "PENDING" else "",
-                       detailsUrl=f"https://github.com/{REPO}/actions/runs/7{n}/job/1") for c in REQUIRED]
+        rollup = p.get("rollup")
+        if rollup is None:
+            rollup = [{"name": c, "conclusion": "" if p["checks"] == "PENDING" else p["checks"],
+                           "state": "PENDING" if p["checks"] == "PENDING" else "",
+                           "detailsUrl": f"https://github.com/{REPO}/actions/runs/7{n}/job/1"} for c in REQUIRED]
         if p["checks"] == "MISSING":
             rollup = []
         return dict(number=n, state=p["state"], title=f"pr {n}", body=p.get("text", f"Fixes #{n}00"), isDraft=p.get("draft", False), headRefName=p["branch"],
@@ -853,6 +855,25 @@ with section("M3: skipped and neutral checks pass"):
         pc.batch_step(ARGS)
         check(f"M3 ({result}): the batch lands", ([p for p, _, _ in w.lands], st(1)["status"]), ([900], "MERGED"))
 
+with section("M3: unordered batch reruns wait, and unordered member checks block"):
+    queued = [{"name": REQUIRED[0], "conclusion": "SUCCESS", "startedAt": "2026-12-01T00:00:00Z"},
+              {"name": REQUIRED[0], "status": "QUEUED", "conclusion": ""}]
+    queued += [{"name": name, "conclusion": "SUCCESS"} for name in REQUIRED[1:]]
+    w = World(); w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["rollup"] = queued
+    pc.batch_step(ARGS)
+    check("M3: a queued rerun with unknown order does not use an older green result",
+          (w.prs[900]["state"], w.lands), ("OPEN", []))
+
+    w = World(); w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS); w.prs[900]["checks"] = "SUCCESS"
+    w.prs[1]["rollup"] = queued
+    pc.batch_step(ARGS)
+    check("M3: a member with an unordered queued rerun blocks batch landing",
+          (w.lands, w.prs[900]["state"], [(c["pr"], c["seed"]) for c in w.chains]),
+          ([], "CLOSED", [(1, None)]))
+
 with section("M3: checks that never finish"):
     limit = pc.LIM["ci_wait_max_minutes"]
     for result in ("PENDING", "MISSING"):
@@ -1026,7 +1047,7 @@ with section("gap: the seed text"):
     pc.batch_step(ARGS)
     check("red 1: the seed text, exactly", w.chains[0]["seed"].read_text(),
           f"FAIL\nhead {h1}\nFindings:\n- P1 batch-ci:0 - the batch PR #900 (this PR merged with main at {base}) failed "
-          f"{', '.join(REQUIRED)} (https://github.com/{REPO}/actions/runs/7900/job/1) - merge main into this branch, reproduce the "
+          f"{', '.join(REQUIRED)} (https://github.com/{REPO}/actions/runs/7900/job/1) - merge origin/main into this branch, reproduce the "
           "failure and fix it red-first, or end BLOCKED with the evidence\n")
 
 with section("gap: the branch prefix"):
@@ -1159,7 +1180,8 @@ elif a[:2] == ["pr", "view"]:
     pr = dict(w["pr"])
     if w["moves"] and os.path.exists(d + "/approved"): pr["headRefOid"] = "d" * 40
     seen = [json.loads(x)[:2] for x in open(d + "/calls.jsonl")].count(["pr", "view"])
-    if w["merges"] and seen > 2: pr["state"] = "MERGED"
+    if w["merges"] and seen > 2:
+        pr.update(state="MERGED", mergeCommit={{"oid": "c" * 40}})
     print(json.dumps(pr))
 elif a[:2] == ["pr", "review"]: open(d + "/approved", "w").close()
 elif a[0] == "api" and any(x.endswith("/reviews") for x in a):

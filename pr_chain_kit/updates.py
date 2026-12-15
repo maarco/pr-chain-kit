@@ -136,6 +136,17 @@ def set_enabled(enabled: bool) -> None:
     """Set the user-owned config toggle with a text-preserving update."""
     config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain"
     path = Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "pr-chain.toml").expanduser()
+    if path.suffix.lower() == ".json":
+        from .cli import shared_config_module
+        loader = shared_config_module()
+        _, paths, _, _ = loader.load_manifest(path)
+        target = paths["settings"]
+        with Path(str(target) + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            settings = loader.read_object(target)
+            settings.setdefault("updates", {})["enabled"] = enabled
+            loader.write_json_atomic(target, settings, indent=2, newline=True)
+        return
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -469,6 +480,14 @@ def install(root: Path, source: Path, package_dir: Path) -> str:
                                           for entry in dirs + files):
                     raise RuntimeError(f"refusing runtime source containing symlinks: {item}")
                 shutil.copytree(item, stage / name, symlinks=False) if item.is_dir() else shutil.copy2(item, stage / name)
+        defaults = Path("docs/specs/github-coordination/proposed")
+        for section in ("approval", "github", "security", "workflow", "environments"):
+            file = source / defaults / (section + ".json")
+            if file.is_file():
+                if not file.resolve().is_relative_to(source.resolve()) or file.is_symlink():
+                    raise RuntimeError(f"refusing linked configuration template {file}")
+                (stage / defaults).mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file, stage / defaults / file.name)
         if package_dir.is_symlink() or any(Path(base, entry).is_symlink() for base, dirs, files in os.walk(package_dir)
                                            for entry in dirs + files):
             raise RuntimeError(f"refusing package source containing symlinks: {package_dir}")

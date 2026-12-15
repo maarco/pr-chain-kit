@@ -1,0 +1,261 @@
+"""Entry-level regression for checkpointing the live private worker clone."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+CONTAINER_IMAGE = os.environ.get("PR_CHAIN_TEST_CONTAINER_IMAGE", "python:3.14-slim")
+if (not CONTAINER_IMAGE or CONTAINER_IMAGE.startswith("-")
+        or any(char.isspace() for char in CONTAINER_IMAGE) or "\0" in CONTAINER_IMAGE):
+    raise ValueError("PR_CHAIN_TEST_CONTAINER_IMAGE must be one Docker image reference")
+
+from chain.shared_authority import ResourceIdentity, ResourceKind
+from chain.shared_checkpoint import capture_checkpoint
+
+
+def git(path: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(path), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def make_repo(path: Path) -> None:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "--quiet", "-b", "main", str(path)], check=True)
+    git(path, "config", "user.name", "entry test")
+    git(path, "config", "user.email", "entry-test@example.invalid")
+    (path / "tracked.txt").write_text("base\n", encoding="utf-8")
+    git(path, "add", "tracked.txt")
+    git(path, "commit", "--quiet", "-m", "base")
+
+
+class SharedWorkerEntryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # Load the real CLI module without invoking main().  The runner and
+        # provider are replaced with a harmless fixture command in each test.
+        loader = importlib.machinery.SourceFileLoader(
+            "prchain_shared_worker_entry_test", str(ROOT / "bin" / "pr-chain")
+        )
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        cls.pc = importlib.util.module_from_spec(spec)
+        loader.exec_module(cls.pc)
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="shared-worker-entry-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.workspace = self.root / "worktree"
+        make_repo(self.workspace)
+        self.outdir = self.root / "stage-output"
+        self.outdir.mkdir()
+        self.brief = self.outdir / "brief.md"
+        self.brief.write_text("fixture task\n", encoding="utf-8")
+        self.support = self.root / "support" / "chain"
+        self.support.mkdir(parents=True)
+        (self.support / "ruff_gate.py").write_text("# fixture\n", encoding="utf-8")
+
+    def _patched_cli(self, script: str, timeout: int = 12, *, runner_config=None,
+                     credentials=(), executable="/usr/bin/python3"):
+        pc = self.pc
+        cfg = SimpleNamespace(
+            runner=runner_config or {"type": "local"},
+            supervised_controls=False,
+            recover_runs=False,
+            compute_enabled=False,
+            agent_env=[],
+            env_allowlist=[],
+        )
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(pc, "CFG", cfg))
+        stack.enter_context(patch.object(pc, "ROOT", self.root / "support"))
+        stack.enter_context(patch.object(pc, "cfg_snapshot", return_value={}))
+        stack.enter_context(patch.object(pc, "cfg_damage", return_value=([], [])))
+        stack.enter_context(patch.object(pc, "runner", return_value=("fixture", "model")))
+        stack.enter_context(patch.object(pc, "kind_for_model", return_value="fixture"))
+        stack.enter_context(patch.object(pc, "command_template", return_value="fixture-command"))
+        stack.enter_context(patch.object(pc, "agent_cmd", return_value=[executable, "-c", script]))
+        stack.enter_context(patch.object(pc, "provider_for_model", return_value=("fixture", None)))
+        stack.enter_context(patch.object(pc, "_shared_model_credentials", return_value=tuple(credentials)))
+        stack.enter_context(patch.object(pc, "ledger", return_value=None))
+        stack.enter_context(patch.object(pc, "log", return_value=None))
+        stack.enter_context(patch.object(pc, "agent_tokens", return_value=None))
+        stack.enter_context(patch.object(pc, "result_tokens", return_value=None))
+        stack.enter_context(patch.object(pc, "AGENT_TIMEOUT", timeout))
+        return stack
+
+    def _run(self, script: str, result: list, *, timeout: int = 12) -> threading.Thread:
+        pc = self.pc
+
+        def invoke():
+            result.append(
+                pc._run_shared_agent(
+                    "fix", "fixture:model", self.brief, self.workspace, self.outdir,
+                    7, None, None, {"GH_TOKEN": "fixture-publisher-secret"}, "fixture prompt",
+                )
+            )
+
+        thread = threading.Thread(target=invoke, name="shared-worker-entry-test")
+        thread.start()
+        return thread
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"),
+                         "entry regression requires Linux bubblewrap")
+    def test_live_private_clone_is_checkpointed_then_state_restored(self) -> None:
+        pc = self.pc
+        pc._set_shared_active_worker(None, None)
+        script = "import pathlib, time\np = pathlib.Path('/workspace/tracked.txt')\np.write_text('worker edit visible to checkpoint\\n')\npathlib.Path('/workspace/worker-ready').write_text('ready')\ngate = pathlib.Path('/workspace/continue')\ndeadline = time.monotonic() + 8\nwhile not gate.exists() and time.monotonic() < deadline:\n    time.sleep(.02)\nraise SystemExit(0 if gate.exists() else 3)"
+        results: list[dict] = []
+        with self._patched_cli(script, timeout=None):
+            thread = self._run(script, results)
+            active_path = None
+            deadline = time.monotonic() + 8
+            try:
+                while time.monotonic() < deadline:
+                    active_path, pid = pc.shared_active_worker()
+                    if active_path and (active_path / "worker-ready").exists():
+                        break
+                    if not thread.is_alive():
+                        detail = (self.outdir / "err.txt").read_text(errors="replace") if (self.outdir / "err.txt").exists() else ""
+                        self.fail(f"worker exited before becoming observable: {results!r}; stderr={detail!r}")
+                    time.sleep(0.02)
+                else:
+                    self.fail("isolated worker did not publish its live checkpoint source")
+
+                self.assertIsInstance(pid, int)
+                os.kill(pid, 0)
+                self.assertNotEqual(active_path.resolve(), self.workspace.resolve())
+                self.assertEqual(git(active_path, "remote", "-v"), "")
+                self.assertEqual(git(active_path, "rev-parse", "--show-toplevel"), str(active_path))
+
+                snapshot = capture_checkpoint(
+                    active_path,
+                    repository="example-org/example-repo",
+                    resource=ResourceIdentity("example-org/example-repo", ResourceKind.ISSUE, 7),
+                    generation="entry-test-generation",
+                    run_id="entry-test-run",
+                    stage="FIX",
+                    config_version="entry-test-config",
+                )
+                saved = subprocess.run(
+                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}:working/tracked.txt"],
+                    check=True, capture_output=True, text=True,
+                ).stdout
+                self.assertEqual(saved, "worker edit visible to checkpoint\n")
+                (active_path / "continue").write_text("go", encoding="utf-8")
+            finally:
+                if active_path is not None:
+                    (active_path / "continue").touch(exist_ok=True)
+                thread.join(timeout=15)
+
+        self.assertFalse(thread.is_alive(), "shared worker entry thread did not finish")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["rc"], 0, results[0])
+        self.assertEqual((self.workspace / "tracked.txt").read_text(), "worker edit visible to checkpoint\n")
+        self.assertEqual(pc.shared_active_worker(), (None, None))
+        self.assertIsNone(pc.SHARED_ACTIVE_WORKTREE)
+        self.assertIsNone(pc.SHARED_ACTIVE_AGENT_PID)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"),
+                         "entry regression requires Linux bubblewrap")
+    def test_nonzero_worker_exit_restores_observation_state(self) -> None:
+        pc = self.pc
+        pc._set_shared_active_worker(None, None)
+        results: list[dict] = []
+        with self._patched_cli("raise SystemExit(9)"):
+            thread = self._run("raise SystemExit(9)", results)
+            thread.join(timeout=15)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results[0]["rc"], 9, results[0])
+        self.assertEqual(pc.shared_active_worker(), (None, None))
+        self.assertIsNone(pc.SHARED_ACTIVE_WORKTREE)
+        self.assertIsNone(pc.SHARED_ACTIVE_AGENT_PID)
+
+    @unittest.skipUnless(sys.platform in ("linux", "darwin") and shutil.which("docker"),
+                         "entry regression requires local Docker on macOS or Linux")
+    def test_configured_container_runner_uses_private_checkpoint_source(self) -> None:
+        from chain.shared_worker import WorkerIsolationError, current_runner_supported
+
+        try:
+            current_runner_supported("container", runtime="docker", image=CONTAINER_IMAGE)
+        except WorkerIsolationError as exc:
+            self.skipTest(str(exc))
+        pc = self.pc
+        pc._set_shared_active_worker(None, None)
+        script = "import pathlib, time\npath = pathlib.Path('/workspace/tracked.txt')\npath.write_text('container entry edit\\n')\npathlib.Path('/workspace/worker-ready').write_text('ready')\ngate = pathlib.Path('/workspace/continue')\ndeadline = time.monotonic() + 10\nwhile not gate.exists() and time.monotonic() < deadline:\n    time.sleep(.02)\ngate.unlink(missing_ok=True)\npathlib.Path('/workspace/worker-ready').unlink(missing_ok=True)\nraise SystemExit(0)"
+        runner_config = {
+            "type": "container", "runtime": "docker", "image": CONTAINER_IMAGE,
+            "size": "default", "tools": [], "network": "none",
+        }
+        results: list[dict] = []
+        with self._patched_cli(
+            script, timeout=None, runner_config=runner_config,
+            executable="/usr/local/bin/python3",
+        ):
+            thread = self._run(script, results)
+            active_path = None
+            deadline = time.monotonic() + 12
+            try:
+                while time.monotonic() < deadline:
+                    active_path, pid = pc.shared_active_worker()
+                    if active_path and (active_path / "worker-ready").exists():
+                        break
+                    if not thread.is_alive():
+                        detail = (self.outdir / "err.txt").read_text(errors="replace") if (self.outdir / "err.txt").exists() else ""
+                        self.fail(f"container worker exited before checkpoint observation: {results!r}; stderr={detail!r}")
+                    time.sleep(0.02)
+                else:
+                    self.fail("container worker did not publish its private checkpoint source")
+
+                self.assertIsInstance(pid, int)
+                os.kill(pid, 0)
+                self.assertNotEqual(active_path.resolve(), self.workspace.resolve())
+                self.assertEqual(git(active_path, "remote", "-v"), "")
+                snapshot = capture_checkpoint(
+                    active_path,
+                    repository="example-org/example-repo",
+                    resource=ResourceIdentity("example-org/example-repo", ResourceKind.ISSUE, 7),
+                    generation="container-entry-generation",
+                    run_id="container-entry-run",
+                    stage="BUILD",
+                    config_version="container-entry-config",
+                )
+                saved = subprocess.run(
+                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}:working/tracked.txt"],
+                    check=True, capture_output=True, text=True,
+                ).stdout
+                self.assertEqual(saved, "container entry edit\n")
+                (active_path / "continue").write_text("go", encoding="utf-8")
+            finally:
+                if active_path is not None:
+                    (active_path / "continue").touch(exist_ok=True)
+                thread.join(timeout=35)
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results[0]["rc"], 0, results[0])
+        self.assertEqual((self.workspace / "tracked.txt").read_text(), "container entry edit\n")
+        self.assertEqual(pc.shared_active_worker(), (None, None))
+        self.assertIsNone(pc.SHARED_ACTIVE_WORKTREE)
+        self.assertIsNone(pc.SHARED_ACTIVE_AGENT_PID)
+
+
+if __name__ == "__main__":
+    unittest.main()

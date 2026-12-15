@@ -9,7 +9,7 @@ Read first, in this order (read each once):
 3. `{{WT}}/CLAUDE.md` section "Git Workflow" and `{{WT}}/changes/README.md`. For a bug: `{{WT}}/docs/specs/FIX_BRIEF.md`.
 
 ## Where you work
-Worktree {{WT}}, branch {{BRANCH}}, cut from main at {{MAIN}}. Edit only inside it. Your notes and report go in {{DIR}}.
+Worktree {{WT}}, branch {{BRANCH}}, cut from {{BASE_BRANCH}} at {{MAIN}}. Edit only inside it. Your notes and report go in {{DIR}}.
 
 {{GUIDE}}
 
@@ -20,7 +20,7 @@ merge gate rejects, which costs a whole fixer round before any review starts.
 
 1. Write the acceptance list. In {{DIR}}/accept.md put one line per thing the issue asks for: the input or situation, and what
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
-2. Reproduce by running code, not by reading it. Find the shortest command or test that shows the wrong behavior on {{MAIN}}.
+2. Reproduce by running code, not by reading it. Find the shortest command or test that shows the wrong behavior on {{BASE_BRANCH}} at {{MAIN}}.
    If you cannot reproduce it, build nothing: write the report with the commands and their output and end
    `BLOCKED cannot reproduce`.
 3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change

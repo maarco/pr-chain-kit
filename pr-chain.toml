@@ -1,3 +1,4 @@
+# To select the shared workflow, point PR_CHAIN_CONFIG at its versioned JSON manifest.
 # pr-chain.toml — every project-specific value the chain uses, in one file.
 # Env vars always win over this file (KIT_REPO, KIT_CHECKOUT, KIT_WORK, PR_CHAIN_WT_ROOT,
 # PR_CHAIN_MODELS_FILE, PR_CHAIN_FLOW, PR_CHAIN_CONFIG — the same names the scripts already read).

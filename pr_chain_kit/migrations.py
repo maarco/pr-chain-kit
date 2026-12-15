@@ -50,6 +50,10 @@ def _read_toml_dict(config_path: Path | None) -> tuple[str, dict]:
     if config_path is None or not Path(config_path).is_file():
         return "", {}
     text = Path(config_path).read_text(encoding="utf-8")
+    if Path(config_path).suffix.lower() == ".json":
+        from .cli import shared_config_module
+        sections, _, _, _ = shared_config_module().load_manifest(config_path)
+        return text, sections["settings"]
     return text, tomllib.loads(text)
 
 
@@ -165,7 +169,7 @@ def plan_migration(
     try:
         _, cfg_data = _read_toml_dict(config_path)
         read_error = None
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         cfg_data = {}
         read_error = f"could not parse existing config: {exc}"
 
@@ -483,6 +487,10 @@ def preview_migration(
     """Validate migration answers, generate TOML diff, and run staged config probe on a temp file."""
     plan = plan_migration(installed_version, target_version, release_dir, config_path)
     original = Path(config_path).read_text(encoding="utf-8") if config_path and Path(config_path).is_file() else ""
+    if config_path and Path(config_path).suffix.lower() == ".json":
+        reason = "This release migration edits TOML. Apply the listed settings to the shared JSON sections and validate the manifest."
+        return {"valid": False, "errors": {"_config": reason}, "config_error": reason,
+                "diff": "", "new_text": original, "plan": plan}
     answers = dict(answers or {})
     errors: dict[str, str] = {}
 

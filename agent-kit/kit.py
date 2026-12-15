@@ -30,6 +30,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 
@@ -65,6 +66,11 @@ CHECKS = _parse_checks(_checks)
 HUB_ME = tuple(n.strip() for n in _env("KIT_HUB_ME", AGENT).split(",") if n.strip())
 COORDINATOR = _env("KIT_COORDINATOR", "koordinator")
 
+# GitHub treats skipped and neutral checks as passing required checks. Keep these
+# result sets shared by the chain, the standalone lander, and batch landing.
+PASSING_RESULTS = ("SUCCESS", "SKIPPED", "NEUTRAL")
+RED_RESULTS = ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE")
+
 
 def configure(cfg) -> None:
     """Replace every setting from a chain config.Cfg (its slug, checkout, work, train, python, merger, checks, agent)."""
@@ -76,10 +82,69 @@ def configure(cfg) -> None:
     HUB_ME = (AGENT,)
 
 
+def _check_result(check):
+    return check.get("conclusion") or check.get("state")
+
+
+def _newest_checks(rollup):
+    """Return the newest unambiguous row per name; None means the evidence stays pending."""
+    grouped = defaultdict(list)
+    for check in rollup or []:
+        name = check.get("name") or check.get("context")
+        if not name:
+            continue
+        stamp = check.get("startedAt") or check.get("createdAt")
+        stamp = stamp if isinstance(stamp, str) and stamp.strip() else None
+        run_id = check.get("databaseId") if check.get("__typename") == "CheckRun" else None
+        grouped[name].append((run_id, stamp, _check_result(check), check))
+
+    newest = {}
+    for name, rows in grouped.items():
+        by_run = defaultdict(list)
+        for run_id, stamp, result, check in rows:
+            by_run[run_id].append((stamp, result, check))
+        outcomes = []
+        for run_rows in by_run.values():
+            dated = [row for row in run_rows if row[0] is not None]
+            undated = [row for row in run_rows if row[0] is None]
+            if dated:
+                latest_stamp = max(row[0] for row in dated)
+                candidates = [row for row in dated if row[0] == latest_stamp]
+            else:
+                candidates = []
+            candidates.extend(undated)
+            categories = {
+                "pass" if row[1] in PASSING_RESULTS else "red" if row[1] in RED_RESULTS else "pending"
+                for row in candidates
+            }
+            # Several equally new/undated records for the same run are safe to
+            # settle only when they agree on the gate outcome. SUCCESS/NEUTRAL
+            # both pass; an unordered queued attempt keeps the run pending.
+            outcome = next(iter(categories)) if len(categories) == 1 else "pending"
+            outcomes.append((outcome, candidates[-1][2] if outcome != "pending" else None))
+
+        # Distinct identified check runs may be parallel jobs or checks from
+        # different apps. A green run cannot hide a red run of the same name.
+        red = [check for outcome, check in outcomes if outcome == "red"]
+        if red:
+            newest[name] = red[-1]
+        elif any(outcome == "pending" for outcome, _check in outcomes):
+            newest[name] = None
+        else:
+            passing = [check for outcome, check in outcomes if outcome == "pass"]
+            newest[name] = passing[-1] if passing else None
+    return newest
+
+
 def check_results(rollup):
-    """statusCheckRollup -> {check name: result of its NEWEST run}; a rerun lists several runs per name."""
-    runs = sorted(rollup, key=lambda c: c.get("startedAt") or c.get("createdAt") or "")
-    return {c.get("name") or c.get("context"): c.get("conclusion") or c.get("state") for c in runs}
+    """statusCheckRollup -> {check name: newest result}; uncertain rerun order stays PENDING."""
+    return {name: _check_result(check) if check is not None else "PENDING"
+            for name, check in _newest_checks(rollup).items()}
+
+
+def latest_checks(rollup):
+    """statusCheckRollup -> newest unambiguous check row per name, for logs and failure routing."""
+    return _newest_checks(rollup)
 
 
 def work(*parts: str) -> Path:

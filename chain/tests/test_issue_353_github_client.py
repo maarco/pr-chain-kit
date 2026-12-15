@@ -245,16 +245,24 @@ assert fake.count("repos/o/r/topics") == 2, "account B was served account A's ca
 fake = fresh()
 fake.subcommand = None
 links = {"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
-    {"number": 7, "reviewDecision": "APPROVED", "closingIssuesReferences": {"nodes": [{"number": 3}]}}]}}}}
+    {"number": 7, "reviewDecision": "APPROVED", "closingIssuesReferences": {"nodes": [
+        {"number": 3, "repository": {"nameWithOwner": "o/r"}},
+        {"number": 4, "repository": {"nameWithOwner": "other/project"}},
+    ]}}]}}}}
 orig = fake.__call__
 fake_links = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, json.dumps(links), "") \
     if "graphql" in argv else orig(argv, **kw)
 github.set_spawn(fake_links)
 got = github.Client(R, WORK).pr_links(max_age=0)
-assert got[7]["closingIssuesReferences"] == [{"number": 3}] and got[7]["reviewDecision"] == "APPROVED"
+assert got[7]["closingIssuesReferences"] == [
+    {"number": 3, "repository": "o/r"},
+    {"number": 4, "repository": "other/project"},
+] and got[7]["reviewDecision"] == "APPROVED"
+assert "repository{nameWithOwner}" in github.Client.LINKS_QUERY
 github.set_spawn(fake)
 github.Guard("chainbot").trip("graphql", "secondary", time.time() + 300, "x")
 assert github.Client(R, WORK).pr_links(max_age=0)[7]["reviewDecision"] == "APPROVED", "last good answer not used"
+expect_limited(lambda: github.Client(R, WORK).pr_links(max_age=0, allow_stale=False))
 expect_limited(lambda: github.Client("o/other", WORK).pr_links(max_age=0))
 
 # 12. Corrupt guard file: blocked for a minute, then free; never forever.
