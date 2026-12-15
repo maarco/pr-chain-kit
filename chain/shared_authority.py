@@ -1129,6 +1129,7 @@ class SharedAuthority:
             for _ in range(3):
                 self._load_observations()
                 epoch = self._observation_epoch
+                prior = self._observations.get(resource)
                 try:
                     snapshot = self.read(resource)
                 except Exception:
@@ -1136,9 +1137,11 @@ class SharedAuthority:
                     raise
                 with transaction():
                     self._load_observations()
-                    # An outage or another claim's change may advance the epoch
-                    # while Git is running. Read again before using the new epoch.
-                    if self._observation_epoch != epoch:
+                    current = self._observations.get(resource)
+                    # Keep this read across unrelated changes if the same clock survived.
+                    if self._observation_epoch != epoch and (
+                        prior is None or current is None or prior.observation_token != current.observation_token
+                    ):
                         continue
                     return self._record_observation(resource, snapshot)
         return None
@@ -1235,8 +1238,8 @@ class SharedAuthority:
         _validate_identity_text(run_id, "run_id")
         if observation.resource != resource:
             raise ClaimConflict("stale observation belongs to a different resource")
-        self._assert_observation_epoch_current()
         with self._lock:
+            self._assert_observation_current(observation)
             known = self._observations.get(resource)
             if known is None or known.observation_token != observation.observation_token:
                 raise ClaimConflict("stale observation is unknown or was reset")
@@ -2015,7 +2018,7 @@ class SharedAuthority:
     def _clear_observation(self, resource: ResourceIdentity) -> None:
         self.interrupt_observations(resource)
 
-    def _assert_observation_epoch_current(self) -> None:
+    def _assert_observation_current(self, observation: StaleObservation) -> None:
         store = self._observation_store
         if store is None:
             return
@@ -2025,9 +2028,10 @@ class SharedAuthority:
         )
         if epoch == self._observation_epoch:
             return
-        with self._lock:
-            self._observations.clear()
-            self._observation_epoch = epoch
+        self._load_observations()
+        current = self._observations.get(observation.resource)
+        if current is not None and current.observation_token == observation.observation_token:
+            return
         raise ClaimConflict("stale observation continuity was interrupted in another CLI process")
 
 
