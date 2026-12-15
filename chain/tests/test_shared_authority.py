@@ -193,6 +193,46 @@ class SharedAuthorityTest(unittest.TestCase):
         replacement = later.takeover(self.issue, reloaded, "host-b", "run-b")
         self.assertEqual(replacement.record.environment_id, "host-b")
 
+    def test_unrelated_updates_during_each_read_keep_the_mature_clock(self) -> None:
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        others = [ResourceIdentity("example/project", ResourceKind.PR, n) for n in range(35, 38)]
+        for resource in others:
+            self.auth_a.acquire(resource, "host-a", f"pr-run-{resource.number}")
+        observer = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        self.auth_b.missed_heartbeat_count = 3
+        initial = self.auth_b.observe_staleness(self.issue)
+        for elapsed in (5, 10):
+            self.clock_b.value = elapsed
+            self.auth_b.observe_staleness(self.issue)
+        original_read = self.auth_b.read
+        remaining = iter(others)
+
+        def overlapping_read(resource):
+            snapshot = original_read(resource)
+            if (other := next(remaining, None)) is not None:
+                observer.observe_staleness(other)
+            return snapshot
+
+        self.auth_b.read = overlapping_read
+        self.clock_b.value = 15
+        ready = self.auth_b.observe_staleness(self.issue)
+        self.assertIsNotNone(ready)
+        self.assertEqual(ready.observation_token, initial.observation_token)
+        self.assertEqual(ready.ready_at_monotonic, 15)
+        self.assertEqual(ready.last_observed_monotonic, 15)
+
+    def test_unrelated_new_clock_does_not_reject_takeover(self) -> None:
+        other = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        self.auth_a.acquire(other, "host-a", "pr-run")
+        observer = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        for elapsed in (0, 5, 10):
+            self.clock_b.value = elapsed
+            ready = self.auth_b.observe_staleness(self.issue)
+        observer.observe_staleness(other)
+        replacement = self.auth_b.takeover(self.issue, ready, "host-b", "replacement")
+        self.assertEqual(replacement.record.run_id, "replacement")
+
     def test_blocked_remote_read_does_not_hold_other_observers(self) -> None:
         other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
         self.auth_a.acquire(self.issue, "host-a", "run-a")
