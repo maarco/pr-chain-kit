@@ -1597,6 +1597,13 @@ def _wake_satisfied(ctx, selected, snapshot):
         if not head:
             return True, False
         try:
+            info = ctx.pc.pr_info(selected["number"], fresh=True)
+            current_head = ctx.pc.branch_head(info)
+            if not isinstance(current_head, str) or not current_head:
+                return True, False
+            if current_head != head:
+                # The dispatcher will review the new head and wait for its CI.
+                return True, True
             return True, not ctx.pc.ci_pending(selected["number"], head)
         except Exception:  # noqa: BLE001 -- a CI transport error cannot confirm the wake
             return True, False
