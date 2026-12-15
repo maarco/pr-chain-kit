@@ -357,6 +357,22 @@ def _procs():
     return rows
 
 
+def _is_loop_command(command):
+    """Recognize the Python loop process, not a shell that mentions it."""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    if not argv or not re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?", Path(argv[0]).name):
+        return False
+    for arg in argv[1:]:
+        if arg in ("-c", "-m"):
+            return False
+        if not arg.startswith("-"):
+            return arg == "bin/pr-chain-loop" or arg.endswith("/bin/pr-chain-loop")
+    return False
+
+
 def running_chains():
     """Live chain processes (with their full run command) and their agent children (codex/claude descendants)."""
     rows = _procs()
@@ -391,7 +407,7 @@ def running_chains():
     except RuntimeError:
         cwds = {}
     loop_cmd = next((cmd for pid, _ppid, cmd in rows
-                     if re.search(r"bin/pr-chain-loop( |$)", cmd) and cwds.get(pid) == os.getcwd()), "")
+                     if _is_loop_command(cmd) and cwds.get(pid) == os.getcwd()), "")
     return [dict(pid=pid, cmd=cmd) for pid, cmd in sorted(chains.items())], agents, loop_cmd
 
 
