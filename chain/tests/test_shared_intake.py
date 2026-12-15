@@ -13,6 +13,22 @@ from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 
 class SharedIntakeTest(unittest.TestCase):
+    def test_failed_issue_wakes_only_with_changed_evidence_and_same_claim(self):
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.linked_resources = ()
+        self.ctx.external_entry = "auto"
+        self.ctx.external_context = {}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34}
+        self.pc.local_issue_reconsiderable = Mock(return_value=False)
+        self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "unavailable")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+        self.pc.local_issue_reconsiderable.return_value = True
+        self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "ready")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, True))
+        self.assertEqual(shared_steps._first_available(self.ctx, "issue", [{"number": 34}]), {"number": 34})
+        parked.record.pending_effect = "unresolved"
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+
     def test_build_error_cooldown_is_shared_and_wakes_automatically(self):
         workflow = json.loads((Path(__file__).resolve().parents[2] / "docs/specs/github-coordination/proposed/workflow.json").read_text())
         self.assertEqual(workflow["end_states"]["BUILD-ERROR"]["group"], "waiting")
@@ -73,6 +89,7 @@ class SharedIntakeTest(unittest.TestCase):
             REPO="sample/example", BLOCK_LABELS=set(), CFG=SimpleNamespace(branch="main"),
             is_our_author=lambda _: True, exclusion=lambda *_: None, batch_pr_reason=lambda *_: None, state_path=lambda n: self.root / str(n),
             excluded_issues=dict, build_history=dict, local_issue_work=lambda *args, **kwargs: None,
+            local_issue_reconsiderable=lambda number: False,
             linked_issues=lambda pr: pr.get("links", []), NO_BUILD=self.root / "NO-BUILD",
             gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues),
         )
