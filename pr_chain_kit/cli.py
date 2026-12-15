@@ -12,7 +12,8 @@ KIT = HERE / "kit" if (HERE / "kit" / "bin").is_dir() else HERE.parent  # instal
 SCRIPTS = {"board": "pr-chain-board", "loop": "pr-chain-loop", "janitor": "worktree-janitor"}
 USAGE = """usage: pr-chain <command> [args]
 
-  init [--force] [--dry-run]  configure pr-chain and check setup requirements
+  init [--force] [--dry-run] [--shared DIR]  configure pr-chain and check setup requirements
+  validate-config FILE [--github-fields]   validate a shared configuration; optionally check its GitHub issue fields
   pick                 read-only: which PR would run next
   run <pr> [--land] [--dry-run]   walk one PR through the chain
   board [port]         the read-only board (default http://127.0.0.1:8790)
@@ -24,6 +25,90 @@ USAGE = """usage: pr-chain <command> [args]
   <other>              any bin/pr-chain subcommand (pr-chain help lists them)
 """
 
+GITHUB_ISSUE_FIELDS_QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    issueFields(first: 100, after: $endCursor) {
+      nodes {
+        ... on IssueFieldNumber { name fullDatabaseId dataType }
+        ... on IssueFieldText { name fullDatabaseId dataType }
+        ... on IssueFieldMultiSelect { name fullDatabaseId dataType }
+        ... on IssueFieldSingleSelect { name fullDatabaseId dataType }
+        ... on IssueFieldDate { name fullDatabaseId dataType }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}"""
+
+
+def shared_config_module():
+    sys.path.insert(0, str(KIT / "chain"))
+    import shared_config
+    return shared_config
+
+
+def read_github_issue_fields(settings, loader):
+    """Read the configured repository's issue field catalog through the shared gh resolver."""
+    sys.path.insert(0, str(KIT / "chain"))
+    import config
+    import github
+
+    repo = settings.get("repo", {})
+    if not isinstance(repo, dict):
+        raise TypeError("settings.repo must be an object")
+    # These are the two values Cfg.load() uses for GitHub reads. Resolve them directly so this read-only
+    # validator does not initialize unrelated runtime settings (which can invoke local helper commands).
+    slug = os.environ.get("KIT_REPO") or repo.get("slug", "")
+    if not isinstance(slug, str) or not config.SLUG_RE.fullmatch(slug) or slug == config.TEMPLATE_SLUG:
+        raise ValueError("effective repo must name a configured GitHub repository as owner/name")
+    tools = settings.get("tools", {})
+    if not isinstance(tools, dict):
+        raise TypeError("settings.tools must be an object")
+    configured_gh = str(tools.get("gh") or "")
+    owner, name = slug.split("/", 1)
+    args = ["api", "graphql", "--paginate", "--slurp", "-f", f"query={GITHUB_ISSUE_FIELDS_QUERY}",
+            "-F", f"owner={owner}", "-F", f"name={name}"]
+    # github.run() owns the repository's guarded gh execution path. Its binary resolver reads config.CFG.gh,
+    # so temporarily provide the effective settings' tool value without configuring or writing local state.
+    previous_gh = config.CFG.gh
+    config.CFG.gh = configured_gh
+    try:
+        try:
+            proc = github.run(args, check=False, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ValueError(f"GitHub issue fields could not be read for {slug}; check gh login and repository visibility") from None
+    finally:
+        config.CFG.gh = previous_gh
+    if proc.returncode:
+        raise ValueError(f"GitHub issue fields could not be read for {slug} (gh api graphql exited {proc.returncode}); "
+                         "check gh login and repository visibility")
+    return slug, loader.parse_github_issue_field_pages(proc.stdout or "")
+
+
+def print_github_issue_field_validation(loader, github_config, slug, fields):
+    print(f"GitHub issue fields for {slug}:")
+    for field in fields:
+        database_id = str(field["database_id"]) if field["database_id"] is not None else "unavailable"
+        print(f"  {json.dumps(field['name'], ensure_ascii=False)} | {field['type']} | id {database_id}")
+
+    mappings = loader.github_issue_field_mappings(github_config)
+    if not mappings:
+        print("No non-null GitHub issue field ID mappings are configured; catalog only.")
+        return True
+
+    errors = loader.check_github_issue_field_mappings(github_config, fields)
+    if errors:
+        for error in errors:
+            print(f"GitHub field mapping error: {error}", file=sys.stderr)
+        return False
+
+    fields_by_id = {field["database_id"]: field for field in fields if field["database_id"] is not None}
+    for name, database_id in sorted(mappings.items()):
+        field = fields_by_id[database_id]
+        print(f"Verified github.{name}_field_id={database_id} -> "
+              f"{json.dumps(field['name'], ensure_ascii=False)} ({field['type']})")
+    return True
+
 
 def ask(label, default=""):
     v = input(f"{label}" + (f" [{default}]" if default else "") + ": ").strip()
@@ -32,14 +117,22 @@ def ask(label, default=""):
 
 def init(args):
     sys.path.insert(0, str(KIT / "chain"))
-    import config
-
-    USER_CFG = config.user_config_path()
+    from config import user_config_path
+    config = sys.modules["config"]
+    USER_CFG = user_config_path()
     dry_run = "--dry-run" in args
     force = "--force" in args
-    if USER_CFG.exists() and not force and not dry_run:
+    shared = None
+    if "--shared" in args:
+        index = args.index("--shared") + 1
+        if index >= len(args) or args[index].startswith("-"):
+            sys.exit("--shared requires a new destination directory")
+        shared = Path(args[index]).expanduser().resolve()
+        if shared.exists():
+            sys.exit(f"shared config destination already exists: {shared}")
+    if shared is None and USER_CFG.exists() and not force and not dry_run:
         sys.exit(f"{USER_CFG} already exists; edit it, or rerun with --force to replace it")
-    if USER_CFG.exists() and not force and dry_run:
+    if shared is None and USER_CFG.exists() and not force and dry_run:
         print(f"dry run: {USER_CFG} already exists; a real run needs --force to replace it")
     print("pr-chain needs two GitHub accounts: one opens PRs, the other approves and merges them.")
     while True:
@@ -50,7 +143,13 @@ def init(args):
     checkout = ask("Local checkout of that repo", f"~/dev/{slug.split('/')[-1]}" if "/" in slug else "")
     author = ask("Account that opens PRs (you)")
     merger = ask("Account that approves and merges (a bot or second account)")
-    checks = config.parse_checks(ask('Required CI checks, comma separated or json:["tests (linux, 3.11)"]', "ci/tests"))
+    check_input = ask("Required CI checks (comma-separated or a JSON array for names containing commas)", "ci/tests")
+    if check_input.startswith("["):
+        check_input = "json:" + check_input
+    try:
+        checks = config.parse_required_checks(check_input, strict_json=check_input.startswith("json:["))
+    except ValueError as error:
+        sys.exit(str(error))
     if not (checkout and author and merger):
         sys.exit("repo, checkout and both accounts are required")
     if not Path(checkout).expanduser().is_absolute():
@@ -63,13 +162,14 @@ def init(args):
                  ('merger = "your-bot"', f"merger = {json.dumps(merger)}"),
                  ('approver_of = { "your-bot" = "you" }',
                   f"approver_of = {{ {json.dumps(merger)} = {json.dumps(author)}, {json.dumps(author)} = {json.dumps(merger)} }}"),
-                 ('checks = ["ci/tests"]', f"checks = {json.dumps(checks, ensure_ascii=False)}"),
+                 ('checks = ["ci/tests"]', f"checks = {json.dumps(checks)}"),
                  ('models_file = ""  ', f"models_file = {json.dumps(str(USER_CFG.parent / 'models.json'))}  "),
                  ('# daily_token_cap = 500000', 'daily_token_cap = 500000')):
         assert a in text, a
         text = text.replace(a, b, 1)
     if dry_run:
-        print("dry run: would write pr-chain.toml, models.json, commands.json, and profiles.json")
+        print(f"dry run: would write shared config in {shared}" if shared else
+              "dry run: would write pr-chain.toml, models.json, commands.json, and profiles.json")
         print("dry run: would check Python 3.11+, git, GitHub CLI login, an agent CLI, and the local checkout")
 
     missing = []
@@ -96,6 +196,14 @@ def init(args):
     if missing:
         print("resolve the missing requirements and rerun pr-chain init")
         sys.exit(1)
+    if not dry_run and shared is not None:
+        import tomllib
+        settings = tomllib.loads(text)
+        settings.get("paths", {}).pop("models_file", None)
+        manifest = shared_config_module().create_manifest(shared, KIT, settings)
+        print(f"wrote {manifest}")
+        print(f"select it with export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
+        return
     if not dry_run:
         USER_CFG.parent.mkdir(parents=True, exist_ok=True)
         for f in ("models.json", "commands.json", "profiles.json"):  # editable copies the board writes; they survive upgrades
@@ -114,6 +222,28 @@ def main():
         return
     if cmd == "init":
         return init(args[1:])
+    if cmd == "validate-config":
+        if len(args) not in (2, 3) or (len(args) == 3 and args[2] != "--github-fields"):
+            sys.exit("usage: pr-chain validate-config FILE [--github-fields]")
+        github_fields = len(args) == 3
+        loader = shared_config_module()
+
+        try:
+            sections, _, _, _ = loader.load_manifest(Path(args[1]).expanduser())
+            flow = sections["workflow"]
+            loader.validate_workflow(flow)
+        except (KeyError, TypeError, ValueError, OSError, AttributeError) as exc:
+            sys.exit(f"invalid configuration: {exc}")
+        if github_fields:
+            try:
+                slug, fields = read_github_issue_fields(sections["settings"], loader)
+            except (KeyError, TypeError, ValueError, OSError, AttributeError) as exc:
+                sys.exit(f"GitHub field validation failed: {exc}")
+            if not print_github_issue_field_validation(loader, sections["github"], slug, fields):
+                sys.exit(1)
+        print(f"Valid shared configuration: {len(flow['nodes'])} workflow nodes, "
+              f"{len(sections['models']['profiles'])} complete model profiles")
+        return
     if cmd == "path":
         print(KIT)
         return

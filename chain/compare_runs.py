@@ -90,6 +90,8 @@ def run(*, repo: Path, worktree_root: Path, work: Path, issue: int, brief: Path,
     command_file = command_file or Path(os.environ.get("PR_CHAIN_COMMANDS_FILE", Path(__file__).with_name("commands.json")))
     try:
         templates = json.loads(command_file.read_text())
+        if isinstance(templates.get("commands"), dict) and "role_models" in templates:
+            templates = templates["commands"]
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read command definitions: {exc}") from exc
     missing = [name for name in commands if name not in templates]

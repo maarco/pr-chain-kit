@@ -91,7 +91,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    The fixer adds it and the next UI review runs it. Never PASS without THE shot.
 
    Whose defect is it? `git -C {{WT}} diff --name-only {{MAIN}}...{{HEAD}}` lists what this PR touches. A problem in markup or
-   styles the PR does not touch is on main too: it is NOT this PR's defect and never makes the verdict FAIL. Put it under
+   styles the PR does not touch is on {{BASE_BRANCH}} too: it is NOT this PR's defect and never makes the verdict FAIL. Put it under
    `Follow-up:` with its P level (P0 or P1 when it stops a person from reading or doing something); the script files each one as its own issue and harmful ones are built first. For a Kind B PR that covers every layout, clipping and contrast
    problem, because its diff has no markup or style. FAIL a Kind B PR only when the behavior itself is wrong in THE shot:
    rows missing, doubled, out of order, or gone after the turn settles. Rows that are dim for a moment and at normal
@@ -102,6 +102,6 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    `Checked:` (one line per checklist item, ok or the problem), `Findings:` at most 6 bullets in this exact shape:
    `- P<0-3> <shot file>: <element> - <what is wrong> - <fix in one clause>`
    then `Earlier findings:` one line per earlier finding listed in the block about this PR (`confirmed in <shot>` or `not seen in <shot>`), or `Earlier findings: none listed`,
-   then `Follow-up:` with problems main already has, in the same bullet shape, or `Follow-up: none`,
+   then `Follow-up:` with problems {{BASE_BRANCH}} already has, in the same bullet shape, or `Follow-up: none`,
    then `Summary:` two plain sentences a person can read next to the screenshots. Plain sentences. No AI attribution. Do not quote any person.
 7. Your last output line: `UI VERDICT: ` and the same word as line 1, then a one-line reason.

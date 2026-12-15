@@ -5,7 +5,10 @@
     "gate": "cmd:codex-luna-high",
     "review": "cmd:codex-luna-high",
     "scout": "cmd:codex-luna-high",
-    "ui": "cmd:codex-luna-high"
+    "ui": "cmd:codex-luna-high",
+    "redesign": "cmd:codex-luna-high",
+    "addendum": "cmd:codex-luna-high",
+    "escalate": "cmd:codex-luna-high"
   },
   "claude-stock": {
     "build": "cmd:claude-haiku-high",
@@ -13,7 +16,10 @@
     "gate": "cmd:claude-opus-high",
     "review": "cmd:claude-haiku-high",
     "scout": "cmd:claude-haiku-high",
-    "ui": "cmd:claude-opus-high"
+    "ui": "cmd:claude-opus-high",
+    "redesign": "cmd:claude-opus-high",
+    "addendum": "cmd:claude-opus-high",
+    "escalate": "cmd:claude-opus-high"
   },
   "codex-build": {
     "build": "cmd:codex-luna-max",
@@ -21,6 +27,9 @@
     "gate": "cmd:claude-opus-max",
     "review": "cmd:claude-haiku-max",
     "scout": "cmd:claude-haiku-high",
-    "ui": "cmd:claude-opus-high"
+    "ui": "cmd:claude-opus-high",
+    "redesign": "cmd:codex-luna-max",
+    "addendum": "cmd:claude-opus-max",
+    "escalate": "cmd:claude-opus-max"
   }
 }

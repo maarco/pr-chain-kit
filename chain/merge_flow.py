@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import github  # the one gh runner (#353): its per-account rate-limit guard covers every gh start
-from config import parse_checks
+from config import parse_required_checks
 
 logger = logging.getLogger(__name__)
 
@@ -499,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")[1])
     repo = github_repo(git(root, "remote", "get-url", args.remote)[1])  # PRs listed and fetched from one repo
     # Unlike init, --checks has always treated spaces around commas as part of the name.
-    checks = parse_checks(args.checks, strip_legacy=False)
+    checks = parse_required_checks(args.checks, strip_legacy=False)
     if args.land:
         return land_window(root, args.remote, repo, args.base, args.land, checks)
     listed: dict[int, str] = {}  # head each ready PR had when it was judged ready

@@ -5,9 +5,9 @@ Usage: fold.py <pr> [--push]
 WRITES: a merge commit in the KIT_TRAIN worktree (detached head); with --push, also pushes it to the PR branch on GitHub.
 Without --push it stops after the checks. A conflict stops with the merge left open for a hand resolve;
 after resolving and committing, run it again with --push (it then skips the merge and only checks + pushes).
-Changelog-only conflicts are resolved with the sibling changelog_merge.py. When main has scripts/changelog.py (the
-changes/ entry files), a PR's own new CHANGELOG bullets then move into changes/<issue>.<section>.md in a separate commit
-and both changelog copies go back to main's text; anything but pure new entries stops for a hand move.
+Changelog-only conflicts are resolved with the sibling changelog_merge.py. When the configured base has
+scripts/changelog.py (the changes/ entry files), a PR's own new CHANGELOG bullets then move into changes/<issue>.<section>.md in a separate commit
+and both changelog copies go back to the base branch's text; anything but pure new entries stops for a hand move.
 Exit 0 = pushed (or checks passed without --push), 2 = conflict, 3 = checks failed, 1 = anything else.
 Reads: KIT_REPO, KIT_TRAIN, KIT_PYTHON.
 """
@@ -81,7 +81,7 @@ def unreleased_entries(text):
 
 
 def move_changelog_entries(issue):
-    """Move the PR's own new CHANGELOG bullets into changes/<issue>.<section>.md and commit (main's check #855)."""
+    """Move the PR's own new CHANGELOG bullets into changes/<issue>.<section>.md and commit (base branch check #855)."""
     if not CFG.fragment_dir or not (WT / "scripts/changelog.py").exists() or branch.startswith(("release/", "changelog/")):
         return
     if not run("git", "diff", "--name-only", main, "HEAD", "--", *COPIES).stdout.strip():
@@ -233,7 +233,7 @@ if CFG.merge_checks:
     configured_checks()
     pys, tests = [], []  # the configured checks replace the Python default
 if pys:
-    # Same rule set as CI's standards-check (ci.yml): main itself carries style warnings, so a full ruff run stops on noise.
+    # Same rule set as CI's standards-check (ci.yml): the base may carry style warnings, so a full ruff run stops on noise.
     lint = dev_run("python", "-m", "ruff", "check", "--select", "E9,F63,F7,F82", *pys,
                    check=False, env=check_env())
     if lint.returncode:
@@ -249,9 +249,10 @@ for f in tests:
 for part in groups.values():
     t = dev_run("python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *part, check=False, env=env, timeout=900)
     print("pytest:", t.stdout.strip().splitlines()[-1] if t.stdout.strip() else t.stderr[-300:])
-    if t.returncode:
+    # pytest exits 5 when no test ran, e.g. after a module-level skip.
+    if t.returncode not in (0, 5):
         bad.append("pytest: " + t.stdout[-1500:])
-print(f"#{pr} {branch}: {head[:8]} + main {main[:8]} -> {new[:8]}; {len(changed)} files, "
+print(f"#{pr} {branch}: {head[:8]} + {BASE} {main[:8]} -> {new[:8]}; {len(changed)} files, "
       + (f"checks {', '.join(c['name'] for c in CFG.merge_checks)}" if CFG.merge_checks else f"ruff on {len(pys)}, tests {len(tests)}"))
 if bad:
     print("\n".join(bad))

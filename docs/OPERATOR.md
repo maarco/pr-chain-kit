@@ -31,12 +31,15 @@ and retained when the checkout lockfile changes, so stages already using an olde
 
 `[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
-The `pr-chain init` prompt and `chain/merge_flow.py --checks` accept both formats. In the shell, quote the entire
-argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.11)"]'`.
+The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
+`chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
+entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.11)"]'`.
 
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
-treats rulesets as empty and still checks classic branch protection. Other ruleset API errors stop the land.
+uses classic branch protection when it is available. If the same exact plan-upgrade response makes both policy
+sources unavailable, the helper requires the chain's configured checks on the PR head. Other ruleset or classic
+protection API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
 Merge-flow requires every distinct check run sharing a required name to pass; with no required names,
 every reported check must pass.
@@ -258,6 +261,42 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   marked unknown, and a run records the provider it used.
 
 ## Configuration reference
+
+Run `pr-chain init --shared DIR` to create a shared-workflow configuration in a new directory.
+At the required CI checks prompt, paste a single-line JSON array when a check name contains a comma, for example `["package", "tests (ubuntu-latest, 3.11)"]`. Simple names can still be entered as a comma-separated list.
+Run `pr-chain validate-config DIR/config.json` to check role coverage, prompt paths, graph dead ends
+and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This manifest has
+`schema_version` set to 1. Its `files` map resolves the `settings`, `workflow`,
+`models`, `prompts`, `github`, `approval`, `environments` and `security`
+sections relative to the manifest. Model profiles define all nine roles, including
+escalation. The board and CLI load prompts from the same referenced Markdown files.
+The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
+
+For an isolated Codex worker, a ChatGPT workspace that supports Codex access
+tokens can supply `CODEX_ACCESS_TOKEN` through the controller's service
+environment. Add the variable name to `settings.agent.env_allowlist` or to the
+stage's sandbox profile when it has its own allowlist. Keep the value in the
+service's secret store. The worker receives this model credential through its
+environment. The controller's GitHub credentials and Codex home remain outside
+the worker. See [Codex access tokens](https://developers.openai.com/docs/enterprise/access-tokens).
+
+In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed.
+
+In the generated `github.json`, map the claim time, worker, heartbeat, checkpoint and PR number to issue field IDs belonging to the repository owner. The run ID and working branch have optional mappings. Use a `text` field for UTC millisecond timestamps to preserve every digit. The live sandbox recovered all 13 digits from its Text field. Its Number field accepted 42 but returned an error for the same kind of millisecond timestamp. The authoritative claim keeps its integer timestamp. Use `number` or `text` for PR numbers and `text` for the other values. A null ID skips that field. The controller updates only the mapped fields. After handoff the issue keeps its original claim timestamp and receives updates from the active PR. [Manage issue fields](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-and-managing-issue-fields) and [issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#add-issue-field-values-to-an-issue).
+
+Run `pr-chain validate-config DIR/config.json --github-fields` with the controller’s GitHub credentials before rollout. It lists the fields visible on the configured repository, including their numeric IDs and types. Run it once to find the IDs, enter them in `github.json`, and run it again to verify the mappings. A missing ID, a type mismatch, or an unreadable repository fails validation. The command only reads GitHub. To verify write access, run the sandbox rehearsal and check the values on its issue after handoff. [Issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#list-issue-field-values-for-an-issue)
+
+Set `PR_CHAIN_ENVIRONMENT_ID` on each machine if you want a recognizable name in the worker field. Otherwise the controller generates an installation ID in its work directory. Heartbeats update the issue fields even between progress comments. Set `github.progress_update_interval_seconds` to control comment frequency. The controller creates each configured stage label the first time it needs it and leaves the settings of existing labels intact. For an installation-token publisher, set `github.publisher_app_slug` to the GitHub App's slug so a replacement controller can identify its posts and PRs. [GitHub labels API](https://docs.github.com/en/rest/issues/labels).
+
+On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
+
+To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.
+
+When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
+
+After a refused landing (`LAND-STOPPED`), the controller records GitHub's last PR update time on the parked claim after posting its final checkpoint. Another host can retry the same head after a later PR update while the per-head landing budget allows it. A changed head goes back through review. Older remote claims without the timestamp can still wake on a changed head.
+
+Controllers can have different checkout, worktree, Python, and GitHub CLI locations. Checkpoint recovery verifies the shared configuration and prompt contents. Use the same workflow, model and approval policies on controllers that resume one another's work. The scheduler checks whether its runner is available before taking work. A missing runner leaves the job available to another controller.
 
 Every key `pr-chain.toml` is read for (`chain/config.py`). Relative paths resolve next to the config file when
 they exist there, else under the kit. `chain/tests/test_docs_coverage.py` fails when a key or section the code reads
@@ -533,6 +572,8 @@ To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml
 ### Builder launch failures
 
 A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way. Builds that actually run and fail remain `BUILD-FAILED` and need operator attention.
+
+In shared mode, a `BUILD-FAILED` issue is parked. After fixing the cause, retry it with `pr-chain issue N`. The command confirms the issue is still open, refuses configured blocked labels, and wakes only the matching remote `status:BUILD-FAILED` claim; automatic issue selection does not wake parked failures.
 
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
 

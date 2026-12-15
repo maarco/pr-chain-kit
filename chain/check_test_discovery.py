@@ -17,6 +17,7 @@ PYTEST_MODULES = {
     "test_issue_83_malformed_inflight_record.py",
     "test_issue_83_zombie_agent.py",
     "test_project_report.py",
+    "test_validate_config_github.py",
 }
 # These existing standalone files use dynamic dispatch to run their test functions.
 SCRIPT_HARNESSES = {
@@ -34,6 +35,7 @@ class ExecutedCalls(ast.NodeVisitor):
         self.names = set()
         self.visited = set()
         self.pytest_main = False
+        self.unittest_main = False
 
     def visit_FunctionDef(self, node):
         pass
@@ -52,6 +54,9 @@ class ExecutedCalls(ast.NodeVisitor):
         if (isinstance(node.func, ast.Attribute) and node.func.attr == "main"
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "pytest"):
             self.pytest_main = True
+        if (isinstance(node.func, ast.Attribute) and node.func.attr == "main"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "unittest"):
+            self.unittest_main = True
         self.generic_visit(node)
 
 
@@ -63,6 +68,11 @@ def missing_tests(source):
     definitions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
     calls = ExecutedCalls(definitions)
     calls.visit(tree)
+    if calls.unittest_main:
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and any(isinstance(base, ast.Attribute) and base.attr == "TestCase"
+                    and isinstance(base.value, ast.Name) and base.value.id == "unittest" for base in node.bases):
+                classes.discard(node.name)
     return set() if calls.pytest_main else (functions - calls.names) | classes
 
 
