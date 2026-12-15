@@ -165,6 +165,12 @@ def transport(args):
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "requires Linux Bubblewrap")
 class SharedBuildCLI(unittest.TestCase):
     def test_preflight_closes_resolved_issue_before_starting_builder(self):
+        self._preflight_end_to_end(review_fails=False)
+
+    def test_failed_preflight_parks_shared_retry_without_building(self):
+        self._preflight_end_to_end(review_fails=True)
+
+    def _preflight_end_to_end(self, *, review_fails):
         with tempfile.TemporaryDirectory(prefix="shared-preflight-close-") as directory:
             root = Path(directory)
             work, checkout, bare = root / "work", root / "checkout", root / "origin.git"
@@ -198,6 +204,8 @@ class SharedBuildCLI(unittest.TestCase):
                 '"unverified":[],"related_issue":null,"related_pr":null,"comment":"Fixed in README."}\' '
                 '> "$(dirname "$1")/decision.json"\n')
             (checkout / "README").write_text("Existing behavior.\n")
+            if review_fails:
+                (checkout / "fixture-review").write_text("exit 1\n")
             git("-C", checkout, "add", ".")
             git("-C", checkout, "commit", "-m", "fixture base")
             git("-C", checkout, "push", "origin", "main")
@@ -227,6 +235,14 @@ class SharedBuildCLI(unittest.TestCase):
             errors = database.with_suffix(".errors")
             detail = result.stdout + result.stderr + (errors.read_text() if errors.exists() else "")
             self.assertEqual(result.returncode, 0, detail)
+            if review_fails:
+                record = json.loads(git("--git-dir", bare, "show", "refs/heads/pr-chain-state/issue-34:record.json"))
+                self.assertEqual(record["lifecycle"], "waiting", detail)
+                self.assertTrue(record["wake_condition"].startswith("build-error-until:"), detail)
+                self.assertNotEqual(state.get("issue_state"), "CLOSED", detail)
+                self.assertFalse(state["pulls"], detail)
+                self.assertIn("RESULT: BUILD-ERROR", result.stdout, detail)
+                return
             self.assertEqual(state.get("issue_state"), "CLOSED", detail)
             self.assertFalse(state["pulls"], detail)
             self.assertTrue(any("The behavior exists." in row["body"] for row in state["34/comments"]), detail)
