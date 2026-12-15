@@ -140,6 +140,37 @@ class SharedWorkerEntryTest(unittest.TestCase):
         self.assertEqual(output.read_text(), "host report")
         self.assertEqual(pc.shared_active_worker(), (None, None))
 
+    def test_host_fixer_resolves_a_private_merge_conflict(self) -> None:
+        git(self.workspace, "branch", "base")
+        (self.workspace / "tracked.txt").write_text("pull request\n")
+        git(self.workspace, "commit", "-am", "PR edit")
+        pr_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "base")
+        (self.workspace / "tracked.txt").write_text("updated base\n")
+        git(self.workspace, "commit", "-am", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        output = self.outdir / "fix-report.md"
+        script = (
+            "import pathlib, subprocess; "
+            f"assert subprocess.check_output(['git', 'rev-parse', 'MERGE_HEAD'], text=True).strip() == {merge_head!r}; "
+            "assert '<<<<<<<' in pathlib.Path('tracked.txt').read_text(); "
+            "pathlib.Path('tracked.txt').write_text('both edits\\n'); "
+            "subprocess.run(['git', 'add', 'tracked.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True); "
+            f"pathlib.Path({str(output)!r}).write_text('FIXED')"
+        )
+        with self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable):
+            result = self.pc._run_shared_agent(
+                "fix", "fixture:model", self.brief, self.workspace, self.outdir,
+                7, None, None, {"PATH": "/usr/bin"}, "fixture prompt", worker_merge_head=merge_head,
+            )
+        self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+        self.assertEqual(git(self.workspace, "show", "-s", "--format=%P", "HEAD").split(), [pr_head, merge_head])
+        self.assertEqual(git(self.workspace, "status", "--porcelain"), "")
+        self.assertEqual((self.workspace / "tracked.txt").read_text(), "both edits\n")
+        self.assertEqual(output.read_text(), "FIXED")
+
     @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
                          "host review requires the platform's normal read-only wrapper")
     def test_host_review_can_write_output_but_not_source(self) -> None:

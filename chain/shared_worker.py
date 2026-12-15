@@ -833,6 +833,31 @@ class IsolatedCommand:
         """The independent Git repository path visible to the controller."""
         return self.workspace_git_root or self.workspace_mount.copied
 
+    def prepare_conflicted_merge(self, merge_head: str) -> None:
+        """Recreate the pinned merge for a fixer in its private worktree."""
+        root = self.workspace_git_root
+        if root is None or self.workspace_head is None or not self.workspace_mount.writable:
+            raise WorkerIsolationError("a conflicted merge requires a writable private Git worktree")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge_head):
+            raise WorkerIsolationError("worker merge requires an exact commit ID")
+        _run(["git", "-C", str(root), "fetch", "--quiet", "--no-tags",
+              str(self.workspace_original), merge_head])
+        if _git(root, "rev-parse", "FETCH_HEAD") != merge_head:
+            raise WorkerIsolationError("private merge fetched a different base revision")
+        checkpoint = _checkpoint_module()
+        exclusions = tuple(checkpoint.DEFAULT_EXCLUSIONS) + self.workspace_exclusions
+        try:
+            checkpoint._tree_inventory(
+                root, self.workspace_head, (_git(root, "rev-parse", f"{merge_head}^{{tree}}"),),
+                exclusions=exclusions, max_file_bytes=self.workspace_max_file_bytes,
+                max_total_bytes=self.workspace_max_total_bytes,
+            )
+        except checkpoint.CheckpointError as exc:
+            raise WorkerIsolationError(f"private merge base failed checkpoint policy: {exc}") from exc
+        result = _run(["git", "-C", str(root), "merge", "--no-edit", "--no-commit", merge_head], check=False)
+        if result.returncode != 1 or not _git(root, "ls-files", "-u", "-z"):
+            raise WorkerIsolationError("private checkout could not reproduce the expected merge conflict")
+
     def sync_git_workspace(self) -> str:
         """Import a descendant commit and its exact staged, working, and allowed untracked state."""
         if not self.workspace_git_root or self.workspace_head is None:
