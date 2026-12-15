@@ -13,11 +13,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-if str(ROOT / "chain") not in sys.path:
-    sys.path.insert(0, str(ROOT / "chain"))
+for import_path in (str(ROOT), str(ROOT / "chain")):
+    if import_path not in sys.path:
+        sys.path.insert(0, import_path)
 
 config = importlib.import_module("config")
 runners = importlib.import_module("runners")
+shared_worker = importlib.import_module("chain.shared_worker")
 
 
 class ContainerEgressProfileTest(unittest.TestCase):
@@ -48,6 +50,18 @@ class ContainerEgressProfileTest(unittest.TestCase):
         worker = next(command for command in commands
                       if command[1:2] == ["run"] and command[-1:] == ["agent"])
         self.assertEqual(worker[worker.index("--volume") + 1], f"{workspace}:/workspace:ro")
+
+    def test_shared_container_worker_uses_proxy_and_dns_sink(self) -> None:
+        sandbox = SimpleNamespace(backend="container", _inside_cwd="/workspace", mounts=(),
+                                  env={"PATH": "/usr/bin"}, command=["agent"])
+        args = shared_worker._container_run_args(
+            sandbox, runtime="docker", image="agent:latest", size="default", tools=(), network="isolated",
+            name="worker", parent_pid=123, proxy_url="http://pr-chain-egress-proxy:3128",
+        )
+        self.assertEqual(args[args.index("--dns") + 1], "127.0.0.1")
+        self.assertIn("--env", args)
+        self.assertIn("HTTPS_PROXY=http://pr-chain-egress-proxy:3128", args)
+        self.assertIn("NO_PROXY=", args)
 
     def test_egress_profile_uses_proxy_network_and_does_not_forward_credentials(self) -> None:
         commands = []
