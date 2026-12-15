@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "docs/specs/github-coordination/proposed"
 SLUG = "fixture/example"
 ISSUE = {"number": 34, "title": "recover work", "body": "Save the work.", "state": "OPEN",
-         "labels": [{"name": "bug"}], "assignees": []}
+         "labels": [{"name": "bug"}], "assignees": [], "updatedAt": "2026-01-01T00:00:00Z"}
 
 
 def fake_gh(args, state):
@@ -27,7 +27,19 @@ def fake_gh(args, state):
     if args[:2] == ["auth", "token"]:
         return "fixture-token"
     if args[:2] == ["issue", "view"]:
-        return ISSUE
+        return {**ISSUE, "state": state.get("issue_state", "OPEN")}
+    if args[:2] == ["issue", "list"]:
+        return [ISSUE]
+    if args[:2] == ["issue", "comment"]:
+        text = Path(args[args.index("--body-file") + 1]).read_text()
+        rows = state.setdefault("34/comments", [])
+        row = {"id": len(rows) + 1, "body": text, "user": {"login": "fixture"},
+               "html_url": f"https://github.com/{SLUG}/issues/34#issuecomment-{len(rows) + 1}"}
+        rows.append(row)
+        return row["html_url"]
+    if args[:2] == ["issue", "close"]:
+        state["issue_state"] = "CLOSED"
+        return ""
     if args[:2] == ["pr", "list"]:
         return state["pulls"]
     if args[:2] == ["pr", "create"]:
@@ -152,6 +164,101 @@ def transport(args):
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "requires Linux Bubblewrap")
 class SharedBuildCLI(unittest.TestCase):
+    def test_preflight_closes_resolved_issue_before_starting_builder(self):
+        self._preflight_end_to_end(review_fails=False)
+
+    def test_failed_preflight_parks_shared_retry_without_building(self):
+        self._preflight_end_to_end(review_fails=True)
+
+    def _preflight_end_to_end(self, *, review_fails):
+        with tempfile.TemporaryDirectory(prefix="shared-preflight-close-") as directory:
+            root = Path(directory)
+            work, checkout, bare = root / "work", root / "checkout", root / "origin.git"
+            config = root / "config"
+            shutil.copytree(TEMPLATE, config)
+            gh = root / "gh"
+            prefix = shlex.join([sys.executable, str(Path(__file__).resolve())])
+            gh.write_text(f'#!/bin/sh\nexec {prefix} gh "$@"\n')
+            gh.chmod(0o755)
+            database = root / "github.json"
+            database.write_text('{"pulls":[]}')
+            env = {
+                "PATH": str(root) + os.pathsep + os.defpath, "HOME": str(root / "home"),
+                "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+                "GIT_SSH_COMMAND": prefix + " ssh", "GIT_SSH_VARIANT": "ssh", "GIT_ALLOW_PROTOCOL": "file:ssh",
+                "PR_CHAIN_CONFIG": str(config / "config.example.json"), "PR_CHAIN_STATE_DIR": str(root / "state"),
+                "PR_CHAIN_ENVIRONMENT_ID": "close-fixture", "FIXTURE_GITHUB": str(database), "FIXTURE_BARE": str(bare),
+            }
+            Path(env["HOME"]).mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", *map(str, args)], env=env, text=True, stderr=subprocess.PIPE)
+
+            git("init", "--bare", "-b", "main", bare)
+            git("clone", bare, checkout)
+            (checkout / "fixture-review").write_text(
+                'printf \'%s\\n\' \'{"outcome":"CLOSE_FIXED","explanation":"Already fixed.",'
+                '"evidence":[{"reference":"README","finding":"The behavior exists."}],'
+                '"unverified":[],"related_issue":null,"related_pr":null,"comment":"Fixed in README."}\' '
+                '> "$(dirname "$1")/decision.json"\n')
+            (checkout / "README").write_text("Existing behavior.\n")
+            if review_fails:
+                (checkout / "fixture-review").write_text("exit 1\n")
+            git("-C", checkout, "add", ".")
+            git("-C", checkout, "commit", "-m", "fixture base")
+            git("-C", checkout, "push", "origin", "main")
+            git("-C", checkout, "remote", "set-url", "origin", f"git@github.com:{SLUG}.git")
+
+            settings_path = config / "settings.json"
+            settings = json.loads(settings_path.read_text())
+            settings["repo"].update(slug=SLUG, checkout=str(checkout), python=sys.executable)
+            settings["paths"].update(work=str(work), lane_root=str(root / "lanes"), worktree_root=str(root / "wt"))
+            settings["tools"]["gh"] = str(gh)
+            settings["accounts"].update(authors=["fixture"], trusted=["fixture"])
+            settings_path.write_text(json.dumps(settings))
+            workflow_path = config / "workflow.json"
+            workflow = json.loads(workflow_path.read_text())
+            workflow["ownership_verification"]["wait_seconds"] = 0
+            workflow["nodes"]["shared_build"]["settings"]["minimum_free_disk_gb"] = 0
+            workflow_path.write_text(json.dumps(workflow))
+            models_path = config / "models.json"
+            models = json.loads(models_path.read_text())
+            models["commands"]["fixture-review"] = "/bin/sh /workspace/fixture-review <brief.md>"
+            models["role_models"]["review"] = "cmd:fixture-review"
+            models_path.write_text(json.dumps(models))
+
+            result = subprocess.run([str(ROOT / "bin/pr-chain"), "issue", "34"], env=env, cwd=checkout,
+                                    text=True, capture_output=True, timeout=90, check=False)
+            state = json.loads(database.read_text())
+            errors = database.with_suffix(".errors")
+            detail = result.stdout + result.stderr + (errors.read_text() if errors.exists() else "")
+            self.assertEqual(result.returncode, 0, detail)
+            if review_fails:
+                record = json.loads(git("--git-dir", bare, "show", "refs/heads/pr-chain-state/issue-34:record.json"))
+                self.assertEqual(record["lifecycle"], "waiting", detail)
+                self.assertTrue(record["wake_condition"].startswith("build-error-until:"), detail)
+                self.assertNotEqual(state.get("issue_state"), "CLOSED", detail)
+                self.assertFalse(state["pulls"], detail)
+                self.assertIn("RESULT: BUILD-ERROR", result.stdout, detail)
+                other_env = dict(env, PR_CHAIN_ENVIRONMENT_ID="second-controller",
+                                 PR_CHAIN_STATE_DIR=str(root / "state-two"))
+                other = subprocess.run([str(ROOT / "bin/pr-chain"), "issue", "34"], env=other_env, cwd=checkout,
+                                       text=True, capture_output=True, timeout=90, check=False)
+                other_detail = other.stdout + other.stderr
+                self.assertIn("retry cooldown", other_detail)
+                self.assertIn("RESULT: CLAIMED", other_detail)
+                self.assertNotIn("review local worker start", other_detail)
+                after = json.loads(git("--git-dir", bare, "show", "refs/heads/pr-chain-state/issue-34:record.json"))
+                self.assertEqual(after["generation"], record["generation"])
+                self.assertEqual(after["wake_condition"], record["wake_condition"])
+                return
+            self.assertEqual(state.get("issue_state"), "CLOSED", detail)
+            self.assertFalse(state["pulls"], detail)
+            self.assertTrue(any("The behavior exists." in row["body"] for row in state["34/comments"]), detail)
+            self.assertIn("RESULT: CLOSED", result.stdout, detail)
+
     def test_crashed_builder_resumes_on_another_controller_and_opens_one_draft(self):
         with tempfile.TemporaryDirectory(prefix="shared-build-cli-") as directory:
             root = Path(directory)
@@ -195,6 +302,11 @@ class SharedBuildCLI(unittest.TestCase):
                 'git add recovered.txt tracked.txt pending.txt\ngit commit -qm "fix recovery"\n'
                 'printf "BUILT\\n" > "$(dirname "$1")/build-report.md"\n')
             (checkout / "tracked.txt").write_text("base\n")
+            (checkout / "fixture-review").write_text(
+                'printf \'%s\\n\' \'{"outcome":"BUILD","explanation":"Work remains.",'
+                '"evidence":[{"reference":"tracked.txt","finding":"The issue remains."}],'
+                '"unverified":[],"related_issue":null,"related_pr":null,"comment":""}\' '
+                '> "$(dirname "$1")/decision.json"\n')
             git("-C", checkout, "add", ".")
             git("-C", checkout, "commit", "-m", "fixture base")
             git("-C", checkout, "push", "origin", "main")
@@ -222,6 +334,8 @@ class SharedBuildCLI(unittest.TestCase):
             models = read("models")
             models["commands"]["fixture-build"] = "/bin/sh /workspace/fixture-build <brief.md>"
             models["role_models"]["build"] = "cmd:fixture-build"
+            models["commands"]["fixture-review"] = "/bin/sh /workspace/fixture-review <brief.md>"
+            models["role_models"]["review"] = "cmd:fixture-review"
             write("models", models)
             github = read("github")
             github.update(claim_field_id=1, worker_field_id=2, pr_field_id=3)

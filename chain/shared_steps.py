@@ -1080,6 +1080,14 @@ def _read_candidate_claim(ctx, kind, number):
     if lifecycle == "waiting":
         if kind == "pr":
             return "ready", snapshot, resource
+        condition = _record_value(snapshot, "wake_condition") or ""
+        cooldown = re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition)
+        if cooldown:
+            return ("ready" if time.time() >= int(cooldown.group(1)) else "unavailable"), snapshot, resource
+        match = re.fullmatch(r"preflight-pr:([1-9][0-9]*)", condition)
+        if match:
+            pr = ctx.pc.pr_info(int(match.group(1)), fresh=True)
+            return ("ready" if pr.get("state") in ("CLOSED", "MERGED") else "unavailable"), snapshot, resource
         if (
             _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
             and _is_explicit_issue_request(
@@ -1356,7 +1364,9 @@ def _first_available(ctx, kind, rows):
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
         if state not in ("ready", "stale"):
             continue
-        if snapshot and _claim_lifecycle(snapshot) == "waiting":
+        if (snapshot and _claim_lifecycle(snapshot) == "waiting"
+                and not (kind == "issue" and str(_record_value(snapshot, "wake_condition") or "").startswith(
+                    ("preflight-pr:", "build-error-until:")))):
             continue
         if snapshot and kind == "issue" and any(
             link.kind.value == "pr" and ctx.pc.pr_info(link.number)["state"] == "OPEN"
@@ -1515,6 +1525,21 @@ def _wake_satisfied(ctx, selected, snapshot):
     condition = _record_value(snapshot, "wake_condition")
     if not condition:
         return False, False
+    cooldown = re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition)
+    if cooldown and snapshot.record.resource.kind.value == "issue":
+        try:
+            current, _ = _confirmed_waiting_revision(ctx, snapshot, condition, require_checkpoint=False)
+            return True, current is not None and time.time() >= int(cooldown.group(1))
+        except Exception:  # noqa: BLE001 -- unavailable authority cannot confirm the retry
+            return True, False
+    match = re.fullmatch(r"preflight-pr:([1-9][0-9]*)", condition)
+    if match and snapshot.record.resource.kind.value == "issue":
+        try:
+            current, _ = _confirmed_waiting_revision(ctx, snapshot, condition, require_checkpoint=False)
+            pr = ctx.pc.pr_info(int(match.group(1)), fresh=True)
+            return True, current is not None and pr.get("state") in ("CLOSED", "MERGED")
+        except Exception:  # noqa: BLE001 -- unavailable provider data cannot wake the issue
+            return True, False
     # A parked issue build is retried only by an explicit `pr-chain issue N`.
     # The authoritative wake condition records that the previous build failed;
     # the operator's command is the deliberate retry signal. Its checkpoint can
@@ -1710,6 +1735,10 @@ def _explicit_issue_pick_outcome(ctx, number, route):
 
     snapshot = ctx.shared.issue_snapshot
     lifecycle = _claim_lifecycle(snapshot)
+    condition = _record_value(snapshot, "wake_condition") or ""
+    if lifecycle == "waiting" and re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition):
+        ctx.why = f"issue #{number} is waiting for its shared retry cooldown"
+        return "unavailable"
     if lifecycle in _LIVE_CLAIM_LIFECYCLES:
         if _record_value(snapshot, "pending_effect"):
             ctx.why = f"issue #{number} has a pending provider effect that must be reconciled"
@@ -2282,6 +2311,17 @@ def shared_build(ctx, args):
     except Exception as exc:  # noqa: BLE001 -- builder and agent adapters can raise arbitrary execution errors
         ctx.why = f"issue builder failed safely: {str(exc)[:160]}"
         return "retry"
+    if result == "CLOSED":
+        ctx.why = "issue resolved during pre-build review"
+        return "closed"
+    if result == "BUILD-ERROR":
+        ctx.shared.build_error_retry_at = int(time.time()) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
+        ctx.why = "issue review or builder could not start; retry after the cooldown"
+        return "build_error"
+    if isinstance(result, dict) and type(result.get("wait_pr")) is int:
+        ctx.shared.preflight_wait_pr = result["wait_pr"]
+        ctx.why = f"pre-build review found related PR #{result['wait_pr']}"
+        return "wait_pr"
     if isinstance(result, dict) and type(result.get("pr")) is int:
         number = result["pr"]
         ctx.shared.selected = {
@@ -2807,6 +2847,8 @@ def finish(ctx, status, end):
         progress_stage = {
             "AWAIT-HUMAN": "human_gate",
             "WAITING-CI": "ci",
+            "WAITING-PR": "resting",
+            "BUILD-ERROR": "resting",
             "NEEDS-PERSON": "needs_person",
             "POLICY-HOLD": "needs_person",
             "STUCK": "needs_person",
@@ -2929,7 +2971,10 @@ def finish(ctx, status, end):
                 owner.generation,
                 owner.run_id,
                 reason=why,
-                wake_condition=f"status:{status}",
+                wake_condition=(f"preflight-pr:{ctx.shared.preflight_wait_pr}"
+                                if status == "WAITING-PR" else
+                                f"build-error-until:{ctx.shared.build_error_retry_at}"
+                                if status == "BUILD-ERROR" else f"status:{status}"),
                 stage=ctx.node,
                 **park_options,
             )

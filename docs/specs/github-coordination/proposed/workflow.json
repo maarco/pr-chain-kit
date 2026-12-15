@@ -804,7 +804,10 @@
       "next": {
         "pr_opened": "shared_handoff",
         "failed": "BUILD-FAILED",
-        "retry": "RECOVERY-RETRY"
+        "retry": "RECOVERY-RETRY",
+        "closed": "CLOSED",
+        "wait_pr": "WAITING-PR",
+        "build_error": "BUILD-ERROR"
       },
       "settings": {
         "prompt": "build",
@@ -824,7 +827,12 @@
         "recheck_stop_and_no_build_before_build_and_publish": true,
         "issue_claim_must_be_current_for_all_build_side_effects": true,
         "minimum_free_disk_gb": 5,
-        "check_disk_space_before_build_and_worktree_creation": true
+        "check_disk_space_before_build_and_worktree_creation": true,
+        "preflight": {
+          "enabled": true,
+          "model_role": "review",
+          "prompt": "issue-preflight"
+        }
       }
     },
     "shared_handoff": {
@@ -1207,6 +1215,18 @@
     "RECOVERY-RETRY": {
       "group": "waiting",
       "exit_by": "automatic retry after connectivity or safe reconciliation"
+    },
+    "WAITING-PR": {
+      "group": "waiting",
+      "means": "pre-build review found an open pull request covering this issue",
+      "then": "reconsider after that pull request closes",
+      "exit_by": "automatic reconsideration after the related pull request closes"
+    },
+    "BUILD-ERROR": {
+      "group": "waiting",
+      "means": "issue review or builder launch failed",
+      "retryable": true,
+      "then": "retry after the build error cooldown"
     }
   },
   "parallel_services": {

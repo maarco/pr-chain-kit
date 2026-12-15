@@ -16,6 +16,8 @@ PYTEST_MODULES = {
     "test_issue_83_fast_worker_exit_scheduling.py",
     "test_issue_83_malformed_inflight_record.py",
     "test_issue_83_zombie_agent.py",
+    "test_issue_preflight.py",
+    "test_issue_preflight_entry.py",
     "test_project_report.py",
     "test_validate_config_github.py",
 }

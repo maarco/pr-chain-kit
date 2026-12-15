@@ -35,6 +35,7 @@ def no_ruff_findings(*_args, **_kwargs):
 
 pc.install_hook = no_ruff_hook
 pc.ruff_added = no_ruff_findings
+pc.preflight_issue = lambda *_args: "build"
 
 
 def git(*args, cwd=None):
