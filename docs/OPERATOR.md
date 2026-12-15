@@ -284,6 +284,16 @@ Run `pr-chain validate-config DIR/config.json --github-fields` with the controll
 
 Set `PR_CHAIN_ENVIRONMENT_ID` on each machine if you want a recognizable name in the worker field. Otherwise the controller generates an installation ID in its work directory. Heartbeats update the issue fields even between progress comments. Set `github.progress_update_interval_seconds` to control comment frequency. The controller creates each configured stage label the first time it needs it and leaves the settings of existing labels intact. For an installation-token publisher, set `github.publisher_app_slug` to the GitHub App's slug so a replacement controller can identify its posts and PRs. [GitHub labels API](https://docs.github.com/en/rest/issues/labels).
 
+Set `runner.type` to `host` in the shared settings to use local CLI commands
+and their existing sign-ins on Linux or macOS. The command gets the host tool
+path, trust store, and stage environment. PR Chain still gives it a private
+checkout and collects its stage outputs. Read-only roles retain the normal
+platform review wrapper. This is an explicit mode for trusted local code.
+Commands run as the host user and can access files and credentials that user
+can read. Use the isolated runner for work that should lack that access.
+An environment allowlist still applies if configured. A credential-only
+allowlist does not preserve the host environment.
+
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
 
 To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.

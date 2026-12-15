@@ -113,6 +113,7 @@ require_sandbox = true
 [runner]
 # Stage agents run on this controller unless an alternate runner is explicitly selected.
 # type = "local"             # local, container, or ssh
+# Shared workflow only: type = "host" uses trusted local commands and their existing sign-ins.
 # Container template: image supplies the configured tools; size is a Docker CPU count.
 # type = "container"
 # image = "python:3.13"

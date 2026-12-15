@@ -656,7 +656,7 @@ class IsolatedCommand:
                  allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                  max_file_bytes: int = 8 * 1024 * 1024, max_total_bytes: int = 64 * 1024 * 1024,
                  backend: str = "bwrap"):
-        if backend not in ("bwrap", "container"):
+        if backend not in ("bwrap", "container", "host"):
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
         self.bwrap = _require_bwrap() if backend == "bwrap" else None
@@ -725,15 +725,21 @@ class IsolatedCommand:
             copied = self.root / f"read-only-{i}"
             _copy_tree(path, copied, ignore_git=True, exclude_controller=True)
             self.mounts.append(_Mount(path, copied, f"/readonly/{i}", False))
+        if backend == "host":
+            self.mounts = [_Mount(m.original, m.copied, str(m.copied), m.writable) for m in self.mounts]
+            self.workspace_cwd = self.rewrite_path(workspace_input)
         self._inside_cwd = self.rewrite_path(Path(cwd).expanduser().resolve()) if cwd is not None else self.workspace_cwd
         if self._inside_cwd is None:
             self.close()
             raise WorkerIsolationError("worker cwd must be inside an explicitly mounted path")
         # The caller launches bubblewrap from an existing host directory; the
         # namespace working directory is set separately in the bwrap argv.
-        self.cwd = str(self.root)
-        self.env = {name: self.rewrite(value) for name, value in
-                    _safe_environment(env, model_credentials=model_credentials).items()}
+        self.cwd = self._inside_cwd if backend == "host" else str(self.root)
+        # Host mode receives the environment already filtered by stage_env.
+        worker_env = dict(env or {}) if backend == "host" else _safe_environment(
+            env, model_credentials=model_credentials,
+        )
+        self.env = {name: self.rewrite(value) for name, value in worker_env.items()}
         argv = [str(item) for item in command]
         self.command = [self.rewrite(item) for item in argv]
         self.argv = self._bwrap_argv(self.command, network=network) if backend == "bwrap" else self.command
@@ -1161,11 +1167,13 @@ def current_runner_supported(runner_type: str = "local", *, runtime: str = "dock
     if runner_type in ("", "local"):
         _require_bwrap()
         return
+    if runner_type == "host" and sys.platform in ("linux", "darwin"):
+        return
     if runner_type == "container":
         _verified_container_runtime(runtime, image)
         return
     raise WorkerIsolationError(
-        f"shared worker isolation does not support runner type {runner_type!r}; configure local bubblewrap or a verified local Docker image"
+        f"shared worker isolation does not support runner type {runner_type!r}; choose local Bubblewrap, trusted host mode, or a verified local Docker image"
     )
 
 
