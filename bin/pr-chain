@@ -1004,6 +1004,8 @@ def escalation_failure_reason(outdir, model, res=None, error=None, log_snapshot=
             kind = None
         if kind == "claude":
             return "Claude CLI authentication failed; run `claude auth login` on the chain host, then retry"
+        if kind == "codex":
+            return "Codex CLI authentication failed; run `codex login` on the chain host, then retry"
         return "the configured escalation agent could not authenticate; refresh its login on the chain host, then retry"
     if res is not None:
         rc = res.get("rc")
