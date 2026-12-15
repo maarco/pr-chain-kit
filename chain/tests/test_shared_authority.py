@@ -172,6 +172,16 @@ class SharedAuthorityTest(unittest.TestCase):
         with self.assertRaises(ClaimConflict):
             self.auth_b.takeover(self.issue, after_failure, "host-b", "run-b")
 
+    def test_observer_lock_accepts_the_existing_maximum_path_name(self) -> None:
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        directory = self.root / "観測"
+        directory.mkdir()
+        name_limit = os.pathconf(directory, "PC_NAME_MAX")
+        filename = "a" * (name_limit - len(".json.lock")) + ".json"
+        self.store_b.observation_store_path = directory / filename
+        self.assertEqual(self.store_b.read_observations(), {})
+        self.assertEqual(self.auth_b.observe_staleness(self.issue).resource, self.issue)
+
     def test_overlapping_cli_reads_keep_stale_observations_for_unrelated_claims(self) -> None:
         other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
         self.auth_a.acquire(self.issue, "host-a", "run-a")
