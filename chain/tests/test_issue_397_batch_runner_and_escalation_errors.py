@@ -194,4 +194,11 @@ pc.run_agent = lambda *args: {"rc": 0}
 result = pc.escalate(399, 1, 2)
 assert result == ("ESCALATE", "the escalation agent exited with code 0 without writing a decision.md")
 
+# The bounded diagnostic read must still recognize an auth error before a long CLI log tail.
+long_log_dir = WORK / "prs" / "400" / "esc-1"
+long_log_dir.mkdir(parents=True)
+(long_log_dir / "err.txt").write_text("401 unauthorized: authentication required\n" + "x" * 13000)
+long_reason = pc.escalation_failure_reason(long_log_dir, "opus", res={"rc": 1})
+assert "claude auth login" in long_reason, long_reason
+
 print("PASS: runnerless aggregate retry/rest and escalation auth diagnostics")
