@@ -13,9 +13,18 @@ os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 (tmp / "nogh").mkdir(); (tmp / "nogh" / "gh").write_text("#!/bin/sh\necho 'gh is stubbed in tests' >&2\nexit 1\n"); (tmp / "nogh" / "gh").chmod(0o755)
 os.environ["PATH"] = str(tmp / "nogh") + os.pathsep + os.environ.get("PATH", "")
 src = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
-loader = importlib.machinery.SourceFileLoader("prchain", str(src))
 sys.dont_write_bytecode = True
-pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
+
+
+def load_scenario_module(name, path=src):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+pc = load_scenario_module("prchain")
 __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 fails = []
@@ -434,7 +443,7 @@ check("stack broken: the PR fixer never ran", left["fixes_left"], 1)
 
 # the real ui_review: a STACK-BROKEN first line becomes STACK-DOWN, posts nothing, and is judged again on the next run
 ucalls = []
-real = importlib.machinery.SourceFileLoader("pc2", str(pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain")).load_module()
+real = load_scenario_module("pc2")
 __import__("gh_legacy").legacy(real)  # its gh_json stubs answer the GitHub client too (#353)
 _real_sh0 = real.sh
 real.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="") if c[:1] == ("gh",) else _real_sh0(*c, **k)  # tests never reach GitHub: every gh call is a no-op success unless a check stubs sh itself
@@ -834,7 +843,7 @@ if dk:
     check("doctor: a review that died is set STOPPED, free for the next run", json.loads(real.state_path(18).read_text())["status"], "STOPPED")
 
 # resume: a PR waiting for CI whose head moved only by merging main lands (an addendum covers it); real changes start over
-g9 = importlib.machinery.SourceFileLoader("pc9", str(src)).load_module()
+g9 = load_scenario_module("pc9")
 g9.WORK, g9.STOPFILE = tmp / "w9", tmp / "w9" / "STOP"
 (g9.WORK / "prs" / "19").mkdir(parents=True)
 g9.state_path(19).write_text(json.dumps(dict(status="WAITING-CI", head="h0", gate_head="h0")))
@@ -933,7 +942,7 @@ check("resume: malformed landing-check status remains held", landing_wait.get("s
 check("resume: malformed landing-check status records a retry reason", "unreadable" in landing_wait.get("why", ""), True)
 
 # resume: landings go before a person's comments, which start a whole fixer chain (replay 11-14 21:02: #1057 behind #1050)
-g10 = importlib.machinery.SourceFileLoader("pc10", str(src)).load_module()
+g10 = load_scenario_module("pc10")
 g10.WORK, g10.STOPFILE = tmp / "w10", tmp / "w10" / "STOP"
 for n, st in ((20, dict(status="AWAIT-HUMAN", head="h1", gate_head="h1", gate_at="t")), (21, dict(status="WAITING-CI", head="h1", gate_head="h1"))):
     (g10.WORK / "prs" / str(n)).mkdir(parents=True)
@@ -948,7 +957,7 @@ g10.resume_all(types.SimpleNamespace())
 check("resume: the approved landing runs before the comment's fixer chain", order, [(21, "approved"), (20, "seed")])
 
 # red CI on a test main also fails: one rerun, no fixer (replay #1057 21:32, test_network_attach red on main 2 of 4 runs)
-g11 = importlib.machinery.SourceFileLoader("pc11", str(src)).load_module()
+g11 = load_scenario_module("pc11")
 g11.WORK = tmp / "w11"; (g11.WORK / "prs" / "22").mkdir(parents=True); g11.state_path(22).write_text("{}")
 g11.LEDGER = tmp / "w11" / "ledger.jsonl"; g11.log = lambda m: None
 LOGS = {"5": "x Z FAILED tests/unit/test_a.py::test_flaky - assert 1 == 4\n", "77": "Z FAILED tests/unit/test_a.py::test_flaky - x\n",
@@ -968,7 +977,7 @@ g11.ci_red = lambda pr, head: bad5; LOGS["5"] = "Z FAILED tests/unit/test_a.py::
 check("main flake: still red after the rerun goes to the fixer", g11.main_flake_rerun(22, "h", bad5), False)
 
 # an approval stands for its head and main-only moves of it, on any path (replay #1057 21:32: approved, then CI-RED)
-g12 = importlib.machinery.SourceFileLoader("pc12", str(src)).load_module()
+g12 = load_scenario_module("pc12")
 g12.LEDGER = tmp / "w11" / "ledger.jsonl"; g12.log = lambda m: None; g12.fetch = lambda i: "m"
 g12.ci_red = lambda pr, head: []
 st12 = dict(gate_head="g0", gate_at="t")
@@ -987,14 +996,14 @@ for flake, want in ((True, True), (False, False)):
           g12.standing_approval(23, {}, st12, "g0") is not None, want)
 
 # a comment that says approved is not a change request (replay #1057 20:41)
-g13 = importlib.machinery.SourceFileLoader("pc13", str(src)).load_module()
+g13 = load_scenario_module("pc13")
 for body, want in (("UI GATE (human-gate review by koordinator, pinned to head d236935b): APPROVED.\n\nReviewed evidence ...", True),
                    ("LGTM", True), ("\nlooks good to me", True), ("Not approved: the button overlaps the draft", False),
                    ("make the stop button smaller, it covers the text", False), ("unapproved", False)):
     check(f"approval note: {body.strip()[:40]!r} -> {want}", bool(g13.APPROVAL_NOTE.search(next((l for l in body.splitlines() if l.strip()), ""))), want)
 
 # a GitHub hiccup must not end a chain (replay #598 00:39: "GraphQL: Something went wrong" right after a push)
-g3 = importlib.machinery.SourceFileLoader("pc3", str(src)).load_module()
+g3 = load_scenario_module("pc3")
 g3.GH_RETRY_WAIT = (0, 0)
 seq = []
 def flaky(*c, **k):
@@ -1020,7 +1029,7 @@ check("gh_json: a real error is not retried", len(seq), 1)
 
 # fold.py uses a PR-specific worktree and lock (replay #954 + #790, 00:43, 4 threads)
 import fcntl
-g4 = importlib.machinery.SourceFileLoader("pc4", str(src)).load_module()
+g4 = load_scenario_module("pc4")
 held = []
 def fold_sh(*c, **k):
     if any("fold.py" in str(x) for x in c):
@@ -1036,7 +1045,7 @@ g4.fold(5, dict(isCrossRepository=False, headRefOid="h"))
 check("fold: fold.py runs while holding its PR lock", held, [True])
 
 # gate_findings: failures and warnings from main's own gate script become findings; tool errors and land-time checks do not
-g5 = importlib.machinery.SourceFileLoader("pc5", str(src)).load_module()
+g5 = load_scenario_module("pc5")
 gf = getattr(g5, "gate_findings", None)
 check("gate_findings exists", gf is not None, True)
 if gf:
@@ -1058,7 +1067,7 @@ if gf:
     check("gates: a tool error never blocks", run(2, "pr-gates DoD: error: boom\n"), [])
 
 # a refused merge must not stay ready: the merge bot merges ready+approved+green PRs (replay #549: merged by itself at 01:14)
-g6 = importlib.machinery.SourceFileLoader("pc6", str(src)).load_module()
+g6 = load_scenario_module("pc6")
 g6.DRY, dc = False, []
 g6.sh = lambda *c, **k: (dc.append(c), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
 g6.release = lambda pr: None
@@ -1068,7 +1077,7 @@ dc.clear(); g6.die(77, "RESTING", "x")
 check("other end states leave draft status alone", any(c[:3] == ("gh", "pr", "ready") for c in dc), False)
 
 # the config tripwire stops only on damage (15 stops on 11-14 were live sample app sessions saving their own settings, none an agent's)
-g7 = importlib.machinery.SourceFileLoader("pc7", str(src)).load_module()
+g7 = load_scenario_module("pc7")
 cf = tmp / "cfg.json"; g7.TRIPWIRE_CFG = cf
 base = {"myapp": {"updates": {"last_check_timestamp": 1, "github_repo": "o/r", "check_enabled": True},
                      "permissions": {"approval_mode": "trust_all"},
@@ -1106,13 +1115,13 @@ cf.write_text("{not json"); check("tripwire: an unreadable file stops", g7.cfg_d
 cf.write_text(json.dumps(base)); check("tripwire: snapshots hold digests, never values", "k1" in json.dumps(g7.cfg_snapshot()), False)
 
 # the 45-minute fresh-push rule must not block the chain's own fixer pushes (replay 01:46: 813/954/1012 blocked after the tripwire)
-g8 = importlib.machinery.SourceFileLoader("pc8", str(src)).load_module()
+g8 = load_scenario_module("pc8")
 g8.LEDGER = tmp / "ledger8.jsonl"; g8.LEDGER.write_text(json.dumps({"pr": 1, "stage": "push", "head": "abc123"}) + "\n")
 check("chain_pushed: a head the chain pushed", g8.chain_pushed("abc123"), True)
 check("chain_pushed: a head someone else pushed", g8.chain_pushed("zzz999"), False)
 
 # a chain that died leaves STATE at running: the board then says "in the chain now" (replay 01:48 after the tripwire)
-g9 = importlib.machinery.SourceFileLoader("pc9", str(src)).load_module()
+g9 = load_scenario_module("pc9")
 shutil.rmtree(g9.WORK / "prs", ignore_errors=True); shutil.rmtree(g9.CLAIMS, ignore_errors=True)
 g9.state_path(21).write_text(json.dumps(dict(status="running", head="a")))
 g9.state_path(22).write_text(json.dumps(dict(status="running", head="b")))
@@ -1124,7 +1133,7 @@ check("doctor: running with no live chain becomes STOPPED", json.loads(g9.state_
 check("doctor: running with a live chain stays running", json.loads(g9.state_path(22).read_text())["status"], "running")
 
 # public text: no local paths, no model names (audit 11-14: 37 of 110 comments had paths, 7 named the model)
-g11 = importlib.machinery.SourceFileLoader("pc11", str(src)).load_module()
+g11 = load_scenario_module("pc11")
 out = g11.scrub("Haiku audit: ran `HOME=~/scratch-home MYAPP_NO_KEYRING=1 ~/project/.venv/bin/python -m pytest` in ~/backups/pr-chain/prs/5/r1-review/wt; the review found it (codex:gpt-6-luna)\nOpus audit: none")
 check("scrub: no home paths", "/Users/" in out or "~/" in out, False)
 check("scrub: no model names", any(m in out.lower() for m in ("haiku", "opus", "luna", "codex", "sonnet")), False)
@@ -1139,7 +1148,7 @@ g11.post_verdict(12, "review", "h1", "m1", tmp / "v.md") if hasattr(g11, "post_v
 check("post_verdict: one comment per kind and head", len([c for c in posts if c[:3] == ("gh", "pr", "comment")]), 1)
 
 # a second run on a PR whose claim is live must leave that chain alone (auditor #6, seen live 08:21: resume vs #1047)
-g12 = importlib.machinery.SourceFileLoader("pc12", str(src)).load_module()
+g12 = load_scenario_module("pc12")
 g12.DRY = False
 shutil.rmtree(g12.WORK / "prs" / "41", ignore_errors=True); shutil.rmtree(g12.CLAIMS / "41", ignore_errors=True)
 g12.state_path(41).write_text(json.dumps(dict(status="running", head="h", why="")))
@@ -1157,7 +1166,7 @@ rollup(("ci/tests (amber)", "FAILURE", ""), ("ci/tests", "SUCCESS", ""))
 check("ci_red: a ci/tests shard alone still does not count", real.ci_red(5, H), [])
 
 # a finished UI stage removes its own stack build and scratch HOME (disk filled 11-14 12:29), and keeps its logs
-g13 = importlib.machinery.SourceFileLoader("pc13", str(src)).load_module()
+g13 = load_scenario_module("pc13")
 stk = tmp / "stk"; [(stk / n).mkdir(parents=True, exist_ok=True) for n in ("dist", "home", "project", "shim")]
 (stk / "engine.log").write_text("x"); (stk / "stack.json").write_text("{}")
 (stk / "home" / ".myapp" / "logs").mkdir(parents=True, exist_ok=True); (stk / "home" / ".myapp" / "logs" / "myapp.log").write_text("daemon said why")
@@ -1167,7 +1176,7 @@ check("clean_stack: the daemon log from the scratch HOME survives", (stk / "home
 
 # a process an agent left running inside its worktree is stopped before the worktree goes (leaked sample app daemons, 11-14)
 import subprocess as _sp
-g14 = importlib.machinery.SourceFileLoader("pc14", str(src)).load_module()
+g14 = load_scenario_module("pc14")
 wtd = tmp / "leakwt"; wtd.mkdir(exist_ok=True)
 child = _sp.Popen(["/bin/sleep", "60"], cwd=str(wtd))
 time.sleep(0.5)
@@ -1181,7 +1190,7 @@ if child.poll() is None:
     child.kill()
 
 # a removed worktree's code index goes with it (codebase-memory-mcp kept 338 dead indexes, 67 GB, and filled the disk 11-14)
-g15 = importlib.machinery.SourceFileLoader("pc15", str(src)).load_module()
+g15 = load_scenario_module("pc15")
 idx = tmp / "cmm"; idx.mkdir(exist_ok=True); g15.CODE_INDEX = idx
 wt15 = tmp / "some" / "wt"; wt15.mkdir(parents=True, exist_ok=True)
 name = str(wt15.resolve()).lstrip("/").replace("/", "-")
@@ -1191,7 +1200,7 @@ g15.drop_index(wt15) if hasattr(g15, "drop_index") else None
 check("drop_index removes the worktree's index files", sorted(x.name for x in idx.iterdir()), ["Users-other-project.db"])
 
 # one at a time: the focus PR keeps its slot through its own CI waits; every other free PR waits for it
-g16 = importlib.machinery.SourceFileLoader("pc16", str(src)).load_module()
+g16 = load_scenario_module("pc16")
 g16.WORK = tmp / "w16"; g16.WORK.mkdir(parents=True); g16.FOCUS = g16.WORK / "focus.json"; g16.DRY = False
 g16.LIM["prs_at_once"] = 1
 def rows16(**owners):
@@ -1210,7 +1219,7 @@ g16.LIM["prs_at_once"] = 2; g16.FOCUS.write_text("[]")
 check("focus: prs_at_once 2 keeps two", g16.focus(rows16()), [1, 2])
 
 # a cancelled required check is rerun once per head, never reviewed or landed on CI that never ran
-g17 = importlib.machinery.SourceFileLoader("pc17", str(src)).load_module()
+g17 = load_scenario_module("pc17")
 __import__("gh_legacy").legacy(g17)  # its gh_json stubs answer the GitHub client too (#353)
 g17.WORK = tmp / "w17"; (g17.WORK / "prs" / "40").mkdir(parents=True); g17.LEDGER = g17.WORK / "ledger.jsonl"
 g17.DRY, g17.log = False, (lambda m: None)
@@ -1235,7 +1244,7 @@ roll[0]["conclusion"] = "SUCCESS"
 check("green required CI settles for review", g17.ci_pending(40, "h40"), False)
 
 # issue #178: finding identity includes severity and finding text, while volatile temp paths do not.
-g18 = importlib.machinery.SourceFileLoader("pc18", str(src)).load_module()
+g18 = load_scenario_module("pc18")
 check("finding_key: separate same-file findings remain distinct",
       g18.finding_key("FAIL\nFindings:\n- P3 a.py:1 - style note\n") !=
       g18.finding_key("FAIL\nFindings:\n- P1 a.py:1 - broken behavior\n"), True)
@@ -1263,7 +1272,7 @@ g18.post_verdict(18, "review", "head", "main", tmp / "verdict18.md")
 check("post_verdict: a verdict flip at one head is posted", len(posted18), 1)
 
 # A reviewer fix that is already committed must proceed to validation and push on a repeated finding.
-steps18 = importlib.machinery.SourceFileLoader("steps18", str(src.parents[1] / "chain" / "chain_steps.py")).load_module()
+steps18 = load_scenario_module("steps18", src.parents[1] / "chain" / "chain_steps.py")
 fixdir18 = tmp / "review-fix18"
 fixdir18.mkdir()
 (fixdir18 / "fix-report.md").write_text("completed cleanly\nFIXED\n")

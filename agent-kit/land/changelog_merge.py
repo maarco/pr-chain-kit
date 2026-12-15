@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Resolve a changelog-only merge conflict: main's text plus the PR's own added bullets, nothing else.
+"""Resolve a changelog-only merge conflict: the base branch's text plus the PR's own added bullets, nothing else.
 
 Usage: changelog_merge.py <worktree>
 WRITES: every configured changelog copy in the given worktree, and stages them
 (`git add`). No GitHub writes, no commit.
-Run in a worktree with `git merge origin/main` in progress (HEAD = PR side, MERGE_HEAD = main).
+Run in a worktree with a merge from the configured base branch in progress (HEAD = PR side, MERGE_HEAD = base).
 Exit 0 = both changelogs resolved and staged, 4 = needs a hand resolve (the PR edits or removes existing lines,
 or a bullet lands outside [Unreleased]).
 KIT_* variables: none (the worktree is the argument).
@@ -48,7 +48,7 @@ def pr_additions(base, pr):
             return None
         heading = next((pr[k] for k in range(j1 - 1, start, -1) if pr[k].startswith("### ")), None)
         for line in pr[j1:j2]:
-            if line.startswith("### "):  # the PR opened a section; main may lack it
+            if line.startswith("### "):  # the PR opened a section; the base may lack it
                 heading = line
                 out.append((heading, []))
             elif heading is None:
@@ -72,24 +72,24 @@ results = {}
 for f in FILES:
     base = git("show", f"{merge_base}:{f}").splitlines(keepends=True)
     pr = git("show", f"HEAD:{f}").splitlines(keepends=True)
-    main = git("show", f"MERGE_HEAD:{f}").splitlines(keepends=True)
+    base_side = git("show", f"MERGE_HEAD:{f}").splitlines(keepends=True)
     adds = pr_additions(base, pr)
     if adds is None:
         sys.exit(print(f"HAND: the PR changes {f} beyond adding [Unreleased] bullets") or 4)
-    start, end = section_bounds(main)
+    start, end = section_bounds(base_side)
     for heading, block in adds:
-        block = [l for l in block if l not in main[start:end]]
+        block = [l for l in block if l not in base_side[start:end]]
         if not block:
             continue
-        at = next((i for i in range(start, end) if main[i] == heading), None)
-        if at is None:  # a section main's [Unreleased] lacks: open it at the end of [Unreleased]
+        at = next((i for i in range(start, end) if base_side[i] == heading), None)
+        if at is None:  # a section the base lacks: open it at the end of [Unreleased]
             block = [heading] + block + ["\n"]
-            main[end:end] = block
+            base_side[end:end] = block
             end += len(block)
             continue
-        main[at + 1:at + 1] = block
+        base_side[at + 1:at + 1] = block
         end += len(block)
-    results[f] = "".join(main)
+    results[f] = "".join(base_side)
 
 if results[FILES[0]] != results[FILES[1]]:
     sys.exit(print("HAND: the two changelogs differ after the resolve") or 4)
@@ -97,4 +97,4 @@ for f, text in results.items():
     (wt / f).write_text(text)
     git("add", f)
 added = git("diff", "--cached", "--numstat", "MERGE_HEAD", "--", FILES[0]).split()
-print(f"changelogs resolved: main + {added[0] if added else 0} PR line(s), removed {added[1] if added else 0}")
+print(f"changelogs resolved: base + {added[0] if added else 0} PR line(s), removed {added[1] if added else 0}")

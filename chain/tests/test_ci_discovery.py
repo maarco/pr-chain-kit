@@ -13,12 +13,15 @@ assert guard.missing_tests('import pytest\ndef test_run(tmp_path):\n    pass\nif
 assert guard.missing_tests('def test_run(): pass\ndef main(): test_run()\nmain()\n') == set()
 assert guard.missing_tests('def test_skipped(): pass\ndef helper(): test_skipped()\n') == {'test_skipped'}
 assert guard.missing_tests('class TestCases:\n    def test_case(self): pass\n') == {'TestCases'}
+assert guard.missing_tests('import unittest\nclass TestCases(unittest.TestCase): pass\nunittest.main()\n') == set()
+assert guard.missing_tests('import unittest\nclass TestCases: pass\nunittest.main()\n') == {'TestCases'}
 with tempfile.TemporaryDirectory(prefix='ci-discovery-') as tmp:
     test = Path(tmp) / 'test_unregistered.py'
     test.write_text('def test_skipped(tmp_path):\n    assert False\n')
     assert guard.check(Path(tmp)) == {'test_unregistered.py': ['test_skipped']}
     issue_353_modules = {'test_issue_353_limit_status.py', 'test_issue_353_merge_flow_client.py'}
     assert issue_353_modules <= guard.PYTEST_MODULES, issue_353_modules - guard.PYTEST_MODULES
+    assert 'test_validate_config_github.py' in guard.PYTEST_MODULES
     assert 'test_issue_379_merge_check_timeout.py' in guard.PYTEST_MODULES
     lock_test = Path(guard.__file__).parent / 'tests' / 'test_issue_72_board_locks.py'
     assert guard.missing_tests(lock_test.read_text()) == set()

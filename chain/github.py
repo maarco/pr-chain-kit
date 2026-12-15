@@ -640,14 +640,14 @@ class Client:
             entry = self._get(f"repos/{self.repo}/pulls/{n}", 0, self._pr_item, None)
         return self._shape(entry["body"])
 
-    def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=15, limit=None):
+    def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=15, limit=None, *, fresh_links=False):
         """PRs in `gh pr list --json` shape. files: add files/additions/deletions/changedFiles (per head SHA, read
         once). merge_state: add mergeStateStatus (one conditional read per PR). links: add closingIssuesReferences,
         reviewDecision and (unless merge_state) mergeStateStatus from pr_links() (GraphQL, open PRs, up to 10 min old)."""
         rows = self.get_pages(f"repos/{self.repo}/pulls?state={state}&per_page=100", max_pages, max_age,
                               project=self._pr_page, limit=limit)
         out = [self._shape(it) for it in rows]
-        link_map = self.pr_links() if links else {}
+        link_map = (self.pr_links(max_age=0, allow_stale=False) if fresh_links else self.pr_links()) if links else {}
         for pr in out:
             if files:
                 fl = self.files(pr["number"], pr["headRefOid"])
@@ -711,9 +711,10 @@ class Client:
 
     LINKS_QUERY = ("query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
                    "pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
-                   "nodes{number reviewDecision mergeStateStatus closingIssuesReferences(first:25){nodes{number}}}}}}")
+                   "nodes{number reviewDecision mergeStateStatus closingIssuesReferences(first:25){"
+                   "nodes{number repository{nameWithOwner}}}}}}}")
 
-    def pr_links(self, max_age=600):
+    def pr_links(self, max_age=600, *, allow_stale=True):
         """{pr number: {closingIssuesReferences, reviewDecision, mergeStateStatus}} for open PRs. REST has the first
         two nowhere and the last one PR at a time, so this is one
         GraphQL query, read at most every max_age seconds. While GraphQL is blocked the last good answer is used;
@@ -732,14 +733,21 @@ class Client:
                 conn = json.loads(p.stdout)["data"]["repository"]["pullRequests"]
                 for node in conn["nodes"]:
                     out[node["number"]] = {
-                        "closingIssuesReferences": [{"number": x["number"]}
-                                                    for x in (node.get("closingIssuesReferences") or {}).get("nodes") or []],
+                        "closingIssuesReferences": [
+                            ({"number": x["number"]}
+                             | ({"repository": (x.get("repository") or {}).get("nameWithOwner")}
+                                if "repository" in x else {}))
+                            for x in (node.get("closingIssuesReferences") or {}).get("nodes") or []
+                        ],
                         "reviewDecision": node.get("reviewDecision"), "mergeStateStatus": node.get("mergeStateStatus")}
                 if not conn["pageInfo"]["hasNextPage"]:
                     break
                 after = conn["pageInfo"]["endCursor"]
+            else:
+                if not allow_stale:
+                    raise GitHubError("could not verify all open pull-request links within the page limit")
         except Limited:
-            if entry and "body" in entry:
+            if allow_stale and entry and "body" in entry:
                 return {int(k): v for k, v in entry["body"].items()}
             raise
         self._store(key, {"fetched": time.time(), "body": {str(k): v for k, v in out.items()}})

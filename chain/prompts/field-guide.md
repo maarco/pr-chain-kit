@@ -12,7 +12,7 @@
   does not edit a changelog file, that the lint
   passes on added lines, then it pushes. A builder's push also needs a changelog fragment and a test file (the project section
   below names both). GitHub CI runs after the push and a red check comes back as the next agent's work; a failed GitHub job is
-  rerun once per head, either by the script when main fails the same tests or when a fixer shows it is flaky.
+  rerun once per head, either by the script when {{BASE_BRANCH}} fails the same tests or when a fixer shows it is flaky.
   Run the local equivalents in the project section before you finish, and paste the result line of each into your report.
 
 ### You have no GitHub access, by design
@@ -63,5 +63,5 @@ Stage your changes first. It prints `ruff added lines: clean` when they pass.
 - P1: the issue's stated case is still broken; a caller that worked before now breaks; a crash or hang on a path a user reaches; a failing test.
 - P2: wrong behavior on an edge input a real user can reach; a bug fix with no regression test; a missing changelog fragment;
   AI attribution; a PR text that is wrong about what the PR changes or fixes (a stale count or SHA is P3, not this); an error swallowed so a failure is invisible.
-- P3: style, naming, wording; any count, file list, commit SHA or test total in the PR text that no longer matches the head, whatever moved it (main merged in, sibling tests added, a fold changed a SHA) and even when an earlier verdict already named it; the order of commits that already exist; a hardening idea.
+- P3: style, naming, wording; any count, file list, commit SHA or test total in the PR text that no longer matches the head, whatever moved it ({{BASE_BRANCH}} merged in, sibling tests added, a fold changed a SHA) and even when an earlier verdict already named it; the order of commits that already exist; a hardening idea.
   P3 is a note. It never fails a PR and never blocks a fixer.
