@@ -6,7 +6,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "chain"))
-import shared_config
+import shared_config  # noqa: E402
 
 
 def check(path):

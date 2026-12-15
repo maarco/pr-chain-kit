@@ -80,7 +80,7 @@ def apply_decision(decision, issue_number, *, get_issue, get_pr, comment, close,
         return {"wait_pr": decision["related_pr"]} if pr.get("state", "").upper() == "OPEN" else "retry"
     if outcome == "CLOSE_DUPLICATE":
         related = get_issue(decision["related_issue"])
-        if related.get("state", "").upper() != "OPEN":
+        if related.get("state", "").upper() not in ("OPEN", "CLOSED"):
             return "retry"
     evidence = "\n".join(
         f"- {item['reference']}: {item['finding']}" for item in decision["evidence"]
