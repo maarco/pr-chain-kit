@@ -258,6 +258,31 @@ class SharedAuthorityTest(unittest.TestCase):
                 release.set()
             self.assertEqual(slow_result.result(timeout=5).resource, self.issue)
 
+    def test_stalled_observation_leaves_same_authority_heartbeats_live(self) -> None:
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        other = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        owner = self.auth_b.acquire(other, "host-b", "pr-run")
+        started, release = Event(), Event()
+        original_read = self.auth_b.read
+
+        def blocked_read(resource):
+            if resource == self.issue:
+                started.set()
+                if not release.wait(10):
+                    raise AssertionError("test left the remote read blocked")
+            return original_read(resource)
+
+        self.auth_b.read = blocked_read
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            observation = pool.submit(self.auth_b.observe_staleness, self.issue)
+            try:
+                self.assertTrue(started.wait(5))
+                beat = pool.submit(self.auth_b.heartbeat, other, owner.record.generation, "pr-run")
+                self.assertEqual(beat.result(timeout=3).record.heartbeat_sequence, 1)
+            finally:
+                release.set()
+            self.assertEqual(observation.result(timeout=5).resource, self.issue)
+
     def test_concurrent_outage_interruption_fences_preexisting_takeover_observation(self) -> None:
         owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
         other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
