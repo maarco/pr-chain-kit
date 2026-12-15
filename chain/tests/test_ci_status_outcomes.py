@@ -17,6 +17,7 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name
 loader.exec_module(pc)
 __import__("gh_legacy").legacy(pc)
 import chain_steps
+import shared_steps
 
 
 def check(name, result, *, state=None, started=None, created=None, url=""):
@@ -176,6 +177,25 @@ class CiStatusOutcomes(unittest.TestCase):
         with patch.object(pc, "DRY", False), patch.object(pc, "pr_checks", return_value={
                 "headRefOid": "new-head", "statusCheckRollup": pass_rows}):
             self.assertEqual(pc.wait_ci(7, "head"), "HEAD-MOVED")
+
+    def test_shared_review_ci_checkpoint_uses_the_folded_head(self):
+        saved = {}
+        pc_stub = types.SimpleNamespace(
+            DRY=False, ci_pending=lambda _pr, head: head == "folded-head",
+            pr_info=lambda _pr: {}, branch_head=lambda _info: "folded-head",
+            set_state=lambda _pr, **state: saved.update(state),
+            time=types.SimpleNamespace(time=lambda: 123.0),
+        )
+        ctx = types.SimpleNamespace(
+            pc=pc_stub, pr=7, head="previous-head", first_head="previous-head", st0={},
+            prev_key=None, counts={"rounds": 1}, node="ci_pending",
+            shared=types.SimpleNamespace(owner=None),
+        )
+        self.assertEqual(chain_steps.ci_pending_review(ctx, {}), "pending")
+        with patch.object(shared_steps, "_safe_saved_state", return_value=saved):
+            checkpoint = shared_steps._checkpoint_workflow_state(ctx)
+        self.assertEqual(checkpoint["head"], "folded-head")
+        self.assertEqual(checkpoint["saved_state"]["head"], checkpoint["head"])
 
     def test_shared_review_step_parks_an_unreadable_ci_read(self):
         saved = []
