@@ -60,7 +60,9 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   It writes dark and light at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
+   It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
+   blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
+   at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
    every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
    can reach is shot before you judge. Never write a P0, P1 or P2 about a shot you did not take (the one exception is the
