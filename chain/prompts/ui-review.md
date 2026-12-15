@@ -45,7 +45,8 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
       Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
       top level of {{SHOTS}} are posted on the PR.
       Run only the scenario(s) this PR adds or changes. A proof needs no running stack, so it works even when the stack is broken.
-   c. Your own staging on the given stack: copy {{UI_SHOOT}} into {{DIR}}, edit the copy (the page object is `pg`), and use
+   c. Your own staging on the given stack: copy {{UI_SHOOT}} and `{{WT}}/chain/screenshot_quality.py` into {{DIR}}, edit
+      the shooter copy (the page object is `pg`), and use
       Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
    d. Terminal (Kind C): the script already ran the tmux specs this PR adds or changes and saved every checked screen as
       {{SHOTS}}/term-*.png (see Terminal screenshots above). For a state those specs do not reach, write a spec: copy one

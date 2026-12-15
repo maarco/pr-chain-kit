@@ -1,6 +1,7 @@
 """Screenshot routes at 1440x900, 820x1180 and 390x844, dark and light, and measure horizontal overflow.
 Run through: uv run -q --no-project --with playwright==1.62.0 python -I ui_shoot.py --url U --routes /,/x --out DIR
-Copy this file next to your shots and edit it when a state needs clicks (open a menu, type, scroll): the page object is `pg`.
+Copy this file and screenshot_quality.py next to your shots. Edit the copy when a state needs clicks (open a menu, type,
+scroll): the page object is `pg`.
 Writes <slug>-<size>-<theme>.png and overflow.json ({"<slug>-<size>-<theme>": true when the page scrolls sideways})."""
 import argparse
 import json
