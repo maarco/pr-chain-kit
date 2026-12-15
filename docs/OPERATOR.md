@@ -31,6 +31,10 @@ and retained when the checkout lockfile changes, so stages already using an olde
 
 `[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
 agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
+The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
+`chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
+entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.11)"]'`.
+
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
 uses classic branch protection when it is available. If the same exact plan-upgrade response makes both policy

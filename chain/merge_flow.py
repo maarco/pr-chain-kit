@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import github  # the one gh runner (#353): its per-account rate-limit guard covers every gh start
+from config import parse_required_checks
 
 logger = logging.getLogger(__name__)
 
@@ -479,7 +480,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remote", default="origin", help="GitHub remote to read PRs from and fetch")
     parser.add_argument("--base", default="main")
     parser.add_argument("--prs", help="comma-separated PR numbers in ready order; default: every ready PR")
-    parser.add_argument("--checks", default="", help="comma-separated required check names; default: every check")
+    parser.add_argument(
+        "--checks", default="",
+        help='required check names, comma separated or json:["tests (linux, 3.11)"]. Default: every check',
+    )
     parser.add_argument("--json", type=Path, help="also write the plan here")
     parser.add_argument("--open", action="store_true", help="push the window commit and open its PR")
     parser.add_argument("--land", type=_pr_number, metavar="PR", help="verify a window PR, then approve and merge it")
@@ -494,7 +498,8 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")[1])
     repo = github_repo(git(root, "remote", "get-url", args.remote)[1])  # PRs listed and fetched from one repo
-    checks = tuple(filter(None, args.checks.split(",")))
+    # Unlike init, --checks has always treated spaces around commas as part of the name.
+    checks = parse_required_checks(args.checks, strip_legacy=False)
     if args.land:
         return land_window(root, args.remote, repo, args.base, args.land, checks)
     listed: dict[int, str] = {}  # head each ready PR had when it was judged ready

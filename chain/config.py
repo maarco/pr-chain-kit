@@ -67,7 +67,10 @@ def _p(v: str, near: Path, fallback: Path) -> Path:
     return near / p if (near / p).exists() else fallback / p
 
 
-def parse_required_checks(raw: str, *, strict_json: bool = False) -> tuple[str, ...]:
+def parse_required_checks(
+    raw: str, *, strict_json: bool = False, strip_legacy: bool = True
+) -> tuple[str, ...]:
+    """Only a json: array of strings opts in. A name like json:ci/tests is still literal."""
     if raw.startswith("json:"):
         try:
             parsed = json.loads(raw[5:])
@@ -77,7 +80,10 @@ def parse_required_checks(raw: str, *, strict_json: bool = False) -> tuple[str, 
             return tuple(parsed)
         if strict_json:
             raise ValueError("Required CI checks must be a JSON array of check names (strings).")
-    return tuple(check.strip() for check in raw.split(",") if check.strip())
+    checks = raw.split(",")
+    if strip_legacy:
+        checks = [check.strip() for check in checks]
+    return tuple(filter(None, checks))
 
 
 def _sandbox_profiles(raw):

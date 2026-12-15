@@ -62,7 +62,8 @@ Alternatively, run each command with `uvx --from git+https://github.com/maarco/p
 `pr-chain`. `init` asks for the target's `owner/name`, local checkout, author and merger accounts, and required CI
 checks. It writes `~/.config/pr-chain/pr-chain.toml` and copies editable model files beside it. An existing config is
 not replaced unless you use `init --force`; back it up or edit it instead. `PR_CHAIN_CONFIG` selects another config.
-The initializer splits checks on commas: if a check name contains a comma, correct the TOML list by hand afterward.
+Enter checks as a comma-separated list such as `package,ci/tests`. If a name contains a comma, enter a JSON array
+such as `["package", "tests (ubuntu-latest, 3.11)"]` (or a `json:`-prefixed array).
 
 The checks in `init` only verify Python, tool availability, a `gh` login, and that the checkout directory exists.
 They do not verify the clone's remote, both accounts' access, agent authentication, GitHub rules, or the complete
