@@ -3378,7 +3378,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             m = sh("git", "-C", str(wt), "merge", "--no-edit", main if shared_worker else base_ref)
             if m.returncode:
                 files = sh("git", "-C", str(wt), "diff", "--name-only", "--diff-filter=U").stdout.split()
-                if shared_worker and files:
+                # rerere can stage the resolution while leaving MERGE_HEAD in place.
+                if shared_worker and sh(
+                    "git", "-C", str(wt), "rev-parse", "--verify", "-q", "MERGE_HEAD",
+                ).stdout.strip() == main:
                     sh("git", "-C", str(wt), "merge", "--abort", check=True)
                     worker_merge_head = main
                 merge_target = worker_merge_head or base_ref
