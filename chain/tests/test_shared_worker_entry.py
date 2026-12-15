@@ -181,6 +181,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
         verdict = work / "verdict.md"
         verdict.write_text("FAIL\n", encoding="utf-8")
         head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "update-ref", "refs/remotes/origin/main", merge_head)
         publications = []
         script = (
             "from pathlib import Path; import subprocess; "
@@ -246,6 +247,40 @@ class SharedWorkerEntryTest(unittest.TestCase):
         )
         new_head = self._run_controller_fix(merge_head, script, checkpoint={"max_file_bytes": 256})
         self.assertNotIn("archive.txt", git(self.workspace, "ls-tree", "--name-only", new_head).splitlines())
+
+    def test_controller_fixer_recreates_an_autostaged_conflict(self) -> None:
+        git(self.workspace, "branch", "base")
+        (self.workspace / "tracked.txt").write_text("pull request\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "PR edit")
+        git(self.workspace, "checkout", "base")
+        (self.workspace / "tracked.txt").write_text("updated base\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        git(self.workspace, "config", "rerere.enabled", "true")
+        git(self.workspace, "config", "rerere.autoupdate", "true")
+        recorded = self.root / "recorded-resolution"
+        git(self.workspace, "worktree", "add", "--detach", str(recorded), "HEAD")
+        merge_command = ["git", "-C", str(recorded), "merge", "--no-edit", merge_head]
+        first = subprocess.run(merge_command, check=False, capture_output=True, text=True)
+        self.assertEqual(first.returncode, 1, first.stderr)
+        (recorded / "tracked.txt").write_text("recorded resolution\n", encoding="utf-8")
+        git(recorded, "rerere")
+        git(recorded, "merge", "--abort")
+        replay = subprocess.run(merge_command, check=False, capture_output=True, text=True)
+        self.assertEqual(replay.returncode, 1, replay.stderr)
+        self.assertEqual(git(recorded, "ls-files", "-u"), "")
+        self.assertEqual(git(recorded, "rev-parse", "MERGE_HEAD"), merge_head)
+        git(recorded, "merge", "--abort")
+        script = (
+            "assert subprocess.check_output(['git', 'rev-parse', 'MERGE_HEAD'], text=True).strip() "
+            f"== {merge_head!r}; "
+            "assert '<<<<<<<' in Path('tracked.txt').read_text(); "
+            "Path('tracked.txt').write_text('worker resolution\\n'); "
+            "subprocess.run(['git', 'add', 'tracked.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True)"
+        )
+        self._run_controller_fix(merge_head, script)
 
     @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
                          "host review requires the platform's normal read-only wrapper")
