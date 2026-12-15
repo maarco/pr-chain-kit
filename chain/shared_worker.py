@@ -981,19 +981,23 @@ class IsolatedCommand:
                 if source.exists() or source.is_symlink():
                     _sync_one(source, root / path, overwrite=overwrite, destination_root=root)
 
-    def changed_outputs(self, original: str | os.PathLike[str]) -> tuple[str, ...]:
-        """List changed/new regular files under a writable copied directory."""
+    def changed_outputs(self, original: str | os.PathLike[str], *,
+                        scratch_dirs: Iterable[str] = ()) -> tuple[str, ...]:
+        """List changed/new regular files, ignoring links inside designated scratch directories."""
         root = Path(original).expanduser().resolve()
         mount = next((item for item in self.mounts if item.writable and item.original == root), None)
         if mount is None:
             raise WorkerIsolationError(f"no writable worker mount for {root}")
         changed = []
+        scratch_dirs = frozenset(scratch_dirs)
         for path in mount.copied.rglob("*"):
+            rel = path.relative_to(mount.copied)
             if path.is_symlink():
-                raise WorkerIsolationError(f"worker wrote a symlink in output: {path.relative_to(mount.copied)}")
+                if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
+                    continue
+                raise WorkerIsolationError(f"worker wrote a symlink in output: {rel}")
             if not path.is_file():
                 continue
-            rel = path.relative_to(mount.copied)
             previous = root / rel
             if not previous.is_file() or previous.is_symlink() or path.stat().st_size != previous.stat().st_size:
                 changed.append(rel.as_posix())
