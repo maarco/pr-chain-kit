@@ -314,9 +314,16 @@ def _tree_root_entries(repo: Path, tree_oid: str) -> dict[str, tuple[str, str, s
 
 
 def _changed_paths(
-    base: Mapping[str, tuple[str, str, str]], tree: Mapping[str, tuple[str, str, str]]
+    base: Mapping[str, tuple[str, str, str]],
+    tree: Mapping[str, tuple[str, str, str]],
+    *,
+    inherited: Mapping[str, tuple[str, str, str]] | None = None,
 ) -> set[str]:
-    return {path for path in set(base) | set(tree) if base.get(path) != tree.get(path)}
+    return {
+        path for path in set(base) | set(tree)
+        if base.get(path) != tree.get(path)
+        and (inherited is None or inherited.get(path) != tree.get(path))
+    }
 
 
 def _check_tree(
@@ -327,10 +334,11 @@ def _check_tree(
     exclusions: Iterable[str],
     max_file_bytes: int,
     count_total: list[int] | None = None,
+    inherited: Mapping[str, tuple[str, str, str]] | None = None,
 ) -> tuple[int, int]:
     base = _tree_entries(repo, base_oid)
     tree = _tree_entries(repo, tree_oid)
-    changed = _changed_paths(base, tree)
+    changed = _changed_paths(base, tree, inherited=inherited)
     total = 0
     symlinks = 0
     for path in sorted(changed):
@@ -377,10 +385,12 @@ def _tree_inventory(
     exclusions: Iterable[str],
     max_file_bytes: int,
     max_total_bytes: int,
+    inherited_oid: str | None = None,
 ) -> tuple[int, int, int]:
     sizes: dict[str, int] = {}
     symlinks: set[str] = set()
     base = _tree_entries(repo, base_oid)
+    inherited = _tree_entries(repo, inherited_oid) if inherited_oid is not None else None
     for tree_oid in tree_oids:
         _check_tree(
             repo,
@@ -388,9 +398,10 @@ def _tree_inventory(
             tree_oid,
             exclusions=exclusions,
             max_file_bytes=max_file_bytes,
+            inherited=inherited,
         )
         tree = _tree_entries(repo, tree_oid)
-        for path in _changed_paths(base, tree):
+        for path in _changed_paths(base, tree, inherited=inherited):
             entry = tree.get(path)
             if entry is None or entry[1] != "blob":
                 continue

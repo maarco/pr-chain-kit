@@ -867,6 +867,7 @@ class IsolatedCommand:
                 root, merge_base, (_git(root, "rev-parse", f"{merge_head}^{{tree}}"),),
                 exclusions=exclusions, max_file_bytes=self.workspace_max_file_bytes,
                 max_total_bytes=self.workspace_max_total_bytes,
+                inherited_oid=self.workspace_head,
             )
         except checkpoint.CheckpointError as exc:
             raise WorkerIsolationError(f"private merge base failed checkpoint policy: {exc}") from exc
