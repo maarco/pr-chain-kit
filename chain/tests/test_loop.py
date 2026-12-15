@@ -56,4 +56,27 @@ with patch.object(loop.subprocess, "run", return_value=type("Result", (), {"stdo
         patch.object(loop, "process_repo", side_effect=lambda pid: {101: "someone/else", 102: None}[pid]):
     assert loop.chains_out() == 2
 
+# A manual process can load the repo from the per-user config without PR_CHAIN_CONFIG.
+manual_home = tmp / "manual-home"
+manual_config = manual_home / ".config" / "pr-chain"
+manual_config.mkdir(parents=True)
+config_text = (_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml").read_text()
+(manual_config / "pr-chain.toml").write_text(config_text.replace(me, "someone/else"))
+manual_script = tmp / "manual-kit" / "bin" / "pr-chain"
+manual_script.parent.mkdir(parents=True)
+manual_script.write_text(
+    f"import sys,time\nsys.path.insert(0, {str(_pl.Path(__file__).resolve().parents[2] / 'chain')!r})\n"
+    "import config\nconfig.ensure_standalone()\nconfig.kit_env_defaults()\ntime.sleep(30)\n"
+)
+manual_env = {"HOME": str(manual_home), "XDG_CONFIG_HOME": str(manual_home / ".config"), "PATH": _os.environ["PATH"]}
+manual = loop.subprocess.Popen([loop.sys.executable, "-B", str(manual_script), "run", "6"], env=manual_env)
+try:
+    loop.time.sleep(0.2)
+    manual_ps = f"{manual.pid} python3 -B {manual_script} run 6\n"
+    with patch.object(loop.subprocess, "run", return_value=type("Result", (), {"stdout": manual_ps})()):
+        assert loop.chains_out() == 0
+finally:
+    manual.kill()
+    manual.wait()
+
 print("all loop checks passed")
