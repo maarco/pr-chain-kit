@@ -282,6 +282,23 @@ class SharedWorkerEntryTest(unittest.TestCase):
         )
         self._run_controller_fix(merge_head, script)
 
+    def test_controller_fixer_can_commit_a_clean_private_merge(self) -> None:
+        git(self.workspace, "branch", "base")
+        git(self.workspace, "mv", "tracked.txt", "renamed.txt")
+        git(self.workspace, "commit", "-qm", "rename tracked file")
+        git(self.workspace, "checkout", "base")
+        (self.workspace / "tracked.txt").write_text("updated base\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        git(self.workspace, "config", "merge.renames", "false")
+        script = (
+            "assert subprocess.check_output(['git', 'ls-files', '-u'], text=True) == ''; "
+            "assert Path('renamed.txt').read_text() == 'updated base\\n'; "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True)"
+        )
+        self._run_controller_fix(merge_head, script)
+
     @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
                          "host review requires the platform's normal read-only wrapper")
     def test_host_review_can_write_output_but_not_source(self) -> None:
