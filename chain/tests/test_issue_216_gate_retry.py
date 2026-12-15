@@ -33,7 +33,9 @@ class GateRetry(unittest.TestCase):
         self.verdict.parent.mkdir()
         self.verdict.write_text("PASS\n")
         (self.verdict.parent / "shots").mkdir()
-        (self.verdict.parent / "shots" / "screen.png").write_bytes(b"png")
+        (self.verdict.parent / "shots" / "screen.png").write_bytes(
+            (ROOT / "docs/images/issue-73-spend-budget.png").read_bytes()
+        )
 
     def test_agent_markers_are_not_feedback(self):
         note = {"user": {"login": "trusted"}, "created_at": "z", "body": "Note é\n<!-- agent-note -->"}
