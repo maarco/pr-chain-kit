@@ -1593,7 +1593,10 @@ def _wake_satisfied(ctx, selected, snapshot):
     if status == "WAITING-CI":
         if state.get("ci_wait") == "review" and state.get("ci_settled"):
             return True, True
-        head = state.get("gate_head") or state.get("head")
+        if state.get("ci_wait") == "review":
+            head = state.get("head") or state.get("gate_head")
+        else:
+            head = state.get("gate_head") or state.get("head")
         if not head:
             return True, False
         try:
