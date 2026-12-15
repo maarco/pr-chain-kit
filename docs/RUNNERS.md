@@ -8,8 +8,8 @@ can use separate hosts up to each configured host's cap.
 
 The image contains the agent CLI and tools listed in `tools`. The stage worktree is mounted at `/workspace` and
 its edits are copied directly back through that mount. `size` is a Docker CPU count and `network` is the Docker
-network name. The container gets a temporary home; provide model API credentials through `[agent].env` or the
-image's own setup. It does not mount the controller's home directory.
+network name. The container gets a temporary home; without an egress profile, provide model API credentials
+through `[agent].env` or the image's own setup. It does not mount the controller's home directory.
 The `[agent].env` setting must be a TOML table, such as `env = { KEY = "value" }`; other types are rejected during configuration.
 
 ```toml
@@ -20,6 +20,40 @@ size = "2"
 tools = ["git", "pytest"]
 network = "bridge"
 runtime = "docker"
+```
+
+### Container egress profiles
+
+Opt in per stage by setting `egress_allowlist` in a named `[agent.sandbox_profiles]` profile and assigning it in
+`[agent.stage_profiles]`. This requires `[runner].type = "container"`. An omitted field keeps the existing
+container networking; `egress_allowlist = []` denies every destination. Entries are exact public DNS names or
+public IP addresses, with no wildcard support. HTTPS CONNECT on port 443 is allowed only to listed names. The
+proxy resolves each name itself and refuses the connection if any returned address is private, reserved,
+loopback, link-local, or otherwise non-public.
+
+The runner puts each stage on a private Docker bridge with isolated IPv4 and IPv6 gateways. Only its temporary
+proxy sidecar has an outbound Docker network. External DNS lookups from the worker go to its own loopback, where
+no resolver listens; Docker's embedded resolver can still resolve the proxy alias. The sidecar uses the configured runner image, so that image must
+contain `python3`. This isolation requires Docker Engine 28 or later; unsupported network options stop the stage
+before the agent starts. Docker added isolated gateway mode for internal bridge networks in Engine 28 ([release notes](https://docs.docker.com/engine/release-notes/28/)). The runner's `network` setting selects the sidecar's outbound network. Read-only stage
+workspaces are mounted read-only by Docker; egress profiles cannot add writable host paths. Set
+`permission_mode = "read-write"` for build stages that need to edit their worktree.
+
+Proxy-denied connections are written to the stage error log; direct socket attempts fail at the Docker network
+layer and are not individually logged. Egress profiles remove environment variables with
+credential-like suffixes such as `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_PASS`, and `_CREDENTIAL`; model
+provider authentication is not forwarded. This slice does not mint task-scoped credentials or inspect encrypted
+HTTPS contents. Do not bake long-lived credentials into the runner image. An allowlisted host can still receive
+data the agent sends to it.
+
+```toml
+[agent.sandbox_profiles.build-egress]
+egress_allowlist = ["api.example.com", "packages.example.org"]
+env_allowlist = ["PATH", "LANG", "TERM"]
+permission_mode = "read-write"
+
+[agent.stage_profiles]
+build = "build-egress"
 ```
 
 ## SSH host pool

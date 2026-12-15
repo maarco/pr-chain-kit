@@ -1767,6 +1767,10 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
     if profile is not None:
+        if profile.get("egress_allowlist") is not None and CFG.runner.get("type") == "container":
+            if profile.get("writable"):
+                raise RuntimeError("container egress profiles cannot add writable host paths")
+            return cmd
         backend = shutil.which("bwrap") if profile.get("backend") in (None, "auto", "bwrap") else None
         if not backend:
             raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: bubblewrap is unavailable or unsupported")
@@ -1798,7 +1802,7 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
                 args += ["--ro-bind", str(root), str(root)]
         for path in dict.fromkeys(writable):
             args += ["--bind", str(path), str(path)]
-        if not profile.get("network", True):
+        if not profile.get("network", True) and profile.get("egress_allowlist") is None:
             args.append("--unshare-net")
         return [*args, "--", *cmd]
     sandbox = shutil.which("sandbox-exec")
@@ -2045,6 +2049,9 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         runner_config = dict(CFG.runner or {})
         runner_type = str(runner_config.get("type", "local"))
         host_runner = runner_type == "host"
+        egress_allowlist = profile.get("egress_allowlist") if profile else None
+        if egress_allowlist is not None and runner_type != "container":
+            raise WorkerIsolationError("sandbox profile egress_allowlist requires [runner].type = 'container'")
         container_runtime = str(runner_config.get("runtime", "docker"))
         container_template = None
         if runner_type == "container":
@@ -2082,7 +2089,8 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if not Path(brief).expanduser().resolve().is_relative_to(Path(outdir).expanduser().resolve()):
             raise WorkerIsolationError("shared worker brief must be inside its staged output directory")
 
-        credential_names = () if host_runner else _shared_model_credentials(env, profile)
+        credential_names = (() if host_runner or egress_allowlist is not None
+                            else _shared_model_credentials(env, profile))
         command_template_value = command_template(model)
         if host_runner:
             cmd = agent_cmd(model, prompt, brief=brief)
@@ -2117,7 +2125,9 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             raise WorkerIsolationError("worker runtime unavailable: /usr/bin/python3 is required for stage commands")
         read_only_paths = [ROOT / "chain", *map(Path, worker_read_only_paths)]
         network = profile.get("network", True) if profile else True
-        if runner_type == "container" and network is False:
+        if runner_type == "container" and egress_allowlist is not None:
+            worker_network = container_template.network
+        elif runner_type == "container" and network is False:
             worker_network = "none"
         elif runner_type == "container":
             worker_network = container_template.network
@@ -2183,6 +2193,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                         size=container_template.size,
                         tools=container_template.tools,
                         network=worker_network,
+                        egress_allowlist=egress_allowlist,
                         timeout=AGENT_TIMEOUT,
                         stdout=out,
                         stderr=err,
@@ -2357,6 +2368,9 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
         action = "launch"
         try:
             selected_runner = stage_runner()
+            egress_allowlist = profile.get("egress_allowlist") if profile else None
+            if egress_allowlist is not None and not isinstance(selected_runner, runners.ContainerRunner):
+                raise RuntimeError("sandbox profile egress_allowlist requires [runner].type = 'container'")
         except Exception as e:
             runner_error = str(e)
             with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
@@ -2462,7 +2476,12 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
                         else:
                             env["PR_CHAIN_RUNNER_BRIEF"] = str(Path(brief).resolve())
                             env["PR_CHAIN_RUNNER_OUTPUT_DIR"] = str(Path(outdir).resolve())
-                            rc = selected_runner.run(cmd, cwd, env, AGENT_TIMEOUT, stdout=out, stderr=err)
+                            run_options = ({"egress_allowlist": egress_allowlist,
+                                            "workspace_read_only": (role in READ_ONLY_AGENT_ROLES
+                                                                    or profile.get("permission_mode") == "read-only")}
+                                           if egress_allowlist is not None else {})
+                            rc = selected_runner.run(cmd, cwd, env, AGENT_TIMEOUT, stdout=out, stderr=err,
+                                                     **run_options)
                     except subprocess.TimeoutExpired:
                         rc = 124
                     except Exception as e:

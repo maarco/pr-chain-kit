@@ -1236,7 +1236,7 @@ def current_runner_supported(runner_type: str = "local", *, runtime: str = "dock
 
 def _container_run_args(sandbox: IsolatedCommand, *, runtime: str, image: str, size: str,
                        tools: Iterable[str], network: str, name: str, parent_pid: int,
-                       credential_names: Iterable[str] = ()) -> list[str]:
+                       credential_names: Iterable[str] = (), proxy_url: str | None = None) -> list[str]:
     if sandbox.backend != "container":
         raise WorkerIsolationError("Docker transport requires a container-backed isolated workspace")
     if not network or any(ch.isspace() for ch in network):
@@ -1265,6 +1265,12 @@ def _container_run_args(sandbox: IsolatedCommand, *, runtime: str, image: str, s
             args.extend(("--env", key))
         else:
             args.extend(("--env", f"{key}={value}"))
+    if proxy_url:
+        args.extend(("--dns", "127.0.0.1"))
+        for env_name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            args.extend(("--env", f"{env_name}={proxy_url}"))
+        for env_name in ("NO_PROXY", "no_proxy"):
+            args.extend(("--env", f"{env_name}="))
     command = list(sandbox.command)
     tool_checks = tuple(str(tool) for tool in tools)
     if tool_checks:
@@ -1278,17 +1284,32 @@ def _container_run_args(sandbox: IsolatedCommand, *, runtime: str, image: str, s
 
 def start_container_worker(sandbox: IsolatedCommand, *, runtime: str, image: str, size: str = "default",
                            tools: Iterable[str] = (), network: str = "bridge", timeout: float | None = 3600,
-                           stdout=None, stderr=None) -> ContainerWorkerProcess:
+                           stdout=None, stderr=None, egress_allowlist=None) -> ContainerWorkerProcess:
     """Run the private workspace in a local container with controller-death cleanup."""
+    if __package__:
+        from .container_egress import DockerEgressNetwork
+    else:
+        from container_egress import DockerEgressNetwork
+
     runtime_path, runtime_env = _verified_container_runtime(runtime, image)
     name = "pr-chain-worker-" + uuid.uuid4().hex[:24]
     parent_pid = os.getpid()
-    model_environment = {key: value for key, value in sandbox.env.items() if key in _MODEL_AUTH_ENV}
-    args = _container_run_args(
-        sandbox, runtime=runtime_path, image=image, size=size, tools=tools,
-        network=network, name=name, parent_pid=parent_pid,
-        credential_names=model_environment,
-    )
+    egress = (DockerEgressNetwork(runtime_path, image, network, egress_allowlist, env=runtime_env)
+              if egress_allowlist is not None else None)
+    try:
+        worker_network = egress.start() if egress else network
+        model_environment = ({key: value for key, value in sandbox.env.items() if key in _MODEL_AUTH_ENV}
+                             if egress is None else {})
+        args = _container_run_args(
+            sandbox, runtime=runtime_path, image=image, size=size, tools=tools,
+            network=worker_network, name=name, parent_pid=parent_pid,
+            credential_names=model_environment,
+            proxy_url=egress.proxy_url if egress else None,
+        )
+    except BaseException:
+        if egress:
+            egress.close(read_logs=False)
+        raise
     spec = {
         "runtime": runtime_path,
         "runtime_env": runtime_env,
@@ -1298,6 +1319,8 @@ def start_container_worker(sandbox: IsolatedCommand, *, runtime: str, image: str
         "argv": args,
         "sandbox_root": str(sandbox.root),
         "credential_names": sorted(model_environment),
+        "egress_network": egress.network if egress else None,
+        "egress_proxy": egress.proxy if egress else None,
     }
     spec_path = sandbox.root / f".container-run-{uuid.uuid4().hex}.json"
     descriptor = os.open(spec_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1319,16 +1342,20 @@ def start_container_worker(sandbox: IsolatedCommand, *, runtime: str, image: str
         )
     except BaseException:
         spec_path.unlink(missing_ok=True)
+        if egress:
+            egress.close(read_logs=False)
         raise
-    return ContainerWorkerProcess(process, name, spec_path)
+    return ContainerWorkerProcess(process, name, spec_path, egress=egress)
 
 
 class ContainerWorkerProcess:
     """Popen-compatible handle for the host supervisor and its private container."""
-    def __init__(self, process: subprocess.Popen, name: str, spec_path: Path) -> None:
+    def __init__(self, process: subprocess.Popen, name: str, spec_path: Path, *, egress=None) -> None:
         self.process = process
         self.container_name = name
         self.spec_path = spec_path
+        self.egress = egress
+        self.egress_closed = False
 
     @property
     def pid(self) -> int:
@@ -1342,7 +1369,11 @@ class ContainerWorkerProcess:
         return self.process.poll()
 
     def wait(self, timeout: float | None = None) -> int:
-        return self.process.wait(timeout=timeout)
+        result = self.process.wait(timeout=timeout)
+        if self.egress and not self.egress_closed:
+            self.egress.close(read_logs=False)
+            self.egress_closed = True
+        return result
 
     def stop(self, *, timeout: float = 25) -> None:
         if self.process.poll() is not None:
@@ -1368,6 +1399,38 @@ def _docker_remove(runtime: str, name: str, env: Mapping[str, str]) -> bool:
     # Some Docker versions silently return zero for a missing name. Only
     # an actual removal prints the name of the container.
     return result.returncode == 0 and name in result.stdout.splitlines()
+
+
+def _cleanup_egress_proxy(spec) -> None:
+    proxy = spec.get("egress_proxy")
+    network = spec.get("egress_network")
+    if not proxy:
+        return
+    runtime = spec["runtime"]
+    env = dict(spec["runtime_env"])
+    try:
+        result = subprocess.run([runtime, "logs", proxy], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=10, check=False, text=True)
+        if result.stdout:
+            sys.stderr.write(result.stdout)
+            sys.stderr.flush()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        _docker_stop(runtime, proxy, env)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        _docker_remove(runtime, proxy, env)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if network:
+        try:
+            subprocess.run([runtime, "network", "rm", network], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env: Mapping[str, str]) -> None:
@@ -1466,6 +1529,7 @@ def _container_supervisor(spec_path: Path) -> int:
             _docker_remove(runtime, name, env)
         return 125
     finally:
+        _cleanup_egress_proxy(spec)
         try:
             spec_path.unlink(missing_ok=True)
         except OSError:

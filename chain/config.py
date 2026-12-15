@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import json
+import ipaddress
 import logging
 import math
 import re
@@ -91,7 +92,8 @@ def _sandbox_profiles(raw):
     if not isinstance(raw, dict):
         raise SystemExit("pr-chain.toml [agent].sandbox_profiles must be a table")
     profiles = {}
-    fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend"}
+    fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend",
+              "egress_allowlist"}
     for name, values in raw.items():
         if not isinstance(name, str) or not name or not isinstance(values, dict):
             raise SystemExit(f"pr-chain.toml sandbox profile {name!r} must be a named table")
@@ -100,12 +102,43 @@ def _sandbox_profiles(raw):
             raise SystemExit(f"pr-chain.toml sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
         writable = values.get("writable", [])
         allowlist = values.get("env_allowlist")
+        egress_allowlist = values.get("egress_allowlist")
         if not isinstance(writable, list) or not all(isinstance(path, str) and path for path in writable):
             raise SystemExit(f"sandbox profile {name!r} writable must be a list of paths")
         if any(not Path(path).expanduser().is_absolute() for path in writable):
             raise SystemExit(f"sandbox profile {name!r} writable paths must be absolute")
         if allowlist is not None and (not isinstance(allowlist, list) or not all(isinstance(key, str) for key in allowlist)):
             raise SystemExit(f"sandbox profile {name!r} env_allowlist must be a list of names")
+        if egress_allowlist is not None:
+            if not isinstance(egress_allowlist, list) or not all(
+                isinstance(host, str) and host for host in egress_allowlist
+            ):
+                raise SystemExit(f"sandbox profile {name!r} egress_allowlist must be a list of public hosts")
+            normalized_hosts = []
+            for raw_host in egress_allowlist:
+                try:
+                    host = raw_host.rstrip(".").encode("idna").decode("ascii").lower()
+                except UnicodeError as exc:
+                    raise SystemExit(
+                        f"sandbox profile {name!r} egress_allowlist entries must be public IPs or DNS hosts"
+                    ) from exc
+                try:
+                    address = ipaddress.ip_address(host)
+                except ValueError:
+                    if (not host or len(host) > 253 or "." not in host
+                            or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                   for label in host.split("."))
+                            or host.endswith((".local", ".localhost", ".internal"))):
+                        raise SystemExit(
+                            f"sandbox profile {name!r} egress_allowlist entries must be public IPs or DNS hosts"
+                        )
+                else:
+                    if not address.is_global or address.is_reserved:
+                        raise SystemExit(
+                            f"sandbox profile {name!r} egress_allowlist cannot include private or reserved addresses"
+                        )
+                if host not in normalized_hosts:
+                    normalized_hosts.append(host)
         network = values.get("network", True)
         home = values.get("home", "inherit")
         permission = values.get("permission_mode", "read-only")
@@ -120,7 +153,8 @@ def _sandbox_profiles(raw):
             raise SystemExit(f"sandbox profile {name!r} backend {backend!r} cannot be applied")
         profiles[name] = {"writable": tuple(str(Path(path).expanduser()) for path in writable),
                           "network": network, "env_allowlist": tuple(allowlist) if allowlist is not None else None,
-                          "home": home, "permission_mode": permission, "backend": backend}
+                          "home": home, "permission_mode": permission, "backend": backend,
+                          "egress_allowlist": tuple(normalized_hosts) if egress_allowlist is not None else None}
     return profiles
 
 
