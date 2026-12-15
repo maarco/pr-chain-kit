@@ -1762,7 +1762,7 @@ def _tracked_symlink_targets(repo):
     return targets
 
 
-def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
+def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
@@ -1771,7 +1771,7 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
         if not backend:
             raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: bubblewrap is unavailable or unsupported")
         if role in READ_ONLY_AGENT_ROLES:
-            stage_wt = wt_for(outdir)
+            stage_wt = Path(workspace) if workspace is not None else wt_for(outdir)
             roots = {Path(CHECKOUT).resolve(), Path(WT_ROOT).resolve(), stage_wt.resolve()}
             for repo in (Path(CHECKOUT).resolve(), stage_wt.resolve()):
                 roots.update(_tracked_symlink_targets(repo))
@@ -1809,11 +1809,12 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None):
         raise RuntimeError("neither sandbox-exec nor bwrap is available; refusing to start a reviewer unsandboxed "
                            "(set [agent] require_sandbox = false to rely on the post-run clean-worktree check)")
 
-    stage_wt = wt_for(outdir)
-    status = subprocess.run(["git", "-C", str(stage_wt), "status", "--porcelain", "--untracked-files=all"],
-                            capture_output=True, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
-    if status.returncode or status.stdout.strip():
-        raise RuntimeError(f"review worktree is not clean at launch: {stage_wt}")
+    stage_wt = Path(workspace) if workspace is not None else wt_for(outdir)
+    if workspace is None or _worker_git_root(stage_wt):
+        status = subprocess.run(["git", "-C", str(stage_wt), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        if status.returncode or status.stdout.strip():
+            raise RuntimeError(f"review worktree is not clean at launch: {stage_wt}")
     roots = {Path(CHECKOUT).resolve(), Path(WT_ROOT).resolve(), stage_wt.resolve()}
     for repo in (Path(CHECKOUT).resolve(), stage_wt.resolve()):
         roots.update(_tracked_symlink_targets(repo))
@@ -2043,6 +2044,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
     try:
         runner_config = dict(CFG.runner or {})
         runner_type = str(runner_config.get("type", "local"))
+        host_runner = runner_type == "host"
         container_runtime = str(runner_config.get("runtime", "docker"))
         container_template = None
         if runner_type == "container":
@@ -2061,7 +2063,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             raise WorkerIsolationError("supervised operator controls are unavailable inside the credential-isolated shared worker")
         if CFG.recover_runs:
             raise WorkerIsolationError("shared worker process reattachment is unavailable; use its remotely confirmed checkpoints")
-        if profile and profile.get("writable"):
+        if not host_runner and profile and profile.get("writable"):
             raise WorkerIsolationError("shared worker sandbox profiles cannot expose additional host writable paths")
 
         candidate = Path(cwd).expanduser().resolve()
@@ -2080,9 +2082,11 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if not Path(brief).expanduser().resolve().is_relative_to(Path(outdir).expanduser().resolve()):
             raise WorkerIsolationError("shared worker brief must be inside its staged output directory")
 
-        credential_names = _shared_model_credentials(env, profile)
+        credential_names = () if host_runner else _shared_model_credentials(env, profile)
         command_template_value = command_template(model)
-        if command_template_value is None and kind_for_model(model) == "codex":
+        if host_runner:
+            cmd = agent_cmd(model, prompt, brief=brief)
+        elif command_template_value is None and kind_for_model(model) == "codex":
             if runner_type != "container" and not shutil.which("codex", path="/usr/local/bin:/usr/bin:/bin"):
                 raise WorkerIsolationError("worker executable unavailable: `codex` is not installed in /usr/local/bin or /usr/bin")
             if not {"OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"}.intersection(credential_names):
@@ -2109,7 +2113,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                     )
 
         safe_path = "python3" if runner_type == "container" else str(Path("/usr/bin/python3"))
-        if runner_type != "container" and not Path(safe_path).is_file():
+        if not host_runner and runner_type != "container" and not Path(safe_path).is_file():
             raise WorkerIsolationError("worker runtime unavailable: /usr/bin/python3 is required for stage commands")
         read_only_paths = [ROOT / "chain", *map(Path, worker_read_only_paths)]
         network = profile.get("network", True) if profile else True
@@ -2126,14 +2130,14 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             cwd=cwd if not report_only else outdir,
             workspace_writable=not report_only and role not in READ_ONLY_AGENT_ROLES,
             network=worker_network, model_credentials=credential_names,
-            backend="container" if runner_type == "container" else "bwrap",
+            backend=runner_type if runner_type in ("host", "container") else "bwrap",
             allow_untracked=checkpoint.get("allow_untracked", ()),
             exclusions=checkpoint.get("exclusions", ()),
             max_file_bytes=int(checkpoint.get("max_file_bytes", 8 * 1024 * 1024)),
             max_total_bytes=int(checkpoint.get("max_total_bytes", 64 * 1024 * 1024)),
         )
         visible_executable = sandbox.command[0]
-        if Path(visible_executable).is_absolute():
+        if not host_runner and Path(visible_executable).is_absolute():
             visible = (visible_executable.startswith(("/usr/", "/bin/", "/workspace/", "/writable/", "/readonly/"))
                        or visible_executable in ("/bin", "/usr/bin"))
             if not visible:
@@ -2142,18 +2146,26 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                 )
         copied_brief = sandbox.copied_path(brief)
         text = sandbox.rewrite(copied_brief.read_text(encoding="utf-8", errors="replace"))
-        text = text.replace(str(SCRATCH_HOME), "/home/worker")
-        if home is not None:
-            text = text.replace(str(home), "/home/worker")
-        text = text.replace(str(PY), str(safe_path))
-        text = text.replace(str(ROOT / "chain/ruff_gate.py"), sandbox.sandbox_path(ROOT / "chain/ruff_gate.py"))
-        uv = shutil.which("uv", path="/usr/local/bin:/usr/bin:/bin")
-        if UV:
-            text = text.replace(str(UV), uv or "uv")
+        if not host_runner:
+            text = text.replace(str(SCRATCH_HOME), "/home/worker")
+            if home is not None:
+                text = text.replace(str(home), "/home/worker")
+            text = text.replace(str(PY), str(safe_path))
+            text = text.replace(str(ROOT / "chain/ruff_gate.py"), sandbox.sandbox_path(ROOT / "chain/ruff_gate.py"))
+            uv = shutil.which("uv", path="/usr/local/bin:/usr/bin:/bin")
+            if UV:
+                text = text.replace(str(UV), uv or "uv")
         copied_brief.write_text(text, encoding="utf-8")
 
+        if host_runner:
+            sandbox.argv = readonly_agent_command(
+                role, sandbox.command, sandbox.copied_path(outdir), profile=profile,
+                home=home, workspace=sandbox.workspace_root,
+            )
+            sandbox.argv = bind_stage_tmp(sandbox.argv, sandbox.env)
+
         provider_name, _provider = provider_for_model(model)
-        log(f"#{pr} {role} isolated worker start: {kind}:{name} cwd={sandbox._inside_cwd}")
+        log(f"#{pr} {role} {runner_type} worker start: {kind}:{name} cwd={sandbox._inside_cwd}")
         t0 = time.time()
         (outdir / "out.jsonl").write_text("", encoding="utf-8")
         with (outdir / "out.jsonl").open("wb") as out, (outdir / "err.txt").open("wb") as err:
@@ -2234,7 +2246,11 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                               for name in ("err.txt", "out.jsonl") if (outdir / name).exists())
         auth_error = bool(rc and re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|unauthorized|\b401\b)", log_text))
         if auth_error:
-            sandbox_error = "provider auth unavailable inside the isolated worker; configure an explicit model credential for the worker"
+            sandbox_error = (
+                "provider auth unavailable in the host worker; check the configured CLI sign-in"
+                if host_runner else
+                "provider auth unavailable inside the isolated worker; configure an explicit model credential for the worker"
+            )
         else:
             sandbox_error = None
         turns = cost = tokens = None

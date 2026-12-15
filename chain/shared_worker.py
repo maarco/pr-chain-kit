@@ -638,6 +638,7 @@ class _Mount:
     copied: Path
     target: str
     writable: bool
+    alias: Path | None = None
 
 
 class IsolatedCommand:
@@ -656,7 +657,7 @@ class IsolatedCommand:
                  allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                  max_file_bytes: int = 8 * 1024 * 1024, max_total_bytes: int = 64 * 1024 * 1024,
                  backend: str = "bwrap"):
-        if backend not in ("bwrap", "container"):
+        if backend not in ("bwrap", "container", "host"):
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
         self.bwrap = _require_bwrap() if backend == "bwrap" else None
@@ -699,7 +700,12 @@ class IsolatedCommand:
             self.close()
             raise
         self.workspace_head = private[1] if private else None
-        self.workspace_mount = _Mount(self.workspace_original, work_copy, "/workspace", bool(workspace_writable))
+        workspace_alias = raw_workspace.absolute()
+        for _part in self.workspace_subdir.parts:
+            workspace_alias = workspace_alias.parent
+        self.workspace_mount = _Mount(
+            self.workspace_original, work_copy, "/workspace", bool(workspace_writable), workspace_alias,
+        )
         self.mounts.append(self.workspace_mount)
         self.workspace_cwd = "/workspace"
         if private:
@@ -715,7 +721,7 @@ class IsolatedCommand:
                 raise WorkerIsolationError(f"writable worker input must be a real directory: {path}")
             copied = self.root / f"writable-{i}"
             _copy_tree(path, copied, ignore_git=True, exclude_controller=True)
-            self.mounts.append(_Mount(path, copied, f"/writable/{i}", True))
+            self.mounts.append(_Mount(path, copied, f"/writable/{i}", True, raw.absolute()))
         for i, original in enumerate(read_only_paths):
             raw = Path(original).expanduser()
             path = raw.resolve()
@@ -724,16 +730,22 @@ class IsolatedCommand:
                 raise WorkerIsolationError(f"read-only worker input must be a real directory: {path}")
             copied = self.root / f"read-only-{i}"
             _copy_tree(path, copied, ignore_git=True, exclude_controller=True)
-            self.mounts.append(_Mount(path, copied, f"/readonly/{i}", False))
+            self.mounts.append(_Mount(path, copied, f"/readonly/{i}", False, raw.absolute()))
+        if backend == "host":
+            self.mounts = [_Mount(m.original, m.copied, str(m.copied), m.writable, m.alias) for m in self.mounts]
+            self.workspace_cwd = self.rewrite_path(workspace_input)
         self._inside_cwd = self.rewrite_path(Path(cwd).expanduser().resolve()) if cwd is not None else self.workspace_cwd
         if self._inside_cwd is None:
             self.close()
             raise WorkerIsolationError("worker cwd must be inside an explicitly mounted path")
         # The caller launches bubblewrap from an existing host directory; the
         # namespace working directory is set separately in the bwrap argv.
-        self.cwd = str(self.root)
-        self.env = {name: self.rewrite(value) for name, value in
-                    _safe_environment(env, model_credentials=model_credentials).items()}
+        self.cwd = self._inside_cwd if backend == "host" else str(self.root)
+        # Host mode receives the environment already filtered by stage_env.
+        worker_env = dict(env or {}) if backend == "host" else _safe_environment(
+            env, model_credentials=model_credentials,
+        )
+        self.env = {name: self.rewrite(value) for name, value in worker_env.items()}
         argv = [str(item) for item in command]
         self.command = [self.rewrite(item) for item in argv]
         self.argv = self._bwrap_argv(self.command, network=network) if backend == "bwrap" else self.command
@@ -934,16 +946,17 @@ class IsolatedCommand:
         return worker_head
 
     def rewrite(self, value: str) -> str:
-        rewritten = str(value)
-        for mount in sorted(self.mounts, key=lambda item: len(str(item.original)), reverse=True):
-            original = str(mount.original)
-            target = mount.target
-            rewritten = re.sub(
-                re.escape(original) + r"(?=$|[/\\\s:'\"<>])",
-                lambda _, target=target: target,
-                rewritten,
-            )
-        return rewritten
+        replacements = {
+            str(path): mount.target
+            for mount in self.mounts
+            for path in (mount.original, mount.alias)
+            if path is not None
+        }
+        # Substitute only once. A copied location can itself share a prefix
+        # with an original path, especially under macOS temporary directories.
+        sources = "|".join(re.escape(path) for path in sorted(replacements, key=len, reverse=True))
+        return re.sub(r"(?:" + sources + r")(?=$|[/\\\s:'\"<>])",
+                      lambda match: replacements[match.group()], str(value))
 
     def sync_back(self, *, workspace_paths: Iterable[str | os.PathLike[str]] = (),
                   writable_paths: Mapping[str | os.PathLike[str], Iterable[str | os.PathLike[str]]] | None = None,
@@ -1161,11 +1174,13 @@ def current_runner_supported(runner_type: str = "local", *, runtime: str = "dock
     if runner_type in ("", "local"):
         _require_bwrap()
         return
+    if runner_type == "host" and sys.platform in ("linux", "darwin"):
+        return
     if runner_type == "container":
         _verified_container_runtime(runtime, image)
         return
     raise WorkerIsolationError(
-        f"shared worker isolation does not support runner type {runner_type!r}; configure local bubblewrap or a verified local Docker image"
+        f"shared worker isolation does not support runner type {runner_type!r}; choose local Bubblewrap, trusted host mode, or a verified local Docker image"
     )
 
 

@@ -117,14 +117,80 @@ class SharedWorkerEntryTest(unittest.TestCase):
         thread.start()
         return thread
 
+    def test_host_runner_keeps_host_environment_and_imports_only_private_results(self) -> None:
+        pc = self.pc
+        host_home = self.root / "host-home"
+        host_home.mkdir()
+        output = self.outdir / "fix-report.md"
+        script = (
+            "import os, pathlib; "
+            f"assert os.environ['HOME'] == {str(host_home)!r}; "
+            "assert os.environ['PATH'] == '/fixture-tools:/usr/bin'; "
+            f"assert pathlib.Path.cwd().parent != pathlib.Path({str(self.workspace.parent)!r}); "
+            "pathlib.Path('tracked.txt').write_text('host worker edit'); "
+            f"pathlib.Path({str(output)!r}).write_text('host report')"
+        )
+        with self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable):
+            result = pc._run_shared_agent(
+                "fix", "fixture:model", self.brief, self.workspace, self.outdir,
+                7, None, None, {"HOME": str(host_home), "PATH": "/fixture-tools:/usr/bin"}, "fixture prompt",
+            )
+        self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+        self.assertEqual((self.workspace / "tracked.txt").read_text(), "host worker edit")
+        self.assertEqual(output.read_text(), "host report")
+        self.assertEqual(pc.shared_active_worker(), (None, None))
+
+    @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
+                         "host review requires the platform's normal read-only wrapper")
+    def test_host_review_can_write_output_but_not_source(self) -> None:
+        pc = self.pc
+        # macOS often supplies a path beneath /var while the real path starts
+        # with /private/var. Exercise the same alias behavior on Linux.
+        alias = self.root / "temp-alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        stage_output = alias / self.outdir.name
+        output = stage_output / "verdict.md"
+        script = (
+            "from pathlib import Path\n"
+            "try:\n    Path('tracked.txt').write_text('forbidden')\n"
+            "except OSError:\n    pass\n"
+            "else:\n    raise AssertionError('review could write source')\n"
+            f"Path({str(output)!r}).write_text('PASS\\n')\n"
+        )
+        with self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable), \
+             patch.object(pc, "CHECKOUT", self.workspace), patch.object(pc, "WT_ROOT", self.workspace.parent), \
+             patch.object(pc, "wt_for", return_value=self.workspace):
+            result = pc._run_shared_agent(
+                "review", "fixture:model", stage_output / self.brief.name, self.workspace, stage_output,
+                7, None, None, dict(os.environ), "fixture prompt",
+            )
+        self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+        self.assertEqual(output.read_text(), "PASS\n")
+
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"),
                          "entry regression requires Linux bubblewrap")
     def test_live_private_clone_is_checkpointed_then_state_restored(self) -> None:
+        self._check_live_worker_checkpoint("local")
+
+    def test_host_worker_checkpoint_captures_its_private_checkout(self) -> None:
+        self._check_live_worker_checkpoint("host")
+
+    def _check_live_worker_checkpoint(self, runner_type: str) -> None:
         pc = self.pc
         pc._set_shared_active_worker(None, None)
-        script = "import pathlib, time\np = pathlib.Path('/workspace/tracked.txt')\np.write_text('worker edit visible to checkpoint\\n')\npathlib.Path('/workspace/worker-ready').write_text('ready')\ngate = pathlib.Path('/workspace/continue')\ndeadline = time.monotonic() + 8\nwhile not gate.exists() and time.monotonic() < deadline:\n    time.sleep(.02)\nraise SystemExit(0 if gate.exists() else 3)"
+        script = (
+            "import pathlib, time\n"
+            "pathlib.Path('tracked.txt').write_text('worker edit visible to checkpoint\\n')\n"
+            "pathlib.Path('worker-ready').write_text('ready')\n"
+            "gate = pathlib.Path('continue')\n"
+            "deadline = time.monotonic() + 8\n"
+            "while not gate.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(.02)\n"
+            "raise SystemExit(0 if gate.exists() else 3)"
+        )
         results: list[dict] = []
-        with self._patched_cli(script, timeout=None):
+        with self._patched_cli(script, timeout=None, runner_config={"type": runner_type},
+                               executable=sys.executable if runner_type == "host" else "/usr/bin/python3"):
             thread = self._run(script, results)
             active_path = None
             deadline = time.monotonic() + 8
