@@ -67,7 +67,7 @@ pc.run_agent = agent("maybe\n")
 check("an unclear answer escalates", "did not decide (MAYBE)" in pc.cap_stop(9), True)
 ledger(12, pr=10)
 pc.run_agent = agent(RuntimeError("agent crashed"))
-check("an agent that fails escalates", "did not decide (RuntimeError)" in pc.cap_stop(10), True)
+check("an agent failure reports the missing decision cause", "failed before writing a decision.md (RuntimeError)" in pc.cap_stop(10), True)
 
 ledger(36, pr=11)
 CALLS.clear()
