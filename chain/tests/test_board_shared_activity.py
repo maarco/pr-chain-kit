@@ -53,3 +53,19 @@ with tempfile.TemporaryDirectory() as temp:
             assert board.state()["building"] is None
             assert len(list((work / "active-runs").glob("*.json"))) == 1
 print("ok  board shared activity, including controller death")
+
+rows = [
+    (101, 1, "python /kit/bin/pr-chain-loop"),
+    (102, 1, "python /kit/bin/pr-chain-loop"),
+    (103, 1, "python /kit/bin/pr-chain auto --land --repo fixture/ours"),
+    (104, 1, "python /kit/bin/pr-chain run 25 --repo fixture/other"),
+]
+with patch.object(board, "_procs", return_value=rows), patch.object(
+    board, "CONF", SimpleNamespace(slug="fixture/ours"),
+), patch.object(board.os, "getcwd", return_value="/ours"), patch.object(
+    board.procs, "proc_cwds", return_value={101: "/ours", 102: "/other"},
+):
+    chains, _, loop_command = board.running_chains()
+    assert [item["pid"] for item in chains] == [103]
+    assert loop_command == rows[0][2]
+print("ok  board process list uses the selected repository")
