@@ -257,11 +257,11 @@ let U=null;
 function paintUpdates(u){
  U=u;if(!u)return;
  const st=$('ustate'),ver=$('uver'),auto=$('uauto'),act=$('uact');
- if(!u.managed){st.textContent='Unmanaged';st.className='big dim';ver.textContent=`Running ${u.running_version||'clone'} · run pr-chain updates install <dir> for managed upgrades`;auto.style.display='none';$('ucheck').style.display='none';act.style.display='none';return}
+ if(!u.managed){st.textContent='Unmanaged';st.className='big dim';ver.textContent=`Running ${u.running_version||'clone'}`+(u.source_revision?` · ${u.source_revision}`:'')+' · run pr-chain updates install <dir> for managed upgrades';auto.style.display='none';$('ucheck').style.display='none';act.style.display='none';return}
  auto.style.display='';$('ucheck').style.display='';
  const label={current:'Up to Date',available:'Update Ready','needs-migration':'Migration Required',draining:'Draining',activating:'Activating',updated:'Updated','no-release':'No Release',error:'Error'}[u.status]||u.status||'Unknown';
  st.textContent=label;st.className='big '+(u.status==='current'||u.status==='updated'?'ok':u.status==='error'?'bad':u.status==='available'||u.status==='needs-migration'||u.status==='draining'?'warn':'');
- ver.textContent=`Running ${u.running_version||u.installed_version||'?'}`+(u.available_version?` · latest ${u.available_version}`:'')+(u.status==='draining'?` · ${u.active_chains||0} active chains`:'');
+ ver.textContent=`Running ${u.running_version||u.installed_version||'?'}`+(u.source_revision?` · ${u.source_revision}`:'')+(u.available_version?` · latest ${u.available_version}`:'')+(u.status==='draining'?` · ${u.active_chains||0} active chains`:'');
  auto.textContent=u.auto_enabled?'Disable Auto-Updates':'Enable Auto-Updates';auto.className=u.auto_enabled?'del':'go';
  if(u.status==='available'||u.status==='needs-migration'){act.style.display='';act.textContent=u.breaking?'Configure & Upgrade':'Upgrade'}
  else{act.style.display='none'}

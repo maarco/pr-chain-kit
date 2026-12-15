@@ -53,6 +53,7 @@ except ImportError:
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 import board_actions  # noqa: E402
 import procs  # noqa: E402
+import shared_activity  # noqa: E402
 config.ensure_standalone()
 
 WORK = CONF.work
@@ -80,10 +81,6 @@ BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
-
-# The loop process itself (python running bin/pr-chain-loop), not any shell whose command text mentions it
-# (11-14 21:00: a watcher shell holding that text made the watchdog skip a restart).
-LOOP_PROC = r"^[^ ]*python[^ ]* -B [^ ]*bin/pr-chain-loop"
 
 def _chain_mod():
     """Load bin/pr-chain once and cache it, so /config shows the REAL command builder."""
@@ -356,10 +353,36 @@ def _procs():
     return rows
 
 
+def _is_loop_command(command):
+    """Recognize the Python loop process, not a shell that mentions it."""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    if not argv or not re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?", Path(argv[0]).name):
+        return False
+    for arg in argv[1:]:
+        if arg in ("-c", "-m"):
+            return False
+        if not arg.startswith("-"):
+            return arg == "bin/pr-chain-loop" or arg.endswith("/bin/pr-chain-loop")
+    return False
+
+
 def running_chains():
     """Live chain processes (with their full run command) and their agent children (codex/claude descendants)."""
     rows = _procs()
-    chains = {pid: cmd for pid, _ppid, cmd in rows if re.search(r"bin/pr-chain (run|land) ", cmd)}
+    chains = {}
+    for pid, _ppid, cmd in rows:
+        if not re.search(r"bin/pr-chain (?:auto|run|land|resume|issue|scout)(?:\s|$)", cmd):
+            continue
+        try:
+            argv = shlex.split(cmd)
+            repo = argv[argv.index("--repo") + 1]
+        except (ValueError, IndexError):
+            continue
+        if repo == CONF.slug:
+            chains[pid] = cmd
     parent = {pid: _ppid for pid, _ppid, _cmd in rows}
 
     def under_chain(pid):
@@ -375,7 +398,12 @@ def running_chains():
     for pid, _ppid, cmd in rows:
         if re.search(r"(codex|claude)", cmd) and under_chain(parent.get(pid)):
             agents += 1
-    loop_cmd = next((cmd for _pid, _ppid, cmd in rows if re.search(r"bin/pr-chain-loop( |$)", cmd)), "")
+    try:
+        cwds = procs.proc_cwds(own_only=True)
+    except RuntimeError:
+        cwds = {}
+    loop_cmd = next((cmd for pid, _ppid, cmd in rows
+                     if _is_loop_command(cmd) and cwds.get(pid) == os.getcwd()), "")
     return [dict(pid=pid, cmd=cmd) for pid, cmd in sorted(chains.items())], agents, loop_cmd
 
 
@@ -632,7 +660,13 @@ def _apply_config(body):
 def start_loop():
     """Board Start Loop button (2026-11-16): start pr-chain-loop the way its README row does, detached and appending to
     logs/loop.log. Clears a STOP file first (pressing Start means run). No-op when the loop already runs."""
-    if subprocess.run(["/usr/bin/pgrep", "-f", LOOP_PROC], capture_output=True, text=True).stdout.strip():
+    rows = _procs()
+    try:
+        cwds = procs.proc_cwds(own_only=True)
+    except RuntimeError:
+        cwds = {}
+    if any(_is_loop_command(cmd) and cwds.get(pid) == os.getcwd()
+           for pid, _ppid, cmd in rows):
         return True, "loop already running"
     (WORK / "STOP").unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")}  # never a repo .venv
@@ -1189,9 +1223,16 @@ def lane_info(n, led):
 def state(pick_pr=None):
     refresh_pick()
     cur, since, live = None, 0.0, []
-    claims = WORK / "claims"
-    if claims.exists():
-        for c in claims.iterdir():
+    shared_prs, shared_issues = {}, []
+    if config.SHARED_CONFIG is not None:
+        for run in sorted(shared_activity.live_runs(WORK), key=lambda run: run["started"]):
+            if run["kind"] == "pr":
+                shared_prs[run["number"]] = run
+            else:
+                shared_issues.append(run["number"])
+        live = [(run["started"], number) for number, run in shared_prs.items()]
+    else:
+        for c in (WORK / "claims").glob("*"):
             pidf = c / "pid"
             if c.name.isdigit() and pidf.exists() and alive(pidf.read_text().strip()):
                 live.append((pidf.stat().st_mtime, int(c.name)))
@@ -1201,14 +1242,39 @@ def state(pick_pr=None):
         if chosen:
             since, cur = chosen[0]
     out_live = sorted(n for _, n in live)
-    loop_on = bool(subprocess.run(["/usr/bin/pgrep", "-f", LOOP_PROC], capture_output=True, text=True).stdout.strip())
-    chain_on = bool(subprocess.run(["/usr/bin/pgrep", "-f", r"bin/pr-chain (auto|run|land|resume)"], capture_output=True, text=True).stdout.strip())
+    processes = []
+    proc_rows = _procs()
+    for _, _, cmd in proc_rows:
+        if not re.search(r"bin/pr-chain (?:auto|run|land|resume|issue|scout)(?:\s|$)", cmd):
+            continue
+        try:
+            argv = shlex.split(cmd)
+            repo = argv[argv.index("--repo") + 1]
+        except (ValueError, IndexError):
+            continue
+        if repo == CONF.slug:
+            processes.append(cmd)
+    chain_on = bool(live or shared_issues or (processes if config.SHARED_CONFIG is None else ()))
+    try:
+        cwds = procs.proc_cwds(own_only=True)
+    except RuntimeError:
+        cwds = {}
+    loop_command = next(
+        (cmd for pid, _, cmd in proc_rows
+         if _is_loop_command(cmd)
+         and cwds.get(pid) == os.getcwd()),
+        "",
+    )
+    loop_on = bool(loop_command)
     # the loop sends each chain's output to logs/run-<pr>.log: show it once this chain has written there, else loop.log as before
     run_log = WORK / "logs" / f"run-{cur}.log"
     lines = log_lines(run_log if cur is not None and run_log.exists() and run_log.stat().st_mtime >= since else None)
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
+    out["threads"] = read_threads()
+    out["processes"] = processes
+    out["loop_command"] = loop_command
     until = github.paused_until()  # GitHub refused this account: the page header says until when (#353)
     if until:
         out["github_paused_until"] = until
@@ -1226,19 +1292,24 @@ def state(pick_pr=None):
     today = time.strftime("%Y-%m-%d")
     out["drift_today"] = sum(1 for r in led if r.get("stage") in ("drift", "addendum") and r.get("ts", "").startswith(today))
     out["live"] = out_live
-    out["building"] = None  # the loop's issue builds (pr-chain auto, up to 3): which issues, while a build process lives
-    out["build_lanes"] = []
-    if subprocess.run(["/usr/bin/pgrep", "-f", r"bin/pr-chain (auto|issue)"], capture_output=True).returncode == 0:
-        nums = []
+    nums, anonymous_build = [], False
+    if config.SHARED_CONFIG is not None:
+        nums = list(dict.fromkeys(reversed(shared_issues)))
+    elif subprocess.run(["/usr/bin/pgrep", "-f", r"bin/pr-chain (auto|issue)"], capture_output=True).returncode == 0:
+        anonymous_build = True
         for bl in sorted((WORK / "logs").glob("run-build*.log")):
             if time.time() - bl.stat().st_mtime < 3 * 3600:
                 hits = re.findall(r"#i(\d+) ", tail(bl, 4000))
                 if hits and int(hits[-1]) not in nums:
                     nums.append(int(hits[-1]))
-        out["building"] = nums[0] if nums else 0
+    out["building"] = nums[0] if nums else (0 if anonymous_build else None)
+    if nums or anonymous_build:
         out["building_all"] = nums
-        out["build_lanes"] = [dict(pr=n, label=f"issue #{n}", step="Fix", ui=False, done=[]) for n in nums]
+    out["build_lanes"] = [dict(pr=n, label=f"issue #{n}", step="Fix", ui=False, done=[]) for n in nums]
     out["lanes"] = [lane_info(n, led) for _, n in sorted(live, reverse=True) if n != cur]  # the other running chains
+    for lane in out["lanes"]:
+        if lane["pr"] in shared_prs:
+            lane["step"] = step_of(shared_prs[lane["pr"]]["node"].replace("_", "-")) or lane["step"]
     out["lanes"] += out.get("build_lanes", [])
     # doctor rows go stale while chains run (it runs inside resume): drop the ones the live state already answers
     out["problems"] = [r for r in out.get("problems", []) if not (r.get("pr") in out_live and r.get("kind") == "dead-chain")
@@ -1253,9 +1324,9 @@ def state(pick_pr=None):
         pass
     mine = [ln for ln in lines if f"#{cur} " in ln]
     step = step_of(mine[-1].split("] ", 1)[-1]) if mine else None
-    stage_dirs = sorted([p for p in d.iterdir() if p.is_dir() and ".old" not in p.name], key=lambda p: p.stat().st_mtime)
+    stage_dirs = sorted([p for p in d.glob("*") if p.is_dir() and ".old" not in p.name], key=lambda p: p.stat().st_mtime)
     agent = dict(dir="", events=[], idle=None, role="")
-    if stage_dirs:
+    if stage_dirs and (cur not in shared_prs or stage_dirs[-1].stat().st_mtime >= since):
         sd = stage_dirs[-1]
         # the agent's transcript is the bigger of the two: Codex streams to err.txt, claude -p streams stream-json to
         # out.jsonl (its err.txt holds only startup warnings)
@@ -1287,7 +1358,9 @@ def state(pick_pr=None):
             title = pm.read_text().splitlines()[0].lstrip("# ").strip()[:120]
             break
     row = next((q for q in pick_cache["rows"] if q["pr"] == cur), {})
-    out["current"] = dict(pr=cur, title=title, step=step, round=st.get("round"), head=(st.get("head") or "")[:8], started=started[11:16],
+    if cur in shared_prs:
+        step = step_of(shared_prs[cur]["node"].replace("_", "-")) or step
+    out["current"] = dict(pr=cur, title=title or row.get("title", ""), step=step, round=st.get("round"), head=(st.get("head") or "")[:8], started=started[11:16],
                           ui=row.get("ui", False), agent=agent, done=done)
     sp = spend(cur, started)
     out["current"].update(tok=sp["cur"], usd=None if sp["cur_usd"] is None else round(sp["cur_usd"], 2), tok_runs=sp["cur_runs"])
@@ -1353,14 +1426,21 @@ pre{margin:0;font:10.5px/1.6 var(--mono);color:var(--muted);white-space:pre-wrap
 .rz.x{cursor:col-resize}.rz.x::after{left:12px;top:0;bottom:0;width:2px}
 .rz.y{cursor:row-resize;height:9px}.rz.y::after{top:4px;left:40%;right:40%;height:2px}
 .rz:hover::after,.rz.on::after{background:var(--muted)}
-#stage.flat+.rz{display:none}
+#stage.flat+.rz,#stage[hidden]+.rz{display:none}
+[hidden]{display:none!important}
 #queue,#ended,#batch,#log{overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--raise) transparent}
 #queue{max-height:none}
 #queue td.d{white-space:nowrap}#ended{max-height:190px}#batch{max-height:190px}#log{max-height:122px}
 .side{gap:9px}
+.grid:not(:has(.feedwrap:not([hidden]),.side>div:not([hidden]))){display:none}
+.grid:has(.feedwrap[hidden]),.grid:not(:has(.side>div:not([hidden]))){grid-template-columns:minmax(0,1fr)}
+.grid:has(.feedwrap[hidden])>.rz,.grid:not(:has(.side>div:not([hidden])))>.rz{display:none}
+.grid:has(.feedwrap[hidden]) .side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));align-items:start;gap:10px 26px}
 #feed.nt .e.run,#feed.nt .e.out,#feed.nt .e.tool{display:none}
 h2 b{font-weight:500;display:flex;gap:14px;align-items:baseline}
 .band{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,620px),1fr));gap:10px 26px;margin-top:8px}
+#board-actions{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0}#board-actions:empty{display:none}
+.process-panel{margin:14px 0;padding:12px 14px;background:var(--card);border-radius:8px}.process-panel h2{margin:0 0 8px}.process-list{display:grid;gap:5px}.process-row{display:flex;gap:12px;align-items:baseline;min-width:0}.process-row b{color:var(--hi);font-weight:600;min-width:42px}.process-row code{color:var(--mid);font:11px var(--mono);overflow-wrap:anywhere}
 .band>div{min-width:0}.band h2{flex-wrap:wrap}.band h2 b{white-space:nowrap}.band h2 a:hover{color:var(--fg)}
 .lst{overflow-y:auto;max-height:138px;scrollbar-width:thin;scrollbar-color:var(--raise) transparent}@media(max-width:700px){.lst{max-height:none}}
 .lr{display:grid;grid-template-columns:46px minmax(0,1fr) fit-content(60%) 28px;gap:10px;padding:2.5px 0;font-size:11.5px;align-items:baseline;font-variant-numeric:tabular-nums}
@@ -1369,29 +1449,31 @@ h2 b{font-weight:500;display:flex;gap:14px;align-items:baseline}
 .lr:hover .t{color:var(--fg)}.lr:hover .k{color:var(--hi)}.lr.now .k{color:var(--hi)}.lr.now .t{color:var(--fg)}
 @media(max-width:520px){.lr{grid-template-columns:46px minmax(0,1fr) 28px;row-gap:1px;padding:6px 0}.lr .a{grid-column:3;grid-row:1}.lr .s{grid-column:2;grid-row:2;text-align:left}}
 #tg{all:unset;cursor:pointer;color:var(--muted);letter-spacing:.02em;text-transform:none;font-size:11px}#tg:hover{color:var(--fg)}
-.startloop{margin-left:6px;background:none;border:1px solid #3a3a3a;border-radius:3px;padding:0 6px;font:inherit;color:#9be03a;cursor:pointer}.startloop:hover{border-color:#9be03a}.startloop:disabled{color:#6b6b6b;cursor:default}
+.board-action.startloop{margin-left:6px;background:var(--hi);color:var(--bg)}.board-action.startloop:not(:disabled):hover,.board-action.startloop:focus-visible{color:var(--bg)}
 .activity-bars{display:grid;grid-template-columns:repeat(24,minmax(8px,1fr));gap:3px;align-items:end;height:42px}.activity-bars div{display:flex;flex-direction:column-reverse;justify-content:start;height:100%}.activity-bars i{display:block}.activity-bars .m{background:var(--hi)}.activity-bars .i{background:var(--warn)}.activity-bars .p{background:var(--muted)}.activity-hours{display:flex;justify-content:space-between;color:var(--faint);font:10px var(--mono)}
 
-.board-action{border:1px solid var(--raise);border-radius:4px;background:var(--card);color:var(--mid);font:12px var(--sans);padding:1px 4px;cursor:pointer}.board-action:hover,.board-action:focus-visible{color:var(--hi);border-color:var(--hi)}.board-action:disabled{opacity:.45}.row-actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px}#action-result{position:fixed;z-index:2000;right:16px;bottom:16px;max-width:min(520px,90vw);max-height:30vh;overflow:auto;white-space:pre-wrap;background:var(--raise);color:var(--fg);border:1px solid var(--muted);border-radius:6px;padding:12px;font:11px var(--mono);box-shadow:0 4px 18px #0009;cursor:pointer}
+.board-action{display:inline-flex;align-items:center;gap:4px;min-height:20px;padding:0 7px;border:0;border-radius:4px;background:var(--raise);color:var(--mid);font:600 11.5px var(--sans);cursor:pointer}.board-action:not(:disabled):hover{color:var(--fg);filter:brightness(1.15)}.board-action:focus-visible{outline:0;background:var(--hi);color:var(--bg)}.board-action:disabled{opacity:.45}#action-result{position:fixed;z-index:2000;right:16px;bottom:16px;max-width:min(520px,90vw);max-height:30vh;overflow:auto;white-space:pre-wrap;background:var(--raise);color:var(--fg);border-radius:6px;padding:12px;font:11px var(--mono);box-shadow:0 4px 18px #0009;cursor:pointer}
 .agsw{margin-left:14px}.agsw button{background:none;border:0;padding:0 8px 0 0;font:inherit;color:#6b6b6b;cursor:pointer}.agsw button:hover{color:#bdbdbd}.agsw button.on{color:#9be03a}
 </style></head><body><main>
 <div id="pin"><div class="top"><div class="brand"><a class="on" href="/">Board</a><a href="/prs">Pull Requests</a><a href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta" id="meta"></div></div>
 <div class="pr" id="cur"></div>
 <div id="stage"></div><div class="rz y" data-rz="sh" title="Drag to resize. Double-click to reset."></div></div>
-<div class="band"><div><h2>Actions</h2><div id="board-actions"></div></div>
+<div id="board-actions"></div>
+<div class="process-panel"><h2>Running <span id="thread-count"></span></h2><div class="process-list" id="process-list"></div></div>
+<div class="band">
  <div><h2><b><a href="/prs">Pull Requests</a></b><span id="prc"></span></h2><div class="lst" id="prl"><div class="dim">Reading GitHub…</div></div><div class="rz y" data-rz="ph" title="Drag to resize. Double-click to reset."></div></div>
  <div><h2><b><a href="/issues">Issues</a></b><span id="isc"></span></h2><div class="lst" id="isl"><div class="dim">Reading GitHub…</div></div><div class="rz y" data-rz="ih" title="Drag to resize. Double-click to reset."></div></div>
 </div>
 <div><h2>Last 24 Hours <span id="activity-summary"></span></h2><div id="activity"><span class="dim">Loading activity…</span></div></div>
 <div class="grid">
- <div class="feedwrap"><h2><b>Agent Output<button id="tg" title="Hide or show the commands the agent ran and their output. Its own words always stay."></button></b><span id="agsw" class="agsw"></span><span id="who"></span></h2><div id="feed"></div><div class="rz y" data-rz="fh" title="Drag to resize. Double-click to reset."></div></div>
+ <div class="feedwrap" hidden><h2><b>Agent Output<button id="tg" title="Hide or show the commands the agent ran and their output. Its own words always stay."></button></b><span id="agsw" class="agsw"></span><span id="who"></span></h2><div id="feed"></div><div class="rz y" data-rz="fh" title="Drag to resize. Double-click to reset."></div></div>
  <div class="rz x" data-rz="sw" title="Drag to resize. Double-click to reset."></div>
  <div class="side">
-  <div><h2>Up Next</h2><div id="queue"></div><div class="rz y" data-rz="qh" title="Drag to resize. Double-click to reset."></div></div>
-  <div><h2>Problems</h2><div id="problems"></div></div>
-  <div><h2>Last Results</h2><div id="ended"></div><div class="rz y" data-rz="eh" title="Drag to resize. Double-click to reset."></div></div>
-  <div><h2>Merge-Flow Batch<span id="btc"></span></h2><div id="batch"><div class="dim">Reading…</div></div><div class="rz y" data-rz="bh" title="Drag to resize. Double-click to reset."></div></div>
-  <div><h2>Chain Log</h2><pre id="log"></pre><div class="rz y" data-rz="lh" title="Drag to resize. Double-click to reset."></div></div>
+  <div id="queue-panel" hidden><h2>Up Next</h2><div id="queue"></div><div class="rz y" data-rz="qh" title="Drag to resize. Double-click to reset."></div></div>
+  <div id="problems-panel" hidden><h2>Problems</h2><div id="problems"></div></div>
+  <div id="ended-panel" hidden><h2>Last Results</h2><div id="ended"></div><div class="rz y" data-rz="eh" title="Drag to resize. Double-click to reset."></div></div>
+  <div id="batch-panel" hidden><h2>Merge-Flow Batch<span id="btc"></span></h2><div id="batch"><div class="dim">Reading…</div></div><div class="rz y" data-rz="bh" title="Drag to resize. Double-click to reset."></div></div>
+  <div id="log-panel" hidden><h2>Chain Log</h2><pre id="log"></pre><div class="rz y" data-rz="lh" title="Drag to resize. Double-click to reset."></div></div>
  </div>
 </div>
 </main>
@@ -1440,6 +1522,7 @@ function paintIs(){if(!isRows)return;const r=isRows,b=r.filter(i=>i.labels.inclu
 let batchS=null;
 const plink=ns=>[].concat(ns??[]).map(n=>`<a href="/prs#${esc(n)}">#${esc(n)}</a>`).join(' ');
 function paintBatch(){if(!batchS)return;const o=batchS.open,rd=batchS.ready||[],rc=batchS.recent||[];
+ $('batch-panel').hidden=!(o||rd.length||rc.length);
  $('btc').textContent=o?'#'+o.pr+' open':rd.length+' batch-ready';
  let h;
  if(o){const q=[].concat(o.queue??[]).filter(g=>[].concat(g).length),when=o.opened&&!isNaN(Date.parse(o.opened))?' · opened '+ago(o.opened)+' ago':'';
@@ -1464,6 +1547,7 @@ async function lists(){const get=async u=>{try{const d=await (await fetch(u)).js
  if(a){BoardCache.write('board:prs',a);BoardCache.write('prs:list:open',a);BoardCache.prefetch('pr',a.prs.map(p=>p.n));prRows=a.prs;paintPrs()}else if(!prRows)$('prl').innerHTML=none;
  if(b){BoardCache.write('board:issues',b);BoardCache.write('issues:list:open',b);BoardCache.prefetch('issue',b.issues.map(i=>i.n));isRows=b.issues;paintIs()}else if(!isRows)$('isl').innerHTML=none}
 function feed(a){const el=$('feed'),ev=(a&&a.events)||[];
+ el.parentElement.hidden=!(a&&a.dir);
  $('who').textContent=a&&a.dir?a.dir+(a.idle!=null?(a.idle<90?' · writing now':' · quiet '+Math.max(1,Math.round(a.idle/60))+' min'):''):'';
  $('who').className=a&&a.idle!=null&&a.idle<90?'live':'';
  const S=window.lastS||{},lv=S.live||[],cp=S.current?S.current.pr:0;if(agPick&&!lv.includes(agPick))agPick=0;
@@ -1484,14 +1568,21 @@ async function tick(){const request=++tickStarted,picked=agPick;let s;try{s=awai
  if(s.error){$('meta').innerHTML='<b class="warn">'+esc(s.error)+'</b>';return}
  BoardCache.write('board:state',s);paintState(s)}
 function paintState(s){window.lastS=s;
+ $('thread-count').textContent=(s.threads||1)+' thread'+(s.threads===1?'':'s')+' configured';
+ $('process-list').innerHTML='<div class="process-row"><b>Loop</b><code>'+esc(s.loop_command||(s.loop_on?'Running':'Stopped'))+'</code></div>'+((s.processes||[]).map(cmd=>'<div class="process-row"><b>Chain</b><code>'+esc(cmd)+'</code></div>').join('')||'<div class="process-row"><b>Chain</b><code>Idle</code></div>');
  if(s.build&&s.build!==BUILD){try{if(sessionStorage.getItem('rl')!==s.build){sessionStorage.setItem('rl',s.build);location.reload();return}}catch(e){}}
  const c=s.current;if((c?c.pr:0)!==curPr){curPr=c?c.pr:0;paintPrs()}
- $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?'<span><b class="warn">stop requested</b></span>':''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}<span>${s.now}</span>`;
+ $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="board-action startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':(s.processes||[]).length?'checking':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?'<span><b class="warn">stop requested</b></span>':''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}<span>${s.now}</span>`;
  $('cur').className='pr'+(c?'':' idle');
- $('cur').innerHTML=c?`<span class="num"><a href="/prs#${c.pr}">#${c.pr}</a></span><span class="title">${esc(c.title.replace(/^#?\d+:\s*/,''))}</span><span class="facts">head ${esc(c.head)} · started ${esc(c.started)} · ${c.ui?'UI PR, stops for your review':'no UI, merges after Audit and CI'} · <span title="${esc((c.tok_runs||[]).map(r=>r.ts+' '+r.role+' '+r.model+' '+(r.tok==null?'no count':tk(r.tok)+us(r.usd))).join('\n'))}">${tk(c.tok)} tokens so far${us(c.usd)}</span></span>`:`<span class="title">No PR in flight${s.loop_on?'. The loop is between PRs or waiting for a free one.':''}</span>`;
+ $('cur').hidden=!c&&s.chain_on;
+ $('cur').innerHTML=c?`<span class="num"><a href="/prs#${c.pr}">#${c.pr}</a></span><span class="title">${esc(c.title.replace(/^#?\d+:\s*/,''))}</span><span class="facts">head ${esc(c.head)} · started ${esc(c.started)} · ${c.ui?'UI PR, stops for your review':'no UI, merges after Audit and CI'} · <span title="${esc((c.tok_runs||[]).map(r=>r.ts+' '+r.role+' '+r.model+' '+(r.tok==null?'no count':tk(r.tok)+us(r.usd))).join('\n'))}">${tk(c.tok)} tokens so far${us(c.usd)}</span></span>`:`<span class="title">No PR running</span>`;
  nodeStates(s);feed(c&&c.agent);
  const q=s.queue.filter(x=>!c||x.pr!==c.pr);let nx=false;
- $('queue').innerHTML=s.queue.length?'<table>'+q.map(x=>{const free=x.owner==='FREE',n=free&&!nx;if(n)nx=true;
+ $('queue-panel').hidden=!q.length;
+ $('problems-panel').hidden=!(s.problems||[]).length;
+ $('ended-panel').hidden=!s.ended.length;
+ $('log-panel').hidden=!s.log.length;
+ $('queue').innerHTML=q.length?'<table>'+q.map(x=>{const free=x.owner==='FREE',n=free&&!nx;if(n)nx=true;
   return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">'+(s.github_paused_until?pausedText(s.github_paused_until):'Loading the PR list…')+'</div>';
  $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>`<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}</div></td><td class="f k">${esc(q.action)}</td></tr>`).join('')+'</table>':'<div class="why">No Problems Found</div>';
  $('ended').innerHTML='<table>'+s.ended.map(e=>`<tr><td class="k"><a href="/prs#${e.pr}">#${e.pr}</a></td><td class="k ${e.status==='MERGED'?'ok':/HUMAN|POLICY/.test(e.status)?'warn':/RESTING|CLOSED/.test(e.status)?'dim':'bad'}">${esc(String(e.status).toLowerCase())}</td><td class="f k">${esc(e.ts)}</td><td class="f k" title="Tokens this chain run used, with its API-rate estimate">${e.tok?tk(e.tok)+us(e.usd):''}</td><td><div class="why">${esc(e.why)}</div></td></tr>`).join('')+'</table>';
@@ -1597,7 +1688,7 @@ if(THREE){
  fit();new ResizeObserver(()=>requestAnimationFrame(fit)).observe(stage);
  addEventListener('pointermove',e=>{mx=e.clientX/innerWidth-.5;my=e.clientY/innerHeight-.5});
  const lerp=(a,b,k)=>a+(b-a)*k;
- function frame(){const dt=Math.min(clock.getDelta(),.05)*slow,t=clock.elapsedTime*slow,ai=view.active,k=1-Math.pow(.002,dt);
+ function frame(){if(stage.hidden){requestAnimationFrame(frame);return}const dt=Math.min(clock.getDelta(),.05)*slow,t=clock.elapsedTime*slow,ai=view.active,k=1-Math.pow(.002,dt);
   syncLanes();laneAct.forEach(m=>m.scale.setScalar((m.isSprite?1.1:1)*(1+.22*Math.sin(t*2.6))));
   laneFire.forEach(f=>{for(let i=0;i<f.n;i++){f.path.getPoint((t*f.speed*3+f.off+i/f.n)%1,v);f.pos[i*3]=v.x;f.pos[i*3+1]=v.y;f.pos[i*3+2]=v.z}
    f.g.attributes.position.needsUpdate=true});
@@ -2364,6 +2455,21 @@ def _running_version():
     return BOARD_RELEASE.name
 
 
+def _source_revision():
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(BOARD_RELEASE), "rev-parse", "--short=8", "HEAD"],
+            capture_output=True, text=True, check=True, timeout=3,
+        ).stdout.strip()
+        changes = subprocess.run(
+            ["git", "-C", str(BOARD_RELEASE), "status", "--porcelain"],
+            capture_output=True, text=True, check=True, timeout=3,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return head + (" · local changes" if changes else "")
+
+
 def _trigger_board_restart(selected: Path):
     global _restart_started
     with _upgrade_watch_lock:
@@ -2467,6 +2573,7 @@ def updates_view():
         return {
             "managed": False,
             "running_version": running_ver,
+            "source_revision": _source_revision(),
             "installed_version": running_ver,
             "available_version": None,
             "staged_version": None,
@@ -2490,6 +2597,7 @@ def updates_view():
     st.update(
         managed=True,
         running_version=running_ver,
+        source_revision=_source_revision(),
         check_interval_hours=_updates_interval_hours(),
         restart_pending=selected is not None,
         config_path=str(cfg_path) if cfg_path else None,
