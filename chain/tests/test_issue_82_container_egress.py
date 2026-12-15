@@ -32,6 +32,23 @@ class ContainerEgressProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "egress_allowlist"):
             config._sandbox_profiles({"unsafe": {"egress_allowlist": ["169.254.169.254"]}})
 
+    def test_egress_profile_can_mount_a_reviewer_workspace_readonly(self) -> None:
+        commands = []
+
+        def fake_run(args, **_kwargs):
+            command = list(map(str, args))
+            commands.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        workspace = pathlib.Path.cwd()
+        with patch.object(runners.subprocess, "run", side_effect=fake_run):
+            runner = runners.ContainerRunner(runners.RunnerTemplate("agent:latest"))
+            runner.run(["agent"], workspace, {"PATH": "/bin"}, 1,
+                       egress_allowlist=(), workspace_read_only=True)
+        worker = next(command for command in commands
+                      if command[1:2] == ["run"] and command[-1:] == ["agent"])
+        self.assertEqual(worker[worker.index("--volume") + 1], f"{workspace}:/workspace:ro")
+
     def test_egress_profile_uses_proxy_network_and_does_not_forward_credentials(self) -> None:
         commands = []
         logs = io.StringIO()
