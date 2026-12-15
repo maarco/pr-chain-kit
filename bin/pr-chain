@@ -5156,16 +5156,28 @@ def batch_runner_diagnosis(bad, rollup):
     if len(run_ids) != 1:
         return None
     run_id = next(iter(run_ids))
-    try:
-        payload = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100")
-    except RuntimeError:
-        return None
-    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+    jobs, page, total = [], 1, None
+    while True:
+        suffix = "?per_page=100" if page == 1 else f"?per_page=100&page={page}"
+        try:
+            payload = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs{suffix}")
+        except RuntimeError:
+            return None
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            return None
+        page_jobs = payload["jobs"]
+        jobs.extend(page_jobs)
+        if type(payload.get("total_count")) is int:
+            total = payload["total_count"]
+        if not page_jobs or len(page_jobs) < 100:
+            break
+        page += 1
+    if total is not None and len(jobs) < total:
         return None
     unavailable, underlying = [], []
     aggregate_failed = False
     real_failures = ("failure", "timed_out", "startup_failure", "action_required")
-    for job in payload["jobs"]:
+    for job in jobs:
         name = str(job.get("name") or "")
         conclusion = str(job.get("conclusion") or "").casefold()
         steps = job.get("steps") or []
