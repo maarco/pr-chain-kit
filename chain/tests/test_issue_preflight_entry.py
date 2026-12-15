@@ -142,6 +142,7 @@ def test_retry_initializes_budget_after_old_worktree_is_archived():
         worktree = issue / "checkout"
         worktree.mkdir()
         (issue / "STATE.json").write_text('{}')
+        ledger_events = []
 
         def issue_dir(_number):
             issue.mkdir(parents=True, exist_ok=True)
@@ -165,7 +166,7 @@ def test_retry_initializes_budget_after_old_worktree_is_archived():
             sh=command, claim=lambda _key: True, issue_dir=issue_dir,
             wt_for=lambda _directory: worktree, drop_wt=lambda path: shutil.rmtree(path),
             make_wt=lambda path, *_args, **_kwargs: path.mkdir(), issue_set=save_budget,
-            preflight_issue=preflight, ledger=lambda **_kwargs: None,
+            preflight_issue=preflight, ledger=lambda **kwargs: ledger_events.append(kwargs),
             issue_end=lambda _number, status, _why: status,
         ), patch.object(pc.config, "SHARED_CONFIG", None), patch.object(
             pc.CFG, "budgets", {"enabled": True}
@@ -173,3 +174,4 @@ def test_retry_initializes_budget_after_old_worktree_is_archived():
             pc.budgets, "resolve", return_value={"usd": 10}
         ):
             assert pc.build_issue(34, SimpleNamespace(build_model="fixture")) == "CLOSED"
+            assert any(event.get("stage") == "budget-plan" for event in ledger_events)

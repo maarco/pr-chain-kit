@@ -4993,6 +4993,7 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state")
     if info["state"] != "OPEN":
         return issue_end(n, "CLOSED", f"issue is {info['state']}")
+    ledger_existed = LEDGER.exists()
     if not DRY:
         ledger(issue=n, stage="issue-start")
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", CFG.branch, check=True)
@@ -5048,7 +5049,7 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         selected = budgets.resolve(planned["size"], override, CFG.budgets)
         selected.update(basis=planned["basis"], estimate=planned)
         issue_set(n, budget=selected)
-        if not state_existed and not LEDGER.exists():
+        if not state_existed and not ledger_existed:
             ledger(stage="budget-plan", pr=f"i{n}")
     restored_work = restored_path is not None and (
         sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip() != main
