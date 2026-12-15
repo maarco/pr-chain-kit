@@ -82,10 +82,6 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 
-# The loop process itself (python running bin/pr-chain-loop), not any shell whose command text mentions it
-# (11-14 21:00: a watcher shell holding that text made the watchdog skip a restart).
-LOOP_PROC = r"^[^ ]*python[^ ]* -B [^ ]*bin/pr-chain-loop"
-
 def _chain_mod():
     """Load bin/pr-chain once and cache it, so /config shows the REAL command builder."""
     mod = _chain_mod.cache
@@ -664,7 +660,13 @@ def _apply_config(body):
 def start_loop():
     """Board Start Loop button (2026-11-16): start pr-chain-loop the way its README row does, detached and appending to
     logs/loop.log. Clears a STOP file first (pressing Start means run). No-op when the loop already runs."""
-    if subprocess.run(["/usr/bin/pgrep", "-f", LOOP_PROC], capture_output=True, text=True).stdout.strip():
+    rows = _procs()
+    try:
+        cwds = procs.proc_cwds(own_only=True)
+    except RuntimeError:
+        cwds = {}
+    if any(_is_loop_command(cmd) and cwds.get(pid) == os.getcwd()
+           for pid, _ppid, cmd in rows):
         return True, "loop already running"
     (WORK / "STOP").unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")}  # never a repo .venv
@@ -1240,9 +1242,9 @@ def state(pick_pr=None):
         if chosen:
             since, cur = chosen[0]
     out_live = sorted(n for _, n in live)
-    loop_on = bool(subprocess.run(["/usr/bin/pgrep", "-f", LOOP_PROC], capture_output=True, text=True).stdout.strip())
     processes = []
-    for _, _, cmd in _procs():
+    proc_rows = _procs()
+    for _, _, cmd in proc_rows:
         if not re.search(r"bin/pr-chain (?:auto|run|land|resume|issue|scout)(?:\s|$)", cmd):
             continue
         try:
@@ -1253,6 +1255,17 @@ def state(pick_pr=None):
         if repo == CONF.slug:
             processes.append(cmd)
     chain_on = bool(live or shared_issues or (processes if config.SHARED_CONFIG is None else ()))
+    try:
+        cwds = procs.proc_cwds(own_only=True)
+    except RuntimeError:
+        cwds = {}
+    loop_command = next(
+        (cmd for pid, _, cmd in proc_rows
+         if _is_loop_command(cmd)
+         and cwds.get(pid) == os.getcwd()),
+        "",
+    )
+    loop_on = bool(loop_command)
     # the loop sends each chain's output to logs/run-<pr>.log: show it once this chain has written there, else loop.log as before
     run_log = WORK / "logs" / f"run-{cur}.log"
     lines = log_lines(run_log if cur is not None and run_log.exists() and run_log.stat().st_mtime >= since else None)
@@ -1261,16 +1274,7 @@ def state(pick_pr=None):
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
     out["threads"] = read_threads()
     out["processes"] = processes
-    try:
-        cwds = procs.proc_cwds(own_only=True)
-    except RuntimeError:
-        cwds = {}
-    out["loop_command"] = next(
-        (cmd for pid, _, cmd in _procs()
-         if re.search(r"bin/pr-chain-loop(?:\s|$)", cmd)
-         and cwds.get(pid) == os.getcwd()),
-        "",
-    )
+    out["loop_command"] = loop_command
     until = github.paused_until()  # GitHub refused this account: the page header says until when (#353)
     if until:
         out["github_paused_until"] = until
