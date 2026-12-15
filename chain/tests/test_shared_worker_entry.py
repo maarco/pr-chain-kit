@@ -167,6 +167,33 @@ class SharedWorkerEntryTest(unittest.TestCase):
         self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
         self.assertEqual(output.read_text(), "PASS\n")
 
+    @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
+                         "host review requires the platform's normal read-only wrapper")
+    def test_host_review_imports_reports_with_probe_scratch_symlinks(self) -> None:
+        pc = self.pc
+        output = self.outdir / "verdict.md"
+        script = (
+            "from pathlib import Path\n"
+            f"output = Path({str(output)!r})\n"
+            "probes = output.parent / 'probes'\n"
+            "scratch = probes / 'pytest-root'\n"
+            "scratch.mkdir(parents=True)\n"
+            "(probes / 'probe.py').write_text('ordinary probe')\n"
+            "(scratch / 'test_current').symlink_to(Path.cwd(), target_is_directory=True)\n"
+            "output.write_text('PASS\\n')\n"
+        )
+        with self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable), \
+             patch.object(pc, "CHECKOUT", self.workspace), patch.object(pc, "WT_ROOT", self.workspace.parent), \
+             patch.object(pc, "wt_for", return_value=self.workspace):
+            result = pc._run_shared_agent(
+                "review", "fixture:model", self.brief, self.workspace, self.outdir,
+                7, None, None, dict(os.environ), "fixture prompt",
+            )
+        self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+        self.assertEqual(output.read_text(), "PASS\n")
+        self.assertEqual((self.outdir / "probes" / "probe.py").read_text(), "ordinary probe")
+        self.assertFalse((self.outdir / "probes" / "pytest-root").exists())
+
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"),
                          "entry regression requires Linux bubblewrap")
     def test_live_private_clone_is_checkpointed_then_state_restored(self) -> None:
