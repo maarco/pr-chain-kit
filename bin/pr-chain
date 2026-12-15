@@ -1989,7 +1989,7 @@ def _shared_output_allowlist(role, changed, *, report_only=False):
     elif role in ("fix", "review-fix", "redesign"):
         allowed = {"fix-report.md", "new-pr-body.md", "verdict.md"}
     elif role in ("review", "gate", "addendum"):
-        allowed = {"verdict.md", "new-pr-body.md"}
+        allowed = {"verdict.md", "new-pr-body.md", "decision.json"}
     elif role == "ui":
         allowed = {"ui-verdict.md", "plan.md"}
     else:
@@ -4823,6 +4823,15 @@ def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True
     sp = WORK / "issues" / str(n) / "STATE.json"
     if sp.exists():
         st = migrate_build_failure(n, json.loads(sp.read_text()), history if history is not None else build_history())
+        if st.get("status") == "WAITING-PR" and type(st.get("related_pr")) is int:
+            try:
+                related = pr_info(st["related_pr"], fresh=True)
+                if related.get("state") == "OPEN":
+                    return f"waiting for PR #{st['related_pr']}"
+                if related.get("state") not in ("CLOSED", "MERGED"):
+                    return "related PR state is unavailable"
+            except Exception:  # noqa: BLE001 -- unknown PR state must not start duplicate work
+                return "related PR state is unavailable"
         if skip_failed and st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED"):
             return "chain already tried it: " + st.get("why", "")[:60]
         if respect_cooldown and st.get("status") == "BUILD-ERROR" and st.get("retry_at", 0) > time.time():
@@ -4893,6 +4902,66 @@ def focus_full(focus):
     """True while every prs_at_once slot holds a focus PR in flight. With room left, auto may build an issue; the old rule
     (any focus PR in flight blocks the build) dates from prs_at_once = 1 and starved the builder at 12 (#248)."""
     return len(focus or ()) >= LIM["prs_at_once"]
+
+
+def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
+    """Review whether an issue still needs a build before invoking the builder."""
+    import issue_preflight
+
+    if config.SHARED_CONFIG is not None and "issue-preflight.md" not in config.SHARED_PROMPTS:
+        raise issue_preflight.InvalidDecision("shared prompt configuration is missing issue-preflight")
+    preflight = directory / "preflight"
+    preflight.mkdir(parents=True, exist_ok=True)
+    issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state,updatedAt,comments")
+    if (not isinstance(issue, dict) or issue.get("number") != n
+            or issue.get("state") != "OPEN" or not isinstance(issue.get("updatedAt"), str)
+            or not issue["updatedAt"]):
+        raise issue_preflight.InvalidDecision("selected issue could not be verified for pre-build review")
+    issue_pages = gh_json("api", f"repos/{REPO}/issues?state=all&per_page=100", "--paginate", "--slurp")
+    pr_pages = gh_json("api", f"repos/{REPO}/pulls?state=all&per_page=100", "--paginate", "--slurp")
+    if (not isinstance(issue_pages, list) or not isinstance(pr_pages, list)
+            or any(not isinstance(page, list) for page in (*issue_pages, *pr_pages))):
+        raise issue_preflight.InvalidDecision("issue or pull request history is unavailable")
+    issues = [row for page in issue_pages for row in page if "pull_request" not in row]
+    prs = [row for page in pr_pages for row in page]
+    for name, value in (("issue.json", issue), ("issues.json", issues), ("prs.json", prs)):
+        write_json_atomic(preflight / name, value)
+    brief, result = preflight / "brief.md", preflight / "decision.json"
+    issue_preflight.write_review_brief(
+        config.prompt_file("issue-preflight.md"), brief, issue_number=n, issue_path=preflight / "issue.json",
+        issues_path=preflight / "issues.json", prs_path=preflight / "prs.json",
+        result_path=result, checkout=worktree, base=main,
+    )
+
+    def get_issue(number):
+        if number == n:
+            remote = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin",
+                        f"refs/heads/{CFG.branch}", check=True).stdout.split()
+            if not remote or remote[0] != main:
+                raise issue_preflight.InvalidDecision("base branch changed during pre-build review")
+        return gh_json("issue", "view", str(number), "-R", REPO, "--json", "number,state,updatedAt")
+
+    def get_pr(number):
+        return gh_json("pr", "view", str(number), "-R", REPO, "--json", "number,state")
+
+    def post_comment(number, body):
+        sh("gh", "issue", "comment", str(number), "-R", REPO, "--body", scrub(body), check=True)
+
+    def close_issue(number):
+        sh("gh", "issue", "close", str(number), "-R", REPO, check=True)
+
+    def run_review():
+        model = getattr(a, f"{model_role}_model")
+        result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
+        if STOPFILE.exists() or NO_BUILD.exists():
+            raise issue_preflight.InvalidDecision("issue building stopped during pre-build review")
+        return result
+
+    return issue_preflight.review_issue(
+        n, result, run_review=run_review,
+        get_issue=get_issue, get_pr=get_pr, comment=post_comment, close=close_issue,
+        expected_updated_at=issue.get("updatedAt"),
+    )
 
 
 def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None):
@@ -4981,6 +5050,34 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
             make_wt(wt, f"refs/pr-chain/resume/{n}")
         else:
             make_wt(wt, main, branch=branch)
+    restored_work = restored_path is not None and (
+        sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip() != main
+        or bool(sh("git", "-C", str(wt), "status", "--porcelain", check=True).stdout.strip())
+    )
+    preflight_settings = ((config.SHARED_CONFIG or {}).get("workflow", {}).get("nodes", {})
+                          .get("shared_build", {}).get("settings", {}).get("preflight", {}))
+    if not restored_work and preflight_settings.get("enabled", True):
+        try:
+            if preflight_settings:
+                outcome = preflight_issue(n, a, d, wt, main, model_role=preflight_settings.get("model_role", "review"))
+            else:
+                outcome = preflight_issue(n, a, d, wt, main)
+        except Exception as exc:  # noqa: BLE001 -- review failures must remain retryable
+            drop_wt(wt)
+            return issue_end(n, "BUILD-ERROR", f"pre-build review failed: {str(exc)[:160]}",
+                             retry_at=time.time() + BUILD_ERROR_COOLDOWN)
+        if outcome != "build":
+            drop_wt(wt)
+            if outcome == "closed":
+                return issue_end(n, "CLOSED", "issue resolved during pre-build review")
+            if isinstance(outcome, dict) and type(outcome.get("wait_pr")) is int:
+                reason = f"pre-build review found related PR #{outcome['wait_pr']}"
+                if shared:
+                    issue_set(n, status="WAITING-PR", why=reason, related_pr=outcome["wait_pr"])
+                    return outcome
+                return issue_end(n, "WAITING-PR", reason, related_pr=outcome["wait_pr"])
+            return issue_end(n, "BUILD-ERROR", "pre-build review deferred the issue: " + outcome,
+                             retry_at=time.time() + BUILD_ERROR_COOLDOWN)
     issue_set(n, status="building", branch=branch, base=main)
     (d / "issue.md").write_text(f"# #{n}: {info['title']}\n\n{info['body'] or ''}\n")
     brief = d / "brief.md"

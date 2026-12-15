@@ -176,11 +176,16 @@ def load_manifest(path):
     templates = sections["prompts"].get("templates")
     if not isinstance(templates, dict) or not templates:
         raise ValueError("prompts.templates must name the prompt files")
-    required = {p.stem for p in Path(__file__).with_name("prompts").glob("*.md")}
+    required = {p.stem for p in Path(__file__).with_name("prompts").glob("*.md")} - {"issue-preflight"}
     if missing := required - templates.keys():
         raise ValueError(f"prompts.templates is missing: {', '.join(sorted(missing))}")
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) for name in templates):
         raise ValueError("prompt names must contain only lowercase letters, digits and hyphens")
+    if "issue-preflight" in templates and "shared_build" in flow.get("nodes", {}):
+        build_routes = (flow.get("nodes", {}).get("shared_build", {}).get("next") or {})
+        if (build_routes.get("closed") != "CLOSED" or build_routes.get("wait_pr") != "WAITING-PR"
+                or "WAITING-PR" not in flow.get("end_states", {})):
+            raise ValueError("issue-preflight requires the closed and wait_pr workflow routes")
     security = sections["security"]
     worker, publisher = security.get("worker", {}), security.get("publisher", {})
     if (security.get("publish_fencing") != "controlled_publisher"
@@ -533,6 +538,15 @@ def validate_workflow(flow):
             errors.append("shared_select.urgent_issue_priorities must be included in shared_pick_issue.priority_order")
 
     scout = nodes.get("shared_scout", {}).get("settings", {})
+    build = nodes.get("shared_build", {}).get("settings", {})
+    if isinstance(build, dict) and "preflight" in build:
+        preflight = build["preflight"]
+        if (not isinstance(preflight, dict) or set(preflight) != {"enabled", "model_role", "prompt"}
+                or type(preflight.get("enabled")) is not bool
+                or not isinstance(preflight.get("model_role"), str)
+                or preflight.get("model_role") not in ROLES
+                or preflight.get("prompt") != "issue-preflight"):
+            errors.append("shared_build.preflight must configure enabled, a model role, and the issue-preflight prompt")
     if isinstance(scout, dict):
         prompt = scout.get("prompt", "scout")
         if prompt != "scout":

@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD").stdout.strip())
     pc.CHECKOUT = checkout
     pc.claim = lambda key: True
+    pc.preflight_issue = lambda *_args: "build"
     pc.release = lambda key: None
     pc.install_hook = lambda *args: None
     real_sh = pc.sh

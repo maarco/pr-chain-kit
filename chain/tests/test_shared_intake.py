@@ -13,6 +13,30 @@ from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 
 class SharedIntakeTest(unittest.TestCase):
+    def test_preflight_wait_wakes_only_after_related_pr_closes(self):
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.wake_condition = "preflight-pr:25"
+        self.pc.pr_info = Mock(return_value={"state": "OPEN"})
+        state, _, _ = shared_steps._read_candidate_claim(self.ctx, "issue", 34)
+        self.assertEqual(state, "unavailable")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+        self.pc.pr_info.return_value = {"state": "CLOSED"}
+        state, _, _ = shared_steps._read_candidate_claim(self.ctx, "issue", 34)
+        self.assertEqual(state, "ready")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, True))
+
+    def test_automatic_selector_reconsiders_preflight_wait_after_pr_closes(self):
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.wake_condition = "preflight-pr:25"
+        parked.record.linked_resources = ()
+        self.ctx.external_entry = "auto"
+        self.ctx.external_context = {}
+        self.add_issue(34, "ready")
+        self.pc.pr_info = Mock(return_value={"state": "OPEN"})
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.pc.pr_info.return_value = {"state": "CLOSED"}
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 34)
+
     def test_stale_deadline_requires_a_fresh_observation(self):
         observation = SimpleNamespace(last_observed_monotonic=99, ready_at_monotonic=100)
         self.assertFalse(shared_steps._is_stale(observation))

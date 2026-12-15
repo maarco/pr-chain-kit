@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Check that a shared configuration can run with this checkout."""
+import argparse
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "chain"))
+import shared_config
+
+
+def check(path):
+    sections, _, prompts, _ = shared_config.load_manifest(path)
+    shared_config.validate_workflow(sections["workflow"])
+    available = {file.name for file in (root / "chain" / "prompts").glob("*.md")}
+    missing = available - prompts.keys()
+    if missing:
+        raise ValueError("configured prompts are missing: " + ", ".join(sorted(missing)))
+    build = sections["workflow"]["nodes"].get("shared_build", {})
+    if "issue-preflight.md" in available:
+        routes = build.get("next", {})
+        ends = sections["workflow"].get("end_states", {})
+        if routes.get("closed") != "CLOSED" or routes.get("wait_pr") != "WAITING-PR" or "WAITING-PR" not in ends:
+            raise ValueError("issue-preflight requires the closed and wait_pr workflow routes")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    args = parser.parse_args()
+    try:
+        check(args.manifest)
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        parser.exit(1, f"Configuration check failed: {exc}\n")
+    print(f"Configuration is compatible with {root}")
+
+
+if __name__ == "__main__":
+    main()

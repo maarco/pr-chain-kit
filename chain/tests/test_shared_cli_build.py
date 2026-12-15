@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "docs/specs/github-coordination/proposed"
 SLUG = "fixture/example"
 ISSUE = {"number": 34, "title": "recover work", "body": "Save the work.", "state": "OPEN",
-         "labels": [{"name": "bug"}], "assignees": []}
+         "labels": [{"name": "bug"}], "assignees": [], "updatedAt": "2026-01-01T00:00:00Z"}
 
 
 def fake_gh(args, state):
@@ -28,6 +28,8 @@ def fake_gh(args, state):
         return "fixture-token"
     if args[:2] == ["issue", "view"]:
         return ISSUE
+    if args[:2] == ["issue", "list"]:
+        return [ISSUE]
     if args[:2] == ["pr", "list"]:
         return state["pulls"]
     if args[:2] == ["pr", "create"]:
@@ -195,6 +197,11 @@ class SharedBuildCLI(unittest.TestCase):
                 'git add recovered.txt tracked.txt pending.txt\ngit commit -qm "fix recovery"\n'
                 'printf "BUILT\\n" > "$(dirname "$1")/build-report.md"\n')
             (checkout / "tracked.txt").write_text("base\n")
+            (checkout / "fixture-review").write_text(
+                'printf \'%s\\n\' \'{"outcome":"BUILD","explanation":"Work remains.",'
+                '"evidence":[{"reference":"tracked.txt","finding":"The issue remains."}],'
+                '"unverified":[],"related_issue":null,"related_pr":null,"comment":""}\' '
+                '> "$(dirname "$1")/decision.json"\n')
             git("-C", checkout, "add", ".")
             git("-C", checkout, "commit", "-m", "fixture base")
             git("-C", checkout, "push", "origin", "main")
@@ -222,6 +229,8 @@ class SharedBuildCLI(unittest.TestCase):
             models = read("models")
             models["commands"]["fixture-build"] = "/bin/sh /workspace/fixture-build <brief.md>"
             models["role_models"]["build"] = "cmd:fixture-build"
+            models["commands"]["fixture-review"] = "/bin/sh /workspace/fixture-review <brief.md>"
+            models["role_models"]["review"] = "cmd:fixture-review"
             write("models", models)
             github = read("github")
             github.update(claim_field_id=1, worker_field_id=2, pr_field_id=3)
