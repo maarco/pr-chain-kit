@@ -3,6 +3,7 @@
 No agents, no gh: the chain is a stub script in a scratch folder."""
 import atexit, importlib.machinery, importlib.util, json, pathlib, shutil, tempfile
 import os as _os, pathlib as _pl, tempfile as _tf
+from unittest.mock import patch
 _os.environ.setdefault("PR_CHAIN_CONFIG", str(_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml"))
 _os.environ.setdefault("KIT_WORK", _tf.mkdtemp(prefix="kitwork--prc"))
 
@@ -47,5 +48,12 @@ assert not loop.ours("python3 -B /k/bin/pr-chain run 5 --land --repo someone/els
 assert loop.ours("python3 -B /k/bin/pr-chain run 5 --land")
 assert not loop.ours("python3 -B /k/bin/pr-chain pick --repo " + me)
 assert loop.TAG == ("--repo", me)
+
+sample = ("101 python3 /k/bin/pr-chain run 5\n"
+          "102 python3 /k/bin/pr-chain run 6\n"
+          f"103 python3 /k/bin/pr-chain run 7 --repo {me}\n")
+with patch.object(loop.subprocess, "run", return_value=type("Result", (), {"stdout": sample})()), \
+        patch.object(loop, "process_repo", side_effect=lambda pid: {101: "someone/else", 102: None}[pid]):
+    assert loop.chains_out() == 2
 
 print("all loop checks passed")

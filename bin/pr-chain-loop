@@ -99,10 +99,42 @@ def ours(cmdline):
     return bool(CHAIN_RE.search(cmdline)) and (m is None or m.group(1) == CONF.slug)
 
 
+def process_repo(pid):
+    """Identify an untagged local process when its environment names a repository."""
+    try:
+        env = dict(item.split(b"=", 1) for item in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in item)
+        if env.get(b"KIT_REPO"):
+            return env[b"KIT_REPO"].decode()
+        path = Path(env[b"PR_CHAIN_CONFIG"].decode()).expanduser()
+        if not path.is_absolute():
+            path = Path(f"/proc/{pid}/cwd").resolve() / path
+        if path.suffix == ".json":
+            manifest = json.loads(path.read_text())
+            settings_path = (path.parent / manifest["files"]["settings"]).resolve()
+            data = json.loads(settings_path.read_text())
+        else:
+            import tomllib
+            data = tomllib.loads(path.read_text())
+        slug = data.get("repo", {}).get("slug")
+        return slug if isinstance(slug, str) and slug else None
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+        return None
+
+
 def chains_out():
     """Live chain processes of this repo, this loop's or not (a chain an earlier loop started keeps running)."""
-    out = subprocess.run(["/bin/ps", "-axo", "command"], capture_output=True, text=True).stdout
-    return sum(ours(line) for line in out.splitlines())
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, check=False).stdout
+    count = 0
+    for line in out.splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) != 2 or not fields[0].isdigit() or not ours(fields[1]):
+            continue
+        if "--repo" not in fields[1]:
+            repo = process_repo(int(fields[0]))
+            if repo is not None and repo.lower() != CONF.slug.lower():
+                continue
+        count += 1
+    return count
 
 
 def spawn(*args):
