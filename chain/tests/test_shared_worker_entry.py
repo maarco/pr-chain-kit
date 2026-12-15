@@ -144,7 +144,12 @@ class SharedWorkerEntryTest(unittest.TestCase):
                          "host review requires the platform's normal read-only wrapper")
     def test_host_review_can_write_output_but_not_source(self) -> None:
         pc = self.pc
-        output = self.outdir / "verdict.md"
+        # macOS often supplies a path beneath /var while the real path starts
+        # with /private/var. Exercise the same alias behavior on Linux.
+        alias = self.root / "temp-alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        stage_output = alias / self.outdir.name
+        output = stage_output / "verdict.md"
         script = (
             "from pathlib import Path\n"
             "try:\n    Path('tracked.txt').write_text('forbidden')\n"
@@ -156,7 +161,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
              patch.object(pc, "CHECKOUT", self.workspace), patch.object(pc, "WT_ROOT", self.workspace.parent), \
              patch.object(pc, "wt_for", return_value=self.workspace):
             result = pc._run_shared_agent(
-                "review", "fixture:model", self.brief, self.workspace, self.outdir,
+                "review", "fixture:model", stage_output / self.brief.name, self.workspace, stage_output,
                 7, None, None, dict(os.environ), "fixture prompt",
             )
         self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))

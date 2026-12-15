@@ -638,6 +638,7 @@ class _Mount:
     copied: Path
     target: str
     writable: bool
+    alias: Path | None = None
 
 
 class IsolatedCommand:
@@ -699,7 +700,12 @@ class IsolatedCommand:
             self.close()
             raise
         self.workspace_head = private[1] if private else None
-        self.workspace_mount = _Mount(self.workspace_original, work_copy, "/workspace", bool(workspace_writable))
+        workspace_alias = raw_workspace.absolute()
+        for _part in self.workspace_subdir.parts:
+            workspace_alias = workspace_alias.parent
+        self.workspace_mount = _Mount(
+            self.workspace_original, work_copy, "/workspace", bool(workspace_writable), workspace_alias,
+        )
         self.mounts.append(self.workspace_mount)
         self.workspace_cwd = "/workspace"
         if private:
@@ -715,7 +721,7 @@ class IsolatedCommand:
                 raise WorkerIsolationError(f"writable worker input must be a real directory: {path}")
             copied = self.root / f"writable-{i}"
             _copy_tree(path, copied, ignore_git=True, exclude_controller=True)
-            self.mounts.append(_Mount(path, copied, f"/writable/{i}", True))
+            self.mounts.append(_Mount(path, copied, f"/writable/{i}", True, raw.absolute()))
         for i, original in enumerate(read_only_paths):
             raw = Path(original).expanduser()
             path = raw.resolve()
@@ -724,9 +730,9 @@ class IsolatedCommand:
                 raise WorkerIsolationError(f"read-only worker input must be a real directory: {path}")
             copied = self.root / f"read-only-{i}"
             _copy_tree(path, copied, ignore_git=True, exclude_controller=True)
-            self.mounts.append(_Mount(path, copied, f"/readonly/{i}", False))
+            self.mounts.append(_Mount(path, copied, f"/readonly/{i}", False, raw.absolute()))
         if backend == "host":
-            self.mounts = [_Mount(m.original, m.copied, str(m.copied), m.writable) for m in self.mounts]
+            self.mounts = [_Mount(m.original, m.copied, str(m.copied), m.writable, m.alias) for m in self.mounts]
             self.workspace_cwd = self.rewrite_path(workspace_input)
         self._inside_cwd = self.rewrite_path(Path(cwd).expanduser().resolve()) if cwd is not None else self.workspace_cwd
         if self._inside_cwd is None:
@@ -940,16 +946,17 @@ class IsolatedCommand:
         return worker_head
 
     def rewrite(self, value: str) -> str:
-        rewritten = str(value)
-        for mount in sorted(self.mounts, key=lambda item: len(str(item.original)), reverse=True):
-            original = str(mount.original)
-            target = mount.target
-            rewritten = re.sub(
-                re.escape(original) + r"(?=$|[/\\\s:'\"<>])",
-                lambda _, target=target: target,
-                rewritten,
-            )
-        return rewritten
+        replacements = {
+            str(path): mount.target
+            for mount in self.mounts
+            for path in (mount.original, mount.alias)
+            if path is not None
+        }
+        # Substitute only once. A copied location can itself share a prefix
+        # with an original path, especially under macOS temporary directories.
+        sources = "|".join(re.escape(path) for path in sorted(replacements, key=len, reverse=True))
+        return re.sub(r"(?:" + sources + r")(?=$|[/\\\s:'\"<>])",
+                      lambda match: replacements[match.group()], str(value))
 
     def sync_back(self, *, workspace_paths: Iterable[str | os.PathLike[str]] = (),
                   writable_paths: Mapping[str | os.PathLike[str], Iterable[str | os.PathLike[str]]] | None = None,
