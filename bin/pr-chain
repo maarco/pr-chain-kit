@@ -654,7 +654,7 @@ def escalation_failure_reason(outdir, model, res=None, error=None, log_snapshot=
         return "the configured escalation agent could not authenticate; refresh its login on the chain host, then retry"
     if res is not None:
         rc = res.get("rc")
-        if rc not in (None, 0):
+        if rc is not None:
             return f"the escalation agent exited with code {rc} without writing a decision.md"
         return "the escalation agent exited without writing a decision.md"
     if error is not None:
