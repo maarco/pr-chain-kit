@@ -74,7 +74,10 @@ try:
     loop.time.sleep(0.2)
     manual_ps = f"{manual.pid} python3 -B {manual_script} run 6\n"
     with patch.object(loop.subprocess, "run", return_value=type("Result", (), {"stdout": manual_ps})()):
-        assert loop.chains_out() == 0
+        # Without Linux /proc the loop cannot inspect this process and must
+        # conservatively count it; this includes macOS.
+        expected = 0 if _pl.Path("/proc/self/environ").exists() else 1
+        assert loop.chains_out() == expected
 finally:
     manual.kill()
     manual.wait()
