@@ -687,6 +687,30 @@ def _verify_final_pr_head(ctx, owner, expected_head=None):
     return info, head
 
 
+def _checkpoint_absorbed(repo, base, staged_tree, working_tree, head):
+    """Whether every saved staged and working change is already in a descendant head."""
+    prefix = [b"git", b"--literal-pathspecs", b"-C", os.fsencode(repo)]
+    ancestor = subprocess.run(prefix + [b"merge-base", b"--is-ancestor", os.fsencode(base), os.fsencode(head)],
+                              capture_output=True, check=False)
+    if ancestor.returncode:
+        return False
+    for tree in (staged_tree, working_tree):
+        changed = subprocess.run(
+            prefix + [b"diff", b"--no-ext-diff", b"--no-renames", b"--name-only", b"-z",
+                      os.fsencode(base), os.fsencode(tree), b"--"], capture_output=True, check=False,
+        )
+        if changed.returncode:
+            return False
+        for path in filter(None, changed.stdout.split(b"\0")):
+            match = subprocess.run(
+                prefix + [b"diff", b"--no-ext-diff", b"--quiet", os.fsencode(tree), os.fsencode(head), b"--", path],
+                capture_output=True, check=False,
+            )
+            if match.returncode:
+                return False
+    return True
+
+
 def _final_parked_checkpoint(ctx, owner):
     """Capture a portable final snapshot when the normal stage worker has exited."""
     try:
@@ -717,8 +741,11 @@ def _final_parked_checkpoint(ctx, owner):
             dirty = manifest["staged_tree_oid"] != base_tree or manifest["working_tree_oid"] != base_tree
             if dirty:
                 if base != head:
-                    raise SharedStepError("prior dirty checkpoint belongs to another PR head")
-                restore_oid = previous.claim_snapshot.record.checkpoint_oid
+                    if not _checkpoint_absorbed(repo, base, manifest["staged_tree_oid"],
+                                                manifest["working_tree_oid"], head):
+                        raise SharedStepError("prior dirty checkpoint belongs to another PR head")
+                else:
+                    restore_oid = previous.claim_snapshot.record.checkpoint_oid
             elif base != head:
                 ancestor = subprocess.run(
                     ["git", "-C", str(repo), "merge-base", "--is-ancestor", base, head],
@@ -1591,10 +1618,20 @@ def _wake_satisfied(ctx, selected, snapshot):
     if status == "WAITING-CI":
         if state.get("ci_wait") == "review" and state.get("ci_settled"):
             return True, True
-        head = state.get("gate_head") or state.get("head")
+        if state.get("ci_wait") == "review":
+            head = state.get("head") or state.get("gate_head")
+        else:
+            head = state.get("gate_head") or state.get("head")
         if not head:
             return True, False
         try:
+            info = ctx.pc.pr_info(selected["number"], fresh=True)
+            current_head = ctx.pc.branch_head(info)
+            if not isinstance(current_head, str) or not current_head:
+                return True, False
+            if current_head != head:
+                # The dispatcher will review the new head and wait for its CI.
+                return True, True
             return True, not ctx.pc.ci_pending(selected["number"], head)
         except Exception:  # noqa: BLE001 -- a CI transport error cannot confirm the wake
             return True, False
