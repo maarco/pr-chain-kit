@@ -17,8 +17,9 @@ status`. The rate limit is read every 60 s (a free GET /rate_limit).
 
 Threads: the board-config.json in the work folder ({"threads": 1..8}), editable on the board /config page.
 Read fresh every lap; the count may go up and down live. Fewer threads never kills a running chain: extra
-chains finish and are not replaced. Every live pr-chain process counts against the threads, including
-chains an earlier loop or a person started.
+chains finish and are not replaced. Every live chain for this repository counts against the threads, including chains an
+earlier loop or a person started. An untagged chain for another identifiable repository is excluded; one whose repository
+cannot be determined still counts conservatively.
 Stop it: `pr-chain stop` (creates the STOP file; the lap in flight ends after its current stage).
 Logs: <work>/logs/loop.log (this loop and `resume`). Each chain appends its own output to
 <work>/logs/run-<pr>.log (a file, not a pipe, so a loop restart no longer kills the chains it
@@ -100,24 +101,43 @@ def ours(cmdline):
 
 
 def process_repo(pid):
-    """Identify an untagged local process when its environment names a repository."""
+    """Identify an untagged local process from its environment or the config it loads."""
     try:
-        env = dict(item.split(b"=", 1) for item in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in item)
+        proc = Path(f"/proc/{pid}")
+        env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
         if env.get(b"KIT_REPO"):
             return env[b"KIT_REPO"].decode()
-        path = Path(env[b"PR_CHAIN_CONFIG"].decode()).expanduser()
-        if not path.is_absolute():
-            path = Path(f"/proc/{pid}/cwd").resolve() / path
+        if env.get(b"PR_CHAIN_CONFIG"):
+            path = Path(env[b"PR_CHAIN_CONFIG"].decode()).expanduser()
+            if not path.is_absolute():
+                path = (proc / "cwd").resolve() / path
+        else:
+            cwd = (proc / "cwd").resolve()
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+            script = next((Path(arg.decode()) for arg in argv
+                           if Path(arg.decode()).name == "pr-chain" and Path(arg.decode()).parent.name == "bin"), None)
+            if script is None:
+                return None
+            root = (script if script.is_absolute() else cwd / script).resolve().parent.parent
+            local_config = root / "pr-chain.local.toml"
+            if local_config.exists():
+                path = local_config
+            else:
+                xdg = env.get(b"XDG_CONFIG_HOME")
+                home = env.get(b"HOME")
+                config_home = Path(xdg.decode()) if xdg else (Path(home.decode()) if home else Path.home()) / ".config"
+                user_config = config_home / "pr-chain" / "pr-chain.toml"
+                path = user_config if user_config.exists() else root / "pr-chain.toml"
         if path.suffix == ".json":
-            manifest = json.loads(path.read_text())
+            manifest = json.loads(path.read_text(encoding="utf-8"))
             settings_path = (path.parent / manifest["files"]["settings"]).resolve()
-            data = json.loads(settings_path.read_text())
+            data = json.loads(settings_path.read_text(encoding="utf-8"))
         else:
             import tomllib
-            data = tomllib.loads(path.read_text())
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
         slug = data.get("repo", {}).get("slug")
         return slug if isinstance(slug, str) and slug else None
-    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError, AttributeError):
         return None
 
 
