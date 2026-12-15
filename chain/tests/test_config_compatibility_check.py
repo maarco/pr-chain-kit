@@ -35,12 +35,14 @@ class ConfigurationCompatibilityTest(unittest.TestCase):
 
             shutil.copyfile(TEMPLATE / "prompts.json", path)
             path = config / "workflow.json"
-            workflow = json.loads(path.read_text())
-            del workflow["nodes"]["shared_build"]["next"]["wait_pr"]
-            path.write_text(json.dumps(workflow))
-            result = check()
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("wait_pr", result.stderr)
+            for route in ("closed", "wait_pr", "build_error"):
+                with self.subTest(route=route):
+                    workflow = json.loads((TEMPLATE / "workflow.json").read_text())
+                    del workflow["nodes"]["shared_build"]["next"][route]
+                    path.write_text(json.dumps(workflow))
+                    result = check()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(route, result.stderr)
 
 
 if __name__ == "__main__":

@@ -20,8 +20,9 @@ def check(path):
     if "issue-preflight.md" in available:
         routes = build.get("next", {})
         ends = sections["workflow"].get("end_states", {})
-        if routes.get("closed") != "CLOSED" or routes.get("wait_pr") != "WAITING-PR" or "WAITING-PR" not in ends:
-            raise ValueError("issue-preflight requires the closed and wait_pr workflow routes")
+        required = {"closed": "CLOSED", "wait_pr": "WAITING-PR", "build_error": "BUILD-ERROR"}
+        if any(routes.get(outcome) != end or end not in ends for outcome, end in required.items()):
+            raise ValueError("issue-preflight requires the closed, wait_pr and build_error workflow routes")
 
 
 def main():

@@ -183,9 +183,10 @@ def load_manifest(path):
         raise ValueError("prompt names must contain only lowercase letters, digits and hyphens")
     if "issue-preflight" in templates and "shared_build" in flow.get("nodes", {}):
         build_routes = (flow.get("nodes", {}).get("shared_build", {}).get("next") or {})
-        if (build_routes.get("closed") != "CLOSED" or build_routes.get("wait_pr") != "WAITING-PR"
-                or "WAITING-PR" not in flow.get("end_states", {})):
-            raise ValueError("issue-preflight requires the closed and wait_pr workflow routes")
+        required = {"closed": "CLOSED", "wait_pr": "WAITING-PR", "build_error": "BUILD-ERROR"}
+        if any(build_routes.get(outcome) != end or end not in flow.get("end_states", {})
+               for outcome, end in required.items()):
+            raise ValueError("issue-preflight requires the closed, wait_pr and build_error workflow routes")
     security = sections["security"]
     worker, publisher = security.get("worker", {}), security.get("publisher", {})
     if (security.get("publish_fencing") != "controlled_publisher"
