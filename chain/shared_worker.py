@@ -844,11 +844,12 @@ class IsolatedCommand:
               str(self.workspace_original), merge_head])
         if _git(root, "rev-parse", "FETCH_HEAD") != merge_head:
             raise WorkerIsolationError("private merge fetched a different base revision")
+        merge_base = _git(root, "merge-base", self.workspace_head, merge_head)
         checkpoint = _checkpoint_module()
         exclusions = tuple(checkpoint.DEFAULT_EXCLUSIONS) + self.workspace_exclusions
         try:
             checkpoint._tree_inventory(
-                root, self.workspace_head, (_git(root, "rev-parse", f"{merge_head}^{{tree}}"),),
+                root, merge_base, (_git(root, "rev-parse", f"{merge_head}^{{tree}}"),),
                 exclusions=exclusions, max_file_bytes=self.workspace_max_file_bytes,
                 max_total_bytes=self.workspace_max_total_bytes,
             )
