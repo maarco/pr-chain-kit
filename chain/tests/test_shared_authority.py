@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -171,6 +171,127 @@ class SharedAuthorityTest(unittest.TestCase):
         self.assertNotEqual(after_failure.observation_token, renewed.observation_token)
         with self.assertRaises(ClaimConflict):
             self.auth_b.takeover(self.issue, after_failure, "host-b", "run-b")
+
+    def test_observer_lock_accepts_the_existing_maximum_path_name(self) -> None:
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        directory = self.root / "観測"
+        directory.mkdir()
+        name_limit = os.pathconf(directory, "PC_NAME_MAX")
+        filename = "a" * (name_limit - len(".json.lock")) + ".json"
+        self.store_b.observation_store_path = directory / filename
+        self.assertEqual(self.store_b.read_observations(), {})
+        self.assertEqual(self.auth_b.observe_staleness(self.issue).resource, self.issue)
+
+    def test_overlapping_cli_reads_keep_stale_observations_for_unrelated_claims(self) -> None:
+        other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        self.auth_a.acquire(self.issue, "host-a", "run-a")
+        self.auth_a.acquire(other_resource, "host-a", "run-a-pr")
+        already_started = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+
+        initial = self.auth_b.observe_staleness(self.issue)
+        self.clock_b.value = 5
+        self.auth_b.observe_staleness(other_resource)
+        continued = already_started.observe_staleness(self.issue)
+        self.assertEqual(continued.observation_token, initial.observation_token)
+        self.assertEqual(continued.ready_at_monotonic, initial.ready_at_monotonic)
+
+        self.clock_b.value = 10
+        later = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        reloaded = later.observe_staleness(self.issue)
+        self.assertEqual(reloaded.observation_token, initial.observation_token)
+        self.assertEqual(len(self.store_b.read_observations()["test-environment"]["observations"]), 2)
+        replacement = later.takeover(self.issue, reloaded, "host-b", "run-b")
+        self.assertEqual(replacement.record.environment_id, "host-b")
+
+    def test_unrelated_updates_during_each_read_keep_the_mature_clock(self) -> None:
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        others = [ResourceIdentity("example/project", ResourceKind.PR, n) for n in range(35, 38)]
+        for resource in others:
+            self.auth_a.acquire(resource, "host-a", f"pr-run-{resource.number}")
+        observer = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        self.auth_b.missed_heartbeat_count = 3
+        initial = self.auth_b.observe_staleness(self.issue)
+        for elapsed in (5, 10):
+            self.clock_b.value = elapsed
+            self.auth_b.observe_staleness(self.issue)
+        original_read = self.auth_b.read
+        remaining = iter(others)
+
+        def overlapping_read(resource):
+            snapshot = original_read(resource)
+            if (other := next(remaining, None)) is not None:
+                observer.observe_staleness(other)
+            return snapshot
+
+        self.auth_b.read = overlapping_read
+        self.clock_b.value = 15
+        ready = self.auth_b.observe_staleness(self.issue)
+        self.assertIsNotNone(ready)
+        self.assertEqual(ready.observation_token, initial.observation_token)
+        self.assertEqual(ready.ready_at_monotonic, 15)
+        self.assertEqual(ready.last_observed_monotonic, 15)
+
+    def test_unrelated_new_clock_does_not_reject_takeover(self) -> None:
+        other = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        self.auth_a.acquire(other, "host-a", "pr-run")
+        observer = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        for elapsed in (0, 5, 10):
+            self.clock_b.value = elapsed
+            ready = self.auth_b.observe_staleness(self.issue)
+        observer.observe_staleness(other)
+        replacement = self.auth_b.takeover(self.issue, ready, "host-b", "replacement")
+        self.assertEqual(replacement.record.run_id, "replacement")
+
+    def test_blocked_remote_read_does_not_hold_other_observers(self) -> None:
+        other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        self.auth_a.acquire(self.issue, "host-a", "run-a")
+        self.auth_a.acquire(other_resource, "host-a", "run-a-pr")
+        fast = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        started, release = Event(), Event()
+        original_read = self.auth_b.read
+
+        def blocked_read(resource):
+            started.set()
+            if not release.wait(10):
+                raise AssertionError("test left the remote read blocked")
+            return original_read(resource)
+
+        self.auth_b.read = blocked_read
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            slow_result = pool.submit(self.auth_b.observe_staleness, self.issue)
+            try:
+                self.assertTrue(started.wait(5))
+                fast_result = pool.submit(fast.observe_staleness, other_resource)
+                self.assertEqual(fast_result.result(timeout=3).resource, other_resource)
+            finally:
+                release.set()
+            self.assertEqual(slow_result.result(timeout=5).resource, self.issue)
+
+    def test_stalled_observation_leaves_same_authority_heartbeats_live(self) -> None:
+        self.auth_a.acquire(self.issue, "host-a", "issue-run")
+        other = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        owner = self.auth_b.acquire(other, "host-b", "pr-run")
+        started, release = Event(), Event()
+        original_read = self.auth_b.read
+
+        def blocked_read(resource):
+            if resource == self.issue:
+                started.set()
+                if not release.wait(10):
+                    raise AssertionError("test left the remote read blocked")
+            return original_read(resource)
+
+        self.auth_b.read = blocked_read
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            observation = pool.submit(self.auth_b.observe_staleness, self.issue)
+            try:
+                self.assertTrue(started.wait(5))
+                beat = pool.submit(self.auth_b.heartbeat, other, owner.record.generation, "pr-run")
+                self.assertEqual(beat.result(timeout=3).record.heartbeat_sequence, 1)
+            finally:
+                release.set()
+            self.assertEqual(observation.result(timeout=5).resource, self.issue)
 
     def test_concurrent_outage_interruption_fences_preexisting_takeover_observation(self) -> None:
         owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
