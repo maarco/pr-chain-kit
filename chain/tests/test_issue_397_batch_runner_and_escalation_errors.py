@@ -205,6 +205,13 @@ result = pc.escalate(398, 1, 2)
 assert result == ("ESCALATE", "the escalation agent exited with code 17 without writing a decision.md")
 assert "FileNotFoundError" not in result[1]
 
+# Fresh Codex authentication errors include the configured CLI's login command.
+codex_auth_dir = WORK / "prs" / "401" / "esc-1"
+codex_auth_dir.mkdir(parents=True)
+(codex_auth_dir / "err.txt").write_text("401 unauthorized: login required")
+codex_reason = pc.escalation_failure_reason(codex_auth_dir, "codex:gpt-6.1-terra", res={"rc": 1})
+assert "codex login" in codex_reason, codex_reason
+
 # A successful process that omitted its decision still reports its exit status.
 pc.run_agent = lambda *args: {"rc": 0}
 result = pc.escalate(399, 1, 2)
