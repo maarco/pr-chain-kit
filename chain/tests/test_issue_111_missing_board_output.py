@@ -21,6 +21,10 @@ board.spend = lambda *args: {"today": 0, "today_usd": 0, "today_runs": 0, "today
                              "by_end": {}, "by_end_usd": {}, "cur": 0, "cur_usd": 0, "cur_runs": []}
 board.alive = lambda pid: True
 board.subprocess.run = lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1, stdout="")
+def unavailable_cwds(*_args, **_kwargs):
+    raise RuntimeError("process working folders unavailable")
+
+board.procs.proc_cwds = unavailable_cwds
 
 (WORK / "logs").mkdir(parents=True)
 (WORK / "claims" / "123").mkdir(parents=True)
