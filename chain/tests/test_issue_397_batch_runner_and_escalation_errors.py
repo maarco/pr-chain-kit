@@ -127,6 +127,22 @@ assert diagnosis_for(jobs(bad_aggregate_step=True)) is None
 assert diagnosis_for(jobs(unavailable=False)) is None
 assert pc.batch_runner_diagnosis(["ci/tests", "ci/standards-check"], ROLLUP) is None
 
+# A failed child on a later Actions jobs page must not be hidden by the runner diagnosis.
+first_page = jobs()
+first_page.extend({"name": f"ci/tests (shard {n})", "conclusion": "success", "steps": []} for n in range(98))
+later_page = [{"name": "ci/tests (shard 100)", "conclusion": "failure", "steps": [{"name": "Run tests", "conclusion": "failure"}]}]
+def paginated_jobs(*args):
+    if args[1].endswith("/jobs?per_page=100") or args[1].endswith("/jobs?per_page=100&page=1"):
+        return {"total_count": 101, "jobs": first_page[:100]}
+    if args[1].endswith("/jobs?per_page=100&page=2"):
+        return {"total_count": 101, "jobs": later_page}
+    if args[1].endswith(f"/actions/runs/{RUN_ID}"):
+        return {"run_attempt": 1, "status": "completed"}
+    raise AssertionError(args)
+pc.gh_json = paginated_jobs
+assert pc.batch_runner_diagnosis(["ci/tests"], ROLLUP) is None, \
+    "a failed child test job on a later page must preserve normal fixer routing"
+
 # A real test-job failure bypasses the runner diagnosis and keeps the existing fixer route.
 pc.gh_json = batch_api
 current_jobs[0] = jobs(real_failure=True)
