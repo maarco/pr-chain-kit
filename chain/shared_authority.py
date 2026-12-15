@@ -412,7 +412,7 @@ class GitPushRefStore:
         """Serialize the local observation decision and write across CLI processes."""
         path = self.observation_store_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = path.with_suffix(path.suffix + ".transaction.lock")
+        lock_path = path.with_suffix(path.suffix + ".txn")
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             yield
