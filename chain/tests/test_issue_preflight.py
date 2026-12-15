@@ -84,6 +84,23 @@ def test_actions_wait_for_open_pr_and_comment_before_close():
     assert apply_decision(decision, 10, **kwargs) == "retry"
 
 
+def test_duplicate_can_reference_a_closed_issue():
+    calls = []
+    decision = {
+        "outcome": "CLOSE_DUPLICATE", "related_issue": 12, "related_pr": None,
+        "comment": "Covered by #12.", "evidence": [{"reference": "#12", "finding": "The requests match."}],
+    }
+    result = apply_decision(
+        decision, 10,
+        get_issue=lambda number: {"state": "OPEN" if number == 10 else "CLOSED"},
+        get_pr=lambda _number: {},
+        comment=lambda number, body: calls.append(("comment", number, body)),
+        close=lambda number: calls.append(("close", number)),
+    )
+    assert result == "closed"
+    assert [call[0] for call in calls] == ["comment", "close"]
+
+
 def test_failed_comment_never_closes_issue():
     calls = []
     decision = {
