@@ -172,6 +172,27 @@ class SharedAuthorityTest(unittest.TestCase):
         with self.assertRaises(ClaimConflict):
             self.auth_b.takeover(self.issue, after_failure, "host-b", "run-b")
 
+    def test_overlapping_cli_reads_keep_stale_observations_for_unrelated_claims(self) -> None:
+        other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        self.auth_a.acquire(self.issue, "host-a", "run-a")
+        self.auth_a.acquire(other_resource, "host-a", "run-a-pr")
+        already_started = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+
+        initial = self.auth_b.observe_staleness(self.issue)
+        self.clock_b.value = 5
+        self.auth_b.observe_staleness(other_resource)
+        continued = already_started.observe_staleness(self.issue)
+        self.assertEqual(continued.observation_token, initial.observation_token)
+        self.assertEqual(continued.ready_at_monotonic, initial.ready_at_monotonic)
+
+        self.clock_b.value = 10
+        later = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        reloaded = later.observe_staleness(self.issue)
+        self.assertEqual(reloaded.observation_token, initial.observation_token)
+        self.assertEqual(len(self.store_b.read_observations()["test-environment"]["observations"]), 2)
+        replacement = later.takeover(self.issue, reloaded, "host-b", "run-b")
+        self.assertEqual(replacement.record.environment_id, "host-b")
+
     def test_concurrent_outage_interruption_fences_preexisting_takeover_observation(self) -> None:
         owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
         other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
