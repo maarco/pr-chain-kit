@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -192,6 +192,31 @@ class SharedAuthorityTest(unittest.TestCase):
         self.assertEqual(len(self.store_b.read_observations()["test-environment"]["observations"]), 2)
         replacement = later.takeover(self.issue, reloaded, "host-b", "run-b")
         self.assertEqual(replacement.record.environment_id, "host-b")
+
+    def test_blocked_remote_read_does_not_hold_other_observers(self) -> None:
+        other_resource = ResourceIdentity("example/project", ResourceKind.PR, 35)
+        self.auth_a.acquire(self.issue, "host-a", "run-a")
+        self.auth_a.acquire(other_resource, "host-a", "run-a-pr")
+        fast = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
+        started, release = Event(), Event()
+        original_read = self.auth_b.read
+
+        def blocked_read(resource):
+            started.set()
+            if not release.wait(10):
+                raise AssertionError("test left the remote read blocked")
+            return original_read(resource)
+
+        self.auth_b.read = blocked_read
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            slow_result = pool.submit(self.auth_b.observe_staleness, self.issue)
+            try:
+                self.assertTrue(started.wait(5))
+                fast_result = pool.submit(fast.observe_staleness, other_resource)
+                self.assertEqual(fast_result.result(timeout=3).resource, other_resource)
+            finally:
+                release.set()
+            self.assertEqual(slow_result.result(timeout=5).resource, self.issue)
 
     def test_concurrent_outage_interruption_fences_preexisting_takeover_observation(self) -> None:
         owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
