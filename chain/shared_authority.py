@@ -409,7 +409,7 @@ class GitPushRefStore:
 
     @contextmanager
     def observation_transaction(self):
-        """Serialize each read, decision, and write across CLI processes."""
+        """Serialize the local observation decision and write across CLI processes."""
         path = self.observation_store_path
         path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = path.with_suffix(path.suffix + ".transaction.lock")
@@ -1125,51 +1125,65 @@ class SharedAuthority:
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
         transaction = getattr(self._observation_store, "observation_transaction", nullcontext)
-        with self._lock, transaction():
-            self._load_observations()
-            try:
-                snapshot = self.read(resource)
-            except Exception:
-                self._interrupt_observations(resource)
-                raise
-            now = self._monotonic()
-            if snapshot is None or snapshot.record.lifecycle not in (
-                ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.STALE,
-            ) or snapshot.record.pending_effect is not None:
-                self._interrupt_observations(resource)
-                return None
-            old = self._observations.get(resource)
-            if (
-                old is not None
-                and old.oid == snapshot.oid
-                and old.generation == snapshot.record.generation
-                and old.heartbeat_sequence == snapshot.record.heartbeat_sequence
-                and 0 <= now - old.last_observed_monotonic <= self._max_observation_gap
-                and now >= old.observed_since_monotonic
-            ):
-                continued = replace(old, last_observed_monotonic=now)
-                self._observations[resource] = continued
-                self._persist_observations()
-                return continued
-            # A new period must fence writers in older CLI processes.  They
-            # may still have this resource's previous clock in memory.
+        with self._lock:
+            for _ in range(3):
+                self._load_observations()
+                epoch = self._observation_epoch
+                try:
+                    snapshot = self.read(resource)
+                except Exception:
+                    self._clear_observation(resource)
+                    raise
+                with transaction():
+                    self._load_observations()
+                    # An outage or another claim's change may advance the epoch
+                    # while Git is running. Read again before using the new epoch.
+                    if self._observation_epoch != epoch:
+                        continue
+                    return self._record_observation(resource, snapshot)
+        return None
+
+    def _record_observation(
+        self, resource: ResourceIdentity, snapshot: ClaimSnapshot | None
+    ) -> StaleObservation | None:
+        now = self._monotonic()
+        if snapshot is None or snapshot.record.lifecycle not in (
+            ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.STALE,
+        ) or snapshot.record.pending_effect is not None:
             self._interrupt_observations(resource)
-            required = self.heartbeat_interval_seconds * self.missed_heartbeat_count
-            observation = StaleObservation(
-                resource=resource,
-                oid=snapshot.oid,
-                generation=snapshot.record.generation,
-                heartbeat_sequence=snapshot.record.heartbeat_sequence,
-                observed_since_monotonic=now,
-                last_observed_monotonic=now,
-                ready_at_monotonic=now + required,
-                observation_token=_new_id(),
-                takeover_operation_id=_new_id(),
-                takeover_generation=_new_id(),
-            )
-            self._observations[resource] = observation
+            return None
+        old = self._observations.get(resource)
+        if (
+            old is not None
+            and old.oid == snapshot.oid
+            and old.generation == snapshot.record.generation
+            and old.heartbeat_sequence == snapshot.record.heartbeat_sequence
+            and 0 <= now - old.last_observed_monotonic <= self._max_observation_gap
+            and now >= old.observed_since_monotonic
+        ):
+            continued = replace(old, last_observed_monotonic=now)
+            self._observations[resource] = continued
             self._persist_observations()
-            return observation
+            return continued
+        # A new period must fence writers in older CLI processes.  They
+        # may still have this resource's previous clock in memory.
+        self._interrupt_observations(resource)
+        required = self.heartbeat_interval_seconds * self.missed_heartbeat_count
+        observation = StaleObservation(
+            resource=resource,
+            oid=snapshot.oid,
+            generation=snapshot.record.generation,
+            heartbeat_sequence=snapshot.record.heartbeat_sequence,
+            observed_since_monotonic=now,
+            last_observed_monotonic=now,
+            ready_at_monotonic=now + required,
+            observation_token=_new_id(),
+            takeover_operation_id=_new_id(),
+            takeover_generation=_new_id(),
+        )
+        self._observations[resource] = observation
+        self._persist_observations()
+        return observation
 
     def interrupt_observations(self, resource: ResourceIdentity | None = None) -> None:
         """Forget stale-claim continuity after the observer cannot confirm remote state.
