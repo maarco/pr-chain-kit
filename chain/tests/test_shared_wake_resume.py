@@ -83,6 +83,20 @@ class SharedWakeResumeTest(unittest.TestCase):
             },
         )
 
+    def test_waiting_ci_wakes_when_pr_head_changes(self):
+        parked, saved_state = parked_snapshot()
+        parked.record.wake_condition = "status:WAITING-CI"
+        saved_state.update(status="WAITING-CI", ci_wait="review", ci_settled=False)
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.pc.ci_pending = Mock(return_value=True)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(shared_steps._wake_satisfied(self.ctx, selected, parked), (True, False))
+            self.info["headRefOid"] = NEW_HEAD
+            self.assertEqual(shared_steps._wake_satisfied(self.ctx, selected, parked), (True, True))
+            self.pc.pr_info.side_effect = RuntimeError("GitHub unavailable")
+            self.assertEqual(shared_steps._wake_satisfied(self.ctx, selected, parked), (True, False))
+
     def test_fresh_controller_wakes_remote_land_stopped_after_provider_update(self):
         """The remote checkpoint is sufficient; no controller-local STATE file exists."""
         parked, saved_state = parked_snapshot()
