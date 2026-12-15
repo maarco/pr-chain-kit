@@ -67,6 +67,8 @@ def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
         "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(encoding="utf-8"),
+        "chain/shared_activity.py": (ROOT / "chain" / "shared_activity.py").read_text(encoding="utf-8"),
+        "chain/recovery.py": (ROOT / "chain" / "recovery.py").read_text(encoding="utf-8"),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(encoding="utf-8"),
         **{f"chain/{name}": (ROOT / "chain" / name).read_text(encoding="utf-8") for name in (*updates.CONTROL_MODULES, "atomic.py")},
     }

@@ -47,6 +47,8 @@ def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,
         "chain/procs.py": (ROOT / "chain" / "procs.py").read_text(),
+        "chain/shared_activity.py": (ROOT / "chain" / "shared_activity.py").read_text(),
+        "chain/recovery.py": (ROOT / "chain" / "recovery.py").read_text(),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
         "chain/github.py": (ROOT / "chain" / "github.py").read_text(),  # the board imports it (#353)
         **{f"chain/{name}": (ROOT / "chain" / name).read_text()
