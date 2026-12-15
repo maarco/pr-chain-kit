@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import wraps
@@ -406,6 +406,16 @@ class GitPushRefStore:
         if not _valid_oid(commit):
             raise RefStoreError("Git did not create a valid state commit")
         return commit
+
+    @contextmanager
+    def observation_transaction(self):
+        """Serialize each read, decision, and write across CLI processes."""
+        path = self.observation_store_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_suffix(path.suffix + ".transaction.lock")
+        with lock_path.open("a+") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield
 
     def read_observations(self) -> dict[str, Any]:
         path = self.observation_store_path
@@ -1114,18 +1124,20 @@ class SharedAuthority:
 
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
-        try:
-            snapshot = self.read(resource)
-        except Exception:
-            self._clear_observation(resource)
-            raise
-        now = self._monotonic()
-        if snapshot is None or snapshot.record.lifecycle not in (
-            ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.STALE,
-        ) or snapshot.record.pending_effect is not None:
-            self._clear_observation(resource)
-            return None
-        with self._lock:
+        transaction = getattr(self._observation_store, "observation_transaction", nullcontext)
+        with self._lock, transaction():
+            self._load_observations()
+            try:
+                snapshot = self.read(resource)
+            except Exception:
+                self._interrupt_observations(resource)
+                raise
+            now = self._monotonic()
+            if snapshot is None or snapshot.record.lifecycle not in (
+                ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.STALE,
+            ) or snapshot.record.pending_effect is not None:
+                self._interrupt_observations(resource)
+                return None
             old = self._observations.get(resource)
             if (
                 old is not None
@@ -1141,7 +1153,7 @@ class SharedAuthority:
                 return continued
             # A new period must fence writers in older CLI processes.  They
             # may still have this resource's previous clock in memory.
-            self.interrupt_observations(resource)
+            self._interrupt_observations(resource)
             required = self.heartbeat_interval_seconds * self.missed_heartbeat_count
             observation = StaleObservation(
                 resource=resource,
@@ -1168,28 +1180,32 @@ class SharedAuthority:
         """
         if resource is not None and not isinstance(resource, ResourceIdentity):
             raise TypeError("stale observation interruption requires a ResourceIdentity")
-        with self._lock:
-            store = self._observation_store
-            interrupt = getattr(store, "interrupt_observer_observations", None)
-            if callable(interrupt):
-                epoch, epoch_changed = interrupt(
-                    self._observer_id,
-                    None if resource is None else self._resource_key(resource),
-                    expected_epoch=self._observation_epoch,
-                )
-                self._observation_epoch = epoch
-                if resource is None or epoch_changed:
-                    # Do not adopt an epoch advanced by another process while
-                    # keeping this process's older resource clocks in memory.
-                    self._observations.clear()
-                else:
-                    self._observations.pop(resource, None)
+        transaction = getattr(self._observation_store, "observation_transaction", nullcontext)
+        with self._lock, transaction():
+            self._interrupt_observations(resource)
+
+    def _interrupt_observations(self, resource: ResourceIdentity | None) -> None:
+        store = self._observation_store
+        interrupt = getattr(store, "interrupt_observer_observations", None)
+        if callable(interrupt):
+            epoch, epoch_changed = interrupt(
+                self._observer_id,
+                None if resource is None else self._resource_key(resource),
+                expected_epoch=self._observation_epoch,
+            )
+            self._observation_epoch = epoch
+            if resource is None or epoch_changed:
+                # Do not adopt an epoch advanced by another process while
+                # keeping this process's older resource clocks in memory.
+                self._observations.clear()
             else:
-                if resource is None:
-                    self._observations.clear()
-                else:
-                    self._observations.pop(resource, None)
-                self._persist_observations()
+                self._observations.pop(resource, None)
+        else:
+            if resource is None:
+                self._observations.clear()
+            else:
+                self._observations.pop(resource, None)
+            self._persist_observations()
 
     @_serialize_resources("resource")
     def takeover(
@@ -1948,7 +1964,7 @@ class SharedAuthority:
                 )
             except (KeyError, TypeError, ValueError):
                 continue
-        self._observations.update(loaded)
+        self._observations = loaded
 
     def _persist_observations(self) -> None:
         store = self._observation_store
