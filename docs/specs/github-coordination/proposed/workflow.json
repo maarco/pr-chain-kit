@@ -1223,7 +1223,7 @@
       "exit_by": "automatic reconsideration after the related pull request closes"
     },
     "BUILD-ERROR": {
-      "group": "stopped",
+      "group": "waiting",
       "means": "issue review or builder launch failed",
       "retryable": true,
       "then": "retry after the build error cooldown"

@@ -13,6 +13,24 @@ from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 
 class SharedIntakeTest(unittest.TestCase):
+    def test_build_error_cooldown_is_shared_and_wakes_automatically(self):
+        workflow = json.loads((Path(__file__).resolve().parents[2] / "docs/specs/github-coordination/proposed/workflow.json").read_text())
+        self.assertEqual(workflow["end_states"]["BUILD-ERROR"]["group"], "waiting")
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.wake_condition = "build-error-until:2000"
+        parked.record.linked_resources = ()
+        self.ctx.external_entry = "auto"
+        self.ctx.external_context = {}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34}
+        with patch("shared_steps.time.time", return_value=1999):
+            self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "unavailable")
+            self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+            self.assertIsNone(shared_steps._first_available(self.ctx, "issue", [{"number": 34}]))
+        with patch("shared_steps.time.time", return_value=2000):
+            self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "ready")
+            self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, True))
+            self.assertEqual(shared_steps._first_available(self.ctx, "issue", [{"number": 34}]), {"number": 34})
+
     def test_preflight_wait_wakes_only_after_related_pr_closes(self):
         parked = self.explicit_parked_issue(checkpoint_oid=None)
         parked.record.wake_condition = "preflight-pr:25"

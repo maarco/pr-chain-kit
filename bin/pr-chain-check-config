@@ -23,6 +23,8 @@ def check(path):
         required = {"closed": "CLOSED", "wait_pr": "WAITING-PR", "build_error": "BUILD-ERROR"}
         if any(routes.get(outcome) != end or end not in ends for outcome, end in required.items()):
             raise ValueError("issue-preflight requires the closed, wait_pr and build_error workflow routes")
+        if ends["BUILD-ERROR"].get("group") != "waiting":
+            raise ValueError("issue-preflight BUILD-ERROR must wait for its shared retry cooldown")
 
 
 def main():

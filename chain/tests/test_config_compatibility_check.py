@@ -44,6 +44,13 @@ class ConfigurationCompatibilityTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(route, result.stderr)
 
+            workflow = json.loads((TEMPLATE / "workflow.json").read_text())
+            workflow["end_states"]["BUILD-ERROR"]["group"] = "stopped"
+            path.write_text(json.dumps(workflow))
+            result = check()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("BUILD-ERROR", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
