@@ -4758,6 +4758,7 @@ def excluded_issues():
 # A launch failure is temporary; leave enough time for an operator to repair the agent setup.
 BUILD_ERROR_COOLDOWN = 15 * 60
 ISSUE_RECONSIDER_CAP = 2
+LEGACY_RECONSIDER_WINDOW = 24 * 3600
 
 
 def issue_fingerprint(issue):
@@ -4767,7 +4768,7 @@ def issue_fingerprint(issue):
     return hashlib.sha256(json.dumps([issue["title"], issue["body"]], ensure_ascii=False).encode()).hexdigest()
 
 
-def issue_retry_allowed(st, base, fingerprint, at):
+def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False):
     """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
     why = str(st.get("why", "")).casefold()
     unreproduced = why.startswith("builder said: blocked cannot reproduce")
@@ -4783,7 +4784,8 @@ def issue_retry_allowed(st, base, fingerprint, at):
     except (KeyError, TypeError, ValueError, OverflowError):
         return False
     text_changed = bool(fingerprint and st.get("issue_fingerprint") and fingerprint != st["issue_fingerprint"])
-    changed = (unreproduced and base != st["base"]) or text_changed
+    recent = bool(st.get("issue_fingerprint")) or 0 <= at - ended <= LEGACY_RECONSIDER_WINDOW
+    changed = (unreproduced and base != st["base"] and base_relevant and recent) or text_changed
     return changed and at >= ended + BUILD_ERROR_COOLDOWN
 
 
@@ -4799,12 +4801,14 @@ def issue_retry_evidence(n, st):
         ref = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin", f"refs/heads/{CFG.branch}", check=True).stdout.split()
         if len(ref) != 2 or ref[1] != f"refs/heads/{CFG.branch}":
             return False
-        fingerprint = None
-        if st.get("issue_fingerprint") and (ref[0] == st.get("base")
-                                            or str(st.get("why", "")).casefold().startswith("main ci incomplete:")):
+        base_candidate = issue_retry_allowed(st, ref[0], None, time.time(), base_relevant=True)
+        fingerprint, base_relevant = None, False
+        if st.get("issue_fingerprint") or base_candidate:
             issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body")
             fingerprint = issue_fingerprint(issue)
-        return issue_retry_allowed(st, ref[0], fingerprint, time.time())
+            if base_candidate and isinstance(issue, dict):
+                base_relevant = bool(main_red_infra_reason(issue.get("body"), ref[0]))
+        return issue_retry_allowed(st, ref[0], fingerprint, time.time(), base_relevant=base_relevant)
     except (RuntimeError, OSError, ValueError, TypeError):
         return False
 
@@ -5066,7 +5070,9 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     previous = json.loads(sp.read_text()) if sp.exists() else {}
     fingerprint = issue_fingerprint(info)
     retries = previous.get("reconsiderations", 0)
-    if issue_retry_allowed(previous, main, fingerprint, time.time()):
+    infra_reason = (main_red_infra_reason(info.get("body"), main)
+                    if not DRY and restored_path is None and main == remote_main else None)
+    if issue_retry_allowed(previous, main, fingerprint, time.time(), base_relevant=bool(infra_reason)):
         retries += 1
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
     branch = f"fix/issue-{n}-{slug}"
@@ -5089,8 +5095,7 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin", branch).stdout.strip()
     if remote_branch and not (shared and (restored_path is not None or portable_issue.get("branch"))):
         return issue_end(n, "BUILD-FAILED", f"branch {branch} already exists on origin")
-    if (not DRY and restored_path is None and main == remote_main
-            and (infra_reason := main_red_infra_reason(info.get("body"), main))):
+    if infra_reason:
         return issue_end(n, "BUILD-FAILED", infra_reason, base=main, issue_fingerprint=fingerprint,
                          reconsiderations=retries)
     if restored_path is not None:
