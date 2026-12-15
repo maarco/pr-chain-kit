@@ -78,6 +78,7 @@ class ContainerEgressProfileTest(unittest.TestCase):
                       if command[1:2] == ["run"] and command[-1:] == ["agent"])
         self.assertIn("--network", worker)
         self.assertTrue(worker[worker.index("--network") + 1].startswith("pr-chain-egress-"))
+        self.assertEqual(worker[worker.index("--dns") + 1], "127.0.0.1")
         self.assertIn("HTTPS_PROXY=http://pr-chain-egress-proxy:3128", worker)
         self.assertNotIn("OPENAI_API_KEY=fixture-long-lived-key", worker)
         self.assertNotIn("fixture-long-lived-key", " ".join(" ".join(command) for command in commands))
