@@ -108,7 +108,10 @@ def process_repo(pid):
         if env.get(b"KIT_REPO"):
             return env[b"KIT_REPO"].decode()
         if env.get(b"PR_CHAIN_CONFIG"):
-            path = Path(env[b"PR_CHAIN_CONFIG"].decode()).expanduser()
+            configured = env[b"PR_CHAIN_CONFIG"].decode()
+            home = env.get(b"HOME")
+            path = (Path(home.decode()) / configured[2:] if configured.startswith("~/") and home
+                    else Path(configured).expanduser())
             if not path.is_absolute():
                 path = (proc / "cwd").resolve() / path
         else:
@@ -126,6 +129,8 @@ def process_repo(pid):
                 xdg = env.get(b"XDG_CONFIG_HOME")
                 home = env.get(b"HOME")
                 config_home = Path(xdg.decode()) if xdg else (Path(home.decode()) if home else Path.home()) / ".config"
+                if not config_home.is_absolute():
+                    config_home = cwd / config_home
                 user_config = config_home / "pr-chain" / "pr-chain.toml"
                 path = user_config if user_config.exists() else root / "pr-chain.toml"
         if path.suffix == ".json":
