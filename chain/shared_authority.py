@@ -1125,25 +1125,25 @@ class SharedAuthority:
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
         transaction = getattr(self._observation_store, "observation_transaction", nullcontext)
-        with self._lock:
-            for _ in range(3):
+        for _ in range(3):
+            with self._lock:
                 self._load_observations()
                 epoch = self._observation_epoch
                 prior = self._observations.get(resource)
-                try:
-                    snapshot = self.read(resource)
-                except Exception:
-                    self._clear_observation(resource)
-                    raise
-                with transaction():
-                    self._load_observations()
-                    current = self._observations.get(resource)
-                    # Keep this read across unrelated changes if the same clock survived.
-                    if self._observation_epoch != epoch and (
-                        prior is None or current is None or prior.observation_token != current.observation_token
-                    ):
-                        continue
-                    return self._record_observation(resource, snapshot)
+            try:
+                snapshot = self.read(resource)
+            except Exception:
+                self._clear_observation(resource)
+                raise
+            with self._lock, transaction():
+                self._load_observations()
+                current = self._observations.get(resource)
+                # Keep this read across unrelated changes if the same clock survived.
+                if self._observation_epoch != epoch and (
+                    prior is None or current is None or prior.observation_token != current.observation_token
+                ):
+                    continue
+                return self._record_observation(resource, snapshot)
         return None
 
     def _record_observation(
@@ -1218,6 +1218,8 @@ class SharedAuthority:
             else:
                 self._observations.pop(resource, None)
         else:
+            if store is None:
+                self._observation_epoch += 1
             if resource is None:
                 self._observations.clear()
             else:
