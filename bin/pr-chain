@@ -2238,7 +2238,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
     try:
         if sandbox.workspace_git_root and sandbox.workspace_mount.writable:
             sandbox.sync_git_workspace()
-        changed = sandbox.changed_outputs(outdir)
+        changed = sandbox.changed_outputs(outdir, scratch_dirs=("probes",))
         normal_outputs, image_outputs = _shared_output_allowlist(role, changed, report_only=(role == "ui" and source_git_root is None))
         if normal_outputs:
             sandbox.sync_back(writable_paths={outdir: normal_outputs}, overwrite=True)
