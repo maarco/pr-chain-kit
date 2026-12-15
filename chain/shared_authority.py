@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import wraps
@@ -406,6 +406,16 @@ class GitPushRefStore:
         if not _valid_oid(commit):
             raise RefStoreError("Git did not create a valid state commit")
         return commit
+
+    @contextmanager
+    def observation_transaction(self):
+        """Serialize the local observation decision and write across CLI processes."""
+        path = self.observation_store_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_suffix(path.suffix + ".txn")
+        with lock_path.open("a+") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield
 
     def read_observations(self) -> dict[str, Any]:
         path = self.observation_store_path
@@ -1114,50 +1124,69 @@ class SharedAuthority:
 
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
-        try:
-            snapshot = self.read(resource)
-        except Exception:
-            self._clear_observation(resource)
-            raise
+        transaction = getattr(self._observation_store, "observation_transaction", nullcontext)
+        for _ in range(3):
+            with self._lock:
+                self._load_observations()
+                epoch = self._observation_epoch
+                prior = self._observations.get(resource)
+            try:
+                snapshot = self.read(resource)
+            except Exception:
+                self._clear_observation(resource)
+                raise
+            with self._lock, transaction():
+                self._load_observations()
+                current = self._observations.get(resource)
+                # Keep this read across unrelated changes if the same clock survived.
+                if self._observation_epoch != epoch and (
+                    prior is None or current is None or prior.observation_token != current.observation_token
+                ):
+                    continue
+                return self._record_observation(resource, snapshot)
+        return None
+
+    def _record_observation(
+        self, resource: ResourceIdentity, snapshot: ClaimSnapshot | None
+    ) -> StaleObservation | None:
         now = self._monotonic()
         if snapshot is None or snapshot.record.lifecycle not in (
             ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.STALE,
         ) or snapshot.record.pending_effect is not None:
-            self._clear_observation(resource)
+            self._interrupt_observations(resource)
             return None
-        with self._lock:
-            old = self._observations.get(resource)
-            if (
-                old is not None
-                and old.oid == snapshot.oid
-                and old.generation == snapshot.record.generation
-                and old.heartbeat_sequence == snapshot.record.heartbeat_sequence
-                and 0 <= now - old.last_observed_monotonic <= self._max_observation_gap
-                and now >= old.observed_since_monotonic
-            ):
-                continued = replace(old, last_observed_monotonic=now)
-                self._observations[resource] = continued
-                self._persist_observations()
-                return continued
-            # A new period must fence writers in older CLI processes.  They
-            # may still have this resource's previous clock in memory.
-            self.interrupt_observations(resource)
-            required = self.heartbeat_interval_seconds * self.missed_heartbeat_count
-            observation = StaleObservation(
-                resource=resource,
-                oid=snapshot.oid,
-                generation=snapshot.record.generation,
-                heartbeat_sequence=snapshot.record.heartbeat_sequence,
-                observed_since_monotonic=now,
-                last_observed_monotonic=now,
-                ready_at_monotonic=now + required,
-                observation_token=_new_id(),
-                takeover_operation_id=_new_id(),
-                takeover_generation=_new_id(),
-            )
-            self._observations[resource] = observation
+        old = self._observations.get(resource)
+        if (
+            old is not None
+            and old.oid == snapshot.oid
+            and old.generation == snapshot.record.generation
+            and old.heartbeat_sequence == snapshot.record.heartbeat_sequence
+            and 0 <= now - old.last_observed_monotonic <= self._max_observation_gap
+            and now >= old.observed_since_monotonic
+        ):
+            continued = replace(old, last_observed_monotonic=now)
+            self._observations[resource] = continued
             self._persist_observations()
-            return observation
+            return continued
+        # A new period must fence writers in older CLI processes.  They
+        # may still have this resource's previous clock in memory.
+        self._interrupt_observations(resource)
+        required = self.heartbeat_interval_seconds * self.missed_heartbeat_count
+        observation = StaleObservation(
+            resource=resource,
+            oid=snapshot.oid,
+            generation=snapshot.record.generation,
+            heartbeat_sequence=snapshot.record.heartbeat_sequence,
+            observed_since_monotonic=now,
+            last_observed_monotonic=now,
+            ready_at_monotonic=now + required,
+            observation_token=_new_id(),
+            takeover_operation_id=_new_id(),
+            takeover_generation=_new_id(),
+        )
+        self._observations[resource] = observation
+        self._persist_observations()
+        return observation
 
     def interrupt_observations(self, resource: ResourceIdentity | None = None) -> None:
         """Forget stale-claim continuity after the observer cannot confirm remote state.
@@ -1168,28 +1197,34 @@ class SharedAuthority:
         """
         if resource is not None and not isinstance(resource, ResourceIdentity):
             raise TypeError("stale observation interruption requires a ResourceIdentity")
-        with self._lock:
-            store = self._observation_store
-            interrupt = getattr(store, "interrupt_observer_observations", None)
-            if callable(interrupt):
-                epoch, epoch_changed = interrupt(
-                    self._observer_id,
-                    None if resource is None else self._resource_key(resource),
-                    expected_epoch=self._observation_epoch,
-                )
-                self._observation_epoch = epoch
-                if resource is None or epoch_changed:
-                    # Do not adopt an epoch advanced by another process while
-                    # keeping this process's older resource clocks in memory.
-                    self._observations.clear()
-                else:
-                    self._observations.pop(resource, None)
+        transaction = getattr(self._observation_store, "observation_transaction", nullcontext)
+        with self._lock, transaction():
+            self._interrupt_observations(resource)
+
+    def _interrupt_observations(self, resource: ResourceIdentity | None) -> None:
+        store = self._observation_store
+        interrupt = getattr(store, "interrupt_observer_observations", None)
+        if callable(interrupt):
+            epoch, epoch_changed = interrupt(
+                self._observer_id,
+                None if resource is None else self._resource_key(resource),
+                expected_epoch=self._observation_epoch,
+            )
+            self._observation_epoch = epoch
+            if resource is None or epoch_changed:
+                # Do not adopt an epoch advanced by another process while
+                # keeping this process's older resource clocks in memory.
+                self._observations.clear()
             else:
-                if resource is None:
-                    self._observations.clear()
-                else:
-                    self._observations.pop(resource, None)
-                self._persist_observations()
+                self._observations.pop(resource, None)
+        else:
+            if store is None:
+                self._observation_epoch += 1
+            if resource is None:
+                self._observations.clear()
+            else:
+                self._observations.pop(resource, None)
+            self._persist_observations()
 
     @_serialize_resources("resource")
     def takeover(
@@ -1205,8 +1240,8 @@ class SharedAuthority:
         _validate_identity_text(run_id, "run_id")
         if observation.resource != resource:
             raise ClaimConflict("stale observation belongs to a different resource")
-        self._assert_observation_epoch_current()
         with self._lock:
+            self._assert_observation_current(observation)
             known = self._observations.get(resource)
             if known is None or known.observation_token != observation.observation_token:
                 raise ClaimConflict("stale observation is unknown or was reset")
@@ -1948,7 +1983,7 @@ class SharedAuthority:
                 )
             except (KeyError, TypeError, ValueError):
                 continue
-        self._observations.update(loaded)
+        self._observations = loaded
 
     def _persist_observations(self) -> None:
         store = self._observation_store
@@ -1985,7 +2020,7 @@ class SharedAuthority:
     def _clear_observation(self, resource: ResourceIdentity) -> None:
         self.interrupt_observations(resource)
 
-    def _assert_observation_epoch_current(self) -> None:
+    def _assert_observation_current(self, observation: StaleObservation) -> None:
         store = self._observation_store
         if store is None:
             return
@@ -1995,9 +2030,10 @@ class SharedAuthority:
         )
         if epoch == self._observation_epoch:
             return
-        with self._lock:
-            self._observations.clear()
-            self._observation_epoch = epoch
+        self._load_observations()
+        current = self._observations.get(observation.resource)
+        if current is not None and current.observation_token == observation.observation_token:
+            return
         raise ClaimConflict("stale observation continuity was interrupted in another CLI process")
 
 
