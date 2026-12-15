@@ -248,6 +248,41 @@ class SharedWorkerEntryTest(unittest.TestCase):
         new_head = self._run_controller_fix(merge_head, script, checkpoint={"max_file_bytes": 256})
         self.assertNotIn("archive.txt", git(self.workspace, "ls-tree", "--name-only", new_head).splitlines())
 
+    def _merge_with_large_archive(self, *, archive_in_pr: bool, archive_in_base: bool) -> str:
+        git(self.workspace, "branch", "base")
+        archive = self.workspace / "archive.txt"
+        if archive_in_pr:
+            archive.write_bytes(b"x" * 257)
+            git(self.workspace, "add", "archive.txt")
+        (self.workspace / "tracked.txt").write_text("pull request\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "PR edit")
+        git(self.workspace, "checkout", "base")
+        if archive_in_base:
+            archive.write_bytes(b"x" * 257)
+            git(self.workspace, "add", "archive.txt")
+            git(self.workspace, "commit", "-qm", "add base archive")
+            if not archive_in_pr:
+                git(self.workspace, "rm", "archive.txt")
+        (self.workspace / "tracked.txt").write_text("updated base\n", encoding="utf-8")
+        git(self.workspace, "commit", "-qam", "base edit")
+        merge_head = git(self.workspace, "rev-parse", "HEAD")
+        git(self.workspace, "checkout", "main")
+        script = (
+            "assert '<<<<<<<' in Path('tracked.txt').read_text(); "
+            "Path('tracked.txt').write_text('resolved\\n'); "
+            "subprocess.run(['git', 'add', 'tracked.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '--no-edit'], check=True)"
+        )
+        return self._run_controller_fix(merge_head, script, checkpoint={"max_file_bytes": 256})
+
+    def test_controller_fixer_imports_a_merge_after_base_archive_removal(self) -> None:
+        new_head = self._merge_with_large_archive(archive_in_pr=False, archive_in_base=True)
+        self.assertNotIn("archive.txt", git(self.workspace, "ls-tree", "--name-only", new_head).splitlines())
+
+    def test_controller_fixer_imports_a_merge_with_archive_from_pr_head(self) -> None:
+        new_head = self._merge_with_large_archive(archive_in_pr=True, archive_in_base=False)
+        self.assertEqual(git(self.workspace, "show", f"{new_head}:archive.txt"), "x" * 257)
+
     def test_controller_fixer_recreates_an_autostaged_conflict(self) -> None:
         git(self.workspace, "branch", "base")
         (self.workspace / "tracked.txt").write_text("pull request\n", encoding="utf-8")
