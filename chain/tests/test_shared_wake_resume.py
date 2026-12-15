@@ -318,6 +318,17 @@ class SharedWakeResumeTest(unittest.TestCase):
         )
         return ctx, pc, authority
 
+    def test_build_error_finish_parks_shared_retry_deadline(self):
+        ctx, pc, authority = self.finish_context([PARKED_AT])
+        ctx.shared.owner.kind = "issue"
+        ctx.shared.owner.resource = ResourceIdentity(REPO, ResourceKind.ISSUE, PR)
+        ctx.shared.build_error_retry_at = 2000
+        pc.issue_set = Mock()
+        with patch.object(shared_steps, "_visibility"), patch.object(shared_steps, "_deactivate"):
+            status = shared_steps.finish(ctx, "BUILD-ERROR", {"group": "waiting"})
+        self.assertEqual(status, "BUILD-ERROR")
+        self.assertEqual(authority.park.call_args.kwargs["wake_condition"], "build-error-until:2000")
+
     def test_land_stop_finish_counts_attempt_and_parks_after_final_projection_time(self):
         provider_time = [PARKED_AT]
         ctx, pc, authority = self.finish_context(provider_time)

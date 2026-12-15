@@ -37,6 +37,8 @@ jobs:
       - name: Tools the tests use
         run: |
           python -m pip install --quiet ruff pytest
+      - name: Verify workflow configuration matches the kit
+        run: python -B bin/pr-chain-check-config docs/specs/github-coordination/proposed/config.example.json
       - name: Tests
         run: |
           fail=0
