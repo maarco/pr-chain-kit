@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -131,3 +132,44 @@ def test_build_stops_before_builder_when_preflight_closes_issue():
             assert calls[0] == "cleanup"
             assert calls[1][0] == "BUILD-ERROR"
             assert calls[1][1]["retry_at"] > 0
+
+
+def test_retry_initializes_budget_after_old_worktree_is_archived():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        issue = root / "issues" / "34"
+        issue.mkdir(parents=True)
+        worktree = issue / "checkout"
+        worktree.mkdir()
+        (issue / "STATE.json").write_text('{}')
+
+        def issue_dir(_number):
+            issue.mkdir(parents=True, exist_ok=True)
+            return issue
+
+        def save_budget(_number, **values):
+            (issue / "STATE.json").write_text(json.dumps(values))
+
+        def preflight(*_args, **_kwargs):
+            assert json.loads((issue / "STATE.json").read_text())["budget"]["usd"] == 10
+            return "closed"
+
+        def command(*args, **_kwargs):
+            return subprocess.CompletedProcess(args, 0, "base\n" if "rev-parse" in args else "", "")
+
+        with patch.multiple(
+            pc, STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", WORK=root,
+            CHECKOUT=root, LEDGER=root / "ledger", DRY=False,
+            gh_json=lambda *args: [] if args[:2] == ("pr", "list") else
+                {"number": 34, "title": "Example", "body": "", "state": "OPEN"},
+            sh=command, claim=lambda _key: True, issue_dir=issue_dir,
+            wt_for=lambda _directory: worktree, drop_wt=lambda path: shutil.rmtree(path),
+            make_wt=lambda path, *_args, **_kwargs: path.mkdir(), issue_set=save_budget,
+            preflight_issue=preflight, ledger=lambda **_kwargs: None,
+            issue_end=lambda _number, status, _why: status,
+        ), patch.object(pc.config, "SHARED_CONFIG", None), patch.object(
+            pc.CFG, "budgets", {"enabled": True}
+        ), patch.object(pc.budgets, "estimate", return_value={"size": "small", "basis": "test"}), patch.object(
+            pc.budgets, "resolve", return_value={"usd": 10}
+        ):
+            assert pc.build_issue(34, SimpleNamespace(build_model="fixture")) == "CLOSED"

@@ -4993,15 +4993,6 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state")
     if info["state"] != "OPEN":
         return issue_end(n, "CLOSED", f"issue is {info['state']}")
-    if CFG.budgets["enabled"] and not DRY:
-        state_existed = (d / "STATE.json").exists()
-        planned = budgets.estimate(info.get("body") or "", CFG.budgets)
-        override = CFG.budgets.get("overrides", {}).get(str(n))
-        selected = budgets.resolve(planned["size"], override, CFG.budgets)
-        selected.update(basis=planned["basis"], estimate=planned)
-        issue_set(n, budget=selected)
-        if not state_existed and not LEDGER.exists():
-            ledger(stage="budget-plan", pr=f"i{n}")
     if not DRY:
         ledger(issue=n, stage="issue-start")
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", CFG.branch, check=True)
@@ -5050,6 +5041,15 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
             make_wt(wt, f"refs/pr-chain/resume/{n}")
         else:
             make_wt(wt, main, branch=branch)
+    if CFG.budgets["enabled"] and not DRY:
+        state_existed = (d / "STATE.json").exists()
+        planned = budgets.estimate(info.get("body") or "", CFG.budgets)
+        override = CFG.budgets.get("overrides", {}).get(str(n))
+        selected = budgets.resolve(planned["size"], override, CFG.budgets)
+        selected.update(basis=planned["basis"], estimate=planned)
+        issue_set(n, budget=selected)
+        if not state_existed and not LEDGER.exists():
+            ledger(stage="budget-plan", pr=f"i{n}")
     restored_work = restored_path is not None and (
         sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip() != main
         or bool(sh("git", "-C", str(wt), "status", "--porcelain", check=True).stdout.strip())
