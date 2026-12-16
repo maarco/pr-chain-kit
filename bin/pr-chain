@@ -1125,7 +1125,10 @@ def die(pr, status, why):
     if status == "LAND-STOPPED" and not DRY:  # ready+approved+green = the merge bot merges it: a refused merge goes back to draft
         sh("gh", "pr", "ready", str(pr), "-R", REPO, "--undo")  # (#549 merged by itself after its merge was refused, 11-14)
     if status in ("MERGED", "CLOSED") and not DRY:  # a resolved PR must not keep the approval label
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        try:  # shared resume has no owner, so this write is refused there; it must not abort the pass (#426)
+            sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        except (Exception, github.Limited) as e:  # noqa: BLE001 - a label must never change how a chain ended
+            log(f"#{pr} label failed: {str(e)[:120]}")
     try:  # this chain is over: its worktrees and code indexes go now (a merged or closed PR also loses the dirty ones), so the disk does not fill
         cleanup_pr(pr, force=status in ("MERGED", "CLOSED"))
     except Exception as e:  # noqa: BLE001 - tidying up must never change how a chain ended
@@ -6228,6 +6231,17 @@ def shared_resume_all(a):
             except ValueError:
                 continue
             by_number[number] = state
+    # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
+    # An unreadable PR stays in the list; the shared run decides what to do with it.
+    results = []
+    for number in list(by_number):
+        try:
+            state = pr_info(number)["state"]
+        except Exception:  # noqa: BLE001 -- transport, timeout or shape errors leave the PR to the shared run
+            continue
+        if state != "OPEN":
+            del by_number[number]
+            results.append((number, die(number, "MERGED" if state == "MERGED" else "CLOSED", f"PR is {state}")))
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -6245,7 +6259,6 @@ def shared_resume_all(a):
             by_number[number] = state
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
-    results = []
     a.land = True
     for number, state in sorted(by_number.items()):
         if STOPFILE.exists():
