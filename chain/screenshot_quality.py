@@ -14,6 +14,7 @@ def screenshot_color_count(path, limit=5):
         width = height = bit_depth = color_type = None
         palette = transparency = None
         image_data = bytearray()
+        seen_ihdr = seen_idat = seen_iend = idat_ended = False
         offset = 8
         while offset + 12 <= len(data):
             length = struct.unpack_from(">I", data, offset)[0]
@@ -22,24 +23,47 @@ def screenshot_color_count(path, limit=5):
                 return 0
             kind = data[offset + 4:offset + 8]
             content = data[offset + 8:end]
-            if kind == b"IHDR" and len(content) == 13:
+            expected_crc = struct.unpack_from(">I", data, end)[0]
+            actual_crc = zlib.crc32(data[offset + 4:end]) & 0xFFFFFFFF
+            if (offset == 8 and kind != b"IHDR") or actual_crc != expected_crc:
+                return 0
+            if seen_idat and kind != b"IDAT":
+                idat_ended = True
+            if kind == b"IHDR":
+                if seen_ihdr or offset != 8 or len(content) != 13:
+                    return 0
+                seen_ihdr = True
                 width, height, bit_depth, color_type, compression, method, interlace = struct.unpack(
                     ">IIBBBBB", content
                 )
                 if compression or method or interlace:
                     return 0
             elif kind == b"PLTE":
+                if (not seen_ihdr or seen_idat or palette is not None or not 3 <= len(content) <= 768
+                        or len(content) % 3):
+                    return 0
                 palette = content
             elif kind == b"tRNS":
+                if not seen_ihdr or seen_idat or transparency is not None:
+                    return 0
                 transparency = content
             elif kind == b"IDAT":
+                if not seen_ihdr or idat_ended:
+                    return 0
+                seen_idat = True
                 image_data.extend(content)
             elif kind == b"IEND":
+                if not seen_ihdr or not seen_idat or content or end + 4 != len(data):
+                    return 0
+                seen_iend = True
+                offset = end + 4
                 break
+            elif not (kind[0] & 0x20):
+                return 0
             offset = end + 4
 
         channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
-        if (not width or not height or width * height > 50_000_000 or bit_depth != 8
+        if (not seen_iend or not width or not height or width * height > 50_000_000 or bit_depth != 8
                 or channels is None or not image_data):
             return 0
         row_size = width * channels
