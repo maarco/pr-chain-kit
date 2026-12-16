@@ -72,6 +72,50 @@ class SharedPublicationTests(unittest.TestCase):
         Visibility(other, snap, config, request=request).event("started", message="Build started")
         self.assertEqual(len(sent), 1)
 
+    def test_pre_node_visibility_waits_for_inflight_checkpoint_comment(self):
+        snap = self.claim(48, ResourceKind.ISSUE)
+        authority = self.hosts[0]
+        post_started, finish_post = threading.Event(), threading.Event()
+        comments, failures = [], []
+
+        def request(method, path, body=None, **kwargs):
+            if path == "user":
+                return {"login": "controller"}
+            if path.endswith("/comments") and method == "POST":
+                post_started.set()
+                if not finish_post.wait(5):
+                    raise TimeoutError("test did not release the checkpoint comment POST")
+                comment = {"id": 101, "user": {"login": "controller"}, "body": body["body"]}
+                comments.append(comment)
+                return comment
+            if path.endswith("/comments") and method == "GET":
+                return list(comments)
+            raise AssertionError((method, path))
+
+        config = {"stage_labels": {}}
+
+        def publish_checkpoint():
+            try:
+                Visibility(authority, snap, config, request=request).event(
+                    "checkpoint", message="Checkpoint saved"
+                )
+            except Exception as exc:  # noqa: BLE001 - relay thread exceptions to the test runner
+                failures.append(exc)
+
+        publisher = threading.Thread(target=publish_checkpoint)
+        publisher.start()
+        self.assertTrue(post_started.wait(5), "checkpoint comment POST did not start")
+        release = threading.Timer(0.5, finish_post.set)
+        release.start()
+        try:
+            Visibility(authority, snap, config, request=request).event("before-node")
+        finally:
+            finish_post.set()
+            publisher.join(5)
+            release.join(5)
+        self.assertFalse(publisher.is_alive(), "checkpoint comment publisher did not finish")
+        self.assertEqual(failures, [])
+
     def test_visible_labels_preserve_human_blockers_and_reconcile_lost_ack(self):
         snap = self.claim(34)
         labels = {"human-added", "chain/needs-person"}
