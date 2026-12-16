@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -489,6 +490,55 @@ class SharedCheckpointTest(unittest.TestCase):
                     run_id="run-1",
                     config_version=current_version,
                 )
+
+        self.assertEqual(restored.manifest["stage"], "BUILD")
+
+    def test_operator_adoption_restores_checkpoint_saved_with_legacy_fingerprint(self):
+        repo = make_repo(self.tmp / "legacy-required-check-change")
+        resource = self.resource
+        old_manifest = {"settings": {"accounts": {"checks": ["test (3.11)"]}}}
+        old_version = hashlib.sha256(
+            json.dumps(old_manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        ).hexdigest()
+        checkpoint = capture_checkpoint(
+            repo,
+            repository=resource.repository,
+            resource=resource,
+            generation="generation-1",
+            run_id="run-1",
+            stage="BUILD",
+            config_version=old_version,
+        )
+        manifest = {"settings": {"accounts": {"checks": ["package", "test (3.14)"]}}}
+        current_version = shared_steps.checkpoint_config_version(manifest)
+        state_path = self.tmp / "issues" / str(resource.number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"checkpoint_adopted_config_version": current_version}),
+            encoding="utf-8",
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, WORK=self.tmp, state_path=lambda _number: state_path),
+            shared=SimpleNamespace(config=manifest, workflow={}),
+        )
+
+        def validate_saved_checkpoint(_authority, _resource, *, config_version, **_kwargs):
+            return validate_checkpoint(
+                repo,
+                checkpoint.commit_oid,
+                repository=resource.repository,
+                resource=resource,
+                generation="generation-1",
+                run_id="run-1",
+                config_version=config_version,
+            )
+
+        with patch.object(shared_steps, "_authority", return_value=object()), patch.object(
+            shared_checkpoint,
+            "read_checkpoint_manifest_for_resource",
+            side_effect=validate_saved_checkpoint,
+        ):
+            restored = shared_steps._read_remote_checkpoint(ctx, resource)
 
         self.assertEqual(restored.manifest["stage"], "BUILD")
 

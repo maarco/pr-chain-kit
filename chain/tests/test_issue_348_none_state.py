@@ -117,6 +117,30 @@ def scenario_status_names_stranded_issue():
           "stranded checkpoint: issue #82" in output and "stranded checkpoint: PR #419" in output, True)
 
 
+def scenario_adopt_checkpoint_records_current_configuration():
+    work = fresh_work("adopt-checkpoint")
+    write_state(work / "issues" / "82", {"why": "checkpoint configuration version does not match"})
+    write_state(work / "prs" / "419", {"why": "checkpoint configuration version does not match"})
+    previous_config = pc.config.SHARED_CONFIG
+    previous_version = pc.chain_engine.shared_steps.checkpoint_config_version
+    pc.config.SHARED_CONFIG = {}
+    pc.chain_engine.shared_steps.checkpoint_config_version = lambda _manifest: "current-version"
+    try:
+        pc.cmd_adopt_checkpoint(types.SimpleNamespace(kind="issue", number=82))
+        pc.cmd_adopt_checkpoint(types.SimpleNamespace(kind="pr", number=419))
+    finally:
+        pc.config.SHARED_CONFIG = previous_config
+        pc.chain_engine.shared_steps.checkpoint_config_version = previous_version
+    issue = json.loads((work / "issues" / "82" / "STATE.json").read_text())
+    pr = json.loads((work / "prs" / "419" / "STATE.json").read_text())
+    check("adoption records the current configuration for issue and PR",
+          issue.get("checkpoint_adopted_config_version") == "current-version"
+          and pr.get("checkpoint_adopted_config_version") == "current-version", True)
+    check("adoption clears the stranded mismatch reason",
+          "checkpoint configuration version does not match" not in issue.get("why", "")
+          and "checkpoint configuration version does not match" not in pr.get("why", ""), True)
+
+
 def scenario_board_batch_ready():
     work = fresh_work("board")
     write_state(work / "prs" / "12", {"status": "BATCH-READY", "head": "abc123def"})
@@ -136,6 +160,7 @@ def scenario_doctor_issue_folder():
 for name, fn in [("die with no PR", scenario_die_none), ("set_state with no PR", scenario_set_state_none),
                  ("state_path with no PR", scenario_state_path_none), ("status with a stray folder", scenario_status_stray_folder),
                  ("status names stranded issue", scenario_status_names_stranded_issue),
+                 ("adopt checkpoint for issue and PR", scenario_adopt_checkpoint_records_current_configuration),
                  ("board BATCH-READY scan", scenario_board_batch_ready), ("doctor issue folder", scenario_doctor_issue_folder)]:
     scenario(name, fn)
 
