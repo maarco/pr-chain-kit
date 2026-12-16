@@ -58,6 +58,7 @@ jobs:
         # The test files are independent scripts: run one per core, then report in file order with the same
         # ok/FAIL lines the chain reads from CI logs (#430). Serial took ~9.5 minutes on macOS, parallel ~3.
         run: |
+          rm -f chain/tests/*.failed  # a marker left by an earlier run in a reused workspace is not this run's result
           printf '%s\n' chain/tests/test_*.py |
             xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} sh -c 'python -B "$1" > "$1.log" 2>&1 || touch "$1.failed"' _ {}
           fail=0
