@@ -1125,7 +1125,10 @@ def die(pr, status, why):
     if status == "LAND-STOPPED" and not DRY:  # ready+approved+green = the merge bot merges it: a refused merge goes back to draft
         sh("gh", "pr", "ready", str(pr), "-R", REPO, "--undo")  # (#549 merged by itself after its merge was refused, 11-14)
     if status in ("MERGED", "CLOSED") and not DRY:  # a resolved PR must not keep the approval label
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        try:  # shared resume has no owner, so this write is refused there; it must not abort the pass (#426)
+            sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        except (Exception, github.Limited) as e:  # noqa: BLE001 - a label must never change how a chain ended
+            log(f"#{pr} label failed: {str(e)[:120]}")
     try:  # this chain is over: its worktrees and code indexes go now (a merged or closed PR also loses the dirty ones), so the disk does not fill
         cleanup_pr(pr, force=status in ("MERGED", "CLOSED"))
     except Exception as e:  # noqa: BLE001 - tidying up must never change how a chain ended
@@ -6220,7 +6223,7 @@ def shared_resume_all(a):
     for number in list(by_number):
         try:
             state = pr_info(number)["state"]
-        except (RuntimeError, KeyError, TypeError):
+        except Exception:  # noqa: BLE001 -- transport, timeout or shape errors leave the PR to the shared run
             continue
         if state != "OPEN":
             del by_number[number]
