@@ -51,20 +51,22 @@ def test_cli_review_closes_with_evidence_and_waits_for_open_pr():
             return {"rc": 0}
 
         with patch.multiple(
-            pc, gh_json=github, sh=command, run_agent=agent, CHECKOUT=root,
+            pc, gh_json=github, sh=command, run_agent=agent, CHECKOUT=root, WORK=root, WT_ROOT=root / "wt",
+            make_wt=lambda path, *_args, **_kwargs: path.mkdir(parents=True),
+            drop_wt=lambda path, *_args, **_kwargs: shutil.rmtree(path, ignore_errors=True),
             STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD",
         ), patch.object(pc.config, "prompt_file", return_value=ROOT / "chain/prompts/issue-preflight.md"):
-            assert pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, root, "abc123") == "closed"
+            assert pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, "abc123") == "closed"
             assert [action[2] for action in actions] == ["comment", "close"]
             assert "The same behavior is requested." in actions[0][-1]
             actions.clear()
             decision.update(outcome="COVERED_BY_OPEN_PR", related_issue=None, related_pr=25, comment="")
-            assert pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, root, "abc123") == {"wait_pr": 25}
+            assert pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, "abc123") == {"wait_pr": 25}
             assert not actions
             decision.update(outcome="CLOSE_FIXED", related_pr=None, comment="Fixed.")
             with patch.object(pc, "sh", return_value=subprocess.CompletedProcess([], 0, "newhead refs/heads/main\n", "")):
                 try:
-                    pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, root, "abc123")
+                    pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, "abc123")
                 except ValueError as exc:
                     assert "base branch changed" in str(exc)
                 else:
