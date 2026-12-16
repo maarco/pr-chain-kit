@@ -783,6 +783,36 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIn("issue #34", self.ctx.why)
         self.pc.issue_set.assert_called_once_with(34, why=self.ctx.why)
 
+    def test_checkpoint_configuration_warning_clears_after_restore_succeeds(self):
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)
+        claim = SimpleNamespace(
+            record=SimpleNamespace(resource=resource, checkpoint_oid="a" * 40),
+            oid="claim-oid",
+        )
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({
+                "why": "cannot resume issue #34: checkpoint configuration version does not match"
+            }),
+            encoding="utf-8",
+        )
+
+        def issue_set(number, **fields):
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            saved.update(fields)
+            state_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        self.pc.log = Mock()
+        remote = SimpleNamespace(claim_snapshot=SimpleNamespace(oid=claim.oid))
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertTrue(shared_steps._can_restore_claim(self.ctx, claim))
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["why"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
