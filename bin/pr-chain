@@ -5664,7 +5664,7 @@ def ui_review(pr, rnd, head, a):
                 shooter_retries = set(retry_record.get("retried", [])) if isinstance(retry_record, dict) else set()
             except (OSError, json.JSONDecodeError):
                 shooter_retries = set()
-            if set(blank) & shooter_retries:
+            if {Path(name).stem for name in blank} & shooter_retries:
                 screenshot_failure = sorted(set(blank))
                 log(f"#{pr} UI screenshots remain blank after the shooter's retry: {', '.join(screenshot_failure)}")
             else:
