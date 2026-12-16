@@ -459,6 +459,39 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertIsNone(authority.store.read_ref(ref))
         self.assertIsNone(authority.read(self.resource).record.checkpoint_oid)
 
+    def test_changed_required_checks_do_not_strand_a_checkpoint(self):
+        repo = make_repo(self.tmp / "required-check-change")
+        manifest = {"settings": {"accounts": {"checks": ["test (3.11)"]}}}
+        config = shared_steps.config
+        with patch.object(config, "SHARED_CONFIG", manifest), patch.object(
+            config.CFG, "checks", ("test (3.11)",)
+        ):
+            old_version = shared_steps.checkpoint_config_version(manifest)
+            checkpoint = capture_checkpoint(
+                repo,
+                repository=self.resource.repository,
+                resource=self.resource,
+                generation="generation-1",
+                run_id="run-1",
+                stage="BUILD",
+                config_version=old_version,
+            )
+            with patch.object(
+                config.CFG, "checks", ("package", "test (3.14)")
+            ):
+                current_version = shared_steps.checkpoint_config_version(manifest)
+                restored = validate_checkpoint(
+                    repo,
+                    checkpoint.commit_oid,
+                    repository=self.resource.repository,
+                    resource=self.resource,
+                    generation="generation-1",
+                    run_id="run-1",
+                    config_version=current_version,
+                )
+
+        self.assertEqual(restored.manifest["stage"], "BUILD")
+
     def test_real_authority_publishes_checkpoint_and_another_clone_restores_it(self):
         remote, repo = make_remote_repo(self.tmp / "remote-case")
         resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 11)
