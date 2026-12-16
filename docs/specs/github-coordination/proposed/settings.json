@@ -25,10 +25,8 @@
     },
     "checks": [
       "package",
-      "tests (macos-latest, 3.11)",
-      "tests (macos-latest, 3.13)",
-      "tests (ubuntu-latest, 3.11)",
-      "tests (ubuntu-latest, 3.13)"
+      "tests (macos-latest, 3.14)",
+      "tests (ubuntu-latest, 3.14)"
     ]
   },
   "paths": {

@@ -45,7 +45,7 @@ for requirement, remedy in (("git", "install Git"), ("gh", "install gh"),
     assert requirement.lower() in result.stdout.lower(), result.stdout
     assert remedy.lower() in result.stdout.lower(), result.stdout
 assert "dry run" in result.stdout.lower(), result.stdout
-assert "Python 3.11+" in result.stdout, result.stdout
+assert "Python 3.14+" in result.stdout, result.stdout
 assert "git clone https://github.com/owner/project.git ~/src/project" in result.stdout, result.stdout
 assert not cfg_dir.exists(), "dry run wrote configuration files"
 

@@ -29,11 +29,12 @@ When `[ui] frontend_dir` is set, stage worktrees with the checkout's lockfile sh
 Stages with a different lockfile install their own dependencies. Shared installs are stored under the work folder
 and retained when the checkout lockfile changes, so stages already using an older install can finish safely.
 
-`[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
-agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
+`[accounts] checks` must be a TOML string list; a scalar string is rejected as a configuration error. Names containing
+commas stay intact. The chain passes the list to agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing
+comma-separated `KIT_CHECKS` values remain supported.
 The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
 `chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
-entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.11)"]'`.
+entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.14)"]'`.
 
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
@@ -271,7 +272,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 ## Configuration reference
 
 Run `pr-chain init --shared DIR` to create a shared-workflow configuration in a new directory.
-At the required CI checks prompt, paste a single-line JSON array when a check name contains a comma, for example `["package", "tests (ubuntu-latest, 3.11)"]`. Simple names can still be entered as a comma-separated list.
+At the required CI checks prompt, paste a single-line JSON array when a check name contains a comma, for example `["package", "tests (ubuntu-latest, 3.14)"]`. Simple names can still be entered as a comma-separated list.
 Run `pr-chain validate-config DIR/config.json` to check role coverage, prompt paths, graph dead ends
 and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This manifest has
 `schema_version` set to 1. Its `files` map resolves the `settings`, `workflow`,

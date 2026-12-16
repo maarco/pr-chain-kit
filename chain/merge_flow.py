@@ -482,7 +482,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prs", help="comma-separated PR numbers in ready order; default: every ready PR")
     parser.add_argument(
         "--checks", default="",
-        help='required check names, comma separated or json:["tests (linux, 3.11)"]. Default: every check',
+        help='required check names, comma separated or json:["tests (linux, 3.14)"]. Default: every check',
     )
     parser.add_argument("--json", type=Path, help="also write the plan here")
     parser.add_argument("--open", action="store_true", help="push the window commit and open its PR")

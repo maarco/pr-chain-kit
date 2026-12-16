@@ -24,7 +24,7 @@ Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, 
 
 ### 1. Prepare the target repository and accounts
 
-Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.11+, Git,
+Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.14+, Git,
 [`uv`](https://docs.astral.sh/uv/), the GitHub CLI (`gh`), and the Claude Code or Codex CLI. Authenticate the agent
 CLI and check that the models you choose are available to your account. The kit can manage one target repo per config.
 
@@ -63,7 +63,7 @@ Alternatively, run each command with `uvx --from git+https://github.com/maarco/p
 checks. It writes `~/.config/pr-chain/pr-chain.toml` and copies editable model files beside it. An existing config is
 not replaced unless you use `init --force`; back it up or edit it instead. `PR_CHAIN_CONFIG` selects another config.
 Enter checks as a comma-separated list such as `package,ci/tests`. If a name contains a comma, enter a JSON array
-such as `["package", "tests (ubuntu-latest, 3.11)"]` (or a `json:`-prefixed array).
+such as `["package", "tests (ubuntu-latest, 3.14)"]` (or a `json:`-prefixed array).
 
 The checks in `init` only verify Python, tool availability, a `gh` login, and that the checkout directory exists.
 They do not verify the clone's remote, both accounts' access, agent authentication, GitHub rules, or the complete

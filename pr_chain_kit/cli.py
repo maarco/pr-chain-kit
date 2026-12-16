@@ -170,12 +170,12 @@ def init(args):
     if dry_run:
         print(f"dry run: would write shared config in {shared}" if shared else
               "dry run: would write pr-chain.toml, models.json, commands.json, and profiles.json")
-        print("dry run: would check Python 3.11+, git, GitHub CLI login, an agent CLI, and the local checkout")
+        print("dry run: would check Python 3.14+, git, GitHub CLI login, an agent CLI, and the local checkout")
 
     missing = []
     # Keep this check for source installs that bypass the package's Python-version guard.
-    if sys.version_info < (3, 11):  # noqa: UP036
-        missing.append("Python 3.11+ (install Python 3.11 or newer)")
+    if sys.version_info < (3, 14):  # noqa: UP036
+        missing.append("Python 3.14+ (install Python 3.14 or newer)")
     if not shutil.which("git"):
         missing.append("git (install Git)")
     gh = shutil.which("gh")
