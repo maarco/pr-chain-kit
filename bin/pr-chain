@@ -6214,6 +6214,17 @@ def shared_resume_all(a):
             except ValueError:
                 continue
             by_number[number] = state
+    # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
+    # An unreadable PR stays in the list; the shared run decides what to do with it.
+    results = []
+    for number in list(by_number):
+        try:
+            state = pr_info(number)["state"]
+        except (RuntimeError, KeyError, TypeError):
+            continue
+        if state != "OPEN":
+            del by_number[number]
+            results.append((number, die(number, "MERGED" if state == "MERGED" else "CLOSED", f"PR is {state}")))
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -6231,7 +6242,6 @@ def shared_resume_all(a):
             by_number[number] = state
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
-    results = []
     a.land = True
     for number, state in sorted(by_number.items()):
         if STOPFILE.exists():
