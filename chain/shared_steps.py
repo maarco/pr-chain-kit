@@ -231,6 +231,11 @@ def checkpoint_config_version(manifest):
         accounts = settings.setdefault("accounts", {})
         accounts["checks"] = list(config.CFG.checks)
         accounts["merger"] = config.CFG.merger
+    accounts = settings.get("accounts")
+    if isinstance(accounts, dict):
+        # Required checks are evaluated against the current CI configuration on resume;
+        # renaming a check does not change the saved workflow state being restored.
+        accounts.pop("checks", None)
     return hashlib.sha256(
         json.dumps(
             data, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -1043,6 +1048,15 @@ def _can_restore_claim(ctx, snapshot):
     import shared_checkpoint
     try:
         remote = _read_remote_checkpoint(ctx, snapshot.record.resource)
+    except shared_checkpoint.CheckpointConfigurationMismatch as exc:
+        ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
+        ctx.pc.log(ctx.why)
+        if not _read_only_observer(ctx):
+            kind = snapshot.record.resource.kind.value
+            writer = getattr(ctx.pc, "issue_set" if kind == "issue" else "set_state", None)
+            if callable(writer):
+                writer(snapshot.record.resource.number, why=ctx.why)
+        return False
     except shared_checkpoint.CheckpointError as exc:
         ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
         ctx.pc.log(ctx.why)
@@ -1214,8 +1228,13 @@ def remote_resume_candidates(ctx):
             continue
         try:
             remote = _read_remote_checkpoint(ctx, resource)
-        except CheckpointConfigurationMismatch:
-            ctx.pc.log(f"parked PR #{number} requires a controller with the matching recovery configuration")
+        except CheckpointConfigurationMismatch as exc:
+            message = f"cannot resume parked PR #{number}: {exc}"
+            ctx.pc.log(message)
+            if not _read_only_observer(ctx):
+                writer = getattr(ctx.pc, "set_state", None)
+                if callable(writer):
+                    writer(number, why=message)
             continue
         except Exception as exc:
             raise SharedStepError(

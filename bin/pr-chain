@@ -7520,8 +7520,27 @@ def loop_slot_lines():
             for name, s in sorted(slots.items()) if isinstance(s, dict) and s.get("no_result_streak")]
 
 
+def stranded_checkpoint_lines():
+    lines = []
+    for kind, folder in (("issue", WORK / "issues"), ("PR", WORK / "prs")):
+        for path in folder.glob("*/STATE.json"):
+            name = path.parent.name
+            if not name.isascii() or not name.isdigit():
+                continue
+            try:
+                state = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(state, dict):
+                continue
+            why = state.get("why")
+            if isinstance(why, str) and "checkpoint configuration version does not match" in why:
+                lines.append(f"stranded checkpoint: {kind} #{int(name)}: {why[:160]}")
+    return sorted(lines)
+
+
 def cmd_status(_a):
-    for line in github_lines() + loop_slot_lines():
+    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
         print(line)
     for p in pr_state_files():
         s = json.loads(p.read_text())
