@@ -7539,6 +7539,32 @@ def stranded_checkpoint_lines():
     return sorted(lines)
 
 
+def cmd_adopt_checkpoint(a):
+    if a.number < 1:
+        raise SystemExit("pr-chain adopt-checkpoint: resource number must be positive")
+    if config.SHARED_CONFIG is None:
+        raise SystemExit("pr-chain adopt-checkpoint: shared recovery configuration is not loaded")
+    folder = "issues" if a.kind == "issue" else "prs"
+    path = WORK / folder / str(a.number) / "STATE.json"
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"pr-chain adopt-checkpoint: no readable saved state for {a.kind} #{a.number}") from exc
+    if not isinstance(state, dict):
+        raise SystemExit(f"pr-chain adopt-checkpoint: saved state for {a.kind} #{a.number} is invalid")
+    why = state.get("why")
+    if not isinstance(why, str) or "checkpoint configuration version does not match" not in why:
+        raise SystemExit(f"pr-chain adopt-checkpoint: {a.kind} #{a.number} has no recorded checkpoint configuration mismatch")
+    config_version = chain_engine.shared_steps.checkpoint_config_version(config.SHARED_CONFIG)
+    message = "checkpoint adoption requested under current recovery configuration; resume to verify and restore"
+    fields = {"checkpoint_adopted_config_version": config_version, "why": message}
+    if a.kind == "issue":
+        issue_set(a.number, **fields)
+    else:
+        set_state(a.number, **fields)
+    print(f"adoption recorded for {a.kind} #{a.number}; resume to verify and restore the checkpoint")
+
+
 def cmd_status(_a):
     for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
         print(line)
@@ -7600,6 +7626,9 @@ def main():
         if name in ("auto", "resume"):
             s.add_argument("--count", type=int, default=1, help="how many PRs to take, one after another")
     sub.add_parser("status")
+    adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")
+    adopt.add_argument("kind", choices=("issue", "pr"))
+    adopt.add_argument("number", type=int)
     rp = sub.add_parser("report", help="read-only: end states, review rounds, minutes, rests, reverts and fix follow-ups")
     rp.add_argument("--json", action="store_true", help="machine-readable output")
     rp.add_argument("--since", type=nonnegative_days, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
@@ -7651,6 +7680,8 @@ def main():
         cmd_pick(a)
     elif a.cmd == "status":
         cmd_status(a)
+    elif a.cmd == "adopt-checkpoint":
+        cmd_adopt_checkpoint(a)
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
         raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))

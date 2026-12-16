@@ -893,12 +893,39 @@ def _verify(ctx, kind, *, delay=True):
     return False
 
 
+def _checkpoint_state_path(ctx, resource):
+    kind = resource.kind.value
+    number = resource.number
+    work = getattr(ctx.pc, "WORK", None)
+    if work is None:
+        return None
+    folder = "prs" if kind == "pr" else "issues"
+    return Path(work) / folder / str(number) / "STATE.json"
+
+
+def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
+    path = _checkpoint_state_path(ctx, resource)
+    if path is None:
+        return False
+    try:
+        state = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(state, dict)
+        and state.get("checkpoint_adopted_config_version") == config_version
+    )
+
+
 def _read_remote_checkpoint(ctx, resource):
     import shared_checkpoint
 
     settings = (ctx.shared.workflow or {}).get("parallel_services", {}).get("checkpoint", {})
+    config_version = checkpoint_config_version(ctx.shared.config)
+    if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
+        config_version = None
     return shared_checkpoint.read_checkpoint_manifest_for_resource(
-        _authority(ctx), resource, config_version=checkpoint_config_version(ctx.shared.config),
+        _authority(ctx), resource, config_version=config_version,
         exclusions=settings.get("exclusions") or (),
         max_file_bytes=int(settings.get("max_file_bytes", 8 * 1024 * 1024)),
         max_total_bytes=int(settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -1061,7 +1088,31 @@ def _can_restore_claim(ctx, snapshot):
         ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
         ctx.pc.log(ctx.why)
         return False
-    return remote is not None and remote.claim_snapshot.oid == snapshot.oid
+    if remote is None or remote.claim_snapshot.oid != snapshot.oid:
+        return False
+    _clear_checkpoint_mismatch_reason(ctx, snapshot.record.resource)
+    if isinstance(getattr(ctx, "why", None), str) and "checkpoint configuration version does not match" in ctx.why:
+        ctx.why = ""
+    return True
+
+
+def _clear_checkpoint_mismatch_reason(ctx, resource):
+    if _read_only_observer(ctx):
+        return
+    path = _checkpoint_state_path(ctx, resource)
+    if path is None:
+        return
+    try:
+        state = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return
+    why = state.get("why") if isinstance(state, dict) else None
+    if not isinstance(why, str) or "checkpoint configuration version does not match" not in why:
+        return
+    kind = resource.kind.value
+    writer = getattr(ctx.pc, "issue_set" if kind == "issue" else "set_state", None)
+    if callable(writer):
+        writer(resource.number, why="")
 
 
 def _read_only_observer(ctx):
@@ -1248,6 +1299,7 @@ def remote_resume_candidates(ctx):
             or _claim_lifecycle(current) != "waiting"
         ):
             continue
+        _clear_checkpoint_mismatch_reason(ctx, resource)
         workflow_state = remote.manifest.get("workflow_state") or {}
         state = workflow_state.get("saved_state") if isinstance(workflow_state, dict) else None
         if isinstance(state, dict) and state.get("status") in statuses:
