@@ -280,6 +280,17 @@ def backoff_until(slot):
     return slot_health().get(slot, {}).get("next_start", 0)
 
 
+RESUME_SLOTS = ("resume", "resume2")  # #388: at most two resume children; the second starts only while the first is busy
+
+
+def resume_slot(running, last_resume, now, backoff_of):
+    """The resume slot a new `pr-chain resume` child may start in, or None. One start per 180 s. A second child runs only
+    while the first is still busy, so a resume stuck on one PR's fixer does not stop the rest (#388)."""
+    if now - last_resume <= 180:
+        return None
+    return next((s for s in RESUME_SLOTS if s not in running and now >= backoff_of(s)), None)
+
+
 def limited(res, rc):
     """A GitHub block ended this child: exit 75 (github.EX_LIMITED), or a RESULT line that starts with LIMITED."""
     return rc == github.EX_LIMITED or (res or "").startswith("LIMITED")
@@ -293,7 +304,7 @@ def slot_ended(slot, p, log, pos):
         end = github.paused_until()
         say(f"#{slot} stopped by a GitHub rate limit" + (f" until {hms(end)}" if end else ""))
         return
-    if not (str(slot).startswith(("build", "auto")) or slot == "resume"):
+    if not str(slot).startswith(("build", "auto", "resume")):
         return
     health = slot_health()
     streak = 0 if res is not None else health.get(slot, {}).get("no_result_streak", 0) + 1
@@ -439,14 +450,16 @@ def main():
                 nap(min(60, until - time.time()))
                 continue
             limit = threads()
-            # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: it has its own lock
-            # and lands each PR under that PR's claim. It used to wait for every chain to end, so approvals sat for hours (11-14).
-            if "resume" not in running and time.time() - last_resume > 180 and time.time() >= backoff_until("resume"):
-                log = WORK / "logs" / "resume.log"
+            # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: each child takes
+            # its own lock and lands each PR under that PR's claim, so a second child may start while one is stuck on a fixer
+            # (#388). It used to wait for every chain to end, so approvals sat for hours (11-14).
+            free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
+            if free_resume:
+                log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
                 launched = spawn_logged_current(log, "resume", allow_exec=not running)
                 if launched is not None:
                     p, pos = launched
-                    running["resume"] = [p, log, pos]
+                    running[free_resume] = [p, log, pos]
                     last_resume = time.time()
             if shared_mode():
                 # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
