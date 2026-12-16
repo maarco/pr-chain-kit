@@ -106,10 +106,15 @@ def scenario_status_names_stranded_issue():
     write_state(pc.WORK / "issues" / "82", {
         "why": "cannot resume issue #82: checkpoint configuration version does not match"
     })
+    write_state(pc.WORK / "prs" / "419", {
+        "why": "cannot resume parked PR #419: checkpoint configuration version does not match"
+    })
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         pc.cmd_status(None)
-    check("status names stranded issue 82", "stranded checkpoint: issue #82" in buf.getvalue(), True)
+    output = buf.getvalue()
+    check("status names stranded issue 82 and PR 419",
+          "stranded checkpoint: issue #82" in output and "stranded checkpoint: PR #419" in output, True)
 
 
 def scenario_board_batch_ready():
