@@ -37,6 +37,21 @@ def malformed_png_with_idat_before_ihdr():
             + chunk(b"IHDR", header) + chunk(b"IEND", b""))
 
 
+def malformed_png_with_bad_idat_crc():
+    pixels = bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0, 255, 0, 255))
+
+    def chunk(kind, data, corrupt_crc=False):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        if corrupt_crc:
+            crc ^= 1
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", 5, 1, 8, 2, 0, 0, 0)
+    image_data = zlib.compress(b"\0" + pixels)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", image_data, corrupt_crc=True) + chunk(b"IEND", b""))
+
+
 def load_chain(tmp_path):
     os.environ["PR_CHAIN_CONFIG"] = str(Path(__file__).with_name("test-config.toml"))
     os.environ["KIT_WORK"] = str(tmp_path / "work")
@@ -153,8 +168,36 @@ def test_human_gate_does_not_publish_malformed_screenshots():
         assert not any(event[0] in {"push", "gh"} for event in events), events
 
 
+def test_human_gate_does_not_publish_bad_crc_screenshots():
+    with tempfile.TemporaryDirectory() as directory:
+        tmp_path = Path(directory)
+        chain = load_chain(tmp_path)
+        chain.DRY = False
+        ui_vp = tmp_path / "r1-ui" / "ui-verdict.md"
+        shots = ui_vp.parent / "shots"
+        shots.mkdir(parents=True)
+        ui_vp.write_text("PASS\nSummary: rendered")
+        (shots / "bad-crc.png").write_bytes(malformed_png_with_bad_idat_crc())
+        events = []
+        chain.die = lambda _pr, status, _why: events.append(("die", status)) or status
+        chain.gh_json = lambda *_args, **_kwargs: {"labels": []}
+        chain.state_path = lambda _pr: tmp_path / "missing-state.json"
+        chain.push_shots = lambda *_args: events.append(("push",)) or ("commit", "shots/7")
+        chain.sh = lambda *args, **_kwargs: (events.append(args), types.SimpleNamespace(
+            returncode=0, stdout="https://github.com/o/r/pull/7#issuecomment-1", stderr=""
+        ))[1]
+        chain.set_state = lambda *_args, **_kwargs: None
+        chain.ledger = lambda **_kwargs: None
+
+        result = chain.human_gate(7, "h" * 40, ui_vp, None)
+
+        assert result == "NO-VERDICT", f"bad-CRC screenshot reached status {result}"
+        assert not any(event[0] in {"push", "gh"} for event in events), events
+
+
 if __name__ == "__main__":
     test_blank_review_screenshot_is_retried_once_then_returns_no_verdict()
     test_human_gate_does_not_publish_blank_screenshots()
     test_human_gate_does_not_publish_malformed_screenshots()
+    test_human_gate_does_not_publish_bad_crc_screenshots()
     print("PASS issue #395 blank screenshot guards")
