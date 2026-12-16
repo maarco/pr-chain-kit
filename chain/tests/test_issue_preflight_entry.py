@@ -72,6 +72,49 @@ def test_cli_review_closes_with_evidence_and_waits_for_open_pr():
             assert not actions
 
 
+def test_review_runs_in_the_stage_worktree_the_sandbox_checks():
+    """#422: the read-only sandbox checks wt_for(outdir); the review must run there, on main, and drop it after."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        issue_dir = root / "issues" / "34"
+        issue_dir.mkdir(parents=True)
+        issue = {"number": 34, "state": "OPEN", "updatedAt": "2026-01-01T00:00:00Z"}
+        made, dropped, seen = [], [], {}
+        decision = {"outcome": "BUILD", "explanation": "Still open.",
+                    "evidence": [{"reference": "chain/x.py", "finding": "The bug is present."}],
+                    "unverified": [], "related_issue": None, "related_pr": None, "comment": ""}
+
+        def github(*args):
+            if args[:2] == ("issue", "view"):
+                return issue
+            if args[0] == "api":
+                return [[issue]] if "/issues?" in args[1] else [[]]
+            raise AssertionError(args)
+
+        def agent(_role, _model, brief, cwd, outdir, _issue):
+            seen.update(cwd=cwd, expected=pc.wt_for(outdir), exists=cwd.is_dir(), brief=brief.read_text())
+            (outdir / "decision.json").write_text(json.dumps(decision))
+            return {"rc": 0}
+
+        def make_worktree(path, ref, *_args, **_kwargs):
+            made.append(ref)
+            path.mkdir(parents=True)
+
+        def drop_worktree(path, *_args, **_kwargs):
+            dropped.append(path)
+            shutil.rmtree(path, ignore_errors=True)
+
+        with patch.multiple(
+            pc, WORK=root, WT_ROOT=root / "wt", CHECKOUT=root, gh_json=github, run_agent=agent,
+            sh=lambda *args, **_kwargs: subprocess.CompletedProcess(args, 0, "abc123 refs/heads/main\n", ""),
+            make_wt=make_worktree, drop_wt=drop_worktree, STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD",
+        ), patch.object(pc.config, "prompt_file", return_value=ROOT / "chain/prompts/issue-preflight.md"):
+            assert pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), issue_dir, "abc123") == "build"
+        assert seen["cwd"] == seen["expected"] and seen["exists"]
+        assert f"Repository checkout: {seen['cwd']}" in seen["brief"]
+        assert made == ["abc123"] and dropped == [seen["cwd"]] and not seen["cwd"].exists()
+
+
 def test_local_issue_wait_ends_when_related_pr_closes():
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
