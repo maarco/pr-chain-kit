@@ -62,6 +62,8 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="docker-preflight-test-")
         self.addCleanup(self.temp.cleanup)
         self.socket_path = Path(self.temp.name) / "docker.sock"
+        self.assertLess(len(os.fsencode(self.socket_path)), 104,
+                        "AF_UNIX socket fixture exceeds macOS's path limit")
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(self.socket_path))
