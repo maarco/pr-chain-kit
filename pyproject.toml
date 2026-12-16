@@ -5,7 +5,7 @@ description = "Walk GitHub pull requests through review, fix, audit, UI review, 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = []
 keywords = ["github", "pull-requests", "code-review", "ai-agents", "ci"]
 classifiers = [
