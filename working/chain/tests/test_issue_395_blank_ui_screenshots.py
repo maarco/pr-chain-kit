@@ -1,0 +1,119 @@
+"""Blank UI review screenshots must not produce a pass or reach the human gate."""
+
+import importlib.machinery
+import importlib.util
+import os
+import struct
+import sys
+import tempfile
+import types
+import zlib
+from pathlib import Path
+
+
+def solid_png(color=(255, 255, 255)):
+    width, height = 8, 4
+    raw = b"".join(b"\0" + bytes(color) * width for _ in range(height))
+
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def load_chain(tmp_path):
+    os.environ["PR_CHAIN_CONFIG"] = str(Path(__file__).with_name("test-config.toml"))
+    os.environ["KIT_WORK"] = str(tmp_path / "work")
+    os.environ["PR_CHAIN_WT_ROOT"] = str(tmp_path / "wt")
+    source = Path(__file__).resolve().parents[2] / "bin" / "pr-chain"
+    name = f"issue395_{tmp_path.name}"
+    loader = importlib.machinery.SourceFileLoader(name, str(source))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+def test_blank_review_screenshot_is_retried_once_then_returns_no_verdict():
+    with tempfile.TemporaryDirectory() as directory:
+        _test_blank_review_screenshot_is_retried_once_then_returns_no_verdict(Path(directory))
+
+
+def _test_blank_review_screenshot_is_retried_once_then_returns_no_verdict(tmp_path):
+    chain = load_chain(tmp_path)
+    calls = []
+    chain.DRY = False
+    chain.UI_STACK = Path("stack-script")
+    chain.pr_info = lambda _pr: {
+        "title": "UI change", "body": "", "author": {"login": "owner"},
+        "files": [{"path": "web/App.tsx"}], "closingIssuesReferences": [],
+    }
+    chain.fetch = lambda _info: "main"
+    chain.make_wt = lambda path, _head: Path(path).mkdir(parents=True, exist_ok=True)
+    chain.drop_wt = lambda _path: None
+    chain.read_only_worktree_changed = lambda *_args: False
+    chain.term_shots = lambda *_args: "none"
+    chain.render = lambda *_args, **_kwargs: "brief"
+    chain.pr_body_guidance = lambda *_args: ""
+    chain.ui_focus = lambda *_args: "focus"
+    chain.sh = lambda *_args, **_kwargs: types.SimpleNamespace(
+        returncode=0, stdout="http://127.0.0.1:1\n", stderr=""
+    )
+    chain.ledger = lambda **_kwargs: None
+    chain.log = lambda _message: None
+    chain.write_readonly_proof = lambda *_args: None
+
+    def run_agent(_role, _model, _brief, _cwd, outdir, _pr):
+        calls.append(outdir)
+        shots = Path(outdir) / "shots"
+        shots.mkdir(exist_ok=True)
+        (shots / "relay-v1-phone-desktop-dark.png").write_bytes(solid_png())
+        (Path(outdir) / "ui-verdict.md").write_text("PASS\nhead h\nSummary: rendered")
+        return {}
+
+    chain.run_agent = run_agent
+    verdict, _path, _head = chain.ui_review(
+        7, 1, "h" * 40, types.SimpleNamespace(ui_model="vision", no_post=True)
+    )
+
+    assert verdict == "NO-VERDICT", f"blank screenshot was accepted as {verdict}"
+    assert len(calls) == 2, f"expected one screenshot retry, got {len(calls)} runs"
+
+
+def test_human_gate_does_not_publish_blank_screenshots():
+    with tempfile.TemporaryDirectory() as directory:
+        _test_human_gate_does_not_publish_blank_screenshots(Path(directory))
+
+
+def _test_human_gate_does_not_publish_blank_screenshots(tmp_path):
+    chain = load_chain(tmp_path)
+    chain.DRY = False
+    ui_vp = tmp_path / "r1-ui" / "ui-verdict.md"
+    shots = ui_vp.parent / "shots"
+    shots.mkdir(parents=True)
+    ui_vp.write_text("PASS\nSummary: rendered")
+    (shots / "relay-v1-phone-desktop-dark.png").write_bytes(solid_png())
+    events = []
+    chain.die = lambda _pr, status, _why: events.append(("die", status)) or status
+    chain.gh_json = lambda *_args, **_kwargs: {"labels": []}
+    chain.state_path = lambda _pr: tmp_path / "missing-state.json"
+    chain.push_shots = lambda *_args: events.append(("push",)) or ("commit", "shots/7")
+    chain.sh = lambda *args, **_kwargs: (events.append(args), types.SimpleNamespace(
+        returncode=0, stdout="https://github.com/o/r/pull/7#issuecomment-1", stderr=""
+    ))[1]
+    chain.set_state = lambda *_args, **_kwargs: None
+    chain.ledger = lambda **_kwargs: None
+
+    result = chain.human_gate(7, "h" * 40, ui_vp, None)
+
+    assert result == "NO-VERDICT", f"blank screenshot reached status {result}"
+    assert not any(event[0] in {"push", "gh"} for event in events), events
+
+
+if __name__ == "__main__":
+    test_blank_review_screenshot_is_retried_once_then_returns_no_verdict()
+    test_human_gate_does_not_publish_blank_screenshots()
+    print("PASS issue #395 blank screenshot guards")
