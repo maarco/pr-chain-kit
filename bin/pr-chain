@@ -5447,7 +5447,9 @@ def scout(a):
     d.mkdir(parents=True)
     wt = wt_for(d)
     make_wt(wt, main)
-    allissues = gh_client().issues(state="all", max_pages=4, limit=400)
+    # ponytail: pull requests share these pages and are dropped after the read, so 400 issues can take far more than
+    # 4 pages; 30 pages (3000 numbers) covers a repo where 6 of every 7 numbers are PRs. Raise it if a repo outgrows that.
+    allissues = gh_client().issues(state="all", max_pages=30, limit=400)
     (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
     brief = d / "brief.md"
     brief.write_text(render("scout.md", MAXISSUES=max_issues, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
