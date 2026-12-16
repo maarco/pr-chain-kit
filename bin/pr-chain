@@ -5019,8 +5019,10 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
         active = shared_active_worker()  # make_wt/drop_wt move the shared pointer off the build worktree
         if worktree.exists():
             drop_wt(worktree, force=True)  # a crashed review's leftover may hold an older main
-        make_wt(worktree, main)
+        if worktree.exists():  # make_wt would reuse it as is, and the review would read stale code
+            raise issue_preflight.InvalidDecision(f"leftover pre-build review worktree {worktree}; `pr-chain clean` it")
         try:
+            make_wt(worktree, main)
             result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
         finally:
             drop_wt(worktree, force=True)
