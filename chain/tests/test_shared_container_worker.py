@@ -59,7 +59,7 @@ def make_repo(path: Path) -> Path:
 
 class ContainerRunnerPreflightTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(prefix="docker-preflight-test-")
+        self.temp = tempfile.TemporaryDirectory(prefix="d-", dir="/tmp")
         self.addCleanup(self.temp.cleanup)
         self.socket_path = Path(self.temp.name) / "docker.sock"
         self.assertLess(len(os.fsencode(self.socket_path)), 104,
