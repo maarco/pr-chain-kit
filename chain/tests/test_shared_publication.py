@@ -156,6 +156,43 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertFalse(publisher.is_alive(), "batch publisher did not finish")
         self.assertEqual(failures, [])
 
+    def test_batch_visibility_reconciliation_acquires_members_in_batch_order(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        from shared_publisher import Confirmed, PendingEffect as PublisherPendingEffect
+
+        members = [self.claim(73), self.claim(74)]
+        authority = self.hosts[0]
+        batch = BatchPublisher(authority, members)
+        details = {"action": "ready", "repository": self.slug, "pr": 74,
+                   "head": "b" * 40, "actor": "controller", "base": "main"}
+
+        def fail_send():
+            raise ConnectionError("test leaves the batch effect pending")
+
+        with self.assertRaises(PublisherPendingEffect):
+            batch.perform(
+                "batch-ready", "github-land", details, fail_send, lambda _details: object()
+            )
+
+        lock_requests = []
+        serialize_resources = authority.serialize_resources
+
+        @contextmanager
+        def record_lock_order(resources):
+            locked = frozenset(resources)
+            lock_requests.append(locked)
+            with serialize_resources(locked):
+                yield
+
+        expected = frozenset(member.record.resource for member in members)
+        with patch.object(authority, "serialize_resources", new=record_lock_order):
+            with patch("shared_landing.observe", return_value=Confirmed({"returncode": 0})):
+                Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
+        self.assertTrue(lock_requests)
+        self.assertEqual(lock_requests[0], expected)
+
     def test_visible_labels_preserve_human_blockers_and_reconcile_lost_ack(self):
         snap = self.claim(34)
         labels = {"human-added", "chain/needs-person"}
