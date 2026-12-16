@@ -760,6 +760,29 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIn("configuration version", self.ctx.why)
         self.authority.takeover.assert_not_called()
 
+    def test_checkpoint_configuration_mismatch_is_saved_for_status(self):
+        from unittest.mock import patch
+
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        key = self.occupy(ResourceKind.ISSUE, 34)
+        claim = self.claims[key]
+        claim.record.resource = key
+        claim.record.checkpoint_oid = "a" * 40
+        self.pc.log = Mock()
+        self.pc.issue_set = Mock()
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertFalse(shared_steps._can_restore_claim(self.ctx, claim))
+
+        self.assertIn("issue #34", self.ctx.why)
+        self.pc.issue_set.assert_called_once_with(34, why=self.ctx.why)
+
 
 if __name__ == "__main__":
     unittest.main()
