@@ -101,6 +101,17 @@ def scenario_status_stray_folder():
     check("status lists PR 12 and nothing for the stray folder", [ln[:5] for ln in buf.getvalue().splitlines() if ln.startswith('#')], ["#  12"])
 
 
+def scenario_status_names_stranded_issue():
+    fresh_work("status-stranded-issue")
+    write_state(pc.WORK / "issues" / "82", {
+        "why": "cannot resume issue #82: checkpoint configuration version does not match"
+    })
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pc.cmd_status(None)
+    check("status names stranded issue 82", "stranded checkpoint: issue #82" in buf.getvalue(), True)
+
+
 def scenario_board_batch_ready():
     work = fresh_work("board")
     write_state(work / "prs" / "12", {"status": "BATCH-READY", "head": "abc123def"})
@@ -119,6 +130,7 @@ def scenario_doctor_issue_folder():
 
 for name, fn in [("die with no PR", scenario_die_none), ("set_state with no PR", scenario_set_state_none),
                  ("state_path with no PR", scenario_state_path_none), ("status with a stray folder", scenario_status_stray_folder),
+                 ("status names stranded issue", scenario_status_names_stranded_issue),
                  ("board BATCH-READY scan", scenario_board_batch_ready), ("doctor issue folder", scenario_doctor_issue_folder)]:
     scenario(name, fn)
 
