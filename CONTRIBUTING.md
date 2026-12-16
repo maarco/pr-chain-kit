@@ -7,7 +7,7 @@ so the design can be agreed before you build it.
 
 ```bash
 git clone https://github.com/maarco/pr-chain-kit && cd pr-chain-kit
-for t in chain/tests/test_*.py; do python3 -B "$t"; done     # Python 3.11+, git; ruff optional
+for t in chain/tests/test_*.py; do python3 -B "$t"; done     # Python 3.14+, git; ruff optional
 ```
 
 The tests use scratch git repos. A test may use real tools, real downloads or a real browser when that is what
@@ -38,7 +38,7 @@ the clone with `python3 -B bin/pr-chain ...` and a `pr-chain.local.toml` (gitign
 - No real account names, hostnames, home paths or tokens anywhere, screenshots included.
 - Board changes: attach a screenshot.
 
-CI runs every test file on Linux and macOS (Python 3.11 and 3.13), builds the package, and smoke-tests
+CI runs every test file on Linux and macOS (Python 3.14), builds the package, and smoke-tests
 the `pr-chain` command. A maintainer reviews and merges.
 
 ## Releases (maintainers)
