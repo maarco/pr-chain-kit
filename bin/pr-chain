@@ -4970,7 +4970,7 @@ def focus_full(focus):
     return len(focus or ()) >= LIM["prs_at_once"]
 
 
-def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
+def preflight_issue(n, a, directory, main, *, model_role="review"):
     """Review whether an issue still needs a build before invoking the builder."""
     import issue_preflight
 
@@ -4978,6 +4978,7 @@ def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
         raise issue_preflight.InvalidDecision("shared prompt configuration is missing issue-preflight")
     preflight = directory / "preflight"
     preflight.mkdir(parents=True, exist_ok=True)
+    worktree = wt_for(preflight)  # the read-only sandbox checks exactly this path, so the review runs there (#422)
     issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state,updatedAt,comments")
     if (not isinstance(issue, dict) or issue.get("number") != n
             or issue.get("state") != "OPEN" or not isinstance(issue.get("updatedAt"), str)
@@ -5018,7 +5019,18 @@ def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
 
     def run_review():
         model = getattr(a, f"{model_role}_model")
-        result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
+        active = shared_active_worker()  # make_wt/drop_wt move the shared pointer off the build worktree
+        if worktree.exists():
+            drop_wt(worktree, force=True)  # a crashed review's leftover may hold an older main
+        if worktree.exists():  # make_wt would reuse it as is, and the review would read stale code
+            raise issue_preflight.InvalidDecision(
+                f"leftover pre-build review worktree {worktree} could not be removed; the next attempt retries")
+        try:
+            make_wt(worktree, main)
+            result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
+        finally:
+            _set_shared_active_worker(*active)  # first, so a failing drop cannot leave the pointer cleared
+            drop_wt(worktree, force=True)
         if STOPFILE.exists() or NO_BUILD.exists():
             raise issue_preflight.InvalidDecision("issue building stopped during pre-build review")
         return result
@@ -5144,9 +5156,9 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     if not restored_work and preflight_settings.get("enabled", True):
         try:
             if preflight_settings:
-                outcome = preflight_issue(n, a, d, wt, main, model_role=preflight_settings.get("model_role", "review"))
+                outcome = preflight_issue(n, a, d, main, model_role=preflight_settings.get("model_role", "review"))
             else:
-                outcome = preflight_issue(n, a, d, wt, main)
+                outcome = preflight_issue(n, a, d, main)
         except Exception as exc:  # noqa: BLE001 -- review failures must remain retryable
             drop_wt(wt)
             return issue_end(n, "BUILD-ERROR", f"pre-build review failed: {str(exc)[:160]}",
