@@ -116,6 +116,46 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertFalse(publisher.is_alive(), "checkpoint comment publisher did not finish")
         self.assertEqual(failures, [])
 
+    def test_pre_node_visibility_waits_for_inflight_batch_publication(self):
+        members = [self.claim(71), self.claim(72)]
+        authority = self.hosts[0]
+        batch = BatchPublisher(authority, members)
+        post_started, finish_post = threading.Event(), threading.Event()
+        failures = []
+        details = {"action": "ready", "repository": self.slug, "pr": 72,
+                   "head": "a" * 40, "actor": "controller", "base": "main"}
+
+        def send():
+            post_started.set()
+            if not finish_post.wait(5):
+                raise TimeoutError("test did not release the batch provider send")
+            return {"returncode": 0}
+
+        def publish_batch():
+            try:
+                batch.perform(
+                    "batch-ready", "github-land", details, send, lambda _details: object()
+                )
+            except Exception as exc:  # noqa: BLE001 - relay thread exceptions to the test runner
+                failures.append(exc)
+
+        publisher = threading.Thread(target=publish_batch)
+        publisher.start()
+        self.assertTrue(post_started.wait(5), "batch provider send did not start")
+        from unittest.mock import patch
+
+        release = threading.Timer(0.5, finish_post.set)
+        release.start()
+        try:
+            with patch("shared_landing.observe", return_value=object()):
+                Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
+        finally:
+            finish_post.set()
+            publisher.join(5)
+            release.join(5)
+        self.assertFalse(publisher.is_alive(), "batch publisher did not finish")
+        self.assertEqual(failures, [])
+
     def test_visible_labels_preserve_human_blockers_and_reconcile_lost_ack(self):
         snap = self.claim(34)
         labels = {"human-added", "chain/needs-person"}
