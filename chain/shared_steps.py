@@ -1089,10 +1089,10 @@ def _read_candidate_claim(ctx, kind, number):
             pr = ctx.pc.pr_info(int(match.group(1)), fresh=True)
             return ("ready" if pr.get("state") in ("CLOSED", "MERGED") else "unavailable"), snapshot, resource
         if (
-            _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
-            and _is_explicit_issue_request(
+            kind == "issue" and _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
+            and (_is_explicit_issue_request(
                 ctx, {"kind": "issue", "number": number, "requested": True}
-            )
+            ) or ctx.pc.local_issue_reconsiderable(number))
         ):
             return "ready", snapshot, resource
         if _is_handoff_retry_park(snapshot):
@@ -1366,7 +1366,9 @@ def _first_available(ctx, kind, rows):
             continue
         if (snapshot and _claim_lifecycle(snapshot) == "waiting"
                 and not (kind == "issue" and str(_record_value(snapshot, "wake_condition") or "").startswith(
-                    ("preflight-pr:", "build-error-until:")))):
+                    ("preflight-pr:", "build-error-until:")))
+                and not (kind == "issue" and _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
+                         and ctx.pc.local_issue_reconsiderable(row["number"]))):
             continue
         if snapshot and kind == "issue" and any(
             link.kind.value == "pr" and ctx.pc.pr_info(link.number)["state"] == "OPEN"
@@ -1540,14 +1542,17 @@ def _wake_satisfied(ctx, selected, snapshot):
             return True, current is not None and pr.get("state") in ("CLOSED", "MERGED")
         except Exception:  # noqa: BLE001 -- unavailable provider data cannot wake the issue
             return True, False
-    # A parked issue build is retried only by an explicit `pr-chain issue N`.
-    # The authoritative wake condition records that the previous build failed;
-    # the operator's command is the deliberate retry signal. Its checkpoint can
+    # An explicit request or changed local evidence can wake a failed issue build.
+    # The authoritative wake condition records the previous failure. Its checkpoint can
     # be an earlier pre-failure snapshot, so do not infer the wake from saved
     # workflow state inside that checkpoint.
     if (
         condition == "status:BUILD-FAILED"
-        and _is_explicit_issue_request(ctx, selected)
+        and snapshot.record.resource.kind.value == "issue"
+        and (_is_explicit_issue_request(ctx, selected) or (
+            isinstance(selected, dict) and type(selected.get("number")) is int
+            and ctx.pc.local_issue_reconsiderable(selected["number"])
+        ))
     ):
         try:
             current, _remote = _confirmed_waiting_revision(

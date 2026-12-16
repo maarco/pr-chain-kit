@@ -29,11 +29,12 @@ When `[ui] frontend_dir` is set, stage worktrees with the checkout's lockfile sh
 Stages with a different lockfile install their own dependencies. Shared installs are stored under the work folder
 and retained when the checkout lockfile changes, so stages already using an older install can finish safely.
 
-`[accounts] checks` is a TOML string list, so names containing commas stay intact. The chain passes that list to
-agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
+`[accounts] checks` must be a TOML string list; a scalar string is rejected as a configuration error. Names containing
+commas stay intact. The chain passes the list to agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing
+comma-separated `KIT_CHECKS` values remain supported.
 The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
 `chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
-entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.11)"]'`.
+entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.14)"]'`.
 
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
@@ -272,7 +273,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 ## Configuration reference
 
 Run `pr-chain init --shared DIR` to create a shared-workflow configuration in a new directory.
-At the required CI checks prompt, paste a single-line JSON array when a check name contains a comma, for example `["package", "tests (ubuntu-latest, 3.11)"]`. Simple names can still be entered as a comma-separated list.
+At the required CI checks prompt, paste a single-line JSON array when a check name contains a comma, for example `["package", "tests (ubuntu-latest, 3.14)"]`. Simple names can still be entered as a comma-separated list.
 Run `pr-chain validate-config DIR/config.json` to check role coverage, prompt paths, graph dead ends
 and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This manifest has
 `schema_version` set to 1. Its `files` map resolves the `settings`, `workflow`,
@@ -590,9 +591,11 @@ To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml
 
 ### Builder launch failures
 
-A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way. Builds that actually run and fail remain `BUILD-FAILED` and need operator attention.
+A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way.
 
-In shared mode, a `BUILD-FAILED` issue is parked. After fixing the cause, retry it with `pr-chain issue N`. The command confirms the issue is still open, refuses configured blocked labels, and wakes only the matching remote `status:BUILD-FAILED` claim; automatic issue selection does not wake parked failures.
+An unreproduced build can be reconsidered twice after a 15-minute cooldown when the issue title or body changes. A base change alone qualifies only for a generated main-red report whose current-base CI and cancelled-job evidence confirm the report is incomplete. Legacy states without a text fingerprint qualify for that base-change path only within 24 hours of the failure. Other failures stay parked. Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching claim must also be confirmed before waking. Use `pr-chain issue N` for an explicit retry after addressing another failure.
+
+For an unchanged generated main-red report, the builder checks the linked same-repository Actions run and commit, and requires a successful push run for the current base. If the failed `ci/tests` aggregate is explained solely by a job cancelled before runner assignment, it records `BUILD-FAILED` with both run links and leaves the issue open. The cancellation reason itself remains unknown. Changed issue text can wake the report after the cooldown, within the same retry cap. Failed test jobs, incomplete job data, other cancellations and mismatched runs retain the normal review and build path.
 
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
 

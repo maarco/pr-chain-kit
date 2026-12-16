@@ -65,6 +65,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import urlencode
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
@@ -1125,7 +1126,10 @@ def die(pr, status, why):
     if status == "LAND-STOPPED" and not DRY:  # ready+approved+green = the merge bot merges it: a refused merge goes back to draft
         sh("gh", "pr", "ready", str(pr), "-R", REPO, "--undo")  # (#549 merged by itself after its merge was refused, 11-14)
     if status in ("MERGED", "CLOSED") and not DRY:  # a resolved PR must not keep the approval label
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        try:  # shared resume has no owner, so this write is refused there; it must not abort the pass (#426)
+            sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        except (Exception, github.Limited) as e:  # noqa: BLE001 - a label must never change how a chain ended
+            log(f"#{pr} label failed: {str(e)[:120]}")
     try:  # this chain is over: its worktrees and code indexes go now (a merged or closed PR also loses the dirty ones), so the disk does not fill
         cleanup_pr(pr, force=status in ("MERGED", "CLOSED"))
     except Exception as e:  # noqa: BLE001 - tidying up must never change how a chain ended
@@ -4757,6 +4761,67 @@ def excluded_issues():
 
 # A launch failure is temporary; leave enough time for an operator to repair the agent setup.
 BUILD_ERROR_COOLDOWN = 15 * 60
+ISSUE_RECONSIDER_CAP = 2
+LEGACY_RECONSIDER_WINDOW = 24 * 3600
+
+
+def issue_fingerprint(issue):
+    """Ignore comments, labels and timestamps when comparing the reported problem."""
+    if not isinstance(issue, dict) or not isinstance(issue.get("title"), str) or not isinstance(issue.get("body"), str):
+        return None
+    return hashlib.sha256(json.dumps([issue["title"], issue["body"]], ensure_ascii=False).encode()).hexdigest()
+
+
+def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False):
+    """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
+    why = str(st.get("why", "")).casefold()
+    unreproduced = why.startswith("builder said: blocked cannot reproduce")
+    incomplete_ci = why.startswith("main ci incomplete:")
+    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
+            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+            or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))
+            or type(st.get("reconsiderations", 0)) is not int
+            or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
+        return False
+    try:
+        ended = time.mktime(time.strptime(st["updated"], "%Y-%m-%dT%H:%M:%S"))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    text_changed = bool(fingerprint and st.get("issue_fingerprint") and fingerprint != st["issue_fingerprint"])
+    recent = bool(st.get("issue_fingerprint")) or 0 <= at - ended <= LEGACY_RECONSIDER_WINDOW
+    changed = (unreproduced and base != st["base"] and base_relevant and recent) or text_changed
+    return changed and at >= ended + BUILD_ERROR_COOLDOWN
+
+
+def issue_retry_evidence(n, st):
+    """Read current provider evidence only for the narrow class eligible for reconsideration."""
+    if (st.get("status") != "BUILD-FAILED"
+            or not str(st.get("why", "")).casefold().startswith(
+                ("builder said: blocked cannot reproduce", "main ci incomplete:"))
+            or type(st.get("reconsiderations", 0)) is not int
+            or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
+        return False
+    try:
+        ref = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin", f"refs/heads/{CFG.branch}", check=True).stdout.split()
+        if len(ref) != 2 or ref[1] != f"refs/heads/{CFG.branch}":
+            return False
+        base_candidate = issue_retry_allowed(st, ref[0], None, time.time(), base_relevant=True)
+        fingerprint, base_relevant = None, False
+        if st.get("issue_fingerprint") or base_candidate:
+            issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body")
+            fingerprint = issue_fingerprint(issue)
+            if base_candidate and isinstance(issue, dict):
+                base_relevant = bool(main_red_infra_reason(issue.get("body"), ref[0]))
+        return issue_retry_allowed(st, ref[0], fingerprint, time.time(), base_relevant=base_relevant)
+    except (RuntimeError, OSError, ValueError, TypeError):
+        return False
+
+
+def local_issue_reconsiderable(n):
+    try:
+        return issue_retry_evidence(n, json.loads((WORK / "issues" / str(n) / "STATE.json").read_text()))
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def build_history():
@@ -4833,7 +4898,8 @@ def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True
                     return "related PR state is unavailable"
             except Exception:  # noqa: BLE001 -- unknown PR state must not start duplicate work
                 return "related PR state is unavailable"
-        if skip_failed and st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED"):
+        if (skip_failed and st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED")
+                and not issue_retry_evidence(n, st)):
             return "chain already tried it: " + st.get("why", "")[:60]
         if respect_cooldown and st.get("status") == "BUILD-ERROR" and st.get("retry_at", 0) > time.time():
             return "builder launch cooldown"
@@ -4905,7 +4971,7 @@ def focus_full(focus):
     return len(focus or ()) >= LIM["prs_at_once"]
 
 
-def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
+def preflight_issue(n, a, directory, main, *, model_role="review"):
     """Review whether an issue still needs a build before invoking the builder."""
     import issue_preflight
 
@@ -4913,6 +4979,7 @@ def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
         raise issue_preflight.InvalidDecision("shared prompt configuration is missing issue-preflight")
     preflight = directory / "preflight"
     preflight.mkdir(parents=True, exist_ok=True)
+    worktree = wt_for(preflight)  # the read-only sandbox checks exactly this path, so the review runs there (#422)
     issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state,updatedAt,comments")
     if (not isinstance(issue, dict) or issue.get("number") != n
             or issue.get("state") != "OPEN" or not isinstance(issue.get("updatedAt"), str)
@@ -4953,7 +5020,18 @@ def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
 
     def run_review():
         model = getattr(a, f"{model_role}_model")
-        result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
+        active = shared_active_worker()  # make_wt/drop_wt move the shared pointer off the build worktree
+        if worktree.exists():
+            drop_wt(worktree, force=True)  # a crashed review's leftover may hold an older main
+        if worktree.exists():  # make_wt would reuse it as is, and the review would read stale code
+            raise issue_preflight.InvalidDecision(
+                f"leftover pre-build review worktree {worktree} could not be removed; the next attempt retries")
+        try:
+            make_wt(worktree, main)
+            result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
+        finally:
+            _set_shared_active_worker(*active)  # first, so a failing drop cannot leave the pointer cleared
+            drop_wt(worktree, force=True)
         if STOPFILE.exists() or NO_BUILD.exists():
             raise issue_preflight.InvalidDecision("issue building stopped during pre-build review")
         return result
@@ -5004,8 +5082,18 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         "git", "-C", str(CHECKOUT), "cat-file", "-e", f"{main}^{{commit}}"
     ).returncode:
         main = remote_main
+    sp = d / "STATE.json"
+    previous = json.loads(sp.read_text()) if sp.exists() else {}
+    fingerprint = issue_fingerprint(info)
+    retries = previous.get("reconsiderations", 0)
+    infra_reason = (main_red_infra_reason(info.get("body"), main)
+                    if not DRY and restored_path is None and main == remote_main else None)
+    if issue_retry_allowed(previous, main, fingerprint, time.time(), base_relevant=bool(infra_reason)):
+        retries += 1
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
     branch = f"fix/issue-{n}-{slug}"
+    if retries and not shared:
+        branch += f"-retry-{uuid.uuid4().hex[:8]}"
     if shared:
         bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
         if not bound_ref or not bound_ref.startswith("refs/heads/"):
@@ -5023,6 +5111,9 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin", branch).stdout.strip()
     if remote_branch and not (shared and (restored_path is not None or portable_issue.get("branch"))):
         return issue_end(n, "BUILD-FAILED", f"branch {branch} already exists on origin")
+    if infra_reason:
+        return issue_end(n, "BUILD-FAILED", infra_reason, base=main, issue_fingerprint=fingerprint,
+                         reconsiderations=retries)
     if restored_path is not None:
         wt = restored_path
         if not wt.is_dir() or not (wt / ".git").exists():
@@ -5037,7 +5128,12 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         d = issue_dir(n)
         wt = wt_for(d)
     if restored_path is None:
-        sh("git", "-C", str(CHECKOUT), "branch", "-D", branch)  # a stale local branch from an earlier try, never pushed
+        if retries:
+            issue_set(n, reconsiderations=retries)
+            if sh("git", "-C", str(CHECKOUT), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
+                return issue_end(n, "BUILD-FAILED", f"local branch {branch} already exists")
+        else:
+            sh("git", "-C", str(CHECKOUT), "branch", "-D", branch)  # existing first-build behavior
         if remote_branch:
             sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/pr-chain/resume/{n}", check=True)
             make_wt(wt, f"refs/pr-chain/resume/{n}")
@@ -5061,9 +5157,9 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     if not restored_work and preflight_settings.get("enabled", True):
         try:
             if preflight_settings:
-                outcome = preflight_issue(n, a, d, wt, main, model_role=preflight_settings.get("model_role", "review"))
+                outcome = preflight_issue(n, a, d, main, model_role=preflight_settings.get("model_role", "review"))
             else:
-                outcome = preflight_issue(n, a, d, wt, main)
+                outcome = preflight_issue(n, a, d, main)
         except Exception as exc:  # noqa: BLE001 -- review failures must remain retryable
             drop_wt(wt)
             return issue_end(n, "BUILD-ERROR", f"pre-build review failed: {str(exc)[:160]}",
@@ -5080,7 +5176,8 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
                 return issue_end(n, "WAITING-PR", reason, related_pr=outcome["wait_pr"])
             return issue_end(n, "BUILD-ERROR", "pre-build review deferred the issue: " + outcome,
                              retry_at=time.time() + BUILD_ERROR_COOLDOWN)
-    issue_set(n, status="building", branch=branch, base=main)
+    issue_set(n, status="building", branch=branch, base=main, issue_fingerprint=fingerprint,
+              reconsiderations=retries)
     (d / "issue.md").write_text(f"# #{n}: {info['title']}\n\n{info['body'] or ''}\n")
     brief = d / "brief.md"
     brief_text = render("build.md", ISSUE=n, DIR=d, WT=wt, BRANCH=branch, MAIN=main, SCRATCH_HOME=SCRATCH_HOME, PY=PY,
@@ -5366,12 +5463,14 @@ def scout(a):
     d.mkdir(parents=True)
     wt = wt_for(d)
     make_wt(wt, main)
-    allissues = gh_client().issues(state="all", max_pages=4, limit=400)
-    (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
-    brief = d / "brief.md"
-    brief.write_text(render("scout.md", MAXISSUES=max_issues, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
-                            CALLS_SOFT=CAPS["scout"] - 8, SCRATCH_HOME=SCRATCH_HOME, PY=PY, SRC=src_path(wt)))
-    try:
+    try:  # from here on any failure still drops the worktree (#435)
+        # ponytail: pull requests share these pages and are dropped after the read, so 400 issues can take far more
+        # than 4 pages; 30 pages (3000 numbers) covers a repo where 6 of every 7 numbers are PRs. Raise it if outgrown.
+        allissues = gh_client().issues(state="all", max_pages=30, limit=400)
+        (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
+        brief = d / "brief.md"
+        brief.write_text(render("scout.md", MAXISSUES=max_issues, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
+                                CALLS_SOFT=CAPS["scout"] - 8, SCRATCH_HOME=SCRATCH_HOME, PY=PY, SRC=src_path(wt)))
         run_agent("scout", a.scout_model, brief, wt, d, "scout")
     finally:
         drop_wt(wt)
@@ -6174,6 +6273,17 @@ def shared_resume_all(a):
             except ValueError:
                 continue
             by_number[number] = state
+    # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
+    # An unreadable PR stays in the list; the shared run decides what to do with it.
+    results = []
+    for number in list(by_number):
+        try:
+            state = pr_info(number)["state"]
+        except Exception:  # noqa: BLE001 -- transport, timeout or shape errors leave the PR to the shared run
+            continue
+        if state != "OPEN":
+            del by_number[number]
+            results.append((number, die(number, "MERGED" if state == "MERGED" else "CLOSED", f"PR is {state}")))
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -6191,7 +6301,6 @@ def shared_resume_all(a):
             by_number[number] = state
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
-    results = []
     a.land = True
     for number, state in sorted(by_number.items()):
         if STOPFILE.exists():
@@ -6747,7 +6856,7 @@ def batch_close(b, why):
     return True
 
 
-def batch_runner_diagnosis(bad, rollup):
+def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
     """Find a failed ci/tests aggregate whose only failed work is a job cancelled before runner assignment."""
     if DRY or sorted(str(name).casefold() for name in bad) != ["ci/tests"]:
         return None
@@ -6775,7 +6884,7 @@ def batch_runner_diagnosis(bad, rollup):
         if not page_jobs or len(page_jobs) < 100:
             break
         page += 1
-    if total is not None and len(jobs) < total:
+    if (require_complete and (total is None or len(jobs) != total)) or (total is not None and len(jobs) < total):
         return None
     unavailable, underlying = [], []
     aggregate_failed = False
@@ -6813,6 +6922,47 @@ def batch_runner_diagnosis(bad, rollup):
                f"https://github.com/{REPO}/actions/runs/{run_id}")
     return {"run_id": run_id, "run_attempt": run.get("run_attempt"), "run_status": run.get("status"),
             "run_url": url, "jobs": unavailable, "underlying": underlying}
+
+
+def main_red_infra_reason(body, base):
+    """Recognize an incomplete generated report only when CI passed on the current base."""
+    marker = re.search(r"(?m)^<!-- main-red:([0-9a-f]{40}) -->\s*$", body or "")
+    link = re.search(rf"(?m)^Workflow run: (https://github\.com/{re.escape(REPO)}/actions/runs/([1-9][0-9]*))\s*$",
+                     body or "", re.IGNORECASE)
+    # Only recognize the generated report. Added reproduction details must reach review.
+    generated = (r"<!-- main-red:([0-9a-f]{40}) -->\n{1,2}## Main branch CI failure\n\n"
+                 r"Workflow run: https://github\.com/[^\s]+\n\nFailed jobs:\n- ci/tests\n"
+                 r"(?:\nPull request: \[#\d+\]\(https://github\.com/[^\s)]+\)\n)?"
+                 r"\nTry reverting the merge with:\n\n`git revert -m 1 \1`\s*")
+    if (not marker or not link or not re.fullmatch(generated, body or "")
+            or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))):
+        return None
+    try:
+        run = gh_json("api", f"repos/{REPO}/actions/runs/{link[2]}")
+        if (not isinstance(run, dict) or run.get("head_sha") != marker[1]
+                or run.get("head_branch") != CFG.branch or run.get("status") != "completed"
+                or run.get("conclusion") != "failure" or type(run.get("workflow_id")) is not int):
+            return None
+        query = urlencode({"branch": CFG.branch, "event": "push", "head_sha": base, "per_page": 10})
+        latest = gh_json("api", f"repos/{REPO}/actions/workflows/{run['workflow_id']}/runs?{query}")
+        rows = latest.get("workflow_runs") if isinstance(latest, dict) else None
+        current = rows[0] if isinstance(rows, list) and rows else None
+        if (not isinstance(current, dict) or current.get("head_sha") != base
+                or current.get("head_branch") != CFG.branch or current.get("event") != "push"
+                or current.get("status") != "completed" or current.get("conclusion") != "success"
+                or type(current.get("id")) is not int):
+            return None
+        diagnosis = batch_runner_diagnosis(
+            ["ci/tests"], [{"name": "ci/tests", "conclusion": "FAILURE", "detailsUrl": link[1]}],
+            require_complete=True,
+        )
+        if (not diagnosis or diagnosis.get("run_status") != "completed"
+                or any(job["conclusion"] not in ("success", "skipped") for job in diagnosis["underlying"])):
+            return None
+        return (f"main CI incomplete: {batch_runner_reason(diagnosis)}; current base {base[:8]} passed "
+                f"https://github.com/{REPO}/actions/runs/{current['id']}")
+    except (RuntimeError, OSError, ValueError, TypeError):
+        return None
 
 
 def batch_runner_reason(diagnosis):

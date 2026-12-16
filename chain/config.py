@@ -188,7 +188,10 @@ class Cfg:
         if raw_checks:
             self.checks = parse_required_checks(raw_checks)
         else:
-            self.checks = tuple(acc.get("checks", []))
+            configured_checks = acc.get("checks", [])
+            if not isinstance(configured_checks, list) or any(not isinstance(check, str) for check in configured_checks):
+                raise SystemExit("pr-chain.toml accounts.checks must be an array of check names (strings)")
+            self.checks = tuple(configured_checks)
 
         if standalone:
             self.work_configured = _p(paths.get("work") or str(state_home() / "work"), near, fallback)  # what the file says, before any KIT_WORK override

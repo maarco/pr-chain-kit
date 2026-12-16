@@ -10,6 +10,14 @@ root = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(root / "chain"), str(root / "agent-kit")]
 import config
 
+invalid = config.Cfg()
+try:
+    invalid.load({"accounts": {"checks": "ci/tests"}}, env={}, near=config.UNSET, fallback=config.UNSET)
+except SystemExit as exc:
+    assert "accounts.checks" in str(exc), exc
+else:
+    raise AssertionError(f"scalar accounts.checks accepted: {invalid.checks!r}")
+
 names = ["package", "tests (ubuntu-latest, 3.11)"]
 data = tomllib.loads('''
 [accounts]
@@ -26,6 +34,13 @@ os.environ.pop("KIT_CHECKS", None)
 config.kit_env_defaults()
 kit = importlib.import_module("kit")
 assert kit.CHECKS == tuple(names), kit.CHECKS
+
+single = config.Cfg()
+single.load({"accounts": {"checks": ["ci/tests"]}}, env={}, near=config.UNSET, fallback=config.UNSET)
+kit.configure(single)
+results = kit.check_results([{"name": "ci/tests", "conclusion": "SUCCESS"}])
+assert kit.CHECKS == ("ci/tests",), kit.CHECKS
+assert results.get("ci/tests") == "SUCCESS", results
 
 os.environ["KIT_CHECKS"] = "package,ci/tests"
 importlib.reload(kit)
