@@ -160,7 +160,8 @@ class SharedPublicationTests(unittest.TestCase):
         from contextlib import contextmanager
         from unittest.mock import patch
 
-        from shared_publisher import Confirmed, PendingEffect as PublisherPendingEffect
+        from shared_publisher import Confirmed
+        from shared_publisher import PendingEffect as PublisherPendingEffect
 
         members = [self.claim(73), self.claim(74)]
         authority = self.hosts[0]
@@ -187,9 +188,11 @@ class SharedPublicationTests(unittest.TestCase):
                 yield
 
         expected = frozenset(member.record.resource for member in members)
-        with patch.object(authority, "serialize_resources", new=record_lock_order):
-            with patch("shared_landing.observe", return_value=Confirmed({"returncode": 0})):
-                Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
+        with (
+            patch.object(authority, "serialize_resources", new=record_lock_order),
+            patch("shared_landing.observe", return_value=Confirmed({"returncode": 0})),
+        ):
+            Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
         self.assertTrue(lock_requests)
         self.assertEqual(lock_requests[0], expected)
 
