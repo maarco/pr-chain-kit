@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python: ["3.11", "3.13"]
+        python: ["3.14"]  # the one supported Python (#430)
     # macOS jobs of this repository's own branches run on the maintainer's self-hosted Mac (#428): GitHub-hosted macOS jobs sat
     # unassigned and were cancelled. Fork pull requests stay on GitHub-hosted runners, so outside code never runs on that Mac.
     # The matrix value stays macos-latest, so the check names that branch protection requires do not change.
@@ -55,10 +55,14 @@ jobs:
       - name: Verify workflow configuration matches the kit
         run: python -B bin/pr-chain-check-config docs/specs/github-coordination/proposed/config.example.json
       - name: Tests
+        # The test files are independent scripts: run one per core, then report in file order with the same
+        # ok/FAIL lines the chain reads from CI logs (#430). Serial took ~9.5 minutes on macOS, parallel ~3.
         run: |
+          printf '%s\n' chain/tests/test_*.py |
+            xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} sh -c 'python -B "$1" > "$1.log" 2>&1 || touch "$1.failed"' _ {}
           fail=0
           for t in chain/tests/test_*.py; do
-            if python -B "$t" > "$t.log" 2>&1; then echo "ok   $t"; else echo "FAIL $t"; tail -40 "$t.log"; fail=1; fi
+            if [ -e "$t.failed" ]; then echo "FAIL $t"; tail -40 "$t.log"; fail=1; else echo "ok   $t"; fi
           done
           exit $fail
       # Most chain tests are standalone scripts. Pytest-only modules must be listed

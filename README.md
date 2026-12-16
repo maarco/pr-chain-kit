@@ -24,7 +24,7 @@ Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, 
 
 ### 1. Prepare the target repository and accounts
 
-Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.11+, Git,
+Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.14+, Git,
 [`uv`](https://docs.astral.sh/uv/), the GitHub CLI (`gh`), and the Claude Code or Codex CLI. Authenticate the agent
 CLI and check that the models you choose are available to your account. The kit can manage one target repo per config.
 
