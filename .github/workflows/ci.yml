@@ -16,7 +16,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.13"]
-    runs-on: ${{ matrix.os }}
+    # macOS jobs of this repository's own branches run on the maintainer's self-hosted Mac (#428): GitHub-hosted macOS jobs sat
+    # unassigned and were cancelled. Fork pull requests stay on GitHub-hosted runners, so outside code never runs on that Mac.
+    # The matrix value stays macos-latest, so the check names that branch protection requires do not change.
+    runs-on: ${{ (matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","macOS","ARM64","synthyo-macos-arm64"]') || matrix.os }}
     # Git identity and default branch for the tests' scratch repos, scoped to this job. Never write them into global git config:
     # run by hand on a real machine, that step replaced the machine's own identity (#331).
     env:
