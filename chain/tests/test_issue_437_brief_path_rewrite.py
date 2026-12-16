@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory(prefix="brief-rewrite-437-") as temp:
             f"{wt}-preflight": f"{wt}-preflight",
             f"{wt}.old123": f"{wt}.old123",
             f"{wt}_x": f"{wt}_x",
+            **{f"{wt}{c}x": f"{wt}{c}x" for c in "+@%=~"},
+            **{f"{wt}.{c}x": f"{wt}.{c}x" for c in "+@%=~"},
         }
         for given, expected in cases.items():
             got = sandbox.rewrite(given)

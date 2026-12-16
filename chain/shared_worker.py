@@ -1004,7 +1004,8 @@ class IsolatedCommand:
         # prose punctuation (`,` `.` backtick `)`) still rewrites (#437), while
         # issue-433 never matches inside issue-4330, issue-433-x or issue-433.old1.
         sources = "|".join(re.escape(path) for path in sorted(replacements, key=len, reverse=True))
-        return re.sub(r"(?:" + sources + r")(?![\w-]|\.[\w-])",
+        name_char = r"[\w+@%=~-]"
+        return re.sub(r"(?:" + sources + r")(?!" + name_char + r"|\." + name_char + r")",
                       lambda match: replacements[match.group()], str(value))
 
     def sync_back(self, *, workspace_paths: Iterable[str | os.PathLike[str]] = (),
