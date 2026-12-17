@@ -1,4 +1,6 @@
 """The open-issues board includes the matching branch's PR status."""
+import fixture_config  # noqa: E402,I001
+
 import importlib.machinery
 import importlib.util
 import os
@@ -7,7 +9,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix="issue453-board-") as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=str(fixture_config.path()), KIT_WORK=tmp)
     loader = importlib.machinery.SourceFileLoader("board_issue453_branch", str(ROOT / "bin/pr-chain-board"))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(board)

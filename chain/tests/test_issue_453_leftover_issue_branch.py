@@ -1,4 +1,6 @@
 """Issue branches only hold open issues while their PR or recent commit warrants it."""
+import fixture_config  # noqa: E402,I001
+
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -15,7 +17,7 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = tempfile.TemporaryDirectory(prefix="issue453-")
 os.environ.update(
-    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=str(fixture_config.path()),
     KIT_WORK=str(pathlib.Path(TMP.name) / "work"),
     PR_CHAIN_WT_ROOT=str(pathlib.Path(TMP.name) / "wt"),
 )

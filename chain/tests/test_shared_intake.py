@@ -298,6 +298,18 @@ class SharedIntakeTest(unittest.TestCase):
                 self.ctx.external_context = {}
                 self.authority.observe_staleness.return_value = None
 
+    def test_auto_picker_skips_held_or_merged_issue_branches(self):
+        self.add_issue(1, "ready", "high")
+        self.add_issue(2, "ready", "high")
+        self.add_issue(3, "ready", "high")
+        self.pc.issue_branch_statuses = lambda _issues: {
+            1: {"held": True, "merged": False},
+            2: {"held": False, "merged": True},
+            3: {"held": False, "merged": False, "branches": [{"state": "NO_PR"}]},
+        }
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
+
     def test_issue_priority_and_tie_breaker_order_are_configurable(self):
         self.add_issue(1, "ready", "low")
         self.add_issue(2, "ready", "high")
