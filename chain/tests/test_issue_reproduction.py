@@ -56,7 +56,9 @@ class IssueReproduction(unittest.TestCase):
     def run_issue(self, verification_result):
         with tempfile.TemporaryDirectory() as raw_tmp:
             root = pathlib.Path(raw_tmp)
-            work = root / "work"
+            work = pathlib.Path(os.environ["KIT_WORK"])
+            state_path = work / "issues/452/STATE.json"
+            state_path.unlink(missing_ok=True)
             checkout = root / "checkout"
             wt_root = root / "wt"
             roles, briefs, commands = [], [], []
