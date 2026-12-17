@@ -1,5 +1,5 @@
 """Issue branches only hold open issues while their PR or recent commit warrants it."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 
 import contextlib
 import importlib.machinery

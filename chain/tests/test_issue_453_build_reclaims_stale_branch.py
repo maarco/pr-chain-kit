@@ -1,5 +1,5 @@
 """A stale issue branch can be left alone while a shared build gets a fresh branch."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 
 import importlib.machinery
 import importlib.util
@@ -22,7 +22,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain_issue453_build", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps  # noqa: E402
+shared_steps = importlib.import_module("shared_steps")
 
 
 class ReclaimStaleBranch(unittest.TestCase):

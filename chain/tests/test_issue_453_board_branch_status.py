@@ -1,5 +1,5 @@
 """The open-issues board includes the matching branch's PR status."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 
 import importlib.machinery
 import importlib.util
