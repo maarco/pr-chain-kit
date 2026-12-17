@@ -955,6 +955,8 @@ def _is_handoff_retry_park(snapshot):
 
 def _confirmed_waiting_revision(ctx, snapshot, condition, *, require_checkpoint):
     """Re-read one exact parked revision and validate any checkpoint it points to."""
+    import shared_checkpoint
+
     current = _authority(ctx).read(snapshot.record.resource)
     if (
         current is None
@@ -968,7 +970,25 @@ def _confirmed_waiting_revision(ctx, snapshot, condition, *, require_checkpoint)
         return None, None
     remote = None
     if _record_value(current, "checkpoint_oid"):
-        remote = _read_remote_checkpoint(ctx, current.record.resource)
+        try:
+            remote = _read_remote_checkpoint(ctx, current.record.resource)
+        except shared_checkpoint.CheckpointConfigurationMismatch as exc:
+            resource = current.record.resource
+            ctx.why = (
+                f"cannot resume {resource.kind.value} #{resource.number}: {exc}"
+            )
+            log = getattr(ctx.pc, "log", None)
+            if callable(log):
+                log(ctx.why)
+            if not _read_only_observer(ctx):
+                writer = getattr(
+                    ctx.pc,
+                    "issue_set" if resource.kind.value == "issue" else "set_state",
+                    None,
+                )
+                if callable(writer):
+                    writer(resource.number, why=ctx.why)
+            raise
         if (
             remote is None
             or remote.claim_snapshot.oid != current.oid
@@ -985,8 +1005,6 @@ def _confirmed_waiting_revision(ctx, snapshot, condition, *, require_checkpoint)
 
 def _confirmed_handoff_retry(ctx, snapshot, *, automatic):
     """Validate a parked handoff plus its exact existing open PR before waking the issue."""
-    import shared_checkpoint
-
     if not _is_handoff_retry_park(snapshot):
         return None
     number = snapshot.record.resource.number
@@ -1072,16 +1090,6 @@ def _confirmed_handoff_retry(ctx, snapshot, *, automatic):
             ):
                 return None
         return {"snapshot": current, "checkpoint": remote, "pr": pr}
-    except shared_checkpoint.CheckpointConfigurationMismatch as exc:
-        ctx.why = f"cannot resume issue #{number}: {exc}"
-        log = getattr(ctx.pc, "log", None)
-        if callable(log):
-            log(ctx.why)
-        if not _read_only_observer(ctx):
-            writer = getattr(ctx.pc, "issue_set", None)
-            if callable(writer):
-                writer(number, why=ctx.why)
-        return None
     except Exception:  # noqa: BLE001 -- resume requires complete authority and checkpoint evidence
         return None
 
