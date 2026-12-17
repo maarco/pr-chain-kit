@@ -9,9 +9,9 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[2]
 os.environ.update(
     PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'),
-    KIT_WORK=tempfile.mkdtemp(),
+    KIT_WORK=str(root / 'chain/tests'),
 )
-os.environ['PR_CHAIN_WT_ROOT'] = str(pathlib.Path(os.environ['KIT_WORK']) / 'wt')
+os.environ['PR_CHAIN_WT_ROOT'] = str(root / 'chain/tests/wt')
 loader = importlib.machinery.SourceFileLoader('board_issue_446_long_reason', str(root / 'bin/pr-chain-board'))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(board)
