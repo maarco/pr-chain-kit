@@ -69,7 +69,7 @@ costs 10-20 minutes, an addendum 3.
 
 | Guard | Where |
 |---|---|
-| one chain per PR, one claim per PR, a shared `ops` lock for `issue` and `scout`, a per-process lock for each `auto` and `resume` | `<work>/locks/`, `<work>/claims/` |
+| one chain per PR, one claim per PR, a shared `ops` lock for every other command (`issue`, `scout`, ...), a per-process lock for each `auto` and `resume` | `<work>/locks/`, `<work>/claims/` |
 | STOP file checked between stages | `pr-chain stop` |
 | settings-file tripwire after every agent (digests, never values; stops only on damage) | `cfg_snapshot`/`cfg_damage` |
 | wall-clock timeout per agent (`agent_timeout_minutes`), call budgets in the brief | `run_agent`, `CAPS` |
