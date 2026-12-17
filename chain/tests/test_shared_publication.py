@@ -177,24 +177,42 @@ class SharedPublicationTests(unittest.TestCase):
                 "batch-ready", "github-land", details, fail_send, lambda _details: object()
             )
 
-        lock_requests = []
+        active_locks = []
+        acquired = []
         serialize_resources = authority.serialize_resources
+        serialize_resource = authority._serialize_resource
 
         @contextmanager
-        def record_lock_order(resources):
+        def record_resources(resources):
             locked = frozenset(resources)
-            lock_requests.append(locked)
-            with serialize_resources(locked):
+            active_locks.append(locked)
+            try:
+                with serialize_resources(locked):
+                    yield
+            finally:
+                active_locks.pop()
+
+        @contextmanager
+        def record_resource(resource):
+            acquired.append(resource.ref)
+            with serialize_resource(resource):
                 yield
 
         expected = frozenset(member.record.resource for member in members)
+        expected_order = sorted(resource.ref for resource in expected)
+
+        def observe(_details):
+            self.assertTrue(active_locks, "provider observation ran without a batch lock")
+            self.assertEqual(active_locks[-1], expected)
+            self.assertEqual(acquired, expected_order)
+            return Confirmed({"returncode": 0})
+
         with (
-            patch.object(authority, "serialize_resources", new=record_lock_order),
-            patch("shared_landing.observe", return_value=Confirmed({"returncode": 0})),
+            patch.object(authority, "serialize_resources", new=record_resources),
+            patch.object(authority, "_serialize_resource", new=record_resource),
+            patch("shared_landing.observe", side_effect=observe),
         ):
             Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
-        self.assertTrue(lock_requests)
-        self.assertEqual(lock_requests[0], expected)
 
     def test_visible_labels_preserve_human_blockers_and_reconcile_lost_ack(self):
         snap = self.claim(34)
