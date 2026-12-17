@@ -65,7 +65,7 @@ tr.hit td{background:var(--raise)}
 <div class="card" id="flow"></div>
 <div class="detail" id="detail"></div>
 
-<h2>Chain Program <span>flow.json: the steps one chain runs, in order, and where each outcome goes. Edit flow.json to change the chain</span></h2>
+<h2>Chain Program <span>flow.json: the steps of one chain, in order, and where each outcome goes. Editing this routing changes a chain only with PR_CHAIN_ENGINE=flow</span></h2>
 <div class="card"><table id="prog"></table></div>
 
 <h2>Limits <span>flow.json limits and agent_calls; only -1 means no limit</span></h2>
@@ -86,20 +86,20 @@ const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"]/g,c
 // One entry per step of the real loop (pr-chain-loop) and chain (pr-chain run). role = models.json key; prompts = files in prompts/.
 const STEPS={
  resume:{t:'Resume',lane:'loop',sub:'every 3 min',role:null,prompts:[],
-  d:'Lands PRs a person approved, PRs that were waiting on CI, and merges that were refused once the PR changed. Runs beside the chains under its own lock.',
-  r:['A human-approved label added after the gate comment is an approval; a later comment counts as a change request unless its first line says approved, LGTM or looks good.','A comment on an AWAIT-HUMAN PR starts a whole fixer chain inside resume.','Log: logs/resume.log','Batch mode: each lap ends with Batch Land.']},
+  d:'Lands PRs a person approved, PRs that were waiting on CI, and merges that were refused once the PR changed. Runs beside the chains. Up to two resume processes run at once, each under its own lock; the second starts only while the first is busy, and each skips a PR the other holds.',
+  r:['A human-approved label added after the gate comment is an approval; a later comment counts as a change request unless its first line says approved, LGTM or looks good.','A comment on an AWAIT-HUMAN PR starts a whole fixer chain inside resume.','Logs: logs/resume.log and logs/resume2.log','Batch mode: each lap ends with Batch Land.']},
  batch:{t:'Batch Land',lane:'loop',sub:'end of every resume',role:null,prompts:[],
   d:'With [land] mode = "batch": plans the BATCH-READY PRs on current main with merge-flow (git merge-tree only), opens one batch PR, waits for its required checks once, checks that the batch commit is exactly the approved heads on main, and lands it. GitHub marks a PR merged when its current head reaches main.',
   r:['A PR that clashes with main, or whose base is older than max_base_age_hours, goes back through its chain to take main first.','A red batch splits in halves until one PR is left; that PR gets a fixer, and a second red at the same head rests it.','Main moved, a member pushed, was withdrawn (draft, changes requested, approval dismissed, a hold or block label) or excluded before the batch lands: the batch PR closes and a new batch is planned in the same lap (a batch PR someone else closed waits one lap). A member pushed while the batch lands stays BATCH-READY for the next batch.','A member whose own required check is not green blocks the land. Two closes at one head for a reason that would repeat (checks did not finish, land tries used up, verify problems, closed by someone else) rest that PR.','State: work/batch.json; ledger rows batch-plan, batch-open, batch-land, batch-close, batch-split; the Merge-Flow Batch panel on the Board page.']},
  pick:{t:'Pick',lane:'loop',sub:'pr-chain pick',role:null,prompts:[],
   d:'Lists open PRs and marks which are FREE. Order: priority label (or the best label of the issues it fixes), then clean before conflicted, then smallest.',
-  r:['A PR that ended at its current head (RESTING, STUCK, POLICY-HOLD, AWAIT-HUMAN, merged) is not free until a push or a person changes it.','Machinery failures (NO-VERDICT, ERROR, FETCH-FAILED, CI-TIMEOUT, BUILD-FAILED) are handed out again, 3 runs per head.']},
+  r:['A PR that ended at its current head (RESTING, STUCK, POLICY-HOLD, AWAIT-HUMAN, merged) is not free until a push or a person changes it.','Machinery failures (NO-VERDICT, ERROR, FETCH-FAILED, CI-TIMEOUT, STACK-DOWN) are handed out again, 3 runs per head.']},
  run:{t:'Run Chains',lane:'loop',sub:'up to threads',role:null,prompts:[],
   d:'Starts pr-chain run <PR> --land for each free PR, up to threads. Pick marks only the PRs in focus free (flow.json prs_at_once), so with prs_at_once 1 one PR runs and the other threads sit idle: no other PR is free and no issue is built until the focus PR merges or parks (threads above 1 matter only when prs_at_once is raised or -1). Resume still lands approved PRs beside it. Every chain process alive counts against the thread count, including ones a person started.',
   r:['One slot is kept for Auto Build while no build runs, so an urgent issue can jump ahead of lower-priority PRs.','Each chain writes logs/run-<pr>.log.']},
  auto:{t:'Auto Build',lane:'loop',sub:'free slot, no free PR',role:'build',prompts:['build.md','scout.md'],
   d:'Builds the most urgent free issue into a draft PR; with no free issue it scouts for one. At most 3 builds at once, one new build per lap.',
-  r:['Off when the NO-BUILD file exists (Loop Setup below).','A build that made nothing holds the next one back for a short wait.','A built PR that passes goes through the same chain, CI and merge.']},
+  r:['Off when the NO-BUILD file exists (Loop Setup below).','A build that made nothing holds the next one back for a short wait.','A build that stops as BUILD-FAILED or BLOCKED posts its reason on the issue. To retry it, run pr-chain issue <N>. Only a cannot-reproduce or main-CI-incomplete failure can be retried by the loop: at most 2 times, 15 minutes or more after the failure, and only on new evidence (changed issue text, or for a main-red report a moved main).','A built PR that passes goes through the same chain, CI and merge.']},
  nap:{t:'Nap',lane:'loop',sub:'10 s or 20 s',role:null,prompts:[],
   d:'Waits, then starts the next lap. A STOP file (pr-chain stop) ends the loop after the stage in flight.',r:[]},
  carry:{t:'Carry',lane:'chain',sub:'skip repeats',role:'gate',prompts:['addendum.md'],
@@ -118,7 +118,7 @@ const STEPS={
   d:'After a review PASS, a different agent audits the PR with the review brief. FAIL goes back to a fixer.',r:['Cap: 2 audits per run.']},
  ui:{t:'UI Review',lane:'chain',sub:'UI PRs only',role:'ui',prompts:['ui-review.md'],
   d:'Builds a scratch web UI stack, then a fresh vision agent takes the shot of the changed behavior. Line 1 of ui-verdict.md must be PASS, FAIL or STACK-BROKEN. STACK-DOWN means the stack never started: no [ui] stack_script, or its up command failed.',
-  r:['FAIL goes to a UI fixer and only the vision review reruns, at most 3 times.','A defect in markup the PR did not touch never fails it; it becomes a follow-up issue.','STACK-BROKEN and STACK-DOWN are the stack\'s fault, not the PR\'s: BUILD-FAILED, retried.','Screenshots are taken with animations off, so a resize or theme change has finished before the capture.','The kit itself is reviewed on a seeded copy of its own board (examples/kit_ui_stack.py).']},
+  r:['FAIL goes to a UI fixer and only the vision review reruns, at most 3 times.','A defect in markup the PR did not touch never fails it; it becomes a follow-up issue.','STACK-BROKEN and STACK-DOWN are the stack\'s fault, not the PR\'s: the PR ends STACK-DOWN and is retried. With no stack_script configured it is not retried.','Screenshots are taken with animations off, so a resize or theme change has finished before the capture.','The kit itself is reviewed on a seeded copy of its own board (examples/kit_ui_stack.py).']},
  gate:{t:'Human Gate',lane:'chain',sub:'you',role:null,prompts:[],
   d:'UI PRs only: the screenshots are posted on the PR and it waits as AWAIT-HUMAN. Add the human-approved label to approve, or comment to send changes to a fixer. On the board, the PR detail has View Screens (the gate screenshots) and Approve Screens (adds the label for that exact head after checking the PR has not moved).',
   r:['An approval stands for that head and any main-only move of it.','A label older than the newest screenshots does not count; remove and add it again.','A new gate removes an older human-approved label and says so in its comment.','A push that changes no UI file keeps the approval: once the rerun passes review, audit and UI review, the gate moves to the new head and keeps the label.']},
