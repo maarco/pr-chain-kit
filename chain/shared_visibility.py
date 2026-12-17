@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from urllib.parse import quote
 
 import github
-from shared_authority import LostOwnership, ResourceKind
+from shared_authority import LostOwnership, ResourceIdentity, ResourceKind
 from shared_publisher import (
     Confirmed,
     PendingEffect,
@@ -39,10 +40,36 @@ class Visibility:
 
     def event(self, event_id, *, stage=None, message=None, fields=None):
         """Update owned fields/labels and append a deduplicated event to linked timelines."""
-        latest = self.pub.authority.read(self.record.resource)
-        if latest is None or (latest.record.generation, latest.record.run_id) != (
-                self.record.generation, self.record.run_id):
-            raise LostOwnership("ownership changed before publishing the workflow event")
+        authority = self.pub.authority
+        serialize_operation = getattr(authority, "serialize_operation", None)
+        serialize_resources = getattr(authority, "serialize_resources", None)
+
+        def batch_resources(pending):
+            return {
+                ResourceIdentity(self.record.resource.repository, ResourceKind.PR, number)
+                for number, _generation in (pending or {}).get("batch", ())
+            }
+
+        while True:
+            observed = authority.read(self.record.resource)
+            pending = observed.record.pending_effect if observed else None
+            resources = batch_resources(pending)
+            if resources and callable(serialize_resources):
+                lock = serialize_resources(resources)
+            else:
+                lock = (serialize_operation(self.pub.snapshot) if callable(serialize_operation)
+                        else nullcontext())
+            with lock:
+                latest = authority.read(self.record.resource)
+                if latest is None or (latest.record.generation, latest.record.run_id) != (
+                        self.record.generation, self.record.run_id):
+                    raise LostOwnership("ownership changed before publishing the workflow event")
+                current_resources = batch_resources(latest.record.pending_effect)
+                if current_resources and callable(serialize_resources) and current_resources != resources:
+                    continue
+                return self._event_locked(event_id, stage, message, fields, latest)
+
+    def _event_locked(self, event_id, stage, message, fields, latest):
         if latest.record.pending_effect and not reconcile_pending_publication(
                 self.pub.authority, latest, self.config, visibility_request=self.request):
             raise PendingEffect("previous GitHub operation still requires reconciliation")
