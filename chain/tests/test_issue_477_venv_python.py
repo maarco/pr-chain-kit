@@ -1,4 +1,4 @@
-"""Converting a pr-chain.toml keeps repo.python as configured: a venv interpreter is a symlink (#477)."""
+"""The first start of a pr-chain.toml install keeps repo.python as configured (#477)."""
 import json
 import os
 import subprocess
@@ -33,13 +33,15 @@ def main():
         old = home / "old" / "pr-chain.toml"
         old.parent.mkdir()
         old.write_text(TOML.format(checkout=home / "checkout", python=venv_python, work=home / "old" / "work"))
-        env = {**os.environ, "HOME": str(home), "PR_CHAIN_CONFIG": ""}
-        result = subprocess.run([sys.executable, "-B", str(ROOT / "pr_chain_kit/cli.py"), "migrate-config", str(old), str(home / "new")],
-                                env=env, capture_output=True, text=True, check=False, timeout=120)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "XDG_"))}
+        env.update(HOME=str(home), PR_CHAIN_CONFIG=str(old))
+        script = f"import sys; sys.path.insert(0, {str(ROOT / 'chain')!r}); import config; config.configure_standalone()"
+        result = subprocess.run([sys.executable, "-B", "-c", script], cwd=ROOT, env=env,
+                                capture_output=True, text=True, check=False, timeout=120)
         assert result.returncode == 0, (result.stdout, result.stderr)
-        converted = json.loads((home / "new" / "settings.json").read_text())["repo"]["python"]
+        converted = json.loads((old.parent / "config" / "settings.json").read_text())["repo"]["python"]
         assert converted == str(venv_python), converted
-    print("a virtual environment interpreter survives the conversion: ok")
+    print("a venv interpreter symlink survives first-start conversion: ok")
 
 
 if __name__ == "__main__":
