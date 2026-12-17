@@ -1,7 +1,6 @@
 """#464 resume lane: `shared_resume_all` in pr mode for a BATCH-READY pull request (eligible, head moved, approval withdrawn,
 approval restored), the batch-mode hand-off, the other land statuses, and one pull request's failure. GitHub is stubbed;
 state lives in a scratch folder."""
-import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -11,6 +10,8 @@ import types
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import fixture_config
 
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
@@ -37,13 +38,13 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=()):
 
     def run_chain(number, _a, **kw):
         seen = json.loads(pc.state_path(number).read_text()).get("status")
-        chain.append(dict(number=number, approved=kw.get("approved"), entry=kw.get("entry"), status=seen))
+        chain.append({"number": number, "approved": kw.get("approved"), "entry": kw.get("entry"), "status": seen})
         if number in raises:
             raise RuntimeError(f"#{number} broke while resuming")
         return "IDLE"
 
     def engine_run(_g, number, _a, **kw):
-        direct.append(dict(number=number, entry=kw.get("entry"), context=kw.get("context")))
+        direct.append({"number": number, "entry": kw.get("entry"), "context": kw.get("context")})
         return "IDLE"
 
     with patch.multiple(pc, WORK=work, STOPFILE=work / "STOP", DRY=False, pr_info=lambda n, **_kw: rows[n],
@@ -55,7 +56,7 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=()):
             patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=list(remote)):
         results = pc.shared_resume_all(types.SimpleNamespace())
     needs_person = [c for c in ledger.call_args_list if c.kwargs.get("status") == "NEEDS-PERSON"]
-    return dict(results=results, chain=chain, direct=direct, batch=batch.call_count, needs_person_rows=len(needs_person))
+    return {"results": results, "chain": chain, "direct": direct, "batch": batch.call_count, "needs_person_rows": len(needs_person)}
 
 
 class ResumeLane(unittest.TestCase):
@@ -85,7 +86,7 @@ class ResumeLane(unittest.TestCase):
         self.assertEqual([(c["number"], c["approved"]) for c in out["chain"]], [(412, None)])
 
     def test_each_withdrawn_approval_reason_ends_needs_person_without_a_chain_run(self):
-        hold = sorted(pc.HOLD_LABELS | pc.BLOCK_LABELS)[0]
+        hold = min(pc.HOLD_LABELS | pc.BLOCK_LABELS)
         reasons = {
             "draft": (pr(isDraft=True), {}),
             "changes requested": (pr(reviewDecision="CHANGES_REQUESTED"), {}),
