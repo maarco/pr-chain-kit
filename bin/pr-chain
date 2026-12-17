@@ -4856,6 +4856,8 @@ def ui_review(pr, rnd, head, a):
         retire_wt(d)
         d.rename(d.with_name(d.name + f".old{int(time.time())}"))
     d.mkdir(parents=True)
+    if SHARED_OWNER is not None and SHARED_OWNER.kind == "pr" and SHARED_OWNER.number == pr:
+        (d / ".shared-run").write_text(SHARED_OWNER.generation)
     wt, shots, stack = wt_for(d), d / "shots", d / "stack"
     make_wt(wt, head)
     git_wt = (wt / ".git").exists()
