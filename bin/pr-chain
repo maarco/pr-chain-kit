@@ -4164,7 +4164,9 @@ def issue_branch_statuses(issues):
     branches = issue_branches.remote_issue_branches(output, issue_states)
     if not branches:
         return {}
-    pull_requests = gh_client().prs(state="all", max_pages=100, max_age=GH_LIST_TTL)
+    pull_requests = issue_branches.repository_pull_requests(
+        gh_client().prs(state="all", max_pages=100, max_age=GH_LIST_TTL)
+    )
     prs_by_branch = {}
     for pr in pull_requests:
         name = pr.get("headRefName")

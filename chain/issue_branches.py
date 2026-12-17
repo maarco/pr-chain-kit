@@ -50,12 +50,17 @@ def _age_text(age):
     return f"{age / SECONDS_PER_DAY:.1f} days old"
 
 
+def repository_pull_requests(pull_requests):
+    """Keep PRs whose head branches come from this repository's remote branch list."""
+    return [pr for pr in pull_requests or [] if not pr.get("isCrossRepository")]
+
+
 def classify_issue_branches(branches, pull_requests, commit_ages, hold_days, issue_states=None):
     """Summarize matching branches and whether they should keep an open issue out of the build queue."""
     threshold = max(0.0, float(hold_days)) * SECONDS_PER_DAY
     states = issue_states or {}
     prs_by_branch = {}
-    for pr in pull_requests or []:
+    for pr in repository_pull_requests(pull_requests):
         name = pr.get("headRefName") or pr.get("head_ref")
         if name:
             prs_by_branch.setdefault(name, []).append(pr)
