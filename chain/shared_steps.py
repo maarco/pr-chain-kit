@@ -955,8 +955,6 @@ def _is_handoff_retry_park(snapshot):
 
 def _confirmed_waiting_revision(ctx, snapshot, condition, *, require_checkpoint):
     """Re-read one exact parked revision and validate any checkpoint it points to."""
-    import shared_checkpoint
-
     current = _authority(ctx).read(snapshot.record.resource)
     if (
         current is None
@@ -970,6 +968,8 @@ def _confirmed_waiting_revision(ctx, snapshot, condition, *, require_checkpoint)
         return None, None
     remote = None
     if _record_value(current, "checkpoint_oid"):
+        import shared_checkpoint
+
         try:
             remote = _read_remote_checkpoint(ctx, current.record.resource)
         except shared_checkpoint.CheckpointConfigurationMismatch as exc:
