@@ -45,6 +45,7 @@ def launch(tmp, execute=False):
     stage_wt = pc.wt_for(outdir)
     make_repo(stage_wt)
     outdir.mkdir(parents=True)
+    (outdir / "brief.md").write_text("Fixture brief for the stage temp folder check.\n")  # the worker copies the brief from outdir
     seen = {"wt_root": pc.WT_ROOT, "stage_wt": stage_wt}
 
     class Runner:

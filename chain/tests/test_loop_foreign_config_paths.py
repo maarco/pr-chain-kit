@@ -22,12 +22,12 @@ if Path("/proc/self/environ").exists():
         (base / "bin").mkdir()
         (base / "bin/pr-chain").write_text("import time\ntime.sleep(30)\n")
         home = base / "home"
-        (home / ".config/pr-chain").mkdir(parents=True)
-        (home / ".config/pr-chain/pr-chain.toml").write_text('[repo]\nslug = "home/repo"\n')
-        (base / "xdg/pr-chain").mkdir(parents=True)
-        (base / "xdg/pr-chain/pr-chain.toml").write_text('[repo]\nslug = "xdg/repo"\n')
+        for folder, slug in ((home / ".config/pr-chain/config", "home/repo"), (base / "xdg/pr-chain/config", "xdg/repo")):
+            folder.mkdir(parents=True)
+            (folder / "config.json").write_text('{"schema_version": 1, "files": {"settings": "settings.json"}}\n')
+            (folder / "settings.json").write_text('{"repo": {"slug": "%s"}}\n' % slug)
         for env, expected in (
-            ({"HOME": str(home), "PR_CHAIN_CONFIG": "~/.config/pr-chain/pr-chain.toml"}, "home/repo"),
+            ({"HOME": str(home), "PR_CHAIN_CONFIG": "~/.config/pr-chain/config/config.json"}, "home/repo"),
             ({"HOME": str(home), "XDG_CONFIG_HOME": "xdg"}, "xdg/repo"),
         ):
             proc = subprocess.Popen([sys.executable, "bin/pr-chain", "run", "6"], cwd=base, env=env)
