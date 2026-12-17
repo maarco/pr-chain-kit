@@ -489,8 +489,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--land", type=_pr_number, metavar="PR", help="verify a window PR, then approve and merge it")
     args = parser.parse_args(argv)
     listed_prs: list[int] | None = None
-    if args.prs:
-        listed_prs = [int(n) for n in args.prs.split(",")]
+    if args.prs is not None:
+        try:
+            listed_prs = [_pr_number(n) for n in args.prs.split(",")]
+        except (argparse.ArgumentTypeError, ValueError):
+            parser.error("--prs must be a comma-separated list of positive PR numbers")
         try:
             _reject_duplicate_prs(listed_prs)
         except ValueError as exc:

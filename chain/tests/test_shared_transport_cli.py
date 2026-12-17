@@ -636,7 +636,7 @@ class SharedTransportCliTests(unittest.TestCase):
             elif mode in ("landing-moved", "landing-retargeted", "landing-unconfirmed"):
                 self.assertRegex(result.stdout, r"RESULT: (?:RECOVERY-RETRY|LAND-REFUSED)")
             else:
-                self.assertIn("shared command stopped safely", result.stdout)
+                self.assertIn("command stopped safely", result.stdout)
             if mode.startswith("landing-"):
                 self.assertEqual(git(bare, "rev-parse", "refs/heads/main"), main_before)
                 self.assertEqual(git(checkout, "rev-parse", "HEAD"), main_before)

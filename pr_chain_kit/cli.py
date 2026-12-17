@@ -12,8 +12,9 @@ KIT = HERE / "kit" if (HERE / "kit" / "bin").is_dir() else HERE.parent  # instal
 SCRIPTS = {"board": "pr-chain-board", "loop": "pr-chain-loop", "janitor": "worktree-janitor"}
 USAGE = """usage: pr-chain <command> [args]
 
-  init [--force] [--dry-run] [--shared DIR]  configure pr-chain and check setup requirements
-  validate-config FILE [--github-fields]   validate a shared configuration; optionally check its GitHub issue fields
+  init [--dry-run] [DIR]   write the configuration (default ~/.config/pr-chain/config) and check setup requirements
+  migrate-config OLD.toml NEW_DIR   one-time: turn an old pr-chain.toml into a configuration folder
+  validate-config FILE [--github-fields]   validate a configuration; optionally check its GitHub issue fields
   pick                 read-only: which PR would run next
   run <pr> [--land] [--dry-run]   walk one PR through the chain
   board [port]         the read-only board (default http://127.0.0.1:8790)
@@ -121,19 +122,17 @@ def init(args):
     config = sys.modules["config"]
     USER_CFG = user_config_path()
     dry_run = "--dry-run" in args
-    force = "--force" in args
-    shared = None
-    if "--shared" in args:
-        index = args.index("--shared") + 1
-        if index >= len(args) or args[index].startswith("-"):
-            sys.exit("--shared requires a new destination directory")
-        shared = Path(args[index]).expanduser().resolve()
-        if shared.exists():
-            sys.exit(f"shared config destination already exists: {shared}")
-    if shared is None and USER_CFG.exists() and not force and not dry_run:
-        sys.exit(f"{USER_CFG} already exists; edit it, or rerun with --force to replace it")
-    if shared is None and USER_CFG.exists() and not force and dry_run:
-        print(f"dry run: {USER_CFG} already exists; a real run needs --force to replace it")
+    if "--force" in args:
+        sys.exit("--force replaced a pr-chain.toml, which pr-chain no longer writes (#458); pass a new folder instead")
+    # one kind of configuration (#458): a folder holding config.json. `--shared DIR` is the old spelling of `DIR`.
+    rest = [arg for arg in args if arg not in ("--dry-run", "--shared")]
+    if len(rest) > 1 or (rest and rest[0].startswith("-")) or ("--shared" in args and not rest):
+        sys.exit("usage: pr-chain init [--dry-run] [DIR]")
+    shared = (Path(rest[0]).expanduser() if rest else config.user_manifest_path().parent).resolve()
+    if shared.exists() and not dry_run:
+        sys.exit(f"{shared} already exists; edit the files in it, or pass a new folder: pr-chain init DIR")
+    if shared.exists() and dry_run:
+        print(f"dry run: {shared} already exists; a real run needs a new folder")
     print("pr-chain needs two GitHub accounts: one opens PRs, the other approves and merges them.")
     while True:
         slug = ask("GitHub repo (owner/name)")
@@ -168,8 +167,7 @@ def init(args):
         assert a in text, a
         text = text.replace(a, b, 1)
     if dry_run:
-        print(f"dry run: would write shared config in {shared}" if shared else
-              "dry run: would write pr-chain.toml, models.json, commands.json, and profiles.json")
+        print(f"dry run: would write the configuration in {shared}")
         print("dry run: would check Python 3.14+, git, GitHub CLI login, an agent CLI, and the local checkout")
 
     missing = []
@@ -196,22 +194,51 @@ def init(args):
     if missing:
         print("resolve the missing requirements and rerun pr-chain init")
         sys.exit(1)
-    if not dry_run and shared is not None:
+    if not dry_run:
         import tomllib
         settings = tomllib.loads(text)
         settings.get("paths", {}).pop("models_file", None)
         manifest = shared_config_module().create_manifest(shared, KIT, settings)
         print(f"wrote {manifest}")
-        print(f"select it with export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
-        return
-    if not dry_run:
-        USER_CFG.parent.mkdir(parents=True, exist_ok=True)
-        for f in ("models.json", "commands.json", "profiles.json"):  # editable copies the board writes; they survive upgrades
-            if not (USER_CFG.parent / f).exists():
-                shutil.copy(KIT / "chain" / f, USER_CFG.parent / f)
-        USER_CFG.write_text(text)
-        print(f"wrote {USER_CFG} (and models.json, commands.json, profiles.json beside it)")
-        print("next: pr-chain pick")
+        if manifest != config.user_manifest_path().resolve():
+            print(f"select it with export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
+        print("next: pr-chain validate-config " + shlex.quote(str(manifest)))
+
+
+def migrate_config(args):
+    """One-time move from a pr-chain.toml to a configuration folder (#458). The old file is left as it is."""
+    if len(args) != 2:
+        sys.exit("usage: pr-chain migrate-config OLD.toml NEW_DIR")
+    import tomllib
+    old = Path(args[0]).expanduser().resolve()
+    try:
+        settings = tomllib.loads(old.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        sys.exit(f"cannot read {old}: {exc}")
+    loader = shared_config_module()
+    models_file = settings.get("paths", {}).pop("models_file", None)
+    try:
+        manifest = loader.create_manifest(Path(args[1]), KIT, settings)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    if models_file:  # the old models.json, commands.json and profiles.json become the one models.json
+        source = Path(models_file).expanduser()
+        source = source if source.is_absolute() else old.parent / source
+        target = manifest.parent / "models.json"
+        data = loader.read_object(target)
+        for key, name in (("role_models", source.name), ("commands", "commands.json"), ("profiles", "profiles.json")):
+            if (source.parent / name).is_file():
+                data[key] = loader.read_object(source.parent / name)
+        loader.write_json_atomic(target, data, indent=2, newline=True)
+    print(f"wrote {manifest}")
+    try:
+        sections, _, _, _ = loader.load_manifest(manifest)
+        loader.validate_workflow(sections["workflow"])
+    except (KeyError, TypeError, ValueError, OSError, AttributeError) as exc:
+        print(f"the new configuration does not validate yet: {exc}")
+    print("before the first run: paths.work and paths.worktree_root in settings.json still name the old folders; "
+          "point them at new empty folders, and rewrite any relative path (it now resolves against the new folder)")
+    print(f"then: export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
 
 
 def main():
@@ -222,6 +249,8 @@ def main():
         return
     if cmd == "init":
         return init(args[1:])
+    if cmd == "migrate-config":
+        return migrate_config(args[1:])
     if cmd == "validate-config":
         if len(args) not in (2, 3) or (len(args) == 3 and args[2] != "--github-fields"):
             sys.exit("usage: pr-chain validate-config FILE [--github-fields]")

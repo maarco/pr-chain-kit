@@ -1,6 +1,8 @@
 """Named sandbox profiles constrain stage-agent access and are recorded per run."""
+import fixture_config
 import importlib.machinery
 import importlib.util
+import os
 import pathlib
 import shutil
 import subprocess
@@ -30,7 +32,9 @@ data = {
         "stage_profiles": {"review": "locked"},
     }
 }
-config.configure(data, tmp / "data")
+data["paths"] = {"work": str(tmp / "data" / "work"), "worktree_root": str(tmp / "data" / "wt")}
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.make(data)
+config.configure_standalone()
 profile = config.profile_for_stage("review")
 assert profile["name"] == "locked"
 env = config.stage_env(environ={"PATH": "/bin", "LANG": "C", "SECRET": "private", "HOME": "/srv/home"},
@@ -51,8 +55,12 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_pr
 loader.exec_module(pc)
 wt = tmp / "worktree"
 wt.mkdir()
+subprocess.run(["git", "init", "-q", str(wt)], check=True)
+subprocess.run(["git", "-C", str(wt), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q",
+                "--allow-empty", "-m", "init"], check=True)
 outdir = tmp / "output"
 outdir.mkdir()
+(outdir / "brief.md").write_text("review brief\n")
 pc.CHECKOUT = tmp / "checkout"
 pc.WT_ROOT = tmp / "worktrees"
 pc.wt_for = lambda _: wt
@@ -105,12 +113,12 @@ pc.cfg_snapshot = dict
 pc.cfg_damage = lambda before, after: ([], [])
 pc.LIM["daily_token_cap"] = float("inf")
 pc.shutil.which = lambda _: None
-stopped = pc.run_agent("review", "test-model", tmp / "brief.md", wt, outdir, 75)
+stopped = pc.run_agent("review", "test-model", outdir / "brief.md", wt, outdir, 75)
 assert stopped["rc"] == 125 and "cannot apply" in stopped["sandbox_error"], stopped
 assert records[-1]["sandbox_profile"] == "locked", records[-1]
 
-pc.readonly_agent_command = lambda role, command, outdir, profile=None, home=None: command
-result = pc.run_agent("review", "test-model", tmp / "brief.md", wt, outdir, 75)
+pc.readonly_agent_command = lambda role, command, outdir, profile=None, home=None, **kwargs: command
+result = pc.run_agent("review", "test-model", outdir / "brief.md", wt, outdir, 75)
 assert result["rc"] == 0, result
 assert records[-1]["sandbox_profile"] == "locked", records[-1]
 

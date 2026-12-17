@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+import fixture_config  # noqa: E402,I001
+
 kit = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="mergechecks--prc"))
 atexit.register(shutil.rmtree, tmp, True)
@@ -84,25 +86,16 @@ subprocess.run(
 gh = tmp / "bin" / "gh"
 gh.write_text('#!/bin/sh\ncat "$GH_STUB"\n')
 gh.chmod(0o755)
-log = tmp / "ran.txt"
-(tmp / "pr-chain.toml").write_text(f"""
-[repo]
-slug = "o/r"
-default_branch = "main"
-checkout = "{train}"
-import_guard = ""
-[changelog]
-forbidden = ["CHANGELOG.md"]
-fragment_dir = ""
-[[merge_checks]]
-name = "rs-lint"
-match = ["*.rs"]
-cmd = ["sh", "-c", "echo \\"$@\\" >> {log}; ! grep -l BAD \\"$@\\"", "x", "{{files}}"]
-[[merge_checks]]
-name = "md-never"
-match = ["docs/*.md"]
-cmd = ["false"]
-""")
+settings = json.loads(pathlib.Path(fixture_config.__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
+settings["repo"] = {**settings["repo"], "slug": "o/r", "default_branch": "main", "checkout": str(train), "import_guard": ""}
+settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
+settings["merge_checks"] = [{
+    "name": "python-suite",
+    "match": ["*.rs"],
+    "cmd": ["sh", "-c", "python -B ./tests/test_flaky.py || { rc=$?; echo FAILED ./tests/test_flaky.py exit $rc; exit $rc; }"],
+    "timeout": 30,
+}]
+config = fixture_config.make(settings)  # this test's own configuration folder: its config.json
 
 
 def fold(name):
@@ -129,7 +122,7 @@ def fold(name):
         **env,
         "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
         "GH_STUB": str(stub),
-        "PR_CHAIN_CONFIG": str(tmp / "pr-chain.toml"),
+        "PR_CHAIN_CONFIG": str(config),
         "FLAKE_STATE": str(tmp / "state"),
         "ALWAYS_FAIL": os.environ.get("ALWAYS_FAIL", ""),
         "KIT_TRAIN": str(train),
@@ -145,22 +138,6 @@ def fold(name):
     )
 
 
-config = tmp / "pr-chain.toml"
-text = config.read_text()
-text = text[: text.index("[[merge_checks]]")]
-text += '\n[[merge_checks]]\nname = "python-suite"\nmatch = ["*.rs"]\n'
-text += (
-    "cmd = "
-    + json.dumps(
-        [
-            "sh",
-            "-c",
-            "python -B ./tests/test_flaky.py || { rc=$?; echo FAILED ./tests/test_flaky.py exit $rc; exit $rc; }",
-        ]
-    )
-    + "\ntimeout = 30\n"
-)
-config.write_text(text)
 r = fold("good")
 check(
     "transient test passes the fold",

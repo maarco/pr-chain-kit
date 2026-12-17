@@ -1,4 +1,5 @@
 """Finish-time Ruff safe fixes are committed when they clear added-line findings."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -13,7 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="ruff-autofix-"))
 atexit.register(shutil.rmtree, TMP, True)
 os.environ.update(
-    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=fixture_config.path(),
     KIT_WORK=str(TMP / "work"),
     PR_CHAIN_WT_ROOT=str(TMP / "wt"),
 )

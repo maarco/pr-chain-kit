@@ -19,7 +19,7 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | What every agent is told | `chain/prompts/field-guide.md` plus the per-project file `pr-chain.toml [project] field_guide` points to |
 | Every limit, label, end state and agent budget | `chain/flow.json` (`limits`, `labels`, `end_states`, `agent_calls`, `intake`, `nodes`); `[limits]` in `pr-chain.toml` overrides any `limits` value |
 | Flow engine, built and OFF | `chain/chain_engine.py`, `chain_steps.py`, design `chain/ENGINE.md` |
-| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/pr-chain.toml` (written by `pr-chain init`); template `pr-chain.toml` |
+| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/config/config.json` (written by `pr-chain init`). A `pr-chain.toml` still opens for read-only commands such as `status`, but chains and the loop refuse it: run `pr-chain migrate-config OLD.toml NEW_DIR` once |
 | All run state | the `[paths] work` folder, default `~/.local/state/pr-chain/work` (ledger.jsonl, prs/<n>/, logs/, focus.json); worktrees in `~/.local/state/pr-chain/wt` |
 | Shared helpers | `agent-kit/` (`kit.py`, `land/fold.py`, `land/land_pr.py`, `land/changelog_merge.py`) |
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
@@ -29,12 +29,14 @@ When `[ui] frontend_dir` is set, stage worktrees with the checkout's lockfile sh
 Stages with a different lockfile install their own dependencies. Shared installs are stored under the work folder
 and retained when the checkout lockfile changes, so stages already using an older install can finish safely.
 
-`[accounts] checks` must be a TOML string list; a scalar string is rejected as a configuration error. Names containing
+`[accounts]` must be a TOML table; a scalar setting such as `accounts = "broken"` is rejected at startup with a
+configuration error. `[accounts] checks` must be a TOML string list; a scalar string is also rejected. Names containing
 commas stay intact. The chain passes the list to agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing
 comma-separated `KIT_CHECKS` values remain supported.
 The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
 `chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
 entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.14)"]'`.
+`chain/merge_flow.py --prs` accepts a comma-separated list of positive PR numbers and reports malformed lists as a usage error.
 
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
@@ -208,6 +210,8 @@ current working directory and saved as an absolute path.
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
 pr-chain init --dry-run       # preview setup without writing files
+pr-chain init DIR             # write the configuration folder somewhere else; select it with PR_CHAIN_CONFIG=DIR/config.json
+pr-chain migrate-config OLD.toml NEW_DIR   # one-time: turn a pr-chain.toml from an older release into a configuration folder
 pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows); requires an existing work folder
 pr-chain run 970 --land       # the loop: review/fix/audit/UI/CI/merge
 pr-chain land 970 --land      # skip review/fix: gate + land at the current head
@@ -275,7 +279,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 ## Configuration reference
 
-Run `pr-chain init --shared DIR` to create a shared-workflow configuration in a new directory.
+pr-chain has one way to run. Ownership of every issue and PR is recorded in GitHub, so one controller or several
+can work the same repository. `pr-chain init` writes the configuration folder (`pr-chain init DIR` picks the place;
+`--shared DIR` is the old spelling). The `[section]` names used throughout this guide are the top-level keys of that
+folder's `settings.json`.
 At the required CI checks prompt, paste a single-line JSON array when a check name contains a comma, for example `["package", "tests (ubuntu-latest, 3.14)"]`. Simple names can still be entered as a comma-separated list.
 Run `pr-chain validate-config DIR/config.json` to check role coverage, prompt paths, graph dead ends
 and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This manifest has
@@ -631,6 +638,10 @@ For an unchanged generated main-red report, the builder checks the linked same-r
 ### Builder launch failures
 
 A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way.
+
+An unreproduced build can be reconsidered twice after a 15-minute cooldown when the issue title or body changes. Legacy states without a text fingerprint can also wake when GitHub reports an issue update after the recorded failure time; unchanged legacy issues stay parked. A base change alone qualifies only for a generated main-red report whose current-base CI and cancelled-job evidence confirm the report is incomplete. Legacy states without a text fingerprint qualify for that base-change path only within 24 hours of the failure. Other failures stay parked. Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching claim must also be confirmed before waking. Use `pr-chain issue N` for an explicit retry after addressing another failure.
+
+For an unchanged generated main-red report, the builder checks the linked same-repository Actions run and commit, and requires a successful push run for the current base. If the failed `ci/tests` aggregate is explained solely by a job cancelled before runner assignment, it records `BUILD-FAILED` with both run links and leaves the issue open. The cancellation reason itself remains unknown. Changed issue text can wake the report after the cooldown, within the same retry cap. Failed test jobs, incomplete job data, other cancellations and mismatched runs retain the normal review and build path.
 
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
 

@@ -16,15 +16,16 @@ import sys
 import tempfile
 import time
 
+import fixture_config
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "chain/tests/test-config.toml"  # no [tools] gh: every child resolves gh from the PATH set below
 STATE = tempfile.mkdtemp(prefix="gh353-kit-state-")
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="gh353-kit-work-"))
 atexit.register(shutil.rmtree, STATE, True)
 atexit.register(shutil.rmtree, WORK, True)
 TOKEN = "ghp_" + "K" * 36  # fake: the stubs read it, nothing prints it
 SHA = "a" * 40
-os.environ.update(PR_CHAIN_STATE_DIR=STATE, GH_TOKEN=TOKEN, PR_CHAIN_CONFIG=str(CONFIG))
+os.environ.update(PR_CHAIN_STATE_DIR=STATE, GH_TOKEN=TOKEN, PR_CHAIN_CONFIG=fixture_config.path())  # no [tools] gh in the test settings: every child resolves gh from the PATH set below
 sys.path.insert(0, str(ROOT / "chain"))
 import github
 import merge_flow
@@ -90,6 +91,18 @@ def child(script, *args, cwd=None):
                           capture_output=True, text=True, timeout=120, check=False)
 
 
+def land_child(*args):
+    """land_pr.py as its own process, with the shared publisher stubbed out, as test_issue_28 and test_issue_44 stub it in
+    process. A config folder makes land_pr build a publisher from PR_CHAIN_LANDING_OWNERS, which only the chain sets."""
+    env = dict(os.environ, FAKE_GH_LOG=str(GH_LOG), FAKE_TOKEN=TOKEN, KIT_REPO="o/r", KIT_WORK=str(WORK / "kit-work"))
+    GH_LOG.write_text("")
+    code = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import shared_landing; "
+            "shared_landing.publisher_from_context = lambda *a, **k: None; "
+            "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+    return subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "chain"), str(ROOT / "agent-kit/land/land_pr.py"), *args],
+                          env=env, capture_output=True, text=True, timeout=120, check=False)
+
+
 def gh_requests():
     """Every gh start the child made, except the local token read `auth token`."""
     return [line for line in GH_LOG.read_text().splitlines() if not line.startswith("auth token")]
@@ -115,7 +128,7 @@ assert not stub.requests(), stub.calls
 print("PASS in-process: merge_flow helpers and run_doctor stop on the block; no gh request started")
 
 # Child processes: each prints the RESULT line and exits 75 before any gh request.
-assert_limit_result(child("agent-kit/land/land_pr.py", "1", SHA, "approver", SHA, "reviewer"))
+assert_limit_result(land_child("1", SHA, "approver", SHA, "reviewer"))
 print("PASS child: agent-kit/land/land_pr.py prints RESULT: LIMITED and exits 75")
 assert_limit_result(child("bin/worktree-janitor", "--repo", str(WORK), "--lock", str(WORK / "janitor.lock"),
                           "--index-dir", str(WORK / "idx")))

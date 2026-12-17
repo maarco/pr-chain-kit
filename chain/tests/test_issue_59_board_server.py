@@ -1,4 +1,5 @@
 """The board server must not wait on a DNS hostname lookup."""
+import fixture_config  # noqa: E402,I001
 import http.server
 import importlib.machinery
 import importlib.util
@@ -12,7 +13,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="board-server--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)
 loader = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))

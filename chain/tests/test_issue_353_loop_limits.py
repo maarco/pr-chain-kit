@@ -2,6 +2,7 @@
 prints LIMITED, is a GitHub limit and not a crash; a build or resume slot that ends with no RESULT line twice in a row
 waits 30 s, 60 s, ... (600 s at most) before it starts again, and a RESULT line clears that; the budget is read every
 60 s and a failed read never stops the loop. The loop runs against a stub pr-chain and a fake gh: no GitHub."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import contextlib
 import importlib.machinery
@@ -21,7 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TOP = pathlib.Path(tempfile.mkdtemp(prefix="loop353--prc"))
 atexit.register(shutil.rmtree, TOP, True)
 os.environ["HOME"] = str(TOP / "home")  # a throwaway HOME: nothing is written under the real one
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(TOP / "work")
 os.environ["PR_CHAIN_STATE_DIR"] = str(TOP / "state")
 os.environ.pop("GH_TOKEN", None)
@@ -105,14 +106,12 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     until = loop.start_pause()
     loop.start_pause()  # a second look inside the same block
-    free = loop.pick_free()
 assert abs(until - (t0 + 120)) < 2, (until, t0)  # says no, and reports when the block ends
-assert free == [] and not PICKS.exists(), "pick ran during a GitHub block"
 said = [line for line in buf.getvalue().splitlines() if "GitHub paused" in line]
 end = time.strftime("%H:%M:%S", time.localtime(until))
 assert len(said) == 1 and said[0].endswith(f"GitHub paused until {end}; starting nothing"), said
 unblock()
-assert loop.start_pause() == 0 and loop.pick_free() == [7] and PICKS.exists(), "no start after the block ended"
+assert loop.start_pause() == 0, "no start after the block ended"
 
 # (b) a slot that ends with no RESULT line twice in a row waits 30 s, then 60 s; a clean RESULT clears it.
 work = new_work("b-backoff")

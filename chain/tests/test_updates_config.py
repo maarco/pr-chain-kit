@@ -1,64 +1,41 @@
-"""Only a TOML boolean true value opts into automatic updates."""
-import pathlib
+#!/usr/bin/env python3
+"""`pr-chain updates enable|disable` writes updates.enabled into the configuration folder, and the loop reads it fresh."""
+import json
+import os
 import sys
-import tempfile
+from pathlib import Path
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "chain"))
-sys.path.insert(0, str(ROOT))
-import config
-from pr_chain_kit import updates
+import fixture_config
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT), str(ROOT / "chain")]
+manifest = Path(fixture_config.make())
+os.environ["PR_CHAIN_CONFIG"] = str(manifest)
 
-def main():
-    original = config.CFG_PATH
-    original_env = __import__("os").environ.get("PR_CHAIN_CONFIG")
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / "pr-chain.toml"
-            path.write_text('[updates]\nenabled = "false"\n', encoding="utf-8")
-            config.CFG_PATH = path
-            assert config.updates_enabled() is False
-            cfg = config.Cfg()
-            cfg.load({"updates": {"enabled": "false"}}, env={}, near=path.parent, fallback=ROOT)
-            assert cfg.updates_enabled is False
-            path.write_text('updates = "false"\n', encoding="utf-8")
-            config.CFG_PATH = path
-            __import__("os").environ["PR_CHAIN_CONFIG"] = str(path)
-            cfg.load({"updates": "false"}, env={}, near=path.parent, fallback=ROOT)
-            assert cfg.updates_enabled is False
-            assert config.updates_enabled() is False
-            try:
-                updates.set_enabled(True)
-            except ValueError:
-                pass
-            else:
-                raise AssertionError("setting updates in a malformed table must fail with an actionable refusal")
-            assert path.read_text(encoding="utf-8") == 'updates = "false"\n'
-            for source, expected in (
-                ('[updates]\n"enabled" = false\n', {"updates": {"enabled": True}}),
-                ('updates = { "enabled" = "false", channel = "stable" }\n',
-                 {"updates": {"enabled": True, "channel": "stable"}}),
-                ('updates.enabled = false\n', {"updates": {"enabled": True}}),
-                ('updates."enabled" = false\n', {"updates": {"enabled": True}}),
-            ):
-                path.write_text(source, encoding="utf-8")
-                updates.set_enabled(True)
-                import tomllib
-                actual = tomllib.loads(path.read_text(encoding="utf-8"))
-                assert actual == expected, (source, actual)
-                updates.set_enabled(False)
-                actual = tomllib.loads(path.read_text(encoding="utf-8"))
-                expected["updates"]["enabled"] = False
-                assert actual == expected, (source, actual)
-        print("updates config: only boolean true enables automatic updates: ok")
-    finally:
-        config.CFG_PATH = original
-        if original_env is None:
-            __import__("os").environ.pop("PR_CHAIN_CONFIG", None)
-        else:
-            __import__("os").environ["PR_CHAIN_CONFIG"] = original_env
+import config  # noqa: E402
+from pr_chain_kit import updates  # noqa: E402
 
+config.configure_standalone()
+settings = manifest.parent / "settings.json"
+assert config.updates_enabled() is False, "updates are off until someone turns them on"
+updates.set_enabled(True)
+assert json.loads(settings.read_text())["updates"]["enabled"] is True
+assert config.updates_enabled() is True, "the switch is read fresh, with no reload"
+updates.set_enabled(False)
+assert json.loads(settings.read_text())["updates"]["enabled"] is False
+assert config.updates_enabled() is False
+before = json.loads(settings.read_text())
+before.pop("updates")
+updates.set_enabled(True)
+after = json.loads(settings.read_text())
+after.pop("updates")
+assert after == before, "no other setting changes"
 
-if __name__ == "__main__":
-    main()
+os.environ["PR_CHAIN_CONFIG"] = str(manifest.parent / "pr-chain.toml")
+try:
+    updates.set_enabled(True)
+except SystemExit as stop:
+    assert "configuration folder" in str(stop)
+else:
+    raise AssertionError("a path that is not a config.json must be refused")
+print("updates config: enable/disable/fresh read/other settings kept/non-folder refused: ok")

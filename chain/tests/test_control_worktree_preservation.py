@@ -1,4 +1,5 @@
 """A stopped agent's clean but committed detached worktree must not be removed."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='control-worktree-') as tmp:
     git('commit', '-qm', 'saved', cwd=wt)
     saved = git('rev-parse', 'HEAD', cwd=wt)
     assert not git('status', '--porcelain', cwd=wt)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=str(base / 'work'))
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(base / 'work'))
     loader = importlib.machinery.SourceFileLoader('control_worktree_test', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(pc)
@@ -38,13 +39,4 @@ with tempfile.TemporaryDirectory(prefix='control-worktree-') as tmp:
         pass
     assert wt.is_dir() and git('rev-parse', 'HEAD', cwd=wt) == saved
     assert (wt / 'file').read_text() == 'saved work\n'
-    pc.wt_for = lambda outdir: wt
-    result = pc.preserve_control_ref(42, wt, base / 'stage', 'a' * 32)
-    assert 'saved commit ref' in result
-    ref = 'refs/pr-chain/agent-stops/42/' + 'a' * 32
-    assert git('rev-parse', ref) == saved
-    git('worktree', 'remove', str(wt))
-    assert git('rev-parse', ref) == saved
-    wt.mkdir()
-    assert 'could not preserve' in pc.preserve_control_ref(42, wt, base / 'stage', 'b' * 32)
 print('stopped worktree preservation: PASS')

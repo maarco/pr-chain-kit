@@ -1,6 +1,7 @@
 """Each PR fold has isolated state while host-resource checks run one at a time."""
 import concurrent.futures
 import fcntl
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -10,8 +11,7 @@ import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue-137-fold--"))
-config = ROOT / "chain/tests/test-config.toml"
-os.environ["PR_CHAIN_CONFIG"] = str(config)
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 (tmp / "work").mkdir()
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")

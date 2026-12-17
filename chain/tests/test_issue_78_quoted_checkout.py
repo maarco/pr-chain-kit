@@ -1,10 +1,10 @@
 """Issue #78: init keeps valid checkout paths usable in its generated TOML."""
+import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
-import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
@@ -28,5 +28,5 @@ with tempfile.TemporaryDirectory() as tmp:
         env=env,
     )
     assert result.returncode == 0, result.stderr
-    config = tomllib.loads((home / ".config/pr-chain/pr-chain.toml").read_text())
+    config = json.loads((home / ".config/pr-chain/config/settings.json").read_text())
     assert config["repo"]["checkout"] == str(checkout), config

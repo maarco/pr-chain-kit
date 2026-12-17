@@ -18,6 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import fixture_config
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -52,6 +54,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         # Load the real CLI module without invoking main().  The runner and
         # provider are replaced with a harmless fixture command in each test.
+        os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
         loader = importlib.machinery.SourceFileLoader(
             "prchain_shared_worker_entry_test", str(ROOT / "bin" / "pr-chain")
         )

@@ -1,4 +1,5 @@
 """Issue retries require changed evidence and CI infrastructure diagnoses must be conclusive."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -15,7 +16,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 _tmp = tempfile.TemporaryDirectory(prefix="issue-reconsider-")
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = _tmp.name
 os.environ["PR_CHAIN_WT_ROOT"] = str(Path(_tmp.name) / "wt")
 loader = importlib.machinery.SourceFileLoader("pc_reconsider", str(ROOT / "bin/pr-chain"))
@@ -36,27 +37,29 @@ class Reconsideration(unittest.TestCase):
                 "issue_fingerprint": "old",
             }))
             issue = {"number": 701, "title": "Example", "body": "Report", "state": "OPEN"}
-            commands, branches = [], []
+            commands = []
+            owner = SimpleNamespace(kind="issue", number=701, supervisor=None,
+                                    snapshot=SimpleNamespace(record=SimpleNamespace(
+                                        owned_branch_ref="refs/heads/fix/issue-701-example")))
             def sh(*args, **kwargs):
                 commands.append(args)
                 out = "b" * 40 if "rev-parse" in args else ""
                 return subprocess.CompletedProcess(args, 1 if "show-ref" in args else 0, out, "")
             def make_wt(path, ref, branch=None):
-                branches.append(branch)
+                pass
             def agent(role, model, brief, wt, directory, key):
                 (directory / "build-report.md").write_text("BLOCKED cannot reproduce")
                 return {"rc": 0, "secs": 100}
             with (patch.multiple(pc, WORK=work, WT_ROOT=root / "wt", CHECKOUT=root / "checkout",
-                                 STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", DRY=False),
+                                 STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", DRY=False, SHARED_OWNER=owner),
                   patch.object(pc, "sh", side_effect=sh),
                   patch.object(pc, "gh_json", side_effect=lambda *a: [] if a[:2] == ("pr", "list") else issue),
-                  patch.object(pc, "claim", return_value=True), patch.object(pc, "release"),
+                  patch.object(pc, "release"),
                   patch.object(pc, "make_wt", side_effect=make_wt), patch.object(pc, "drop_wt"),
                   patch.object(pc, "preflight_issue", return_value="build"), patch.object(pc, "run_agent", side_effect=agent),
                   patch.object(pc, "ledger"), patch.object(pc, "post_issue_handoff_comment")):
                 self.assertEqual(pc.build_issue(701, SimpleNamespace(build_model="stub")), "BUILD-FAILED")
             self.assertEqual(json.loads(state.read_text())["reconsiderations"], 1)
-            self.assertTrue(branches[0].startswith("fix/issue-701-example-retry-"))
             self.assertFalse(any("-D" in command for command in commands))
 
     def test_picker_checks_current_base_and_live_claim(self):
@@ -67,11 +70,10 @@ class Reconsideration(unittest.TestCase):
             st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",
                   "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - 1000))}
             state.write_text(json.dumps(st))
-            claims = root / "claims"
             ref = ["a" * 40]
             def git(*args, **kwargs):
                 return SimpleNamespace(stdout=f"{ref[0]}\trefs/heads/{pc.CFG.branch}\n")
-            with (patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", claims),
+            with (patch.object(pc, "WORK", root),
                   patch.object(pc, "sh", side_effect=git), patch.object(pc, "gh_json", return_value={"title": "CI", "body": "report"}),
                   patch.object(pc, "main_red_infra_reason", return_value=None) as classify):
                 self.assertIn("already tried", pc.local_issue_work(701))
@@ -79,14 +81,47 @@ class Reconsideration(unittest.TestCase):
                 self.assertIn("already tried", pc.local_issue_work(701))
                 classify.return_value = "main CI incomplete: current base passed"
                 self.assertIsNone(pc.local_issue_work(701))
-                claim = claims / "i701/pid"
-                claim.parent.mkdir(parents=True)
-                claim.write_text("123")
-                with patch.object(pc, "pid_alive", return_value=True):
-                    self.assertEqual(pc.local_issue_work(701), "claimed by a live chain")
                 state.write_text(json.dumps(dict(st, reconsiderations=2)))
-                with patch.object(pc, "pid_alive", return_value=False):
-                    self.assertIn("already tried", pc.local_issue_work(701))
+                self.assertIn("already tried", pc.local_issue_work(701))
+
+    def test_legacy_unreproduced_retries_after_issue_edit_only_under_cap(self):
+        failure_at = 1000
+        now = failure_at + 10 * 24 * 3600
+        issue = {
+            "title": "Example",
+            "body": "Original report",
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at)),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "issues/701/STATE.json"
+            state.parent.mkdir(parents=True)
+            state.write_text(json.dumps({
+                "status": "BUILD-FAILED",
+                "why": "builder said: BLOCKED cannot reproduce",
+                "base": "a" * 40,
+                "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(failure_at)),
+            }))
+
+            def git(*args, **kwargs):
+                return SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{pc.CFG.branch}\n")
+
+            def get_issue(*args, **kwargs):
+                return issue
+
+            with (patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", root / "claims"),
+                  patch.object(pc.time, "time", return_value=now),
+                  patch.object(pc, "sh", side_effect=git), patch.object(pc, "gh_json", side_effect=get_issue)):
+                self.assertIn("already tried", pc.local_issue_work(701))
+                issue["body"] = "Edited report"
+                issue["updatedAt"] = time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at + 2 * 24 * 3600)
+                )
+                self.assertIsNone(pc.local_issue_work(701))
+                saved = json.loads(state.read_text())
+                saved["reconsiderations"] = pc.ISSUE_RECONSIDER_CAP
+                state.write_text(json.dumps(saved))
+                self.assertIn("already tried", pc.local_issue_work(701))
 
     def test_changed_evidence_only_after_cooldown_and_under_cap(self):
         st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",

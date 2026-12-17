@@ -1,4 +1,5 @@
 """Record a successful old-label removal when adding the replacement fails."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -13,7 +14,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pr-chain-label-transition-") as raw_tmp:
         work = pathlib.Path(raw_tmp) / "work"
         work.mkdir()
-        os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+        os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
         os.environ["KIT_WORK"] = str(work)
         os.environ["PR_CHAIN_WT_ROOT"] = str(work / "wt")
         loader = importlib.machinery.SourceFileLoader("prchain_partial_label_test", str(root / "bin/pr-chain"))
