@@ -162,6 +162,57 @@ def test_shooter_retry_record_stops_ui_review_after_persistent_blank():
         assert len(calls) == 1, f"shooter retry should end review, got {len(calls)} runs"
 
 
+def test_unretried_blank_screenshot_still_gets_one_retry():
+    with tempfile.TemporaryDirectory() as directory:
+        tmp_path = Path(directory)
+        chain = load_chain(tmp_path)
+        calls = []
+        chain.DRY = False
+        chain.UI_STACK = Path("stack-script")
+        chain.pr_info = lambda _pr: {
+            "title": "UI change", "body": "", "author": {"login": "owner"},
+            "files": [{"path": "web/App.tsx"}], "closingIssuesReferences": [],
+        }
+        chain.fetch = lambda _info: "main"
+        chain.make_wt = lambda path, _head: Path(path).mkdir(parents=True, exist_ok=True)
+        chain.drop_wt = lambda _path: None
+        chain.read_only_worktree_changed = lambda *_args: False
+        chain.term_shots = lambda *_args: "none"
+        chain.render = lambda *_args, **_kwargs: "brief"
+        chain.pr_body_guidance = lambda *_args: ""
+        chain.ui_focus = lambda *_args: "focus"
+        chain.sh = lambda *_args, **_kwargs: types.SimpleNamespace(
+            returncode=0, stdout="http://127.0.0.1:1\n", stderr=""
+        )
+        chain.ledger = lambda **_kwargs: None
+        chain.log = lambda _message: None
+        chain.write_readonly_proof = lambda *_args: None
+        visible = (Path(__file__).resolve().parents[2] / "docs/images/issue-73-spend-budget.png").read_bytes()
+
+        def run_agent(_role, _model, _brief, _cwd, outdir, _pr):
+            calls.append(outdir)
+            shots = Path(outdir) / "shots"
+            shots.mkdir(exist_ok=True)
+            (shots / "retried-desktop-dark.png").write_bytes(solid_png())
+            if len(calls) == 1:
+                (shots / "unretried-phone-dark.png").write_bytes(solid_png())
+                (shots / "screenshot-retries.json").write_text(
+                    '{"retried": ["retried-desktop-dark"]}'
+                )
+            else:
+                (shots / "unretried-phone-dark.png").write_bytes(visible)
+            (Path(outdir) / "ui-verdict.md").write_text("PASS\nhead h\nSummary: rendered")
+            return {}
+
+        chain.run_agent = run_agent
+        verdict, _path, _head = chain.ui_review(
+            7, 1, "h" * 40, types.SimpleNamespace(ui_model="vision", no_post=True)
+        )
+
+        assert len(calls) == 2, f"unretried blank screenshot did not get a retry; got {len(calls)} runs"
+        assert verdict == "NO-VERDICT", f"persistent blank screenshot reached status {verdict}"
+
+
 def test_human_gate_does_not_publish_blank_screenshots():
     with tempfile.TemporaryDirectory() as directory:
         _test_human_gate_does_not_publish_blank_screenshots(Path(directory))
