@@ -1,5 +1,7 @@
 """Blank UI review screenshots must not produce a pass or reach the human gate."""
 
+import fixture_config  # noqa: E402,I001
+
 import importlib.machinery
 import importlib.util
 import os
@@ -53,7 +55,7 @@ def malformed_png_with_bad_idat_crc():
 
 
 def load_chain(tmp_path):
-    os.environ["PR_CHAIN_CONFIG"] = str(Path(__file__).with_name("test-config.toml"))
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
     os.environ["KIT_WORK"] = str(tmp_path / "work")
     os.environ["PR_CHAIN_WT_ROOT"] = str(tmp_path / "wt")
     source = Path(__file__).resolve().parents[2] / "bin" / "pr-chain"
@@ -300,6 +302,7 @@ def test_human_gate_does_not_publish_bad_crc_screenshots():
 if __name__ == "__main__":
     test_blank_review_screenshot_is_retried_once_then_returns_no_verdict()
     test_shooter_retry_record_stops_ui_review_after_persistent_blank()
+    test_unretried_blank_screenshot_still_gets_one_retry()
     test_human_gate_does_not_publish_blank_screenshots()
     test_human_gate_does_not_publish_malformed_screenshots()
     test_human_gate_does_not_publish_bad_crc_screenshots()
