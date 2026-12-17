@@ -987,6 +987,8 @@ def _confirmed_waiting_revision(ctx, snapshot, condition, *, require_checkpoint)
 
 def _confirmed_handoff_retry(ctx, snapshot, *, automatic):
     """Validate a parked handoff plus its exact existing open PR before waking the issue."""
+    import shared_checkpoint
+
     if not _is_handoff_retry_park(snapshot):
         return None
     number = snapshot.record.resource.number
@@ -1072,6 +1074,16 @@ def _confirmed_handoff_retry(ctx, snapshot, *, automatic):
             ):
                 return None
         return {"snapshot": current, "checkpoint": remote, "pr": pr}
+    except shared_checkpoint.CheckpointConfigurationMismatch as exc:
+        ctx.why = f"cannot resume issue #{number}: {exc}"
+        log = getattr(ctx.pc, "log", None)
+        if callable(log):
+            log(ctx.why)
+        if not _read_only_observer(ctx):
+            writer = getattr(ctx.pc, "issue_set", None)
+            if callable(writer):
+                writer(number, why=ctx.why)
+        return None
     except Exception:  # noqa: BLE001 -- resume requires complete authority and checkpoint evidence
         return None
 
