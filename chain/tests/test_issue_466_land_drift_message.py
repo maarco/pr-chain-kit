@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """A pull request that falls behind its base while land_pr.py waits is reported as drift, so the land step folds the
 base in again instead of parking the pull request.
 
@@ -8,6 +7,7 @@ the run as LAND-STOPPED, and a parked LAND-STOPPED pull request wakes only on a 
 The fake gh here turns the pull request BEHIND after the approval, at once or after one CLEAN reading. land_pr.py runs
 under a virtual clock. Scratch dir, fake gh first on PATH, no network."""
 import atexit
+import importlib
 import json
 import os
 import pathlib
@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-import fixture_config  # noqa: E402,I001
+import fixture_config
 
 root = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="land-drift--prc"))
@@ -102,7 +102,7 @@ def land_then_fall_behind(name, clean_views):
           "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "BLOCKED",
           "reviewDecision": "REVIEW_REQUIRED", "mergedBy": None, "mergeCommit": None,
           "statusCheckRollup": [{"name": c, "conclusion": "SUCCESS"} for c in CHECKS]}
-    (fake / "world.json").write_text(json.dumps(dict(pr=pr, reviews="")))
+    (fake / "world.json").write_text(json.dumps({"pr": pr, "reviews": ""}))
     work, clock_out = tmp / (name + "-work"), tmp / (name + "-clock.json")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "LAND_"))}
     env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(fake), CLOCK_OUT=str(clock_out),
@@ -110,13 +110,13 @@ def land_then_fall_behind(name, clean_views):
                PR_CHAIN_CONFIG=fixture_config.path(), LAND_PAUSE="0", CLEAN_VIEWS=str(clean_views))
     land = str(root / "agent-kit/land/land_pr.py")
     p = subprocess.run([sys.executable, "-B", "-c", CLOCK_SHIM, land, "1", head, "bot", head, "rev"],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=60, check=False)
     calls = [json.loads(x) for x in (fake / "calls.jsonl").read_text().splitlines()]
     return p.returncode, "LAND-FAILED: " + (p.stdout + p.stderr)[-200:], [c[1] for c in calls if c[:1] == ["pr"]]
 
 
 sys.path.insert(0, str(root / "chain"))
-import chain_steps  # noqa: E402  the land step's own pattern for "the base moved"
+chain_steps = importlib.import_module("chain_steps")  # the land step's own pattern for "the base moved"
 
 for name, clean_views, where in (("at-once", 0, "while it waits for CLEAN"), ("later", 1, "while it waits for the merge bot")):
     rc, result, subcommands = land_then_fall_behind(name, clean_views)
