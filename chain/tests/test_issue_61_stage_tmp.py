@@ -43,7 +43,8 @@ pc.agent_cmd = lambda model, prompt, brief=None: [
     sys.executable, "-c",
     (
         "import json,os,tempfile; print(json.dumps({'tmpdir':os.getenv('TMPDIR'),'tmp':os.getenv('TMP'),"
-        "'temp':os.getenv('TEMP'),'actual':tempfile.gettempdir()}))"
+        "'temp':os.getenv('TEMP'),'actual':tempfile.gettempdir()})); "
+        "open(os.path.join(tempfile.gettempdir(), 'probe'), 'w').write('ok')"  # the stage can write its temp folder (#369)
     ),
 ]
 
@@ -57,6 +58,7 @@ assert child["tmpdir"] == str(expected), child
 assert child["tmp"] == str(expected) and child["temp"] == str(expected), child
 assert child["actual"] == str(expected), child
 assert expected.is_dir(), f"stage temp folder was not created: {expected}"
+assert (expected / "probe").read_text() == "ok", "the stage could not write its temp folder"
 command = pc.sh(sys.executable, "-c",
                 ("import json,os,tempfile; print(json.dumps([os.getenv('TMPDIR'),os.getenv('TMP'),"
                  "os.getenv('TEMP'),tempfile.gettempdir()]))"), cwd=stage)
