@@ -4771,7 +4771,7 @@ def issue_fingerprint(issue):
     return hashlib.sha256(json.dumps([issue["title"], issue["body"]], ensure_ascii=False).encode()).hexdigest()
 
 
-def issue_retry_policy(st, at=None):
+def issue_retry_policy(st, at=None, *, issue=None):
     """Describe the automatic retry triggers available for a failed issue build."""
     at = time.time() if at is None else at
     why = str(st.get("why", "")).casefold()
@@ -4779,8 +4779,15 @@ def issue_retry_policy(st, at=None):
     incomplete_ci = why.startswith("main ci incomplete:")
     count = st.get("reconsiderations", 0)
     retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
-    policy = {"on_issue_edit": False, "on_main_change": False, "main_change_hours": None,
+    policy = {"auto_retry": False, "on_issue_edit": False, "on_main_change": False, "main_change_hours": None,
               "retries_left": retries_left, "cooldown_seconds": 0}
+    if issue is not None and st.get("status") == "BUILD-FAILED" and why == "builder said: no-report":
+        retry_at = legacy_no_report_retry_at(issue, st, build_history())
+        if retry_at is not None:
+            policy["auto_retry"] = True
+            policy["retries_left"] = None
+            policy["cooldown_seconds"] = max(0, int(retry_at - at + 0.999))
+            return policy
     if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
             or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
             or type(count) is not int or not 0 <= count < ISSUE_RECONSIDER_CAP):
@@ -4865,23 +4872,30 @@ def build_history():
     return completed
 
 
-def migrate_build_failure(n, st, history):
+def legacy_no_report_retry_at(n, st, history):
     if st.get("status") != "BUILD-FAILED" or st.get("why") != "builder said: NO-REPORT":
-        return st
+        return None
     match = next((entry for entry in reversed(history) if entry[0] == n), None)
     if not match:
-        return st
+        return None
     _, agent, end = match
     if (end.get("status") != "BUILD-FAILED" or end.get("why") != st["why"]
             or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < 60
             or ((issue_dir(n) / "build-report.md").exists() and (issue_dir(n) / "build-report.md").read_text().strip())):
-        return st
+        return None
     try:
         ended = time.mktime(time.strptime(st.get("updated", ""), "%Y-%m-%dT%H:%M:%S"))
     except ValueError:
         ended = 0
-    issue_set(n, status="BUILD-ERROR", retry_at=ended + BUILD_ERROR_COOLDOWN)
-    return {**st, "status": "BUILD-ERROR", "retry_at": ended + BUILD_ERROR_COOLDOWN}
+    return ended + BUILD_ERROR_COOLDOWN
+
+
+def migrate_build_failure(n, st, history):
+    retry_at = legacy_no_report_retry_at(n, st, history)
+    if retry_at is None:
+        return st
+    issue_set(n, status="BUILD-ERROR", retry_at=retry_at)
+    return {**st, "status": "BUILD-ERROR", "retry_at": retry_at}
 
 
 def agent_error(outdir):

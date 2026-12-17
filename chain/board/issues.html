@@ -184,6 +184,9 @@ function issueAttn(d){
    if(retry.on_main_change)retryText+=` A relevant main branch change can also trigger a retry${retry.main_change_hours?` within ${retry.main_change_hours} hours`:''}.`;
   }else retryText=`An issue edit will not trigger a retry. A relevant main branch change${retry.main_change_hours?` within ${retry.main_change_hours} hours after this failure`:''} can trigger reconsideration${cooldown}; ${remaining}.`;
   retryText+=` To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
+ }else if(retry.auto_retry){
+  const cooldown=retry.cooldown_seconds>0?` after the ${Math.ceil(retry.cooldown_seconds/60)} minute launch cooldown`:' on the next chain pass';
+  retryText=`The chain can retry this issue automatically${cooldown}. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
  }else retryText=`The issue builder will not retry this issue automatically. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
  return `<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>${retryText}</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
 }
