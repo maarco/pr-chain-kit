@@ -69,6 +69,8 @@ def launch(tmp, execute=False):
 
 
 def test_stage_tmp_is_bound_writable_after_the_read_only_root():
+    if not sys.platform.startswith("linux"):  # shared workers run only on Linux (shared_worker.py:541)
+        return
     with tempfile.TemporaryDirectory(prefix="pr-chain-stage-tmp-") as raw:
         seen = launch(pathlib.Path(raw).resolve())
         assert seen["result"]["rc"] == 0, seen["result"]

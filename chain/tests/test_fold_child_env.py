@@ -1,4 +1,5 @@
 """fold.py keeps the chain environment out of repository changelog and default ruff checks."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import json
 import os
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 kit = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="fold-child-env--prc"))
@@ -67,15 +69,14 @@ gh.write_text("#!/bin/sh\ncat \"$GH_STUB\"\n")
 gh.chmod(0o755)
 stub = tmp / "pr.json"
 stub.write_text(json.dumps(dict(headRefName="feature", headRefOid=head, state="OPEN", baseRefName="main", closingIssuesReferences=[])))
-config_path = tmp / "pr-chain.toml"
-config_path.write_text(
+settings = tomllib.loads(
     f'''[repo]\nslug = "o/r"\ndefault_branch = "main"\ncheckout = "{train}"\nimport_guard = ""\npython = "{wrapper}"\n[changelog]\nforbidden = ["CHANGELOG.md", "other-CHANGELOG.md"]\nfragment_dir = "changes"\n[agent]\nenv_deny_prefixes = ["MYAPP_"]\n'''
 )
 fold_env = {
     **env,
     "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
     "GH_STUB": str(stub),
-    "PR_CHAIN_CONFIG": str(config_path),
+    "PR_CHAIN_CONFIG": fixture_config.make(settings),
     "KIT_TRAIN": str(train),
     "KIT_REPO": "o/r",
     "KIT_PYTHON": str(wrapper),

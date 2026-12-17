@@ -39,6 +39,11 @@ def fake_sleep(seconds):
     slept[0] += seconds
 time.time = lambda: now[0]
 time.sleep = fake_sleep
+# The shared landing publisher needs a live claim from the shared authority; this test is about the wait loop.
+root = os.path.dirname(os.path.dirname(os.path.dirname(land)))
+sys.path.insert(0, os.path.join(root, "chain"))
+import shared_landing
+shared_landing.publisher_from_context = lambda *args, **kwargs: None
 sys.argv = sys.argv[1:]  # land_pr.py reads its arguments from sys.argv[1:]
 try:
     runpy.run_path(sys.argv[0], run_name="__main__")

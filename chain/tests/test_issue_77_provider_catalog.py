@@ -21,8 +21,6 @@ loader = importlib.machinery.SourceFileLoader("board77", str(ROOT / "bin/pr-chai
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board77", loader))
 loader.exec_module(bd)
 bd.MODELS_FILE = TMP / "models.json"
-bd.COMMANDS_FILE = TMP / "commands.json"
-bd.PROFILES_FILE = TMP / "profiles.json"
 bd.PROVIDERS_FILE = TMP / "providers.json"
 bd.RATES_FILE = TMP / "rates.json"
 
@@ -52,10 +50,12 @@ saved = json.loads(bd.PROVIDERS_FILE.read_text())
 assert saved["local-fake"]["billing"] == "subscription"
 assert bd.validate_provider({**provider, "name": "duplicate"}) == "provider command is already used by local-fake"
 # Stage selection checks the provider command before changing models.json.
-bd.COMMANDS_FILE.write_text(json.dumps({"local": "claude -p <brief.md>"}))
+models = json.loads(pathlib.Path(fixture_config.path()).with_name("models.json").read_text())
+models["commands"]["local"] = "claude -p <brief.md>"
+bd.MODELS_FILE.write_text(json.dumps(models))
 ok, message = bd.apply_config({"set_stage_provider": {"role": "review", "provider": "local-fake"}})
 assert ok, message
-assert json.loads(bd.MODELS_FILE.read_text())["review"] == "cmd:local"
+assert json.loads(bd.MODELS_FILE.read_text())["role_models"]["review"] == "cmd:local"
 # Missing and stale provider price metadata warns while unknown cost remains null.
 state = bd.provider_state(today="2026-11-30")
 assert state["providers"]["local-fake"]["price_warning"] is None

@@ -397,8 +397,8 @@ def test_config_dependencies_section() -> None:
 def _run_engine_scenarios(engine: str) -> None:
     tmp = pathlib.Path(tempfile.mkdtemp(prefix=f"dep-chain-{engine}--"))
     try:
-        os.environ["PR_CHAIN_ENGINE"] = engine
         pc = _load_pr_chain(tmp)
+        fixture_config.start_at_pr_steps()
         pc.OUR_AUTHORS = {"owner", "app/dependabot", "dependabot[bot]"}
         pc.CFG.dep_authors = ("dependabot[bot]", "app/dependabot", "renovate[bot]")
         pc.CFG.dep_land_policy = "major_human"
@@ -553,13 +553,11 @@ def _run_engine_scenarios(engine: str) -> None:
         assert got == "NEEDS-PERSON", (engine, "metadata-only rest_stop must NEEDS-PERSON", got)
         assert not redesign_called, (engine, "redesign must not run on metadata-only history", redesign_called)
     finally:
-        os.environ.pop("PR_CHAIN_ENGINE", None)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_chain_dependency_and_metadata_flows_both_engines() -> None:
-    for engine in ("py", "flow"):
-        _run_engine_scenarios(engine)
+    _run_engine_scenarios("flow")
 
 
 def test_dependency_human_gate_comment_and_state() -> None:

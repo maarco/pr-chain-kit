@@ -29,7 +29,7 @@ import github
 
 WORK = pathlib.Path(os.environ["KIT_WORK"])
 STATE = pathlib.Path(os.environ["PR_CHAIN_STATE_DIR"])
-SLUG = "example-org/example-repo"  # the slug in chain/tests/test-config/config.json
+SLUG = "example-org/example-repo"  # the slug in chain/tests/test-settings.json
 SHA = "a" * 40
 PULLS = f"repos/{SLUG}/pulls?state=open&per_page=100"
 ISSUES = f"repos/{SLUG}/issues?state=open&per_page=100"

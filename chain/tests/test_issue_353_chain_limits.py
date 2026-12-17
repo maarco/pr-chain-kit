@@ -117,7 +117,12 @@ assert pc.kit.check_results(info["statusCheckRollup"]).get("ci/standards-check")
 for r in github.RESOURCES:
     github.Guard("chainbot").trip(r, "secondary", time.time() + 300, "test")
 n = len(calls)
-assert pc.sh("gh", "pr", "comment", "7", "--body", "x").returncode == github.EX_LIMITED
+assert pc.sh("gh", "pr", "view", "7", "-R", REPO, "--json", "state").returncode == github.EX_LIMITED  # a read: rate-limit guard
+try:  # a write goes to the shared publisher first: with no verified owner it is refused and gh is not started
+    pc.sh("gh", "pr", "comment", "7", "--body", "x")
+    raise AssertionError("a GitHub write ran with no verified shared resource")
+except RuntimeError as exc:
+    assert "no verified shared resource owns this GitHub write" in str(exc), exc
 try:
     pc.gh_json("pr", "view", "7", "-R", REPO, "--json", "state")
     raise AssertionError("no Limited")

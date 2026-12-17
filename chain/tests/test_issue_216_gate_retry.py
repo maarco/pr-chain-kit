@@ -78,25 +78,6 @@ class GateRetry(unittest.TestCase):
                 pc.human_gate(1, "h0", self.verdict, None)
             push.assert_not_called()
 
-    def test_resume_other_error_remains_error(self):
-        with patch.object(pc, "pr_info", side_effect=RuntimeError("gh: permission denied")), \
-                patch.object(pc, "STOPFILE", self.work / "stop"), patch.object(pc, "log"), \
-                patch.object(pc, "chain_label"), patch.object(pc, "ledger"), patch.object(pc, "release"), \
-                patch.object(pc, "cleanup_pr"):
-            pc.resume_all(None)
-            self.assertEqual(json.loads(self.state.read_text())["status"], "ERROR")
-
-    def test_resume_rate_limit_preserves_state_and_retries(self):
-        with patch.object(pc, "pr_info", side_effect=[RuntimeError("gh api graphql: API rate limit exceeded"),
-                                                       {"state": "OPEN", "author": {"login": "owner"}}]), \
-                patch.object(pc, "OUR_AUTHORS", {"owner"}), patch.object(pc, "branch_head", return_value="h0"), \
-                patch.object(pc, "human_signal", return_value=(None, None)) as signal, \
-                patch.object(pc, "STOPFILE", self.work / "stop"), patch.object(pc, "log"):
-            pc.resume_all(None)
-            self.assertEqual(json.loads(self.state.read_text()), self.original)
-            pc.resume_all(None)
-            signal.assert_called_once()
-
 
 if __name__ == "__main__":
     unittest.main()

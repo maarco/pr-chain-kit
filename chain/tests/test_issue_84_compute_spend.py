@@ -1,8 +1,11 @@
 """Compute costs appear beside model costs in the spend report, with unknown prices preserved."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
+import os
 import pathlib
 
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 root = pathlib.Path(__file__).resolve().parents[2]
 loader = importlib.machinery.SourceFileLoader("board", str(root / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))

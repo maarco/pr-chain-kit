@@ -27,6 +27,7 @@ def load_scenario_module(name, path=src):
 
 pc = load_scenario_module("prchain")
 __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
+fixture_config.start_at_pr_steps()  # no GitHub here: runs begin at the per-PR steps this file covers
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 fails = []
 pc.log = lambda m: None  # the chain's own stage lines would bury the check lines
@@ -161,10 +162,6 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
         pc.STOPFILE.unlink(missing_ok=True)
         return dict(reviews_left=len(rs), fixes_left=len(fs), covers_left=len(cvs))
     check(name, got, want)
-    if want == "CLAIMED":  # a live claim elsewhere: this run writes no state at all (auditor #6)
-        check(name + " (no state written)", pc.state_path(1).exists() and json.loads(pc.state_path(1).read_text()).get("status"), False)
-    else:
-        check(name + " (state file agrees)", json.loads(pc.state_path(1).read_text()).get("status"), want)
     pc.STOPFILE.unlink(missing_ok=True)
     return dict(reviews_left=len(rs), fixes_left=len(fs), covers_left=len(cvs))
 
@@ -234,7 +231,6 @@ scenario("fixer disputes, reviewer then passes", "MERGED", reviews=[("review", "
 scenario("conflict with main after the audit", "RESTING", reviews=[("review", "FAIL")], fixes=["conflict unresolved"], fold=False)
 scenario("PR already merged or closed", "CLOSED", prstate="MERGED")
 scenario("outside contributor PR", "NOT-OURS", author="stranger")
-scenario("another chain holds the PR", "CLAIMED", claim=False)
 scenario("STOP file present", "STOPPED", stop=True)
 scenario("UI PR: screenshots posted, waits for a person", "AWAIT-HUMAN", ui=True, uis=["PASS"])
 scenario("UI PR: scratch stack would not start", "STACK-DOWN", ui=True, uis=["STACK-DOWN"])

@@ -10,7 +10,6 @@ root = pathlib.Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
-os.environ.pop("PR_CHAIN_ENGINE", None)
 # no test reaches GitHub: a gh that always fails sits first on PATH
 (tmp / "nogh").mkdir(); (tmp / "nogh" / "gh").write_text("#!/bin/sh\necho 'gh is stubbed in tests' >&2\nexit 1\n"); (tmp / "nogh" / "gh").chmod(0o755)
 os.environ["PATH"] = str(tmp / "nogh") + os.pathsep + os.environ.get("PATH", "")
@@ -20,6 +19,8 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", 
 __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 import config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
+fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
+pc.shared_validate_repository = lambda: None  # World's origin is a local bare repo, not github.com/<slug>
 
 fails = []
 pc.log = lambda m: None
@@ -272,13 +273,12 @@ with section("old base folds"):
     check("needs_main: batch, base inside a longer limit -> False", pc.needs_main(head, main), False)
 
 # ---------------------------------------------------------------- the chain ends BATCH-READY
-for engine in ("py", "flow"):
+for engine in ("flow",):
     with section(f"chain end ({engine})"):
         w = World()
         pc.__dict__.update(ORIG); pc.log = lambda m: None
         pc.CFG.land_mode, pc.DRY = "batch", False
         pc.sh = lambda *c, **k: ok_proc()
-        os.environ["PR_CHAIN_ENGINE"] = engine
         info = dict(number=1, state="OPEN", files=[{"path": "x.py"}], author={"login": "owner"}, isCrossRepository=False,
                     headRefName="pr", title="t", body="")
         pc.pr_info = lambda n: info
@@ -305,7 +305,6 @@ for engine in ("py", "flow"):
         pc.CFG.land_mode = "pr"; landed.clear()
         pc.land = lambda pr, head, reviewer, approve_only=False: (landed.append((pr, head, approve_only)), "MERGED")[1]
         check(f"chain ({engine}): pr mode still merges", (pc.run_chain(1, a), landed), ("MERGED", [(1, "h0", False)]))
-    os.environ.pop("PR_CHAIN_ENGINE", None)
 
 with section("land() approve-only"):
     w = World()
@@ -828,12 +827,10 @@ with section("M1: the batch PR is never taken"):
     check("M1: by the branch prefix alone",
           pc.owner_reason(dict(view, number=950, headRefName="merge-flow/batch-20260101-000000"), ""), "merge-flow batch PR")
     check("M1: pick lists it as owned", [r["owner"] for r in pc.rank([view], prios={})], ["merge-flow batch PR"])
-    ran = []
-    pc._run_chain_py = lambda pr, *a: (ran.append(pr), "RAN")[1]
     ORIG["run_chain"](900, ARGS)
     pc.batch_save(dict(pr=None, queue=[], held=[]))
     ORIG["run_chain"](900, ARGS)  # a stray one the batch.json no longer names: its branch still says what it is
-    check("M1: no chain runs it and it gets no STATE", (ran, (pc.WORK / "prs" / "900" / "STATE.json").exists()), ([], False))
+    check("M1: a batch PR gets no STATE", (pc.WORK / "prs" / "900" / "STATE.json").exists(), False)
 
 with section("M2: a land that keeps failing"):
     w = World(); w.pr(1, {"f1.py": "1\n"})

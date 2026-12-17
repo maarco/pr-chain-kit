@@ -36,6 +36,11 @@ def fake_sleep(seconds):
     now[0] += seconds
 time.time = lambda: now[0]
 time.sleep = fake_sleep
+# The shared landing publisher needs a live claim from the shared authority; this test is about the status fallback.
+root = os.path.dirname(os.path.dirname(os.path.dirname(land)))
+sys.path.insert(0, os.path.join(root, "chain"))
+import shared_landing
+shared_landing.publisher_from_context = lambda *args, **kwargs: None
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """

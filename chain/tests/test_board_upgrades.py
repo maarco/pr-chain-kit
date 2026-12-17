@@ -19,13 +19,13 @@ sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from pr_chain_kit import updates
+import fixture_config  # noqa: E402,I001
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-upg--")).resolve()
 WORK = TMP / "work"
 WORK.mkdir()
-CFG_FILE = TMP / "pr-chain.toml"
-CFG_FILE.write_text('[repo]\nslug = "org/app"\n\n[updates]\nenabled = false\n', encoding="utf-8")
-CFG_FILE.chmod(0o600)
+CFG_FILE = pathlib.Path(fixture_config.make())  # this test's private configuration folder: its config.json
+SETTINGS_FILE = CFG_FILE.with_name("settings.json")
 
 os.environ["PR_CHAIN_CONFIG"] = str(CFG_FILE)
 os.environ["KIT_WORK"] = str(WORK)
@@ -116,7 +116,7 @@ def run_suite(req):
     # Toggle auto-updates on/off via POST /api/updates/settings.
     st, _, raw = req("/api/updates/settings", "POST", {"enabled": True})
     assert st == 200 and json.loads(raw)["auto_enabled"] is True, (st, raw)
-    assert tomllib.loads(CFG_FILE.read_text(encoding="utf-8"))["updates"]["enabled"] is True
+    assert json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))["updates"]["enabled"] is True
     st, _, raw = req("/api/updates/settings", "POST", {"enabled": False})
     assert st == 200 and json.loads(raw)["auto_enabled"] is False, (st, raw)
 

@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 from unittest import mock
@@ -24,8 +25,18 @@ loader.exec_module(pc)
 __import__("gh_legacy").offline()  # no test reaches the real gh (#353)
 pc.WORK.mkdir(parents=True, exist_ok=True)
 
+
+def make_repo(path):
+    path.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(path), "init", "-q"], check=True, capture_output=True)
+    (path / "tracked.txt").write_text("source\n")
+    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(path), "-c", "user.name=test", "-c", "user.email=test@local",
+                    "commit", "-qm", "fixture"], check=True, capture_output=True)
+
+
 stage = pc.WT_ROOT / "pr-61-r1-fix"
-stage.mkdir(parents=True)
+make_repo(stage)  # the shared fix agent needs a git worktree as its isolated workspace
 outdir = scratch / "round"
 pc.runner = lambda model: ("stub", "stub")
 pc.agent_cmd = lambda model, prompt, brief=None: [
@@ -36,7 +47,9 @@ pc.agent_cmd = lambda model, prompt, brief=None: [
     ),
 ]
 
-result = pc.run_agent("fix", None, scratch / "brief.md", stage, outdir, 61)
+outdir.mkdir(parents=True)
+(outdir / "brief.md").write_text("Fixture brief for the stage temp folder check.\n")  # shared runs copy the brief into the worker
+result = pc.run_agent("fix", None, outdir / "brief.md", stage, outdir, 61)  # shared runs need the brief inside outdir
 assert result["rc"] == 0, result
 child = json.loads((outdir / "out.jsonl").read_text().splitlines()[0])
 expected = stage.with_name(stage.name + ".tmp")

@@ -1,4 +1,5 @@
 """Fold checks inherit a filtered child environment while retaining configured values."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import json
 import os
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 kit = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="fold-env--prc"))
@@ -50,9 +52,8 @@ stub.write_text(json.dumps({
     "headRefName": "issue-2", "headRefOid": head, "state": "OPEN", "baseRefName": "main",
     "closingIssuesReferences": [],
 }))
-config = tmp / "pr-chain.toml"
 observed = tmp / "check-env.json"
-config.write_text(f'''
+settings = tomllib.loads(f'''
 [repo]
 slug = "o/r"
 default_branch = "main"
@@ -73,7 +74,7 @@ run_env = {
     **env,
     "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
     "GH_STUB": str(stub),
-    "PR_CHAIN_CONFIG": str(config),
+    "PR_CHAIN_CONFIG": fixture_config.make(settings),
     "KIT_TRAIN": str(train),
     "KIT_REPO": "o/r",
     "KIT_PYTHON": sys.executable,

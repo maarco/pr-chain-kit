@@ -2,9 +2,11 @@
 The example stack script's own checks left the kit with that script; these cover the chain side."""
 import importlib
 import importlib.util
+import os
 import sys
-import tempfile
 from pathlib import Path
+
+import fixture_config
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,12 +28,12 @@ def mise(env):
 
 
 def test_per_stage_home_keeps_mise_on_the_original_home():
-    with tempfile.TemporaryDirectory() as temp:
-        config.configure({"repo": {"slug": "octo/widgets", "checkout": "/srv/w"}}, Path(temp))
-        assert mise(config.stage_env(home="/scratch", environ=ORIG)) == WANT
-        env = config.stage_env(environ=ORIG)
-        assert env["HOME"] == ORIG["HOME"]
-        assert mise(env) == WANT
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.make({"repo": {"slug": "octo/widgets", "checkout": "/srv/w"}})
+    config.configure_standalone()
+    assert mise(config.stage_env(home="/scratch", environ=ORIG)) == WANT
+    env = config.stage_env(environ=ORIG)
+    assert env["HOME"] == ORIG["HOME"]
+    assert mise(env) == WANT
 
 
 def test_command_home_prefix_keeps_mise_on_the_original_home():

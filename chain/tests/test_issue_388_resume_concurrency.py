@@ -2,18 +2,16 @@
 """#388: a resume child stuck on one PR's fixer must not stop the other resume children.
 
 Covers: the loop may start a second resume child while the first is busy (resume_slot); each resume child takes its own
-lock key (command_lock_key); a lock another live process holds can be skipped at once (with_lock if_held); a second local
-resume pass skips a batch fixer another pass is running; a shared pass moves past a PR another process holds (CLAIMED).
+lock key (command_lock_key); a lock another live process holds can be skipped at once (with_lock if_held); a shared pass
+moves past a PR another process holds (CLAIMED).
 """
 import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
-import json
 import os
 import shutil
 import tempfile
-import threading
 import types
 import unittest
 from pathlib import Path
@@ -73,55 +71,6 @@ class ResumeLocks(unittest.TestCase):
                 pc.with_lock(lambda: None, key="test-held-388")
         finally:
             shutil.rmtree(held, ignore_errors=True)
-
-
-class LocalBatchPass(unittest.TestCase):
-    def test_second_pass_skips_the_batch_fixer_another_pass_runs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            seed = work / "seed.md"
-            seed.write_text("FAIL\n")
-            (work / "batch.json").write_text(json.dumps({"fix": [{"pr": 1, "head": "h1", "seed": str(seed)}]}))
-            state = work / "prs" / "1" / "STATE.json"
-            state.parent.mkdir(parents=True)
-            state.write_text(json.dumps({"status": "BATCH-READY", "head": "h1", "gate_head": "h1"}))
-            info = {"state": "OPEN", "headRefOid": "h1", "author": {"login": "owner"}}
-            stop, entered, fixers = threading.Event(), threading.Event(), []
-
-            def fixer(*args, **kwargs):
-                fixers.append(args)
-                entered.set()
-                stop.wait(5)
-                return "DONE"
-
-            patches = [
-                patch.object(pc, "WORK", work), patch.object(pc, "BATCH", work / "batch.json"),
-                patch.object(pc, "STOPFILE", work / "STOP"), patch.object(pc.CFG, "land_mode", "batch"),
-                patch.object(pc, "pr_info", return_value=info), patch.object(pc, "branch_head", return_value="h1"),
-                patch.object(pc, "is_our_author", return_value=True), patch.object(pc, "exclusion", return_value=None),
-                patch.object(pc, "held_label", return_value=False),
-                patch.object(pc, "approval_withdrawn", return_value=None), patch.object(pc, "batch_plan"),
-                patch.object(pc, "run_chain", side_effect=fixer), patch.object(pc, "log"),
-            ]
-            for item in patches:
-                item.start()
-            first = second = None
-            try:
-                first = threading.Thread(target=pc.resume_all, args=(types.SimpleNamespace(),), daemon=True)
-                first.start()
-                self.assertTrue(entered.wait(2), "the first pass never started its batch fixer")
-                second = threading.Thread(target=pc.resume_all, args=(types.SimpleNamespace(),), daemon=True)
-                second.start()
-                second.join(2)
-                self.assertFalse(second.is_alive(), "a second resume pass waited on the batch fixer another pass runs")
-                self.assertEqual(len(fixers), 1, "a second resume pass started a second batch fixer")
-            finally:
-                stop.set()
-                for thread in (first, second):
-                    if thread is not None:
-                        thread.join(2)
-                for item in reversed(patches):
-                    item.stop()
 
 
 class SharedPass(unittest.TestCase):

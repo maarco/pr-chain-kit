@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory(prefix='issue145-fold-') as tmp:
     loader = importlib.machinery.SourceFileLoader('prchain_issue145', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(pc)
+    fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
     import chain_steps
     pc.pr_info = lambda pr: {}
     pc.fold = lambda *a: (_ for _ in ()).throw(pc.FoldRed(
@@ -32,12 +33,13 @@ with tempfile.TemporaryDirectory(prefix='issue145-fold-') as tmp:
     pc.set_state = lambda *a, **kw: None
     pc.chain_label = lambda *a: None
     pc.batch_pr_reason = lambda *a: None
-    pc.log = lambda *a: None
+    logged = []
+    pc.log = lambda *a: logged.append(' '.join(str(x) for x in a))
     pc.ledger = lambda **kw: None
     pc.die = lambda pr, status, why: (status, why)
     pc.fix = lambda *a, **kw: (_ for _ in ()).throw(AssertionError('resource failure sent to fixer'))
     result = pc.run_chain(1, types.SimpleNamespace(max_rounds=4, vision_ok=False))
-    assert result[0] == 'NEEDS-PERSON' and 'quota' in result[1].lower(), result
+    assert result == 'NEEDS-PERSON' and any('quota' in line.lower() for line in logged), (result, logged)
     pc.fold = lambda *a: (_ for _ in ()).throw(pc.FoldRed('AssertionError: expected "Disk quota exceeded"'))
     assert type(pc.fold_or_red(1)) is pc.FoldRed, 'a normal assertion must not become an infrastructure hold'
 print('issue 145 fold resource hold: PASS')

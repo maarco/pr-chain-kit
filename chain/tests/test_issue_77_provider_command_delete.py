@@ -19,16 +19,14 @@ loader = importlib.machinery.SourceFileLoader("board77delete", str(ROOT / "bin/p
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board77delete", loader))
 loader.exec_module(bd)
 bd.MODELS_FILE = TMP / "models.json"
-bd.COMMANDS_FILE = TMP / "commands.json"
-bd.PROFILES_FILE = TMP / "profiles.json"
 bd.PROVIDERS_FILE = TMP / "providers.json"
-bd.COMMANDS_FILE.write_text(json.dumps({"primary": "fake-primary <brief.md>", "backup": "fake-backup <brief.md>"}))
+bd.MODELS_FILE.write_text(json.dumps({"commands": {"primary": "fake-primary <brief.md>", "backup": "fake-backup <brief.md>"}}))
 bd.PROVIDERS_FILE.write_text(json.dumps({
     "primary": {"command": "cmd:primary", "fallbacks": ["backup"]},
     "backup": {"command": "cmd:backup", "fallbacks": []},
 }))
 ok, message = bd.apply_config({"delete_command": "backup"})
 assert not ok and "provider" in message, (ok, message)
-assert "backup" in json.loads(bd.COMMANDS_FILE.read_text())
+assert "backup" in json.loads(bd.MODELS_FILE.read_text())["commands"]
 print("PASS")
 shutil.rmtree(TMP, ignore_errors=True)

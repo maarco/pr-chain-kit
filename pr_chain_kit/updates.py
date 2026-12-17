@@ -135,7 +135,7 @@ def root_for(package_dir: Path) -> Path | None:
 def set_enabled(enabled: bool) -> None:
     """Set the user-owned config toggle with a text-preserving update."""
     config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain"
-    path = Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "pr-chain.toml").expanduser()
+    path = Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "config" / "config.json").expanduser()
     if path.suffix.lower() == ".json":
         from .cli import shared_config_module
         loader = shared_config_module()
@@ -291,7 +291,7 @@ def _process_identity(pid: int) -> str | None:
 
 def default_config_path() -> Path:
     config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain"
-    return Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "pr-chain.toml").expanduser()
+    return Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "config" / "config.json").expanduser()
 
 
 def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chains: int, draining: bool = False) -> None:
@@ -432,6 +432,11 @@ from http.server import ThreadingHTTPServer
 import socketserver
 from threading import Thread
 sys.path.insert(0, sys.argv[1] + '/chain')
+import os, pathlib, shared_config, tempfile, tomllib
+# The release is checked against a throwaway configuration folder built from its own stock settings.
+scratch = tempfile.TemporaryDirectory()
+stock = tomllib.loads(pathlib.Path(sys.argv[1], 'pr-chain.toml').read_text(encoding='utf-8'))
+os.environ['PR_CHAIN_CONFIG'] = str(shared_config.create_manifest(pathlib.Path(scratch.name, 'config'), pathlib.Path(sys.argv[1]), stock))
 loader=importlib.machinery.SourceFileLoader('pr_chain_board_probe', sys.argv[1] + '/bin/pr-chain-board')
 spec=importlib.util.spec_from_loader(loader.name, loader); board=importlib.util.module_from_spec(spec); loader.exec_module(board)
 class ProbeServer(ThreadingHTTPServer):
@@ -449,8 +454,7 @@ try:
 finally: server.shutdown(); server.server_close()
 """
     subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], check=True, timeout=15,
-                   capture_output=True, env={**os.environ, "PR_CHAIN_CONFIG": str(release / "pr-chain.toml"),
-                                            "PYTHONDONTWRITEBYTECODE": "1"})
+                   capture_output=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 
 
 def install(root: Path, source: Path, package_dir: Path) -> str:

@@ -61,8 +61,9 @@ with patch.object(loop.subprocess, "run", return_value=type("Result", (), {"stdo
 manual_home = tmp / "manual-home"
 manual_config = manual_home / ".config" / "pr-chain"
 manual_config.mkdir(parents=True)
-config_text = (_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json").read_text()
-(manual_config / "pr-chain.toml").write_text(config_text.replace(me, "someone/else"))
+manual_settings = json.loads((_pl.Path(__file__).resolve().parent / "test-settings.json").read_text(encoding="utf-8"))
+manual_settings["repo"]["slug"] = "someone/else"
+shutil.copytree(_pl.Path(fixture_config.make(manual_settings)).parent, manual_config / "config")
 manual_script = tmp / "manual-kit" / "bin" / "pr-chain"
 manual_script.parent.mkdir(parents=True)
 manual_script.write_text(

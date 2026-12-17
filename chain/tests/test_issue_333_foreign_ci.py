@@ -20,6 +20,7 @@ class ForeignCi(unittest.TestCase):
             loader = importlib.machinery.SourceFileLoader('issue333', str(ROOT / 'bin/pr-chain'))
             pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
             loader.exec_module(pc)
+            fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
             pc.DRY = False
             pc.CHECKS = ('ci/tests',)
             pc.OUR_AUTHORS = ['owner']

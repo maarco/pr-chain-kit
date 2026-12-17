@@ -42,7 +42,7 @@ def check(name, ok):
 st, ctype, body = get("/api/config")
 assert st == 200 and ctype.startswith("application/json"), (st, ctype)
 cfg = json.loads(body)
-check('/api/config has land_mode "pr" (test-config/config.json has no [land])', cfg.get("land_mode") == "pr")
+check('/api/config has land_mode "pr" (the fixture config has no [land])', cfg.get("land_mode") == "pr")
 saved = bd.CONF.land_mode  # the value follows the loaded config at request time, not a constant: flip it, read it, restore it
 bd.CONF.land_mode = "batch"
 check('/api/config land_mode follows the loaded config ("batch")', json.loads(get("/api/config")[2]).get("land_mode") == "batch")

@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as temp:
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(pc)
     __import__("gh_legacy").offline()  # no test reaches the real gh (#353)
+    fixture_config.start_at_pr_steps()
     pc.WORK.joinpath("prs/1").mkdir(parents=True)
     args = SimpleNamespace(max_rounds=4, max_audits=2, max_ui=3, vision_ok=False, no_gate=False,
                            no_post=True, no_human=True, land=True, review_model="review", gate_model="gate", addendum_model="gate", escalate_model="gate",
