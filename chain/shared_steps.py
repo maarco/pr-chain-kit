@@ -1895,7 +1895,7 @@ def shared_pick_issue(ctx, args):
         if branch is None:
             ctx.why = branch_status.get("reason") or f"issue branch for issue #{number} is held or merged"
             return "unresolved"
-        selected["branch"] = branch
+        ctx.shared.selected["branch"] = branch
         return _explicit_issue_pick_outcome(ctx, number, route)
     issue = selected.get("issue")
     if issue is None:
@@ -1925,7 +1925,7 @@ def shared_pick_issue(ctx, args):
     if branch is None:
         ctx.why = branch_status.get("reason") or f"issue branch for issue #{number} is held or merged"
         return "unresolved"
-    selected["branch"] = branch
+    ctx.shared.selected["branch"] = branch
     if route == "stale":
         return "picked"
     if route == "ready":
