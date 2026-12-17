@@ -1,0 +1,34 @@
+"""The open-issues board includes the matching branch's PR status."""
+import importlib.machinery
+import importlib.util
+import os
+import pathlib
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+with tempfile.TemporaryDirectory(prefix="issue453-board-") as tmp:
+    os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=tmp)
+    loader = importlib.machinery.SourceFileLoader("board_issue453_branch", str(ROOT / "bin/pr-chain-board"))
+    board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(board)
+
+    issue = {
+        "number": 453,
+        "title": "Leftover issue branch whose PR merged",
+        "state": "OPEN",
+        "updatedAt": "2026-12-16T00:00:00Z",
+        "createdAt": "2026-12-15T00:00:00Z",
+        "labels": [{"name": "bug"}],
+        "assignees": [],
+    }
+    summary = "fix/issue-453-leftover: Merged PR #900 · Issue Open"
+    board.issue_rows = lambda _which: [issue]
+    board.issue_pr_references = lambda _fresh=False: {}
+    board.issue_branch_statuses = lambda rows: {rows[0]["number"]: summary}
+    board.tok_maps = lambda: ({}, {})
+    board.usd_maps = lambda: ({}, {})
+    result = board.issue_list("open")
+
+    assert result["issues"][0]["state"] == "OPEN", result
+    assert result["issues"][0]["branch_status"] == summary, result
+print("issue branch board status: PASS")
