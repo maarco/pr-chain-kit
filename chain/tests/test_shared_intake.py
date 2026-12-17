@@ -1038,6 +1038,33 @@ class SharedIntakeTest(unittest.TestCase):
         saved = json.loads(state_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["why"], "")
 
+    def test_resting_pr_checkpoint_configuration_mismatch_is_saved_for_status(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        number = 472
+        head = "a" * 40
+        self.add_resting_pr(number, head, head, 9_999_999_999)
+        self.pc.WORK = self.root
+        self.pc.log = Mock()
+        state_path = self.root / "prs" / str(number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(json.dumps({"why": ""}), encoding="utf-8")
+
+        def set_state(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.set_state = set_state
+        mismatch = CheckpointConfigurationMismatch(
+            "checkpoint configuration version does not match"
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", side_effect=mismatch):
+            self.assertIsNone(shared_steps._first_available(self.ctx, "pr", [{"number": number}]))
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn("checkpoint configuration version does not match", saved["why"])
+
 
 if __name__ == "__main__":
     unittest.main()
