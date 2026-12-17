@@ -368,7 +368,9 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
                               ("tripwire", ("settings_file",))):
             for key in keys:
                 if settings.get(section, {}).get(key):
-                    settings[section][key] = str(_p(settings[section][key], old.parent, ROOT).resolve())
+                    path = _p(settings[section][key], old.parent, ROOT)
+                    # A virtual environment's interpreter is a symlink: resolving it would drop the environment.
+                    settings[section][key] = os.path.abspath(path) if key == "python" else str(path.resolve())
         # Legacy batch-ready saves cannot land without shared claim records.
         # Keep the old work untouched and create fresh siblings for the shared workflow.
         old_work = _p(paths["work"], old.parent, ROOT) if paths.get("work") else None
