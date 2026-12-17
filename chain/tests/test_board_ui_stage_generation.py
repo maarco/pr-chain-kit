@@ -9,7 +9,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-import fixture_config  # noqa: E402,I001
+import fixture_config
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
