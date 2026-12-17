@@ -159,6 +159,40 @@ class SharedIntakeTest(unittest.TestCase):
         self.occupy(ResourceKind.PR, 350)
         self.assertIsNone(shared_steps._choose(self.ctx))
 
+    def test_automatic_selector_claims_resting_pr_after_backoff(self):
+        self.add_pr(470, "low")
+        head = "a" * 40
+        self.prs[0].update(
+            state="OPEN", headRefOid=head, headRefName="feature"
+        )
+        self.pc.state_path(470).write_text(
+            json.dumps({"status": "RESTING", "head": head, "rest_until": 0})
+        )
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 470)
+        self.claims[resource] = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="resting-generation",
+                wake_condition="status:RESTING",
+                pending_effect=None,
+                checkpoint_oid="resting-checkpoint",
+            ),
+            oid="resting-oid",
+        )
+        self.pc.pr_info = Mock(
+            return_value={"state": "OPEN", "headRefOid": head}
+        )
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], 470)
+
     def explicit_parked_issue(self, *, checkpoint_oid="checkpoint-oid"):
         self.pc.DRY = False
         resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)
