@@ -5440,6 +5440,23 @@ def _shared_batch_discover_open(authority):
     return windows[0] if windows else None
 
 
+def _shared_batch_sync_ready(number, wake=""):
+    """Make a cached BATCH-READY agree with its shared claim: a claim parked on a status takes that status; any other
+    claim state (released, held by a run, no claim) clears the cached status so the batch body cannot plan the PR."""
+    local_path = state_path(number)
+    if not local_path.exists():
+        return
+    cached = json.loads(local_path.read_text())
+    if cached.get("status") != "BATCH-READY":
+        return
+    if wake.startswith("status:"):
+        set_state(number, status=wake.removeprefix("status:"))
+    else:
+        cached.pop("status")
+        cached["updated"] = now()
+        write_json_atomic(local_path, cached, indent=1)
+
+
 def _shared_batch_open_members(authority, batch):
     """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest."""
     from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
@@ -5481,13 +5498,16 @@ def _shared_batch_open_members(authority, batch):
         if row is None:
             if str(number) in (batch.get("heads") or {}):
                 row = _shared_batch_latest_info(number)
-            else:
+            elif number not in local_ready:  # a cached BATCH-READY outside the listing still needs its claim
                 continue
         resource = ResourceIdentity(REPO, ResourceKind.PR, number)
         snapshot = authority.read(resource)
-        if snapshot is None:
-            if number in local_ready or str(number) in (batch.get("heads") or {}):
-                raise RuntimeError(f"#{number} has local batch state but no shared claim")
+        if snapshot is None:  # no claim backs this member: it leaves the batch and the valid members go on
+            if number in local_ready:
+                log(f"#{number} has local batch state but no shared claim: it leaves the batch")
+                _shared_batch_sync_ready(number)
+            if str(number) in (batch.get("heads") or {}):
+                left_batch = True
             continue
         if snapshot.record.pending_effect:
             raise RuntimeError(f"#{number} has an unresolved shared publication")
@@ -5497,17 +5517,8 @@ def _shared_batch_open_members(authority, batch):
         active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
         if not waiting_ready and not (batch_member and active_recovery):
             if number in local_ready:
-                local_path = state_path(number)
-                if local_path.exists():
-                    cached = json.loads(local_path.read_text())
-                    if cached.get("status") == "BATCH-READY":
-                        wake = snapshot.record.wake_condition or ""
-                        if snapshot.record.lifecycle == ClaimLifecycle.WAITING and wake.startswith("status:"):
-                            set_state(number, status=wake.removeprefix("status:"))
-                        else:
-                            cached.pop("status")
-                            cached["updated"] = now()
-                            write_json_atomic(local_path, cached, indent=1)
+                parked = snapshot.record.lifecycle == ClaimLifecycle.WAITING
+                _shared_batch_sync_ready(number, (snapshot.record.wake_condition or "") if parked else "")
             if batch_member:
                 left_batch = True
             continue
