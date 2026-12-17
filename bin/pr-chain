@@ -299,7 +299,19 @@ EVENT_MARK = "<!-- pr-chain-event:"          # shared_visibility ends each statu
 
 def chain_wrote(body):
     """True for text the chain or one of its agents posted: never a person's feedback (#484)."""
-    return MARK in body or EVENT_MARK in body or "<!-- agent-note -->" in body
+    if MARK in body or "<!-- agent-note -->" in body:
+        return True
+    event_status = (
+        r"(?:confirmed checkpoint for (?:issue|pr) #\d+|"
+        r"verified shared ownership for (?:issue|pr) #\d+|"
+        r"worker heartbeat \d+ on (?:issue|pr) #\d+|"
+        r"starting .+ at \S+|"
+        r"shared run ended with [A-Z0-9-]+: .+)\n\n"
+        r"Environment `[^`\n]+` · run `[^`\n]+`(?: · checkpoint `[^`\n]+`)?\n\n"
+        + re.escape(EVENT_MARK)
+        + r"[0-9a-f]{64} -->"
+    )
+    return re.fullmatch(event_status, body, re.DOTALL) is not None
 
 
 HUMAN_LABEL = CFG.human_label
