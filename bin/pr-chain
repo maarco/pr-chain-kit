@@ -3990,8 +3990,14 @@ def issue_retry_policy(st, at=None, *, issue=None):
     retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
     policy = {"auto_retry": False, "on_issue_edit": False, "on_main_change": False, "main_change_hours": None,
               "retries_left": retries_left, "cooldown_seconds": 0}
-    if issue is not None and st.get("status") == "BUILD-FAILED" and why == "builder said: no-report":
-        retry_at = legacy_no_report_retry_at(issue, st, build_history())
+    if issue is not None and why == "builder said: no-report":
+        retry_at = None
+        if st.get("status") == "BUILD-FAILED":
+            retry_at = legacy_no_report_retry_at(issue, st, build_history())
+        elif st.get("status") == "BUILD-ERROR":
+            stored_retry_at = st.get("retry_at")
+            if type(stored_retry_at) in (int, float) and math.isfinite(stored_retry_at):
+                retry_at = stored_retry_at
         if retry_at is not None:
             policy["auto_retry"] = True
             policy["retries_left"] = None
