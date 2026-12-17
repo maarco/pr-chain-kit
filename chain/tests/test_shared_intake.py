@@ -310,6 +310,26 @@ class SharedIntakeTest(unittest.TestCase):
 
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
 
+    def test_selected_branch_survives_claim_refresh(self):
+        self.pc.REPO = "sample/example"
+        self.pc.gh_json = Mock(return_value={
+            "number": 34,
+            "title": "branch survives",
+            "state": "OPEN",
+            "labels": [],
+        })
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+
+        def refresh_claim(ctx, _kind, _number):
+            ctx.shared.selected = {**ctx.shared.selected, "route": "ready"}
+            return "ready"
+
+        with patch.object(shared_steps, "_route_candidate", side_effect=refresh_claim):
+            result = shared_steps.shared_pick_issue(self.ctx, {})
+
+        self.assertEqual(result, "picked")
+        self.assertEqual(self.ctx.shared.selected["branch"], "fix/issue-34-branch-survives")
+
     def test_shared_reconcile_ignores_a_confirmed_stale_unbound_branch(self):
         issue = {"number": 34, "state": "OPEN"}
         old_branch = "fix/issue-34-old-title"
