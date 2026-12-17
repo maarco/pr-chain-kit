@@ -127,6 +127,10 @@ def screenshot_color_count(path, limit=5):
                     color = tuple(row[index:index + 4])
                     if color[3] == 0:
                         continue
+                if len(color) == 4:
+                    alpha = color[3]
+                    color = tuple((channel * alpha + 255 * (255 - alpha) + 127) // 255
+                                  for channel in color[:3])
                 colors.add(color)
                 if len(colors) >= limit:
                     return len(colors)
