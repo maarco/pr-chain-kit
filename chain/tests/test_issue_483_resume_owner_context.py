@@ -2,6 +2,7 @@
 import fixture_config  # noqa: I001
 
 import atexit
+import concurrent.futures
 import importlib.machinery
 import importlib.util
 import json
@@ -36,6 +37,24 @@ pc = load("prchain_owner_483", ROOT / "bin/pr-chain")
 
 
 class ResumeOwnerContext(unittest.TestCase):
+    def test_parallel_owners_keep_their_active_worktree(self):
+        first_set, second_set = threading.Event(), threading.Event()
+
+        def observe(number, ready, other):
+            owner = types.SimpleNamespace(generation=f"g{number}")
+            pc.set_shared_owner(owner)
+            path = TMP / f"worktree-{number}"
+            pc._set_shared_active_worker(path, number)
+            ready.set()
+            self.assertTrue(other.wait(2), "the other continuation did not publish its worktree")
+            return pc.shared_active_worker()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(observe, 441, first_set, second_set)
+            second = workers.submit(observe, 443, second_set, first_set)
+            self.assertEqual(first.result(timeout=3), (TMP / "worktree-441", 441))
+            self.assertEqual(second.result(timeout=3), (TMP / "worktree-443", 443))
+
     def test_parallel_activations_keep_their_own_shared_owner(self):
         WORK.mkdir(parents=True, exist_ok=True)
         BOARD_CONFIG.write_text(json.dumps({"threads": 2}), encoding="utf-8")
