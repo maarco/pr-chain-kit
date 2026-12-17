@@ -29,17 +29,8 @@ fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the
 config.SHARED_CONFIG["workflow"]["ownership_verification"]["wait_seconds"] = 0  # the origin is local: nothing to wait for
 pc.shared_validate_repository = lambda: None  # World's origin is a local bare repo, not github.com/<slug>
 
-# Behaviour the batch step does not have yet (#464): a member that fails validation ends the whole step. These sections
-# and checks still run. One that fails is reported as a gap; one that passes fails the test, so the fix empties this list.
-KNOWN_GAPS = {
-    "pushed head", "left the batch", "member retargeted off main", "changes requested in an open batch",
-    "draft in an open batch", "approval dismissed, no batch", "already on base and stacked", "F: labels",
-    "L: excluded while it waits", "T6: an unchanged plan is logged once",
-    "rollback: pr mode lands a BATCH-READY PR through the chain", "rollback: a moved head runs the chain with approved None",
-    "M8 (draft): NEEDS-PERSON, no chain", "M8 (dismissed): NEEDS-PERSON, no chain",
-    "M8 (changes requested): NEEDS-PERSON, no chain", "M8 (hold label): NEEDS-PERSON, no chain",
-    "M8 (gate label): NEEDS-PERSON, no chain",
-}
+# #464 regression cases are active checks now, rather than quarantined known gaps.
+KNOWN_GAPS = set()
 fails, gaps = [], []
 pc.log = lambda m: None
 def check(name, got, want):
