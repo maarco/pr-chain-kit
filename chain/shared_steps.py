@@ -776,7 +776,9 @@ def _final_parked_checkpoint(ctx, owner):
                         resource=owner.resource,
                         generation=manifest["generation"],
                         run_id=manifest["run_id"],
-                        config_version=checkpoint_config_version(ctx.shared.config),
+                        config_version=_checkpoint_config_version_for_resource(
+                            ctx, owner.resource
+                        ),
                         exclusions=checkpoint_settings.get("exclusions") or (),
                         max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                         max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -917,13 +919,18 @@ def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
     )
 
 
+def _checkpoint_config_version_for_resource(ctx, resource):
+    config_version = checkpoint_config_version(ctx.shared.config)
+    if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
+        return None
+    return config_version
+
+
 def _read_remote_checkpoint(ctx, resource):
     import shared_checkpoint
 
     settings = (ctx.shared.workflow or {}).get("parallel_services", {}).get("checkpoint", {})
-    config_version = checkpoint_config_version(ctx.shared.config)
-    if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
-        config_version = None
+    config_version = _checkpoint_config_version_for_resource(ctx, resource)
     return shared_checkpoint.read_checkpoint_manifest_for_resource(
         _authority(ctx), resource, config_version=config_version,
         exclusions=settings.get("exclusions") or (),
@@ -2184,7 +2191,9 @@ def _restore(ctx, kind):
                 / ("issues" if kind == "issue" else "prs")
                 / str(ctx.shared.owner.number),
                 worktree_root=ctx.pc.WT_ROOT,
-                config_version=checkpoint_config_version(ctx.shared.config),
+                config_version=_checkpoint_config_version_for_resource(
+                    ctx, ctx.shared.owner.resource
+                ),
                 exclusions=checkpoint_settings.get("exclusions") or (),
                 max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                 max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
