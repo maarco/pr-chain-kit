@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -71,6 +72,32 @@ with tempfile.TemporaryDirectory() as temp:
         record = json.loads(next((work / "active-runs").glob("*.json")).read_text())
         assert record["log_offset"] == log_offset, record
 print("ok  shared activity records the current run log offset")
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    (work / "logs").mkdir()
+    (work / "active-runs").mkdir()
+    started = time.time()
+    old_run = {
+        "kind": "pr", "number": 123, "started": started, "node": "review",
+        "host": board.shared_activity.host_session(), "pid": os.getpid(), "process_start": "old-process",
+    }
+    (work / "active-runs" / "old.json").write_text(json.dumps(old_run))
+    stage = work / "prs" / "123" / "r1-review"
+    stage.mkdir(parents=True)
+    (stage / "brief.md").write_text("live review from the previous version")
+    os.utime(stage, (started - 0.005, started - 0.005))
+    with patch.multiple(
+        board, WORK=work, refresh_pick=lambda: None, ledger_rows=list,
+        spend=lambda *_args, **_kwargs: {"today": 0, "today_usd": 0, "today_runs": 0, "today_missing": 0,
+                                         "by_end": {}, "by_end_usd": {}, "cur": 0, "cur_usd": 0, "cur_runs": []},
+        alive=lambda _pid: True, _procs=lambda: [],
+    ), patch.object(board.shared_activity, "process_start", return_value="old-process"), patch.object(
+        board.github, "paused_until", return_value=None,
+    ), patch.object(board.procs, "proc_cwds", side_effect=RuntimeError("process working folders unavailable")):
+        state = board.state()
+    assert state["current"]["agent"]["dir"] == "r1-review", state["current"]["agent"]
+print("ok  old shared activity records keep their live stage visible")
 
 rows = [
     (101, 1, "python /kit/bin/pr-chain-loop"),
