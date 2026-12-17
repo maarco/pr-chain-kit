@@ -735,7 +735,23 @@ def _final_parked_checkpoint(ctx, owner):
         latest = owner.authority.read(owner.resource)
         if latest is None or latest.record.pending_effect:
             raise SharedStepError("claim is missing or has an unresolved provider effect")
-        previous = _read_remote_checkpoint(ctx, owner.resource)
+        try:
+            previous = _read_remote_checkpoint(ctx, owner.resource)
+        except shared_checkpoint.CheckpointConfigurationMismatch as exc:
+            resource = owner.resource
+            ctx.why = (
+                f"cannot resume {resource.kind.value} #{resource.number}: {exc}"
+            )
+            ctx.pc.log(ctx.why)
+            if not _read_only_observer(ctx):
+                writer = getattr(
+                    ctx.pc,
+                    "issue_set" if resource.kind.value == "issue" else "set_state",
+                    None,
+                )
+                if callable(writer):
+                    writer(resource.number, why=ctx.why)
+            return SimpleNamespace(status="rejected", detail=str(exc)[:160])
         manifest = previous.manifest if previous is not None else None
         restore_oid = None
         if manifest is not None:
