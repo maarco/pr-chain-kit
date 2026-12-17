@@ -5464,69 +5464,89 @@ def _shared_batch_open_members(authority, batch):
         if (row.get("baseRefName") or CFG.branch) != CFG.branch:
             continue
         resource = ResourceIdentity(REPO, ResourceKind.PR, number)
-        snapshot = authority.read(resource)
-        if snapshot is None:
-            continue
-        record = snapshot.record
-        if record.pending_effect:
-            try:
+        try:
+            snapshot = authority.read(resource)
+            if snapshot is None:
+                continue
+            record = snapshot.record
+            if record.pending_effect:
                 from shared_publisher import reconcile_pending_publication
 
                 if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"]):
                     raise RuntimeError("pending shared effect is not confirmed")
                 snapshot = authority.read(resource)
-            except Exception as exc:
-                raise RuntimeError(f"#{number} has an unresolved shared publication: {str(exc)[:140]}") from exc
-            if snapshot is None:
-                raise RuntimeError(f"#{number} claim disappeared during publication reconciliation")
-            record = snapshot.record
+                if snapshot is None:
+                    raise RuntimeError("claim disappeared during publication reconciliation")
+                record = snapshot.record
+        except Exception as exc:  # noqa: BLE001 -- not a candidate this pass; a local or batch member is read again below
+            log(f"#{number} left out of the batch scan: {str(exc)[:140]}")
+            continue
         if (record.lifecycle == ClaimLifecycle.WAITING
                 and record.wake_condition == "status:BATCH-READY"):
             numbers.add(number)
 
     members = []
     left_batch = False
+
+    def leave_out(number, batch_member, why):
+        """One member that fails validation or cannot be read is left out alone. Its local BATCH-READY goes, so the batch
+        body cannot plan or land it without a claim this pass holds. A batch member counts as left: an open batch closes."""
+        nonlocal left_batch
+        log(f"#{number} left out of this batch pass: {why}")
+        path = state_path(number) if number in local_ready else None
+        if path is not None and path.exists():
+            cached = json.loads(path.read_text())
+            if cached.get("status") == "BATCH-READY":
+                cached.pop("status")
+                cached["updated"] = now()
+                write_json_atomic(path, cached, indent=1)
+        left_batch = left_batch or batch_member
+
     for number in sorted(numbers):
-        row = rows.get(number)
-        if row is None:
-            if str(number) in (batch.get("heads") or {}):
-                row = _shared_batch_latest_info(number)
-            else:
-                continue
-        resource = ResourceIdentity(REPO, ResourceKind.PR, number)
-        snapshot = authority.read(resource)
-        if snapshot is None:
-            if number in local_ready or str(number) in (batch.get("heads") or {}):
-                raise RuntimeError(f"#{number} has local batch state but no shared claim")
-            continue
-        if snapshot.record.pending_effect:
-            raise RuntimeError(f"#{number} has an unresolved shared publication")
         batch_member = str(number) in (batch.get("heads") or {})
-        waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
-                         and snapshot.record.wake_condition == "status:BATCH-READY")
-        active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
-        if not waiting_ready and not (batch_member and active_recovery):
-            if number in local_ready:
-                local_path = state_path(number)
-                if local_path.exists():
-                    cached = json.loads(local_path.read_text())
-                    if cached.get("status") == "BATCH-READY":
-                        wake = snapshot.record.wake_condition or ""
-                        if snapshot.record.lifecycle == ClaimLifecycle.WAITING and wake.startswith("status:"):
-                            set_state(number, status=wake.removeprefix("status:"))
-                        else:
-                            cached.pop("status")
-                            cached["updated"] = now()
-                            write_json_atomic(local_path, cached, indent=1)
-            if batch_member:
-                left_batch = True
-            continue
-        info = _shared_batch_latest_info(number)
-        state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
-        branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
-        if snapshot.record.owned_branch_ref != branch_ref:
-            raise RuntimeError(f"#{number} current PR branch is not bound to its shared claim")
-        members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
+        try:
+            row = rows.get(number)
+            if row is None:
+                if not batch_member:
+                    raise RuntimeError("local batch state but no open PR row")
+                row = _shared_batch_latest_info(number)
+            resource = ResourceIdentity(REPO, ResourceKind.PR, number)
+            snapshot = authority.read(resource)
+            if snapshot is None:
+                raise RuntimeError("local batch state but no shared claim")
+            if snapshot.record.pending_effect:
+                raise RuntimeError("has an unresolved shared publication")
+            waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
+                             and snapshot.record.wake_condition == "status:BATCH-READY")
+            active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
+            if not waiting_ready and not (batch_member and active_recovery):
+                if number in local_ready:
+                    local_path = state_path(number)
+                    if local_path.exists():
+                        cached = json.loads(local_path.read_text())
+                        if cached.get("status") == "BATCH-READY":
+                            wake = snapshot.record.wake_condition or ""
+                            if snapshot.record.lifecycle == ClaimLifecycle.WAITING and wake.startswith("status:"):
+                                set_state(number, status=wake.removeprefix("status:"))
+                            else:
+                                cached.pop("status")
+                                cached["updated"] = now()
+                                write_json_atomic(local_path, cached, indent=1)
+                if batch_member:
+                    left_batch = True
+                continue
+            if active_recovery:  # a batch member held by a live owner joins this pass only once that owner is stale
+                observation = authority.observe_staleness(resource)
+                if not (observation and time.monotonic() >= observation.ready_at_monotonic):
+                    raise RuntimeError("still has an active batch owner; waiting for stale verification")
+            info = _shared_batch_latest_info(number)
+            state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
+            branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
+            if snapshot.record.owned_branch_ref != branch_ref:
+                raise RuntimeError("current PR branch is not bound to its shared claim")
+            members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
+        except Exception as exc:  # noqa: BLE001 -- one member's failure leaves only that member out; the others go on
+            leave_out(number, batch_member, " ".join(str(exc).split())[:160])
     if not members and not left_batch and (batch.get("pr") or batch.get("pending")):
         raise RuntimeError("the stored batch has no currently verified member claims")
     return members
@@ -5704,11 +5724,14 @@ def _shared_batch_step(a):
 
 
 def batch_ready():
-    """PR number -> STATE of every PR that waits for a batch."""
+    """PR number -> STATE of every PR that waits for a batch. A STATE file that cannot be parsed is skipped, as resume skips it."""
     found = {}
     for sp in pr_state_files():
-        st = json.loads(sp.read_text())
-        if st.get("status") == "BATCH-READY":
+        try:
+            st = json.loads(sp.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(st, dict) and st.get("status") == "BATCH-READY":
             found[int(sp.parent.name)] = st
     return dict(sorted(found.items()))
 
@@ -6113,8 +6136,13 @@ def batch_landed(b, rows):
         head = b["heads"][str(n)]
         if n not in ready:
             continue
-        info = pr_info(n)
-        if info["state"] == "OPEN" and branch_head(info) != head:
+        try:
+            info = pr_info(n)
+            pushed = info["state"] == "OPEN" and branch_head(info) != head
+        except Exception as exc:  # noqa: BLE001 -- unread now: it stays BATCH-READY and a later lap ends it; the others still end
+            log(f"#{n} unreadable after batch #{b['pr']} landed; #{n} stays BATCH-READY: {str(exc)[:160]}")
+            continue
+        if pushed:
             log(f"#{n} was pushed to while batch #{b['pr']} landed; #{n} stays BATCH-READY")
             continue
         if sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, f"origin/{CFG.branch}").returncode:
@@ -6258,7 +6286,11 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         return (b if after is None else after), False
     red = []  # the batch's checks do not speak for a member whose own required check is not green now
     for n in sorted(heads):
-        res = kit.check_results(gh_json("pr", "view", str(n), "-R", REPO, "--json", "statusCheckRollup")["statusCheckRollup"] or [])
+        try:
+            res = kit.check_results(gh_json("pr", "view", str(n), "-R", REPO, "--json", "statusCheckRollup")["statusCheckRollup"] or [])
+        except Exception as exc:  # noqa: BLE001 -- a member whose checks cannot be read is not known green: it leaves the batch
+            log(f"#{n} checks unreadable: {str(exc)[:160]}")
+            res = {}
         if any(res.get(c) not in BATCH_PASS for c in kit.CHECKS):
             red.append(n)
     if red:
@@ -6419,9 +6451,7 @@ def _batch_step_body(a):
                     live[n] = branch_head(info)
                     if info.get("baseRefName", CFG.branch) != CFG.branch:
                         stacked.add(n)  # its head carries the base branch's commits, which nobody approved for main
-            except RuntimeError as e:
-                if in_batch:  # nothing is decided about an open batch on a guess: the next lap looks again
-                    raise
+            except Exception as e:  # noqa: BLE001 -- not in live: an open batch closes as changed and the others plan on
                 log(f"#{n} unreadable, left for the next lap: {str(e)[:160]}")
                 continue
             if info["state"] != "OPEN":
