@@ -1,15 +1,16 @@
 # pr-chain engine: the chain runs flow.json
 
-The code loads flow.json and runs the chain the way the JSON says. The JSON is the program, not a
-description of it. Editing flow.json changes the chain without a Python change.
+With `PR_CHAIN_ENGINE=flow`, the code loads flow.json and runs one PR's chain the way the JSON says: editing flow.json
+then changes the chain without a Python change. Without that variable, a PR's chain runs the hand-written body of
+`run_chain()` in `bin/pr-chain`, which takes its limits from flow.json but not its routing.
 
 ## What lives where
 
-| flow.json (the kit's program; `[limits]` in pr-chain.toml overrides its limits) | Python (`pr-chain/steps.py`) |
+| flow.json (the kit's program; `[limits]` in pr-chain.toml overrides its limits) | Python (`chain/chain_steps.py`) |
 |---|---|
 | which step runs next, for every outcome | the body of each step kind: run an agent, merge main, read CI, merge |
 | entry points (run, land, approved, seed) | each step returns one outcome word, plus a reason when it ends the run |
-| counters, limits, what happens at a limit | the engine loop (`pr-chain/engine.py`), about 60 lines |
+| counters, limits, what happens at a limit | the engine loop (`chain/chain_engine.py`) |
 | end states, their labels, retryable flags | |
 | per-step args: model role, prompt file, verdict kind | |
 
@@ -27,7 +28,7 @@ limit, a label, a model role or a prompt is a flow.json edit only.
 }
 ```
 
-- `do`: a step function in steps.py. Unknown name: the engine refuses to start (test_flow fails first).
+- `do`: a step function in chain_steps.py. Unknown name: the engine refuses to start (test_flow fails first).
 - `args`: passed to the step as a dict.
 - `count` / `limit` / `on_limit`: the engine adds 1 to the counter each time it enters the node. Over the limit it goes to
   `on_limit` instead of running the step. Counters live for one run unless the counter is listed in `persist`.
@@ -66,7 +67,7 @@ not count: put the bound on the node so the graph proves it.
 | Step | Files | Done when |
 |---|---|---|
 | 1. format + node graph | flow.json, ENGINE.md | every branch of run_chain has a node |
-| 2. engine loop | pr-chain/engine.py | unit checks: counters, on_limit, missing edge, max_steps, STOP |
-| 3. step functions | pr-chain/steps.py | one function per `do`, each a slice of today's run_chain |
+| 2. engine loop | chain/chain_engine.py | unit checks: counters, on_limit, missing edge, max_steps, STOP |
+| 3. step functions | chain/chain_steps.py | one function per `do`, each a slice of today's run_chain |
 | 4. parity | tests (unchanged) | all green with run_chain pointed at the engine |
 | 5. live | bin/pr-chain | dry run, one real PR, then the switch |

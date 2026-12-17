@@ -1,5 +1,6 @@
 """Issue #250: a transient GitHub error (rate limit, 5xx) or a fold timeout does not use up a head's retries; a die() with no
 PR writes no prs/None folder; `status` skips a folder whose name is not a PR number. No gh and no git: sh() is stubbed."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import contextlib
 import importlib.machinery
@@ -16,7 +17,7 @@ import types
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue250--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))

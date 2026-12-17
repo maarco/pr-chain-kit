@@ -72,6 +72,148 @@ class SharedPublicationTests(unittest.TestCase):
         Visibility(other, snap, config, request=request).event("started", message="Build started")
         self.assertEqual(len(sent), 1)
 
+    def test_pre_node_visibility_waits_for_inflight_checkpoint_comment(self):
+        snap = self.claim(48, ResourceKind.ISSUE)
+        authority = self.hosts[0]
+        post_started, finish_post = threading.Event(), threading.Event()
+        comments, failures = [], []
+
+        def request(method, path, body=None, **kwargs):
+            if path == "user":
+                return {"login": "controller"}
+            if path.endswith("/comments") and method == "POST":
+                post_started.set()
+                if not finish_post.wait(5):
+                    raise TimeoutError("test did not release the checkpoint comment POST")
+                comment = {"id": 101, "user": {"login": "controller"}, "body": body["body"]}
+                comments.append(comment)
+                return comment
+            if path.endswith("/comments") and method == "GET":
+                return list(comments)
+            raise AssertionError((method, path))
+
+        config = {"stage_labels": {}}
+
+        def publish_checkpoint():
+            try:
+                Visibility(authority, snap, config, request=request).event(
+                    "checkpoint", message="Checkpoint saved"
+                )
+            except Exception as exc:  # noqa: BLE001 - relay thread exceptions to the test runner
+                failures.append(exc)
+
+        publisher = threading.Thread(target=publish_checkpoint)
+        publisher.start()
+        self.assertTrue(post_started.wait(5), "checkpoint comment POST did not start")
+        release = threading.Timer(0.5, finish_post.set)
+        release.start()
+        try:
+            Visibility(authority, snap, config, request=request).event("before-node")
+        finally:
+            finish_post.set()
+            publisher.join(5)
+            release.join(5)
+        self.assertFalse(publisher.is_alive(), "checkpoint comment publisher did not finish")
+        self.assertEqual(failures, [])
+
+    def test_pre_node_visibility_waits_for_inflight_batch_publication(self):
+        members = [self.claim(71), self.claim(72)]
+        authority = self.hosts[0]
+        batch = BatchPublisher(authority, members)
+        post_started, finish_post = threading.Event(), threading.Event()
+        failures = []
+        details = {"action": "ready", "repository": self.slug, "pr": 72,
+                   "head": "a" * 40, "actor": "controller", "base": "main"}
+
+        def send():
+            post_started.set()
+            if not finish_post.wait(5):
+                raise TimeoutError("test did not release the batch provider send")
+            return {"returncode": 0}
+
+        def publish_batch():
+            try:
+                batch.perform(
+                    "batch-ready", "github-land", details, send, lambda _details: object()
+                )
+            except Exception as exc:  # noqa: BLE001 - relay thread exceptions to the test runner
+                failures.append(exc)
+
+        publisher = threading.Thread(target=publish_batch)
+        publisher.start()
+        self.assertTrue(post_started.wait(5), "batch provider send did not start")
+        from unittest.mock import patch
+
+        release = threading.Timer(0.5, finish_post.set)
+        release.start()
+        try:
+            with patch("shared_landing.observe", return_value=object()):
+                Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
+        finally:
+            finish_post.set()
+            publisher.join(5)
+            release.join(5)
+        self.assertFalse(publisher.is_alive(), "batch publisher did not finish")
+        self.assertEqual(failures, [])
+
+    def test_batch_visibility_reconciliation_acquires_members_in_batch_order(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        from shared_publisher import Confirmed
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+
+        members = [self.claim(73), self.claim(74)]
+        authority = self.hosts[0]
+        batch = BatchPublisher(authority, members)
+        details = {"action": "ready", "repository": self.slug, "pr": 74,
+                   "head": "b" * 40, "actor": "controller", "base": "main"}
+
+        def fail_send():
+            raise ConnectionError("test leaves the batch effect pending")
+
+        with self.assertRaises(PublisherPendingEffect):
+            batch.perform(
+                "batch-ready", "github-land", details, fail_send, lambda _details: object()
+            )
+
+        active_locks = []
+        acquired = []
+        serialize_resources = authority.serialize_resources
+        serialize_resource = authority._serialize_resource
+
+        @contextmanager
+        def record_resources(resources):
+            locked = frozenset(resources)
+            active_locks.append(locked)
+            try:
+                with serialize_resources(locked):
+                    yield
+            finally:
+                active_locks.pop()
+
+        @contextmanager
+        def record_resource(resource):
+            acquired.append(resource.ref)
+            with serialize_resource(resource):
+                yield
+
+        expected = frozenset(member.record.resource for member in members)
+        expected_order = sorted(resource.ref for resource in expected)
+
+        def observe(_details):
+            self.assertTrue(active_locks, "provider observation ran without a batch lock")
+            self.assertEqual(active_locks[-1], expected)
+            self.assertEqual(acquired, expected_order)
+            return Confirmed({"returncode": 0})
+
+        with (
+            patch.object(authority, "serialize_resources", new=record_resources),
+            patch.object(authority, "_serialize_resource", new=record_resource),
+            patch("shared_landing.observe", side_effect=observe),
+        ):
+            Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
+
     def test_visible_labels_preserve_human_blockers_and_reconcile_lost_ack(self):
         snap = self.claim(34)
         labels = {"human-added", "chain/needs-person"}

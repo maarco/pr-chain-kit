@@ -1,4 +1,5 @@
 """Exercise the actual CLI preflight adapter with a simulated GitHub and agent."""
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import json
@@ -11,10 +12,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("preflight_entry", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
+# build_issue builds only for a verified issue owner; the owner names the branch the build works on
+OWNER = SimpleNamespace(kind="issue", number=34, supervisor=None, snapshot=SimpleNamespace(
+    record=SimpleNamespace(owned_branch_ref="refs/heads/fix/issue-34-example")))
 
 
 def test_cli_review_closes_with_evidence_and_waits_for_open_pr():
@@ -157,14 +161,14 @@ def test_build_stops_before_builder_when_preflight_closes_issue():
 
         with patch.multiple(
             pc, STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", WORK=root,
-            CHECKOUT=root, DRY=False, gh_json=github, sh=command, claim=lambda _key: True,
+            CHECKOUT=root, DRY=False, gh_json=github, sh=command, current_shared_owner=lambda: OWNER,
             issue_dir=lambda _number: output, wt_for=lambda _directory: worktree,
             make_wt=make_worktree, drop_wt=lambda _path: calls.append("cleanup"),
             preflight_issue=lambda *_args, **_kwargs: "closed",
             issue_end=lambda _number, status, _why: calls.append(status) or status,
             run_agent=lambda *_args, **_kwargs: calls.append("builder"),
             is_our_author=lambda _author: True,
-        ), patch.object(pc.config, "SHARED_CONFIG", None), patch.object(pc.CFG, "budgets", {"enabled": False}):
+        ), patch.object(pc.CFG, "budgets", {"enabled": False}):
             assert pc.build_issue(34, SimpleNamespace(build_model="fixture")) == "CLOSED"
             assert calls == ["cleanup", "CLOSED"]
 
@@ -208,12 +212,12 @@ def test_retry_initializes_budget_after_old_worktree_is_archived():
             CHECKOUT=root, LEDGER=root / "ledger", DRY=False,
             gh_json=lambda *args: [] if args[:2] == ("pr", "list") else
                 {"number": 34, "title": "Example", "body": "", "state": "OPEN"},
-            sh=command, claim=lambda _key: True, issue_dir=issue_dir,
+            sh=command, current_shared_owner=lambda: OWNER, issue_dir=issue_dir,
             wt_for=lambda _directory: worktree, drop_wt=lambda path: shutil.rmtree(path),
             make_wt=lambda path, *_args, **_kwargs: path.mkdir(), issue_set=save_budget,
             preflight_issue=preflight, ledger=lambda **kwargs: ledger_events.append(kwargs),
             issue_end=lambda _number, status, _why: status,
-        ), patch.object(pc.config, "SHARED_CONFIG", None), patch.object(
+        ), patch.object(
             pc.CFG, "budgets", {"enabled": True}
         ), patch.object(pc.budgets, "estimate", return_value={"size": "small", "basis": "test"}), patch.object(
             pc.budgets, "resolve", return_value={"usd": 10}

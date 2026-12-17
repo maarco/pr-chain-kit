@@ -228,6 +228,123 @@ class SharedCheckpointTest(unittest.TestCase):
         self.tmp = Path(self.tempdir.name)
         self.resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 7)
 
+    def test_resting_finalization_records_and_doubles_same_head_backoff(self):
+        _, repo, resource, head, _, policy, config_version, authority, info = make_pr_claim_fixture(
+            self.tmp / "rest-remote", 470
+        )
+        state = {"status": "running", "head": head, "rests": {}, "rest_total": 0, "redesigns": 2}
+        ctx, state_path = make_finish_context(
+            self.tmp / "rest-host-a", repo, authority, resource, policy, info, head, "run-a", state
+        )
+        ctx.pc.LIM = {"rest_hours_max": 8}
+
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None), patch.object(
+            shared_steps.time, "time", return_value=1_000
+        ):
+            self.assertEqual(
+                shared_steps.finish(ctx, "RESTING", {"group": "waiting", "means": "round cap"}),
+                "RESTING",
+            )
+
+        first = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(first["rests"], {head: 1})
+        self.assertEqual(first["rest_total"], 1)
+        self.assertEqual(first["rest_until"], 4_600)
+        first_checkpoint = shared_checkpoint.read_checkpoint_manifest_for_resource(
+            authority, resource, config_version=config_version
+        )
+        first_saved = first_checkpoint.manifest["workflow_state"]["saved_state"]
+        self.assertEqual(first_saved["rest_total"], 1)
+        self.assertEqual(first_saved["redesigns"], 2)
+
+        parked = authority.read(resource)
+        resumed = authority.acquire(
+            resource,
+            "host-b",
+            "run-b",
+            expected_oid=parked.oid,
+            wake_condition_satisfied=True,
+            owned_branch_ref=f"refs/heads/{info['headRefName']}",
+        )
+        authority.heartbeat(resource, resumed.record.generation, "run-b", stage="round")
+        ctx, state_path = make_finish_context(
+            self.tmp / "rest-host-b",
+            repo,
+            authority,
+            resource,
+            policy,
+            info,
+            head,
+            "run-b",
+            {"status": "RESTING", "head": head},
+        )
+        ctx.pc.LIM = {"rest_hours_max": 8}
+        ctx.shared.restored_state = {"saved_state": first_saved}
+
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None), patch.object(
+            shared_steps.time, "time", return_value=10_000
+        ):
+            self.assertEqual(
+                shared_steps.finish(ctx, "RESTING", {"group": "waiting", "means": "round cap"}),
+                "RESTING",
+            )
+
+        second = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(second["rests"], {head: 2})
+        self.assertEqual(second["rest_total"], 2)
+        self.assertEqual(second["rest_until"], 17_200)
+        second_checkpoint = shared_checkpoint.read_checkpoint_manifest_for_resource(
+            authority, resource, config_version=config_version
+        )
+        second_saved = second_checkpoint.manifest["workflow_state"]["saved_state"]
+        self.assertEqual(second_saved["redesigns"], 2)
+
+    def test_resting_checkpoint_starts_a_fresh_run_without_losing_pr_counters(self):
+        resource = ResourceIdentity("example/project", ResourceKind.PR, 470)
+        snapshot = SimpleNamespace(record=SimpleNamespace(resource=resource), oid="parked-oid")
+        restored = SimpleNamespace(
+            manifest={
+                "stage": "round",
+                "workflow_state": {
+                    "node": "round",
+                    "counts": {"rounds": 4, "audits": 2},
+                    "saved_state": {
+                        "status": "RESTING",
+                        "rest_total": 6,
+                        "rests": {"head": 6},
+                        "rest_until": 123,
+                        "redesigns": 2,
+                    },
+                },
+            }
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                DRY=False,
+                WORK=self.tmp,
+                WT_ROOT=self.tmp / "worktrees",
+            ),
+            counts=defaultdict(int),
+            shared=SimpleNamespace(
+                verified=True,
+                owner=SimpleNamespace(
+                    kind="pr", number=470, authority=object(), resource=resource, snapshot=snapshot
+                ),
+                workflow={},
+                config={},
+                restored_state={},
+            ),
+        )
+
+        with patch.object(shared_steps, "checkpoint_config_version", return_value="config"), patch.object(
+            shared_checkpoint, "restore_for_resource", return_value=restored
+        ):
+            self.assertEqual(shared_steps.shared_pr_restore(ctx, {}), "restored")
+
+        self.assertEqual(dict(ctx.counts), {})
+        self.assertEqual(ctx.shared.restored_state["saved_state"]["rest_total"], 6)
+        self.assertEqual(ctx.shared.restored_state["saved_state"]["redesigns"], 2)
+
     def test_checkpoint_preserves_live_index_and_restores_staged_unstaged_and_allowed_untracked(
         self,
     ):

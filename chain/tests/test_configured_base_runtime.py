@@ -1,7 +1,9 @@
 """Configured-base runtime paths work when main differs and both branches contain slashes."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -13,12 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="configured-base-runtime-"))
 atexit.register(shutil.rmtree, TMP, True)
 
-config_text = (ROOT / "chain/tests/test-config.toml").read_text().replace(
-    'default_branch = "main"', 'default_branch = "release/2026"'
-)
-config_path = TMP / "pr-chain.toml"
-config_path.write_text(config_text)
-os.environ["PR_CHAIN_CONFIG"] = str(config_path)
+settings = json.loads((ROOT / "chain/tests/test-settings.json").read_text())
+settings["repo"]["default_branch"] = "release/2026"
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.make(settings)
 os.environ["KIT_WORK"] = str(TMP / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "worktrees")
 
