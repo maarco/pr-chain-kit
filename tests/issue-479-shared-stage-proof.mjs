@@ -43,18 +43,30 @@ board.repo_view = lambda: {"repo": "fixture/repo"}
 board.shared_activity.process_start = lambda pid: "proof-process"
 (work / "logs").mkdir(parents=True)
 (work / "active-runs").mkdir(parents=True)
+run_log = work / "logs" / "run-123.log"
+previous_line = "[00:00:00] #123 previous run output that belongs only to the previous invocation"
+run_log.write_text(previous_line + "\n")
+log_offset = run_log.stat().st_size
 started = time.time()
+generation = "proof-run"
 (work / "active-runs" / "123.json").write_text(json.dumps({
-    "kind": "pr", "number": 123, "started": started, "node": "review",
+    "kind": "pr", "number": 123, "started": started, "node": "review", "generation": generation,
+    "log_offset": log_offset,
     "host": board.shared_activity.host_session(), "pid": os.getpid(), "process_start": "proof-process",
 }))
 run = work / "prs" / "123" / "r1-review"
 run.mkdir(parents=True)
 (run / "brief.md").write_text("review prompt")
+(run / ".shared-run").write_text(generation)
 os.utime(run, (started - 0.005, started - 0.005))
-run_log = work / "logs" / "run-123.log"
-run_log.write_text("[00:00:00] #123 review started\n")
+current_line = "[00:00:00] #123 review started"
+with run_log.open("a") as log:
+    log.write(current_line + "\n")
 os.utime(run_log, (started - 0.005, started - 0.005))
+state = board.state()
+assert state["current"]["agent"]["dir"] == "r1-review", state
+assert previous_line not in state["log"], state["log"]
+assert state["log"] == [current_line], state["log"]
 server = board.BoardHTTPServer(("127.0.0.1", 0), board.H)
 print(server.server_port, flush=True)
 server.serve_forever()

@@ -1,6 +1,7 @@
 """The Board reads verified local runs, including across launcher processes."""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -57,6 +58,19 @@ with tempfile.TemporaryDirectory() as temp:
             assert board.state()["building"] is None
             assert len(list((work / "active-runs").glob("*.json"))) == 1
 print("ok  board shared activity, including controller death")
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    logs = work / "logs"
+    logs.mkdir()
+    run_log = logs / "run-409.log"
+    run_log.write_text("previous invocation output\n")
+    log_offset = run_log.stat().st_size
+    with board.shared_activity.Activity(work) as activity:
+        activity.update(SimpleNamespace(kind="pr", number=409, generation="current"), "review")
+        record = json.loads(next((work / "active-runs").glob("*.json")).read_text())
+        assert record["log_offset"] == log_offset, record
+print("ok  shared activity records the current run log offset")
 
 rows = [
     (101, 1, "python /kit/bin/pr-chain-loop"),
