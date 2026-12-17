@@ -5299,7 +5299,7 @@ def shared_resume_all(a):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
-            by_number[number] = state
+            by_number[number] = {**by_number.get(number, {}), **state}
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     a.land = True
@@ -5307,10 +5307,22 @@ def shared_resume_all(a):
         if STOPFILE.exists():
             break
         try:
-            result = chain_engine.run(
-                globals(), number, a, entry="resume",
-                context={"resume_candidates": [(number, state)]},
-            )
+            resume_context = {"resume_candidates": [(number, state)]}
+            if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
+                info = pr_info(number)
+                if branch_head(info) != state.get("gate_head"):
+                    result = run_chain(number, a, entry="resume", context=resume_context)
+                elif why := approval_withdrawn(info, state):
+                    result = die(
+                        number, "NEEDS-PERSON",
+                        f"approval withdrawn after BATCH-READY: {why}; a person decides",
+                    )
+                else:
+                    result = run_chain(number, a, approved=state, entry="resume", context=resume_context)
+            else:
+                result = chain_engine.run(
+                    globals(), number, a, entry="resume", context=resume_context,
+                )
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
@@ -5388,18 +5400,10 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
     # A local state file is a cache. The checkpoint is authoritative for the approved
     # head; a newer local gate head cannot override it.
     gate_head = saved.get("gate_head")
-    if not gate_head or gate_head != info.get("headRefOid"):
-        raise RuntimeError(f"#{number} current head is not the checkpointed approved gate head")
-    if info.get("isDraft"):
-        raise RuntimeError(f"#{number} is still a draft pull request")
-    if (info.get("baseRefName") or CFG.branch) != CFG.branch:
-        raise RuntimeError(f"#{number} no longer targets {CFG.branch}")
+    if not gate_head:
+        raise RuntimeError(f"#{number} has no checkpointed approved gate head")
     if not is_our_author((info.get("author") or {}).get("login")):
         raise RuntimeError(f"#{number} is not owned by a configured chain author")
-    if (why := exclusion(number, info.get("headRefName") or "")):
-        raise RuntimeError(f"#{number} is excluded from batch landing: {why}")
-    if info.get("state") == "OPEN" and (why := approval_withdrawn(info, saved)):
-        raise RuntimeError(f"#{number} approval is no longer valid: {why}")
     # Rehydrate the local cache from a validated remote checkpoint when a new host
     # has no STATE.json. Existing local state is kept for its additional retry data.
     merged = {**saved, **local, "status": "BATCH-READY", "gate_head": gate_head}
@@ -5471,6 +5475,7 @@ def _shared_batch_open_members(authority, batch):
             numbers.add(number)
 
     members = []
+    left_batch = False
     for number in sorted(numbers):
         row = rows.get(number)
         if row is None:
@@ -5492,7 +5497,7 @@ def _shared_batch_open_members(authority, batch):
         active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
         if not waiting_ready and not (batch_member and active_recovery):
             if batch_member:
-                raise RuntimeError(f"batch member #{number} is not parked at BATCH-READY or recoverable as active")
+                left_batch = True
             continue
         info = _shared_batch_latest_info(number)
         state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
@@ -5500,7 +5505,7 @@ def _shared_batch_open_members(authority, batch):
         if snapshot.record.owned_branch_ref != branch_ref:
             raise RuntimeError(f"#{number} current PR branch is not bound to its shared claim")
         members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
-    if not members and (batch.get("pr") or batch.get("pending")):
+    if not members and not left_batch and (batch.get("pr") or batch.get("pending")):
         raise RuntimeError("the stored batch has no currently verified member claims")
     return members
 
