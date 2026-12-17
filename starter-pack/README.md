@@ -31,15 +31,16 @@ lanes), everything else is the real file with names swapped for placeholders.
    admin account to switch on branch protection and the required checks.
 4. Copy `pr-gates-dod.yml` + `scripts/pr_gates_dod.py`, add `.github/pr-gates.toml` with
    `dod.enabled = true` (until then the job exits 0 and posts nothing).
-5. Copy `auto-merge.yml`, `auto-merge-relay.yml`, `ci-after-auto-merge.yml` and add the merge queue in
-   repo Settings > Branches ("Require merge queue").
+5. Copy `auto-merge.yml`, `auto-merge-relay.yml` and `ci-after-auto-merge.yml` if you want the merge bot.
+   Leave GitHub's merge queue disabled when using `pr-chain --land`: GitHub CLI can enqueue a PR instead of merging
+   it, and pr-chain does not wait for a queued PR to merge.
 6. Optional: `pr-overlap.yml`, `stale-pr-sweeper.yml`.
 
 ## Repo settings to switch on (Settings tab)
 
 - Branches > Branch protection on `main`: require a pull request before merging, require review from
   code owners, require status checks (`ci/tests`, `ci/standards-check`, `dod/ready-for-review`),
-  require branch up to date, require merge queue, block force pushes.
+  require branch up to date, block force pushes.
 - The required check names must exactly match the ones in pr-chain.toml `[accounts] checks`.
 - Actions > General > Workflow permissions: read-only; the merge workflows use a dedicated PAT or app
   only where they must write.
