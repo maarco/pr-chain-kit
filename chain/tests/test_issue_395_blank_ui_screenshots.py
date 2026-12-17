@@ -276,6 +276,60 @@ def test_cached_pass_with_blank_screenshot_is_rejected():
         assert verdict_path.read_text().startswith("NO-VERDICT\n"), "cached PASS was left reusable"
 
 
+def test_cached_blank_pass_is_reshot_when_retry_is_unused():
+    with tempfile.TemporaryDirectory() as directory:
+        tmp_path = Path(directory)
+        chain = load_chain(tmp_path)
+        chain.WORK = tmp_path / "work"
+        chain.DRY = False
+        chain.UI_STACK = Path("stack-script")
+        head = "h" * 40
+        review = chain.WORK / "prs" / "7" / "r1-ui"
+        shots = review / "shots"
+        shots.mkdir(parents=True)
+        (review / "ui-verdict.md").write_text(f"PASS\nhead {head}\nSummary: rendered")
+        (shots / "screen.png").write_bytes(solid_png())
+        visible = (Path(__file__).resolve().parents[2] / "docs/images/issue-73-spend-budget.png").read_bytes()
+        calls = []
+        chain.pr_info = lambda _pr: {
+            "title": "UI change", "body": "", "author": {"login": "owner"},
+            "files": [{"path": "web/App.tsx"}], "closingIssuesReferences": [],
+        }
+        chain.fetch = lambda _info: "main"
+        chain.has_readonly_proof = lambda *_args: True
+        chain.retire_wt = lambda *_args: None
+        chain.make_wt = lambda path, _head: Path(path).mkdir(parents=True, exist_ok=True)
+        chain.drop_wt = lambda _path: None
+        chain.clean_stack = lambda *_args: None
+        chain.read_only_worktree_changed = lambda *_args: False
+        chain.term_shots = lambda *_args: "none"
+        chain.render = lambda *_args, **_kwargs: "brief"
+        chain.pr_body_guidance = lambda *_args: ""
+        chain.ui_focus = lambda *_args: "focus"
+        chain.sh = lambda *_args, **_kwargs: types.SimpleNamespace(
+            returncode=0, stdout="http://127.0.0.1:1\n", stderr=""
+        )
+        chain.ledger = lambda **_kwargs: None
+        chain.log = lambda _message: None
+        chain.write_readonly_proof = lambda *_args: None
+
+        def run_agent(_role, _model, _brief, _cwd, outdir, _pr):
+            calls.append(outdir)
+            out = Path(outdir) / "shots"
+            out.mkdir(exist_ok=True)
+            (out / "screen.png").write_bytes(visible)
+            (Path(outdir) / "ui-verdict.md").write_text(f"PASS\nhead {head}\nSummary: rendered")
+            return {}
+
+        chain.run_agent = run_agent
+        verdict, _path, _head = chain.ui_review(
+            7, 1, head, types.SimpleNamespace(ui_model="vision", no_post=True)
+        )
+
+        assert verdict == "PASS", f"cached blank screenshot was not re-shot; got {verdict}"
+        assert len(calls) == 1, f"expected one re-shoot, got {len(calls)} agent runs"
+
+
 def _test_human_gate_does_not_publish_blank_screenshots(tmp_path, screenshot):
     chain = load_chain(tmp_path)
     chain.DRY = False
@@ -369,6 +423,7 @@ if __name__ == "__main__":
     test_human_gate_does_not_publish_blank_screenshots()
     test_human_gate_does_not_publish_alpha_varied_blank_screenshots()
     test_cached_pass_with_blank_screenshot_is_rejected()
+    test_cached_blank_pass_is_reshot_when_retry_is_unused()
     test_human_gate_does_not_publish_malformed_screenshots()
     test_human_gate_does_not_publish_bad_crc_screenshots()
     test_human_gate_does_not_publish_invalid_filter_screenshots()
