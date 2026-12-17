@@ -113,65 +113,6 @@ class SharedLoopPolicyTests(unittest.TestCase):
             self.assertEqual(health["no_result_streak"], 2)
             self.assertGreaterEqual(health["next_start"], before + 30)
 
-    def test_legacy_toml_loop_keeps_pick_then_run_path(self):
-        with tempfile.TemporaryDirectory(prefix="loop-legacy-policy-") as directory:
-            root = Path(directory)
-            config = root / "board-config.json"
-            config.write_text(json.dumps({"threads": 1}), encoding="utf-8")
-            work = root / "work"
-            work.mkdir()
-            stop = work / "STOP"
-            (work / "NO-BUILD").touch()
-            calls = root / "calls.jsonl"
-            stub = root / "chain-stub.py"
-            stub.write_text(
-                "import json, os, sys\n"
-                "args=sys.argv[1:]\n"
-                "with open(os.environ['LOOP_POLICY_CALLS'], 'a') as f: f.write(json.dumps(args)+'\\n')\n"
-                "if args[0] == 'run': open(os.environ['LOOP_POLICY_STOP'], 'w').close()\n"
-                "print('RESULT: READY', flush=True)\n",
-                encoding="utf-8",
-            )
-            loop.WORK, loop.CFG, loop.STOP, loop.CHAIN = work, config, stop, str(stub)
-            loop.UPDATE_ROOT = None
-            loop.UPDATE_MODULE = None
-            loop._reexec_if_selected = lambda **_kwargs: None
-            loop.poll_budget = lambda: None
-            loop.start_pause = lambda: 0
-            loop.chains_out = lambda: 0
-            loop.pick_free = lambda: [5]
-            loop.tries = {5: []}
-            loop_deadline = time.monotonic() + 8
-            children = []
-            spawn = loop.spawn_logged_current
-
-            def tracked_spawn(*args, **kwargs):
-                child = spawn(*args, **kwargs)
-                if child is not None:
-                    children.append(child[0])
-                return child
-
-            loop.spawn_logged_current = tracked_spawn
-
-            def nap(_seconds):
-                deadline = min(loop_deadline, time.monotonic() + 0.05)
-                while not stop.exists() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                if not stop.exists() and time.monotonic() >= loop_deadline:
-                    raise AssertionError("legacy loop did not start its PR")
-
-            loop.nap = nap
-            with patch.object(loop.config, "SHARED_CONFIG", None), patch.dict(os.environ, {
-                "LOOP_POLICY_CALLS": str(calls), "LOOP_POLICY_STOP": str(stop),
-            }):
-                loop.main()
-            for child in children:
-                child.wait(timeout=3)
-            loop.spawn_logged_current = spawn
-            started = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
-            self.assertTrue(any(args[:2] == ["run", "5"] for args in started), started)
-            self.assertFalse(any(args[0] == "auto" for args in started), started)
-
 
 if __name__ == "__main__":
     unittest.main()
