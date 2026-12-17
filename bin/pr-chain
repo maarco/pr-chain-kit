@@ -7642,6 +7642,8 @@ def main():
     cp.add_argument("--spend-limit", type=float, default=5.0, help="maximum provider spend in USD for each run")
     a = ap.parse_args()
     DRY = getattr(a, "dry_run", False)
+    if config.SHARED_CONFIG is None and a.cmd in ("run", "land", "issue", "scout", "resume", "auto"):
+        raise SystemExit(config.LOCAL_MODE_REMOVED)
     if a.cmd in ("pick", "status", "report"):
         if not WORK.is_dir():
             raise SystemExit(f"pr-chain: work folder does not exist: {WORK}")
@@ -7699,83 +7701,33 @@ def main():
 
         def go():
             try:
-                if config.SHARED_CONFIG is not None:
-                    if a.cmd in ("run", "land"):
-                        return run_chain(a.pr, a, from_gate=(a.cmd == "land"))
-                    if a.cmd == "issue":
-                        return chain_engine.run(
-                            globals(), a.pr, a, entry="issue",
-                            context={"requested_issue": a.pr},
-                        )
-                    if a.cmd == "scout":
-                        return chain_engine.run(globals(), None, a, entry="scout")
-                    if a.cmd == "resume":
-                        return resume_all(a) or resume_note()
-                    if a.cmd == "auto":
-                        results = []
-                        for lap in range(max(1, a.count)):
-                            if STOPFILE.exists():
-                                break
-                            result = chain_engine.run(globals(), None, a, entry="auto")
-                            results.append((f"auto {lap + 1}", result))
-                            if DRY or result in {
-                                "DRY", "IDLE", "CLAIMED", "RECOVERY-RETRY", "ERROR", "STOPPED",
-                                "NEEDS-PERSON", "POLICY-HOLD",
-                            }:
-                                break
-                        return results or "no free PR, issue, or scout work"
                 if a.cmd in ("run", "land"):
                     return run_chain(a.pr, a, from_gate=(a.cmd == "land"))
                 if a.cmd == "issue":
-                    return build_issue(a.pr, a)
+                    return chain_engine.run(
+                        globals(), a.pr, a, entry="issue",
+                        context={"requested_issue": a.pr},
+                    )
                 if a.cmd == "scout":
-                    return scout(a)
+                    return chain_engine.run(globals(), None, a, entry="scout")
                 if a.cmd == "resume":
-                    a.land = True  # an approved PR goes on to CI and the merge
-                    with_lock(doctor, key="doctor", if_held=None)  # every loop lap runs resume: the doctor rides along (#388: one at a time)
                     return resume_all(a) or resume_note()
+                if a.cmd == "auto":
+                    results = []
+                    for lap in range(max(1, a.count)):
+                        if STOPFILE.exists():
+                            break
+                        result = chain_engine.run(globals(), None, a, entry="auto")
+                        results.append((f"auto {lap + 1}", result))
+                        if DRY or result in {
+                            "DRY", "IDLE", "CLAIMED", "RECOVERY-RETRY", "ERROR", "STOPPED",
+                            "NEEDS-PERSON", "POLICY-HOLD",
+                        }:
+                            break
+                    return results or "no free PR, issue, or scout work"
             except RuntimeError as e:
-                if config.SHARED_CONFIG is not None:
-                    log(f"shared command stopped safely: {str(e)[:200]}")
-                    return "RECOVERY-RETRY"
-                return die(getattr(a, "pr", None), "ERROR", str(e)[:200])
-            results = []
-            for _ in range(a.count):  # auto: a free PR first, else a free issue, else scout for new issues
-                if STOPFILE.exists():
-                    break
-                pr = cmd_pick(argparse.Namespace(all=False))
-                try:
-                    if pr is not None and not NO_BUILD.exists() and cmd_pick.prio > 1:
-                        n = pick_issue(a)  # a free p0/p1 issue goes before a lower-priority PR (2026-11-15)
-                        if n is not None and issue_jumps_queue(cmd_pick.prio, pick_issue.prio):
-                            log(f"issue #{n} (p{pick_issue.prio}) goes before PR #{pr} ({'p' + str(cmd_pick.prio) if cmd_pick.prio < 9 else 'no priority'})")
-                            results.append((f"issue {n}", build_issue(n, a)))
-                            continue
-                    if pr is not None:
-                        results.append((pr, run_chain(pr, a)))
-                    else:
-                        if focus_full(cmd_pick.focus):  # every focus slot is taken: nothing else starts, no build (#248)
-                            results.append(("focus", "skipped: " + ", ".join(f"#{k}" for k in cmd_pick.focus) + " in flight"))
-                            break
-                        if NO_BUILD.exists():
-                            results.append(("issue building", "BLOCKED: issue building is off (NO-BUILD); toggle on the board /config page"))
-                            break
-                        n = pick_issue(a)
-                        if n is not None:
-                            results.append((f"issue {n}", build_issue(n, a)))
-                        else:
-                            last = WORK / "scout-last"  # at most one scout per 6 h: the loop calls auto every free lap
-                            if last.exists() and time.time() - last.stat().st_mtime < 6 * 3600:
-                                results.append(("scout", "skipped: scouted less than 6 h ago"))
-                            else:
-                                last.write_text(now())
-                                results.append(("scout", scout(a)))
-                            break  # new issues are filed; the next `auto` picks them up
-                except RuntimeError as e:  # one PR's trouble must not stop the batch
-                    results.append((pr, die(pr, "ERROR", str(e)[:200])))
-                if DRY:
-                    break
-            return results or "no free PR"
+                log(f"command stopped safely: {str(e)[:200]}")
+                return "RECOVERY-RETRY"
         # one chain per PR; commands that touch several PRs share the ops lock
         # resume lands approved PRs one by one under their own per-PR locks; it must not wait for an issue build (auto holds
         # "ops" for its whole run: #813 could not land at 03:2x on 11-14)
