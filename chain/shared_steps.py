@@ -264,6 +264,9 @@ def _safe_saved_state(ctx):
         "rest_total",
         "rests",
         "rest_until",
+        "redesigns",
+        "stuck_lifts",
+        "stuck_head",
         "retries",
         "land_tries",
         "land_fixes",
@@ -1363,12 +1366,21 @@ def _first_available(ctx, kind, rows):
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
         if state not in ("ready", "stale"):
             continue
-        if (snapshot and _claim_lifecycle(snapshot) == "waiting"
-                and not (kind == "issue" and str(_record_value(snapshot, "wake_condition") or "").startswith(
-                    ("preflight-pr:", "build-error-until:")))
-                and not (kind == "issue" and _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
-                         and ctx.pc.local_issue_reconsiderable(row["number"]))):
-            continue
+        if snapshot and _claim_lifecycle(snapshot) == "waiting":
+            if kind == "pr":
+                selected = {"kind": "pr", "number": row["number"], "requested": False}
+                if not _resting_claim_wake_satisfied(ctx, selected, snapshot):
+                    continue
+            elif not (
+                str(_record_value(snapshot, "wake_condition") or "").startswith(
+                    ("preflight-pr:", "build-error-until:")
+                )
+                or (
+                    _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
+                    and ctx.pc.local_issue_reconsiderable(row["number"])
+                )
+            ):
+                continue
         if snapshot and kind == "issue" and any(
             link.kind.value == "pr" and ctx.pc.pr_info(link.number)["state"] == "OPEN"
             for link in snapshot.record.linked_resources
@@ -1715,7 +1727,7 @@ def _wake_satisfied(ctx, selected, snapshot):
         return True, ctx.pc.CFG.land_mode != "batch" or ctx.external_entry == "resume"
     if status == "RESTING":
         try:
-            info = ctx.pc.pr_info(selected["number"])
+            info = ctx.pc.pr_info(selected["number"], fresh=True)
             return True, (
                 ctx.pc.branch_head(info) != state.get("head")
                 or time.time() >= (state.get("rest_until") or 0)
@@ -1723,6 +1735,19 @@ def _wake_satisfied(ctx, selected, snapshot):
         except Exception:  # noqa: BLE001 -- a PR lookup failure cannot wake a resting resource
             return True, False
     return True, False
+
+
+def _resting_claim_wake_satisfied(ctx, selected, snapshot):
+    if (
+        not isinstance(selected, dict)
+        or selected.get("kind") != "pr"
+        or _claim_lifecycle(snapshot) != "waiting"
+        or _record_value(snapshot, "wake_condition") != "status:RESTING"
+        or _record_value(snapshot, "pending_effect")
+    ):
+        return False
+    allowed, satisfied = _wake_satisfied(ctx, selected, snapshot)
+    return allowed and satisfied
 
 
 def _route_candidate(ctx, kind, number) -> str:
@@ -1836,6 +1861,7 @@ def shared_select(ctx, args):
         and _claim_lifecycle(snapshot) == "waiting"
         and ctx.external_entry != "resume"
         and not selected.get("requested")
+        and not _resting_claim_wake_satisfied(ctx, selected, snapshot)
     ):
         return "none"
     return "pr"
@@ -2164,7 +2190,14 @@ def _restore(ctx, kind):
         ctx.shared.restored_head = workflow_state.get("head")
         ctx.shared.gate_evidence = dict(workflow_state.get("gate_evidence") or {})
         counts = workflow_state.get("counts")
-        if isinstance(counts, dict):
+        saved_state = workflow_state.get("saved_state")
+        if (
+            kind == "pr"
+            and isinstance(saved_state, dict)
+            and saved_state.get("status") == "RESTING"
+        ):
+            ctx.counts.clear()
+        elif isinstance(counts, dict):
             for name, value in counts.items():
                 if isinstance(name, str) and type(value) is int and abs(value) <= 1_000_000:
                     ctx.counts[name] = value
@@ -2767,10 +2800,15 @@ def shared_resume_dispatch(ctx, args):
         ctx.why = "saved PR state is unreadable"
         return "unknown"
     restored = getattr(ctx.shared, "restored_state", {}) or {}
-    if not state and isinstance(restored.get("saved_state"), dict):
-        state = restored["saved_state"]
+    restored_saved = restored.get("saved_state")
+    if isinstance(restored_saved, dict) and (
+        not state or restored_saved.get("status") == "RESTING"
+    ):
+        state = restored_saved
     counts = restored.get("counts")
-    if isinstance(counts, dict):
+    if state.get("status") == "RESTING":
+        ctx.counts.clear()
+    elif isinstance(counts, dict):
         for name, value in counts.items():
             if isinstance(name, str) and type(value) is int and abs(value) <= 1_000_000:
                 ctx.counts[name] = value
@@ -2803,6 +2841,10 @@ def shared_resume_dispatch(ctx, args):
     ctx.prev = state
     ctx.shared.resume_status = state.get("status")
     status = state.get("status")
+    if status == "RESTING":
+        ctx.counts.clear()
+        ctx.pc.set_state(ctx.pr, **state)
+        return "new_pr"
     if ctx.external_entry == "land" or status == "READY":
         return "resume_land_audit"
     if status in ("LAND-STOPPED", "BATCH-READY"):
@@ -2868,6 +2910,62 @@ def _land_stopped_state_fields(ctx):
     return {"head": head, "land_tries": tries}
 
 
+def _resting_state_fields(ctx):
+    state = {}
+    try:
+        state_path = ctx.pc.state_path(ctx.pr)
+        if state_path.exists():
+            value = json.loads(state_path.read_text())
+            if isinstance(value, dict):
+                state.update(value)
+    except (OSError, ValueError):
+        pass
+    restored = getattr(ctx.shared, "restored_state", {}) or {}
+    saved = restored.get("saved_state") if isinstance(restored, dict) else None
+    if isinstance(saved, dict):
+        state.update(saved)
+    previous = getattr(ctx, "prev", None)
+    if isinstance(previous, dict):
+        state.update(previous)
+
+    head = None
+    try:
+        info = ctx.pc.pr_info(ctx.pr, fresh=True)
+        head = ctx.pc.branch_head(info)
+    except Exception as exc:  # noqa: BLE001 -- retain the best known head if the provider is unavailable
+        ctx.pc.log(f"#{ctx.pr} could not refresh the head while recording RESTING state: {str(exc)[:120]}")
+    if not isinstance(head, str) or not head:
+        head = (
+            getattr(ctx, "head", None)
+            or getattr(ctx, "first_head", None)
+            or state.get("head")
+            or ""
+        )
+
+    rests = state.get("rests")
+    rests_at_head = rests.get(head, 0) if isinstance(rests, dict) else 0
+    if type(rests_at_head) is not int or rests_at_head < 0:
+        rests_at_head = 0
+    rest_count = rests_at_head + 1
+    rest_total = state.get("rest_total", 0)
+    if type(rest_total) is not int or rest_total < 0:
+        rest_total = 0
+    limits = getattr(ctx.pc, "LIM", {})
+    max_hours = limits.get("rest_hours_max", 8) if isinstance(limits, dict) else 8
+    if not isinstance(max_hours, (int, float)) or max_hours < 1:
+        max_hours = 8
+    fields = {
+        "head": head,
+        "rests": {head: rest_count},
+        "rest_until": time.time() + 3600 * min(max_hours, 2 ** (rest_count - 1)),
+        "rest_total": rest_total + 1,
+    }
+    for name in ("redesigns", "stuck_lifts", "stuck_head"):
+        if name in state:
+            fields[name] = state[name]
+    return fields
+
+
 def finish(ctx, status, end):
     """Persist shared lifecycle only while the final generation is still current."""
     owner = ctx.shared.owner
@@ -2913,6 +3011,8 @@ def finish(ctx, status, end):
             state_fields = (
                 _land_stopped_state_fields(ctx)
                 if status == "LAND-STOPPED"
+                else _resting_state_fields(ctx)
+                if status == "RESTING"
                 else {}
             )
             ctx.pc.set_state(
