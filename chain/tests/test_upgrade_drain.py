@@ -1,4 +1,5 @@
 """Tests for check-only staging, multi-loop drain coordination, breaking blocks, cancellation, and board restart."""
+import fixture_config  # noqa: E402,I001
 import io
 import json
 import os
@@ -175,24 +176,24 @@ def check_config_check_interval():
     sys.path.insert(0, str(ROOT / "chain"))
     import config
     assert config.Cfg().updates_check_interval_hours == 6
-    orig = config.CFG_PATH
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            p = pathlib.Path(tmp) / "pr-chain.toml"
-            p.write_text("[updates]\nenabled = false\ncheck_interval_hours = 2\n", encoding="utf-8")
-            config.CFG_PATH = p
-            assert config.updates_check_interval_seconds() == 2 * 3600
-            p.write_text("[updates]\ncheck_interval_hours = -1\n", encoding="utf-8")
-            assert config.updates_check_interval_seconds() == 6 * 3600
-            for value in ("1e308", "inf", "0", "-1"):
-                p.write_text(f"[updates]\ncheck_interval_hours = {value}\n", encoding="utf-8")
-                assert config.updates_check_interval_seconds() == 6 * 3600, value
-            p.write_text("[updates]\ncheck_interval_hours = 0.001\n", encoding="utf-8")
-            assert config.updates_check_interval_seconds() == 60
-            p.write_text("[updates]\n", encoding="utf-8")
-            assert config.updates_check_interval_seconds() == 6 * 3600
-    finally:
-        config.CFG_PATH = orig
+
+    def set_updates(updates):
+        settings = json.loads(pathlib.Path(fixture_config.__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
+        settings["updates"] = updates
+        os.environ["PR_CHAIN_CONFIG"] = fixture_config.make(settings)
+        config.configure_standalone()
+
+    set_updates({"enabled": False, "check_interval_hours": 2})
+    assert config.updates_check_interval_seconds() == 2 * 3600
+    set_updates({"check_interval_hours": -1})
+    assert config.updates_check_interval_seconds() == 6 * 3600
+    for value in ("1e308", "inf", "0", "-1"):
+        set_updates({"check_interval_hours": float(value)})
+        assert config.updates_check_interval_seconds() == 6 * 3600, value
+    set_updates({"check_interval_hours": 0.001})
+    assert config.updates_check_interval_seconds() == 60
+    set_updates({})
+    assert config.updates_check_interval_seconds() == 6 * 3600
 
 
 def main():

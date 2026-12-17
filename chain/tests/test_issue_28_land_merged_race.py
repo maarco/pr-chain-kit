@@ -6,6 +6,7 @@ agent-kit/land/land_pr.py looked only at mergeStateStatus, so it polled to its 3
 "STOP: UNKNOWN ...". The fake gh here is OPEN/BLOCKED until the approval, then MERGED/UNKNOWN. land_pr.py runs
 under a virtual clock (a fake sleep advances time at once), so the limit costs no real time.
 Scratch dir, fake gh first on PATH, no network."""
+import fixture_config  # noqa: E402,I001
 import atexit, json, os, pathlib, shutil, subprocess, sys, tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
@@ -38,6 +39,11 @@ def fake_sleep(seconds):
     slept[0] += seconds
 time.time = lambda: now[0]
 time.sleep = fake_sleep
+# The shared landing publisher needs a live claim from the shared authority; this test is about the wait loop.
+root = os.path.dirname(os.path.dirname(os.path.dirname(land)))
+sys.path.insert(0, os.path.join(root, "chain"))
+import shared_landing
+shared_landing.publisher_from_context = lambda *args, **kwargs: None
 sys.argv = sys.argv[1:]  # land_pr.py reads its arguments from sys.argv[1:]
 try:
     runpy.run_path(sys.argv[0], run_name="__main__")
@@ -90,7 +96,7 @@ def land_when_the_bot_merges():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "LAND_"))}
     env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(fake), CLOCK_OUT=str(clock_out),
                KIT_REPO="owner/name", KIT_MERGER="bot", KIT_CHECKS=",".join(CHECKS), KIT_WORK=str(work),
-               PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), LAND_PAUSE="0")
+               PR_CHAIN_CONFIG=fixture_config.path(), LAND_PAUSE="0")
     land = str(root / "agent-kit/land/land_pr.py")
     try:
         p = subprocess.run([sys.executable, "-B", "-c", CLOCK_SHIM, land, "1", head, "bot", head, "rev"],

@@ -6,6 +6,10 @@ import json
 import re
 from pathlib import Path
 
+# What a failed landing says when the base branch moved under the pull request: land_pr.py's "#N is BEHIND" and GitHub's
+# own refusal. The land step and the batch step fold the base in again on it instead of ending the run.
+LAND_DRIFT = re.compile(r"is (BEHIND|DIRTY)\b|not up to date with the base branch")
+
 
 def init(ctx):
     ctx.prev, ctx.info, ctx.st0, ctx.ui, ctx.first_head, ctx.rested = {}, None, {}, False, None, 0
@@ -73,15 +77,6 @@ def stop_file(ctx, args):
         ctx.why = "STOP file" if _rnd(ctx) else f"STOP file present: {pc.STOPFILE.read_text().strip()[:100]}"
         return "stop"
     return "go"
-
-
-def claim(ctx, args):
-    pc = ctx.pc
-    if not pc.claim(ctx.pr):  # another live chain owns it: touch nothing (die() would release its claim and overwrite its state)
-        pc.log(f"#{ctx.pr} CLAIMED: another chain holds this PR; leaving it alone")
-        pc.ledger(pr=ctx.pr, stage="claimed-skip")
-        return "claimed"
-    return "ok"
 
 
 def start_run(ctx, args):
@@ -738,7 +733,7 @@ def land(ctx, args):
         pc.set_state(pr, gate_head=ctx.head, reviewer=ctx.reviewer)
         ctx.why = f"approved at {ctx.head[:8]}; waits for a merge-flow batch"
         return "batch_ready"
-    if r.startswith("LAND-FAILED") and re.search(r"is (BEHIND|DIRTY)|not up to date with the base branch", r) and tries < pc.DRIFT_TRIES:
+    if r.startswith("LAND-FAILED") and LAND_DRIFT.search(r) and tries < pc.DRIFT_TRIES:
         pc.log(f"#{pr} main moved while CI ran (try {tries} of {pc.DRIFT_TRIES}): folding main in again")
         pc.ledger(pr=pr, stage="drift", where="land", head=ctx.head)
         return "retry"

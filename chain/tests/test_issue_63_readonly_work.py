@@ -1,4 +1,5 @@
 """Read-only commands reject a missing work folder without creating it."""
+import fixture_config  # noqa: E402,I001
 import os
 import pathlib
 import subprocess
@@ -12,7 +13,7 @@ env = dict(os.environ)
 env.update(
     HOME=str(tmp / "home"),
     KIT_WORK=str(work),
-    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=fixture_config.path(),
 )
 
 for args in (("status",), ("pick",), ("report", "--no-git")):

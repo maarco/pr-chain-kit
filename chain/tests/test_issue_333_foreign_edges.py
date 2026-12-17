@@ -1,4 +1,5 @@
 """Foreign CI holds when evidence is missing or a pushed fix still fails."""
+import fixture_config  # noqa: E402,I001
 import importlib
 import importlib.machinery
 import importlib.util
@@ -18,7 +19,7 @@ chain_steps = importlib.import_module('chain_steps')
 class ForeignEdges(unittest.TestCase):
     def test_hold_and_flow_routing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            os.environ.update(PR_CHAIN_CONFIG=str(ROOT / 'chain/tests/test-config.toml'), KIT_WORK=tmp,
+            os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp,
                               PR_CHAIN_WT_ROOT=str(Path(tmp) / 'wt'))
             loader = importlib.machinery.SourceFileLoader('issue333edges', str(ROOT / 'bin/pr-chain'))
             pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

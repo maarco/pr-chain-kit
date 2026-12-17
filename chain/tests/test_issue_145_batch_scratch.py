@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='issue145-scratch-') as raw:
     tmp = pathlib.Path(raw)
     world = types.SimpleNamespace(count=0)
     failures = []
-    env = {'contextlib': contextlib, 'shutil': shutil, 'tmp': tmp, 'World': world, 'fails': failures}
+    env = {'contextlib': contextlib, 'shutil': shutil, 'tmp': tmp, 'World': world, 'fails': failures, 'KNOWN_GAPS': set(), 'gaps': []}
     exec(compile(ast.Module(body=[section], type_ignores=[]), '<batch section>', 'exec'), env)  # noqa: S102 - local test fixture
     with env['section']('outer'):
         world.count += 1

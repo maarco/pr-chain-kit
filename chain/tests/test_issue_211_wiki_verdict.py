@@ -1,4 +1,5 @@
 """The board wiki describes the verdicts UI reviewers can actually return."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -9,7 +10,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = tempfile.mkdtemp(prefix="wiki-verdict-")
 loader = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))

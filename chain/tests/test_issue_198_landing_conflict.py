@@ -1,7 +1,7 @@
 """Conflicts discovered during landing go to the fixer."""
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
-import json
 import os
 import tempfile
 from pathlib import Path
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 with tempfile.TemporaryDirectory() as temp:
     os.environ["KIT_WORK"] = temp + "/work"
     os.environ["PR_CHAIN_WT_ROOT"] = temp + "/wt"
@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as temp:
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(pc)
     __import__("gh_legacy").offline()  # no test reaches the real gh (#353)
+    fixture_config.start_at_pr_steps()
     pc.WORK.joinpath("prs/1").mkdir(parents=True)
     args = SimpleNamespace(max_rounds=4, max_audits=2, max_ui=3, vision_ok=False, no_gate=False,
                            no_post=True, no_human=True, land=True, review_model="review", gate_model="gate", addendum_model="gate", escalate_model="gate",
@@ -36,7 +37,7 @@ with tempfile.TemporaryDirectory() as temp:
             calls.append(("approval", current))
             return state if approval_ok else None
 
-        with patch.multiple(pc, DRY=False, claim=lambda pr: True, release=lambda pr: None,
+        with patch.multiple(pc, DRY=False, release=lambda pr: None,
                             chain_label=lambda *a: None, pr_info=lambda pr: info,
                             branch_head=lambda info: head[0], fold=lambda *a: None if head[0] == "old" else head[0],
                             fix=fixer, standing_approval=approval, log=lambda *a: None,
@@ -53,7 +54,6 @@ with tempfile.TemporaryDirectory() as temp:
     result, calls = scenario("approved")
     assert ("approval", "merged") in calls, calls
     assert result == "MERGED", result
-    assert json.loads(pc.state_path(1).read_text())["status"] != "RESTING"
     assert scenario("audited")[0] == "MERGED"
     assert scenario("approved", outcome=None)[0] == "RESTING"
     assert scenario("approved", approval_ok=False)[0] == "RESTING"

@@ -210,6 +210,50 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.assertEqual(outcome, "new_pr")
         self.assertEqual(self.ctx.prev, {})
 
+    def test_resting_dispatch_resets_per_run_counts_and_keeps_pr_state(self):
+        self.pc.STOPFILE = SimpleNamespace(exists=lambda: False)
+        self.pc.branch_head = lambda info: info["headRefOid"]
+        self.ctx.pr = PR
+        self.ctx.info = {"state": "OPEN", "headRefOid": OLD_HEAD}
+        self.ctx.why = ""
+        self.ctx.counts = {"rounds": 4, "audits": 2}
+        self.ctx.shared = SimpleNamespace(
+            verified=True,
+            owner=SimpleNamespace(kind="pr"),
+            restored_state={
+                "saved_state": {
+                    "status": "RESTING",
+                    "head": OLD_HEAD,
+                    "rest_total": 6,
+                    "rests": {"head": 6},
+                    "rest_until": 123,
+                    "redesigns": 2,
+                },
+                "counts": {"rounds": 4, "audits": 2},
+            },
+            gate_evidence={},
+        )
+
+        def set_state(_number, **fields):
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+            state.update(fields)
+            self.state_path.write_text(json.dumps(state))
+
+        self.pc.set_state = set_state
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(json.dumps({"status": "running", "head": OLD_HEAD}))
+
+        outcome = shared_steps.shared_resume_dispatch(self.ctx, {})
+
+        self.assertEqual(outcome, "new_pr")
+        self.assertEqual(self.ctx.counts, {})
+        self.assertEqual(self.ctx.prev["rest_total"], 6)
+        self.assertEqual(self.ctx.prev["redesigns"], 2)
+        saved = json.loads(self.state_path.read_text())
+        self.assertEqual(saved["rests"], {"head": 6})
+        self.assertEqual(saved["rest_total"], 6)
+
     def test_parked_progress_update_does_not_wake_again(self):
         parked, saved_state = parked_snapshot(wake_updated_at=UPDATED_AT)
         remote = self.remote_checkpoint(parked, saved_state)

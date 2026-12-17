@@ -3,10 +3,11 @@
 base..head. A fixer that merges main drags main's whole file set into base..head; main's lint
 debt (CI selects only E9,F63,F7,F82, so 169 ruff errors ride along) must not be blamed on the
 fixer (#1235 round 1). The fixer's own added violation still flags. Scratch git repo, no agents, no gh."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, pathlib, re, shutil, subprocess, tempfile
 
 import os
-os.environ.setdefault("PR_CHAIN_CONFIG", str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml"))
+os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 import sys
 if "KIT_PYTHON" not in os.environ:  # a python with ruff; skip when none is around
     for cand in (sys.executable, shutil.which("python3") or ""):
