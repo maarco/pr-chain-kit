@@ -88,6 +88,45 @@ class Reconsideration(unittest.TestCase):
                 with patch.object(pc, "pid_alive", return_value=False):
                     self.assertIn("already tried", pc.local_issue_work(701))
 
+    def test_legacy_unreproduced_retries_after_issue_edit_only_under_cap(self):
+        failure_at = 1000
+        now = failure_at + 10 * 24 * 3600
+        issue = {
+            "title": "Example",
+            "body": "Original report",
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at)),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "issues/701/STATE.json"
+            state.parent.mkdir(parents=True)
+            state.write_text(json.dumps({
+                "status": "BUILD-FAILED",
+                "why": "builder said: BLOCKED cannot reproduce",
+                "base": "a" * 40,
+                "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(failure_at)),
+            }))
+
+            def git(*args, **kwargs):
+                return SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{pc.CFG.branch}\n")
+
+            def get_issue(*args, **kwargs):
+                return issue
+
+            with (patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", root / "claims"),
+                  patch.object(pc.time, "time", return_value=now),
+                  patch.object(pc, "sh", side_effect=git), patch.object(pc, "gh_json", side_effect=get_issue)):
+                self.assertIn("already tried", pc.local_issue_work(701))
+                issue["body"] = "Edited report"
+                issue["updatedAt"] = time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at + 2 * 24 * 3600)
+                )
+                self.assertIsNone(pc.local_issue_work(701))
+                saved = json.loads(state.read_text())
+                saved["reconsiderations"] = pc.ISSUE_RECONSIDER_CAP
+                state.write_text(json.dumps(saved))
+                self.assertIn("already tried", pc.local_issue_work(701))
+
     def test_changed_evidence_only_after_cooldown_and_under_cap(self):
         st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",
               "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000))}
