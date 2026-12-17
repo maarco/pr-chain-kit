@@ -193,6 +193,125 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertEqual(selected, "pr")
         self.assertEqual(self.ctx.shared.selected["number"], 470)
 
+    def add_resting_pr(self, number, current_head, saved_head, rest_until):
+        self.add_pr(number, "low")
+        self.prs[-1].update(
+            state="OPEN", headRefOid=current_head, headRefName="feature"
+        )
+        self.pc.state_path(number).write_text(
+            json.dumps(
+                {"status": "RESTING", "head": saved_head, "rest_until": rest_until}
+            )
+        )
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        self.claims[resource] = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation=f"resting-generation-{number}",
+                wake_condition="status:RESTING",
+                pending_effect=None,
+                checkpoint_oid="resting-checkpoint",
+            ),
+            oid=f"resting-oid-{number}",
+        )
+        self.pc.pr_info = Mock(
+            return_value={"state": "OPEN", "headRefOid": current_head}
+        )
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+    def test_automatic_selector_leaves_resting_pr_inside_backoff_alone(self):
+        head = "b" * 40
+        self.add_resting_pr(471, head, head, 9_999_999_999)
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "none")
+
+    def test_automatic_selector_wakes_resting_pr_when_head_changes(self):
+        self.add_resting_pr(472, "c" * 40, "b" * 40, 9_999_999_999)
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], 472)
+
+    def test_auto_woken_resting_pr_is_claimed_with_satisfied_wake(self):
+        head = "e" * 40
+        self.add_resting_pr(474, head, head, 0)
+        self.pc.DRY = False
+        self.pc.pr_info.return_value.update(
+            {
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "author": {"login": "worker"},
+                "isCrossRepository": False,
+            }
+        )
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 474)
+        self.authority.acquire.return_value = SimpleNamespace(
+            record=SimpleNamespace(resource=resource, generation="new-generation"),
+            oid="new-oid",
+        )
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ), patch.object(shared_steps, "_run_identity", return_value=("host", "run")):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "pr_acquired")
+
+        self.assertTrue(self.authority.acquire.call_args.kwargs["wake_condition_satisfied"])
+        self.assertEqual(self.authority.acquire.call_args.kwargs["expected_oid"], "resting-oid-474")
+
+    def test_automatic_selector_wakes_remote_only_resting_checkpoint(self):
+        head = "f" * 40
+        self.add_resting_pr(475, head, head, 0)
+        state_path = self.pc.state_path(475)
+        state_path.unlink()
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 475)
+        snapshot = self.claims[resource]
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={
+                "workflow_state": {
+                    "saved_state": {
+                        "status": "RESTING",
+                        "head": head,
+                        "rest_until": 0,
+                    }
+                }
+            },
+        )
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=remote
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], 475)
+
+    def test_automatic_selector_leaves_person_waiting_states_untouched(self):
+        for number, status in enumerate(
+            ("NEEDS-PERSON", "STUCK", "POLICY-HOLD", "AWAIT-HUMAN"), start=473
+        ):
+            with self.subTest(status=status):
+                self.prs.clear()
+                self.issues.clear()
+                self.add_pr(number, "low")
+                self.prs[0].update(state="OPEN", headRefOid="d" * 40)
+                self.pc.state_path(number).write_text(
+                    json.dumps({"status": status, "head": "d" * 40})
+                )
+                with patch.object(shared_steps, "_register_environment"):
+                    self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
+
     def explicit_parked_issue(self, *, checkpoint_oid="checkpoint-oid"):
         self.pc.DRY = False
         resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)
