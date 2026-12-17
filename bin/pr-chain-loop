@@ -288,7 +288,8 @@ def resume_slot(running, last_resume, now, backoff_of):
     while the first is still busy, so a resume stuck on one PR's fixer does not stop the rest (#388)."""
     if now - last_resume <= 180:
         return None
-    return next((s for s in RESUME_SLOTS if s not in running and now >= backoff_of(s)), None)
+    slot = next((s for s in RESUME_SLOTS if s not in running), None)  # lowest free slot; one on cooldown is not skipped past
+    return slot if slot and now >= backoff_of(slot) else None
 
 
 def limited(res, rc):

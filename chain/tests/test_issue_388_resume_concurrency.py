@@ -45,7 +45,9 @@ class ResumeSlots(unittest.TestCase):
         self.assertEqual(loop.resume_slot({"resume": live}, now - 200, now, no_backoff), "resume2")
         self.assertIsNone(loop.resume_slot({"resume": live, "resume2": live}, now - 200, now, no_backoff))
         self.assertIsNone(loop.resume_slot({}, now - 10, now, no_backoff))  # one start per 180 s
-        self.assertEqual(loop.resume_slot({}, now - 200, now, lambda s: now + 60 if s == "resume" else 0), "resume2")
+        # a resume on cooldown is not dodged by the second slot: resume2 starts only while another child is busy
+        self.assertIsNone(loop.resume_slot({}, now - 200, now, lambda s: now + 60 if s == "resume" else 0))
+        self.assertIsNone(loop.resume_slot({"resume": live}, now - 200, now, lambda s: now + 60 if s == "resume2" else 0))
 
 
 class ResumeLocks(unittest.TestCase):
