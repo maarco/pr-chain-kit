@@ -5494,12 +5494,9 @@ def _shared_batch_open_members(authority, batch):
     members = []
     left_batch = False
     for number in sorted(numbers):
-        row = rows.get(number)
-        if row is None:
-            if str(number) in (batch.get("heads") or {}):
-                row = _shared_batch_latest_info(number)
-            elif number not in local_ready:  # a cached BATCH-READY outside the listing still needs its claim
-                continue
+        row = rows.get(number)  # None: outside the capped listing; a cached BATCH-READY still gets its claim checked
+        if row is None and str(number) in (batch.get("heads") or {}):
+            row = _shared_batch_latest_info(number)
         resource = ResourceIdentity(REPO, ResourceKind.PR, number)
         snapshot = authority.read(resource)
         if snapshot is None:  # no claim backs this member: it leaves the batch and the valid members go on
