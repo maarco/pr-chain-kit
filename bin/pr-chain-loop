@@ -118,6 +118,8 @@ def process_repo(pid):
             if not config_home.is_absolute():
                 config_home = cwd / config_home
             path = config_home / "pr-chain" / "config" / "config.json"
+        if path.suffix.lower() == ".toml":
+            path = path.resolve().parent / "config/config.json"
         manifest = json.loads(path.read_text(encoding="utf-8"))
         settings_path = (path.parent / manifest["files"]["settings"]).resolve()
         data = json.loads(settings_path.read_text(encoding="utf-8"))
