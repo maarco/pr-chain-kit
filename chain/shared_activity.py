@@ -42,10 +42,15 @@ class Activity:
             return
         if self.record is None or self.record["generation"] != owner.generation:
             pid = os.getpid()
+            run_log = self.path.parent.parent / "logs" / f"run-{owner.number}.log"
+            try:
+                log_offset = run_log.stat().st_size
+            except OSError:
+                log_offset = 0
             record = {
                 "kind": owner.kind, "number": owner.number, "generation": owner.generation,
                 "started": time.time(), "host": host_session(),
-                "pid": pid, "process_start": process_start(pid),
+                "pid": pid, "process_start": process_start(pid), "log_offset": log_offset,
             }
         else:
             record = self.record.copy()
