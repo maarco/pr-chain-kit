@@ -1,4 +1,4 @@
-"""Repository slugs must have a string value in both configuration entry points."""
+"""Repository slugs must have a string value in the configuration folder."""
 import fixture_config  # noqa: E402,I001
 import importlib
 import os

@@ -120,7 +120,8 @@ for line in text.splitlines():
         emitted |= set(re.findall(r'"([A-Z]{2,}(?:-[A-Z]+)*)"', line)) - not_status
 emitted |= {"CI-RED", "CI-TIMEOUT", "CI-HEAD-MOVED", "MERGED", "LAND-STOPPED", "AWAIT-HUMAN"}
 check("every end state the code sets is in flow.json", sorted(emitted - set(ends)), [])
-check("retryable states come from flow.json", sorted(pc.RETRYABLE), sorted(k for k, v in chain_engine.load_flow()["end_states"].items() if v.get("retryable")))  # the configured workflow adds BUILD-ERROR to the stock flow.json
+check("retryable states come from the configured workflow", sorted(pc.RETRYABLE),
+      sorted(k for k, v in chain_engine.load_flow()["end_states"].items() if v.get("retryable")))
 
 # ---- limits: every one is read (by the code or by a node), none is hardcoded beside it
 used = set(re.findall(r'LIM\["([a-z_]+)"\]', text)) | {v["limit"] for v in nodes.values() if v.get("limit")}
@@ -203,7 +204,7 @@ def unreadable_flow_status(pr, head):
     raise RuntimeError("required-check status unreadable")
 
 unreadable_result, unreadable_error, unreadable_state = flow_ci_case(602, unreadable_flow_status)
-check("flow CI wait: unreadable status stays held with a retry reason",
+check("flow CI wait: unreadable status stays held",
       (unreadable_result, unreadable_error is None, unreadable_state.get("ci_wait")), ("WAITING-CI", True, "review"))
 
 settled_result, settled_error, settled_state = flow_ci_case(603, lambda pr, head: False)
@@ -233,16 +234,35 @@ check("claude stream-json profiles pass --verbose", sorted(k for k, v in cmds.it
 # the builder stops at max_open_prs chain PRs (11-17: a CI jam made every PR WAITING-CI, so auto built 23 new PRs);
 # outside authors' PRs don't count
 pc.WORK.mkdir(parents=True, exist_ok=True)
-real_gh, real_claim, cap = pc.gh_json, pc.claim, pc.LIM["max_open_prs"]
-pc.claim = lambda key: False  # under the cap the builder goes on to claim: stop it there
+real_gh, cap = pc.gh_json, pc.LIM["max_open_prs"]
 pc.LIM["max_open_prs"] = 3
+pc.current_shared_owner = lambda: types.SimpleNamespace(kind="issue", number=1, supervisor=None)  # the issue is owned
+
+
+class _PastTheCap(Exception):
+    """Raised by the first thing build_issue does after the open-PR cap, so a check can tell it went on."""
+
+
+def _past_the_cap(_n):
+    raise _PastTheCap
+
+
+def _builds():
+    try:
+        return pc.build_issue(1, None)
+    except _PastTheCap:
+        return "went on"
+
+
+real_issue_dir, pc.issue_dir = pc.issue_dir, _past_the_cap
 pc.gh_json = lambda *a: [{"author": {"login": "owner"}}] * 2 + [{"author": {"login": "bot"}}] + [{"author": {"login": "someone"}}] * 9
 check("builder: at the open-PR cap it builds nothing", pc.build_issue(1, None).startswith("skipped: 3 chain PRs are open"), True)
 pc.gh_json = lambda *a: [{"author": {"login": "owner"}}] * 2 + [{"author": {"login": "someone"}}] * 9
-check("builder: under the cap it goes on (outside PRs don't count)", pc.build_issue(1, None), "CLAIMED")
+check("builder: under the cap it goes on (outside PRs don't count)", _builds(), "went on")
 pc.LIM["max_open_prs"] = math.inf
-check("builder: max_open_prs -1 never caps", pc.build_issue(1, None), "CLAIMED")
-pc.gh_json, pc.claim, pc.LIM["max_open_prs"] = real_gh, real_claim, cap
+check("builder: max_open_prs -1 never caps", _builds(), "went on")
+pc.gh_json, pc.LIM["max_open_prs"] = real_gh, cap
+pc.issue_dir = real_issue_dir
 
 # an approved PR whose required CI is red goes through the normal run (rerun or fixer), not the landing shortcut (#1184 11-16)
 saved = {k: getattr(pc, k) for k in ("human_signal", "ci_red", "DRY", "main_flake_rerun")}

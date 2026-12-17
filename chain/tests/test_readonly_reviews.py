@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reviewer writes are blocked from the source trees and cannot yield an accepted verdict."""
+"""Reviewer writes to its worktree are detected, and cannot yield an accepted verdict."""
 import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
@@ -32,13 +32,11 @@ def check(name, got, expected):
         fails.append(name)
 
 
-def make_repo(path, symlink_target=None):
+def make_repo(path):
     path = pathlib.Path(path)
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(path), "init", "-q"], check=True, capture_output=True)
     (path / "tracked.txt").write_text("source\n")
-    if symlink_target is not None:
-        (path / "external-link").symlink_to(symlink_target, target_is_directory=True)
     subprocess.run(["git", "-C", str(path), "add", "-A"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(path), "-c", "user.name=test", "-c", "user.email=test@local",
                     "commit", "-qm", "fixture"], check=True, capture_output=True)
@@ -57,9 +55,7 @@ try:
     pc.WORK.mkdir(parents=True, exist_ok=True)
     pc.WT_ROOT.mkdir(parents=True, exist_ok=True)
     checkout = tmp / "checkout"
-    external = tmp / "external-target"
-    external.mkdir()
-    head = make_repo(checkout, external)
+    head = make_repo(checkout)
     pc.CHECKOUT = checkout
     output = pc.WORK / "prs" / "1" / "r1-gate"
     stage_wt = pc.wt_for(output)

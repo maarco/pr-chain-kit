@@ -12,7 +12,7 @@ import shared_activity
 import shared_steps
 
 import config  # noqa: E402
-FLOW_PATH = config.FLOW_FILE  # PR_CHAIN_FLOW: try a variant; [limits] in pr-chain.toml applies on top
+FLOW_PATH = config.FLOW_FILE  # the loaded configuration's workflow file; only chain/tests/test_flow.py reads it
 STEPS = {**chain_steps.STEPS, **shared_steps.STEPS}
 
 
@@ -232,8 +232,8 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             at = "CLAIMED"
             continue
         activity.update(ctx.shared.owner, at)
-        # Keep legacy tests and plugins that replace chain_steps.STEPS live. The shared registry contains
-        # only the split-manifest handlers, while validation uses the merged registry above.
+        # chain_steps holds the workflow's handlers (claim, seed, fold_main, land, ...), so it is looked up first.
+        # The shared registry contains only the split-manifest handlers, while validation uses the merged registry above.
         handler = chain_steps.STEPS.get(node["do"])
         if handler is None:
             handler = shared_steps.STEPS[node["do"]]

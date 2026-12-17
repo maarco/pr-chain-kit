@@ -23,7 +23,6 @@ import tempfile
 from pathlib import Path
 
 import shared_config
-from atomic import write_json_atomic
 from dependencies import DEFAULT_DEP_AUTHORS, VALID_LAND_POLICIES
 from mise_env import keep_mise_home
 
@@ -362,27 +361,6 @@ def configure_standalone() -> Cfg:
     if not path.exists() or path == ROOT / "pr-chain.toml":
         raise SystemExit("pr-chain: no configuration yet. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
     raise SystemExit(LOCAL_MODE_REMOVED)
-
-
-SEEDED = ".seeded.json"  # beside the seeded prompts: the kit prompt names already copied, so a deleted one stays deleted
-
-
-def seed_prompts(dest: Path) -> None:
-    """Copy each kit prompt into dest the first time that name is seen. An edited prompt is never overwritten and a
-    prompt the user deleted is never copied again; a prompt a later kit version adds is copied once. Safe to call every run."""
-    try:
-        cached = json.loads((dest / SEEDED).read_text())
-        done = set(cached) if isinstance(cached, list) and all(isinstance(name, str) for name in cached) else set()
-    except (OSError, ValueError):
-        done = set()
-    new = [f for f in sorted(PROMPTS_BASE.glob("*.md")) if f.name not in done]
-    if not new:
-        return
-    dest.mkdir(parents=True, exist_ok=True)
-    for f in new:
-        if not (dest / f.name).exists():
-            shutil.copyfile(f, dest / f.name)
-    write_json_atomic(dest / SEEDED, sorted(done | {f.name for f in new}))
 
 
 def ensure_standalone() -> Cfg:

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STATE = tempfile.mkdtemp(prefix="gh353-chain-state-")
@@ -123,6 +124,18 @@ try:  # a write goes to the shared publisher first: with no verified owner it is
     raise AssertionError("a GitHub write ran with no verified shared resource")
 except RuntimeError as exc:
     assert "no verified shared resource owns this GitHub write" in str(exc), exc
+owner = types.SimpleNamespace(kind="pr", supervisor=None, generation=1, run_id="run-353", publisher=object(),
+                              resource=types.SimpleNamespace(repository=REPO),
+                              authority=types.SimpleNamespace(verify=lambda *_: True))
+prev_owner = pc.SHARED_OWNER
+pc.SHARED_OWNER = owner  # a verified owner: the write reaches the rate-limit guard, which stops it before gh starts
+try:
+    pc.sh("gh", "pr", "comment", "7", "-R", REPO, "--body", "x")
+    raise AssertionError("a GitHub write ran under a block with a verified owner")
+except github.Limited as lim:  # Limited is not an Exception, so the publisher's handler lets it reach the caller
+    assert pc.TRANSIENT_WHY.search(str(lim)), "a limit would count as a retry"
+finally:
+    pc.SHARED_OWNER = prev_owner
 try:
     pc.gh_json("pr", "view", "7", "-R", REPO, "--json", "state")
     raise AssertionError("no Limited")

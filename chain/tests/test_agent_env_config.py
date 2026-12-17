@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent environment configuration must be a TOML table."""
+"""Agent environment configuration must be a table."""
 import json
 import os
 import subprocess

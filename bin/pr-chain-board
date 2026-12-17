@@ -71,7 +71,6 @@ MODELS_FILE = CONF.models_file  # the same file the chain reads
 CFG_FILE = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CONF.board_config or WORK / "board-config.json"))
 NO_BUILD = WORK / "NO-BUILD"
 CONFIG_PAGE = PC / "board" / "config.html"
-PROFILES_FILE = MODELS_FILE.with_name("profiles.json")
 COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a stage value cmd:<name> runs one
 PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 RATES_FILE = MODELS_FILE.with_name("rates.json")
@@ -666,8 +665,6 @@ action_lock = threading.Lock()
 
 
 def start_action(name, number=None):
-    if config.CFG_PATH is None and config.CONFIGURED and name in ('pick', 'run', 'land', 'build'):
-        raise ValueError('built-in actions require a standalone configuration file')
     action, argv = board_actions.command(CONF.board_actions, name, number, CHAIN, sys.executable)
     slot = (action['scope'], number)
     with action_lock:
@@ -836,19 +833,13 @@ def refresh_pick():
 
     def work():
         try:
-            if config.CFG_PATH is None and config.CONFIGURED:
-                # a host configured CFG: a child process would read the template/user file instead, so rank in-process
-                ch = _chain_mod()
-                rows = [dict(pr=int(r["number"]), size=int(r["size"]), state=r["mergeStateStatus"], ui=bool(r["ui"]),
-                             author=r["author"]["login"], owner=r["owner"] or "FREE") for r in ch.rank(ch.list_prs())]
-            else:
-                out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=120).stdout
-                rows = []
-                for ln in out.splitlines():
-                    m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
-                    if m:
-                        rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
-                                         author=m.group(5), owner=m.group(6).strip()))
+            out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=120).stdout
+            rows = []
+            for ln in out.splitlines():
+                m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
+                if m:
+                    rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
+                                     author=m.group(5), owner=m.group(6).strip()))
             pick_cache["rows"] = rows
         except (Exception, github.Limited):
             pass
@@ -2639,23 +2630,17 @@ def handle_updates_post(route: str, body: dict):
         answers = body.get("answers")
         if answers is not None and not isinstance(answers, dict):
             return 400, {"error": "answers must be a JSON object"}
-        raw_toml = body.get("raw_toml")
-        if raw_toml is not None and not isinstance(raw_toml, str):
-            return 400, {"error": "raw_toml must be a string"}
         if route == "/api/updates/preview":
             preview = MIGRATIONS_MODULE.preview_migration(
-                installed, target, release_dir, cfg_path, answers or {}, raw_toml=raw_toml
+                installed, target, release_dir, cfg_path, answers or {}
             )
             return 200, preview
-        if cfg_path is None:
-            return 400, {"error": "no writable pr-chain.toml path is configured"}
         try:
             applied = UPDATE_MODULE.migrate_and_request_upgrade(
                 UPDATE_ROOT,
                 target,
                 config_path=cfg_path,
                 answers=answers or {},
-                raw_toml=raw_toml,
                 requested_by="board-migration",
             )
         except (OSError, ValueError, RuntimeError) as exc:

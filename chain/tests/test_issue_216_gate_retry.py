@@ -78,6 +78,25 @@ class GateRetry(unittest.TestCase):
                 pc.human_gate(1, "h0", self.verdict, None)
             push.assert_not_called()
 
+    def test_resume_rate_limit_preserves_state_and_retries(self):
+        handed = []
+
+        def run(g, number, a, entry=None, context=None, **kw):
+            handed.append(number)
+            return "RECOVERY-RETRY"
+
+        with patch.object(pc, "pr_info", side_effect=[RuntimeError("gh api graphql: API rate limit exceeded"),
+                                                       {"state": "OPEN", "author": {"login": "owner"}}]), \
+                patch.object(pc.chain_engine, "run", side_effect=run), \
+                patch.object(pc.chain_engine.shared_steps, "init"), \
+                patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=[]), \
+                patch.object(pc, "STOPFILE", self.work / "stop"), patch.object(pc, "log"):
+            pc.shared_resume_all(types.SimpleNamespace())
+            self.assertEqual(json.loads(self.state.read_text()), self.original)
+            self.assertEqual(handed, [1])
+            pc.shared_resume_all(types.SimpleNamespace())
+            self.assertEqual(handed, [1, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

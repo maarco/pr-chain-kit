@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -38,8 +39,7 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     git("commit", "-m", "base")
     git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD").stdout.strip())
     pc.CHECKOUT = checkout
-    pc.claim = lambda key: True
-    pc.preflight_issue = lambda *_args: "build"
+    pc.preflight_issue = lambda *_args, **_kw: "build"
     pc.release = lambda key: None
     pc.install_hook = lambda *args: None
     real_sh = pc.sh
@@ -63,6 +63,11 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
         return {"rc": result.returncode, "secs": 1}
 
     pc.run_agent = failed_agent
+    # build_issue builds only under a verified issue owner for this issue number
+    pc.set_shared_owner(types.SimpleNamespace(
+        kind="issue", number=217, supervisor=None, generation=217,
+        snapshot=types.SimpleNamespace(record=types.SimpleNamespace(
+            owned_branch_ref="refs/heads/fix/issue-217-broken-launch"))))
     status = pc.build_issue(217, type("Args", (), {"build_model": "stub"})())
     assert status == "BUILD-ERROR", f"launch failure ended as {status}"
     assert "already tried" not in (pc.issue_owner_reason(issue, {}, "") or "")

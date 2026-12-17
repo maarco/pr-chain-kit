@@ -4,6 +4,7 @@ Drive build_issue() through a temporary local Git repository. GitHub, network-sh
 commands, and the builder are stubbed; the build's actual commit and changed-file checks run.
 """
 import fixture_config  # noqa: E402,I001
+import gh_legacy  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -23,6 +25,7 @@ os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "import-wt")
 loader = importlib.machinery.SourceFileLoader("prchain_issue32", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue32", loader))
 loader.exec_module(pc)
+gh_legacy.legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 pc.WORK.mkdir(parents=True, exist_ok=True)
 
 
@@ -60,7 +63,6 @@ def run_build(number, fragment_dir, with_fragment=False):
     wt_root.mkdir()
 
     pc.WORK, pc.WT_ROOT, pc.CHECKOUT = work, wt_root, checkout
-    pc.CLAIMS = work / "claims"
     pc.CFG.fragment_dir = fragment_dir
     real_sh = pc.sh
 
@@ -77,7 +79,6 @@ def run_build(number, fragment_dir, with_fragment=False):
     pc.gh_json = lambda *args: ([] if args[:2] == ("pr", "list") else {
         "number": number, "title": "Issue 32 fixture", "body": "", "state": "OPEN"
     })
-    pc.claim = lambda key: True
 
     def fake_run_agent(role, model, brief, agent_wt, outdir, key):
         (agent_wt / "src.py").write_text("value = 1\n")
@@ -93,6 +94,11 @@ def run_build(number, fragment_dir, with_fragment=False):
 
     pc.run_agent = fake_run_agent
     pc.run_chain = lambda pr, args: "stubbed"
+    # build_issue builds only under a verified issue owner for this issue number
+    pc.set_shared_owner(types.SimpleNamespace(
+        kind="issue", number=number, supervisor=None, generation=number,
+        snapshot=types.SimpleNamespace(record=types.SimpleNamespace(
+            owned_branch_ref=f"refs/heads/fix/issue-{number}-fixture"))))
     try:
         result = pc.build_issue(number, type("Args", (), {"build_model": "stub"})())
         state = pc.json.loads((work / "issues" / str(number) / "STATE.json").read_text())

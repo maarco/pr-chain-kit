@@ -4,6 +4,7 @@ the unconfigured loop, and the child environment.
 Standalone and stdlib only, like the other chain/tests: CI runs `python3 -B chain/tests/test_host_plugin.py`.
 Every check that loads the kit runs in a child interpreter, so one check's environment never leaks into another.
 """
+import fixture_config  # noqa: E402,I001
 import json
 import os
 import pathlib
@@ -42,10 +43,9 @@ def child(code, data, args=(), extra=None, cwd=CHAIN):
 
 def test_import_reads_no_environment_or_file():
     with tempfile.TemporaryDirectory(prefix="prc-host-") as root:
-        toml = pathlib.Path(root, "pr-chain.toml")
-        toml.write_text('[repo]\nslug = "file/repo"\n')
+        cfg = fixture_config.make()  # a real configuration folder: the import must not read it either
         got = child("import json, config as c\nprint(json.dumps(dict(configured=c.CFG.configured, slug=c.CFG.slug)))\n",
-                    pathlib.Path(root, "data"), extra={"PR_CHAIN_CONFIG": str(toml), "KIT_REPO": "env/leak"})
+                    pathlib.Path(root, "data"), extra={"PR_CHAIN_CONFIG": cfg, "KIT_REPO": "env/leak"})
         assert got == {"configured": False, "slug": ""}, got
 
 

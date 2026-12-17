@@ -106,14 +106,12 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     until = loop.start_pause()
     loop.start_pause()  # a second look inside the same block
-    free = loop.pick_free()
 assert abs(until - (t0 + 120)) < 2, (until, t0)  # says no, and reports when the block ends
-assert free == [] and not PICKS.exists(), "pick ran during a GitHub block"
 said = [line for line in buf.getvalue().splitlines() if "GitHub paused" in line]
 end = time.strftime("%H:%M:%S", time.localtime(until))
 assert len(said) == 1 and said[0].endswith(f"GitHub paused until {end}; starting nothing"), said
 unblock()
-assert loop.start_pause() == 0 and loop.pick_free() == [7] and PICKS.exists(), "no start after the block ended"
+assert loop.start_pause() == 0, "no start after the block ended"
 
 # (b) a slot that ends with no RESULT line twice in a row waits 30 s, then 60 s; a clean RESULT clears it.
 work = new_work("b-backoff")
@@ -172,7 +170,6 @@ naps = []
 loop.nap = lambda secs: (naps.append(secs), loop.STOP.touch())  # one lap, then the STOP file ends the loop
 calls_before = len(fake.calls)
 out = io.StringIO()
-loop.config.SHARED_CONFIG = {"workflow": {}}  # the loop only runs from a configuration folder (#458)
 with contextlib.redirect_stdout(out):
     loop.main()
 assert naps and 0 < naps[0] <= 60, naps

@@ -39,10 +39,6 @@ def _settings(ctx, node=None):
     return (workflow.get("nodes") or {}).get(node or ctx.node, {}).get("settings") or {}
 
 
-def _runtime(ctx):
-    return ctx.shared
-
-
 def _new_authority(ctx):
     injected = ctx.external_context.get("authority")
     if injected is not None:
@@ -2303,7 +2299,6 @@ def shared_build(ctx, args):
         result = ctx.pc.build_issue(
             owner.number,
             ctx.a,
-            shared=True,
             restore_worktree=getattr(restored, "worktree", None),
             restore_state=getattr(ctx.shared, "restored_state", None),
         )

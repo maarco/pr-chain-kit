@@ -40,13 +40,18 @@ class ForeignCi(unittest.TestCase):
                 'AssertionError: /var != /private/var\nFAILED tests/test_path.py::test_path\n'))
             pc.main_flake_rerun = lambda *_: False
             pc.die = lambda _pr, status, why: (status, why)
+            seen = []
+
             def capture(_pr, _rnd, _model, vp, *_args, **_kwargs):
-                raise RuntimeError(vp.read_text())
+                seen.append(vp.read_text())
+                raise RuntimeError('fixer stops the run here')
             pc.fix = capture
-            with self.assertRaisesRegex(RuntimeError, 'Traceback') as caught:
-                pc.run_chain(1, types.SimpleNamespace(max_rounds=4, vision_ok=False, fix_model='test'))
-            self.assertIn('cannot run', str(caught.exception))
-            self.assertIn('platform difference', str(caught.exception))
+            state = pc.run_chain(1, types.SimpleNamespace(max_rounds=4, vision_ok=False, fix_model='test'))
+            self.assertEqual(state, 'RECOVERY-RETRY')  # the shared engine ends a run whose step raised, safely
+            self.assertEqual(len(seen), 1, 'the fixer is called once')
+            self.assertIn('Traceback', seen[0])
+            self.assertIn('cannot run', seen[0])
+            self.assertIn('platform difference', seen[0])
 
 
 if __name__ == '__main__':

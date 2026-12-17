@@ -41,7 +41,7 @@ if reviewed != head:
 
 shared_publisher = None
 expected_base = None
-if os.environ.get("PR_CHAIN_LANDING_OWNERS") or os.environ.get("PR_CHAIN_CONFIG", "").lower().endswith(".json"):
+if os.environ.get("PR_CHAIN_LANDING_OWNERS") or os.environ.get("PR_CHAIN_CONFIG"):
     import config
     import shared_landing
 

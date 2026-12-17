@@ -8,8 +8,7 @@ PRs parked at their current head (NEEDS-HUMAN, waiting at the human gate, merged
 workflow until a person or a new push changes them. With NO-BUILD on, shared auto still selects eligible PRs while
 skipping issue building. An `auto` that ends with no work (empty, skipped, or shared `IDLE` RESULT) starts no new
 auto for IDLE seconds.
-No free PR and no free slot: nap IDLE (20) s, or 10 s while chains are out. A PR is tried at most twice per 6 hours
-(guards a retry loop). GitHub (#353): while the account is blocked nothing starts, not even `pick`, and the loop naps in
+No free PR and no free slot: nap IDLE (20) s, or 10 s while chains are out. GitHub (#353): while the account is blocked nothing starts, and the loop naps in
 60 s pieces until the block ends. A GitHub limit (exit 75 or LIMITED) is not a crash. A build, shared auto, or resume slot that ends
 with no RESULT line twice in a row waits 30 s, 60 s... (600 s at most); WORK/loop-slots.json records that for `pr-chain
 status`. The rate limit is read every 60 s (a free GET /rate_limit).
@@ -52,10 +51,8 @@ SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
 CHAIN = str(Path(__file__).resolve().with_name("pr-chain"))
 CFG = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CONF.board_config or WORK / "board-config.json"))
 STOP = WORK / "STOP"
-ROW = re.compile(r"^\s*(\d+)\s+\d+\s+\S+\s+\S+\s+\S+\s+FREE\s*$")
 IDLE = 20  # seconds between looks when nothing is free (was 10 min; 11-14)
 NOTED_PAUSE = 0  # the GitHub block end the loop last announced: each block is announced once (#353)
-tries = {}  # pr -> [timestamps]
 UPDATE_ROOT = None
 UPDATE_MODULE = None
 UPDATE_RELEASE = Path(__file__).resolve().parents[1]
@@ -115,25 +112,15 @@ def process_repo(pid):
                            if Path(arg.decode()).name == "pr-chain" and Path(arg.decode()).parent.name == "bin"), None)
             if script is None:
                 return None
-            root = (script if script.is_absolute() else cwd / script).resolve().parent.parent
-            local_config = root / "pr-chain.local.toml"
-            if local_config.exists():
-                path = local_config
-            else:
-                xdg = env.get(b"XDG_CONFIG_HOME")
-                home = env.get(b"HOME")
-                config_home = Path(xdg.decode()) if xdg else (Path(home.decode()) if home else Path.home()) / ".config"
-                if not config_home.is_absolute():
-                    config_home = cwd / config_home
-                user_config = config_home / "pr-chain" / "pr-chain.toml"
-                path = user_config if user_config.exists() else root / "pr-chain.toml"
-        if path.suffix == ".json":
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-            settings_path = (path.parent / manifest["files"]["settings"]).resolve()
-            data = json.loads(settings_path.read_text(encoding="utf-8"))
-        else:
-            import tomllib
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            xdg = env.get(b"XDG_CONFIG_HOME")
+            home = env.get(b"HOME")
+            config_home = Path(xdg.decode()) if xdg else (Path(home.decode()) if home else Path.home()) / ".config"
+            if not config_home.is_absolute():
+                config_home = cwd / config_home
+            path = config_home / "pr-chain" / "config" / "config.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        settings_path = (path.parent / manifest["files"]["settings"]).resolve()
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
         slug = data.get("repo", {}).get("slug")
         return slug if isinstance(slug, str) and slug else None
     except (OSError, ValueError, KeyError, TypeError, UnicodeError, AttributeError):
@@ -319,22 +306,6 @@ def poll_budget():
         say(f"rate limit read failed: {github.scrub(str(exc))[:200]}")
 
 
-def pick_free():
-    if start_pause():  # `pick` is a gh read too: nothing starts during a GitHub block (#353)
-        return []
-    table = subprocess.run([sys.executable, "-B", CHAIN, "pick", *TAG], capture_output=True, text=True).stdout
-    now = time.time()
-    free = []
-    for line in table.splitlines():
-        m = ROW.match(line)
-        if not m:
-            continue
-        n = int(m.group(1))
-        tries[n] = [t for t in tries.get(n, []) if now - t < 6 * 3600]  # kept for the log only
-        free.append(n)  # pr-chain's own RESTING backoff and retry caps decide when a PR runs again (11-14)
-    return free
-
-
 def nap(secs):
     end = time.time() + secs
     while time.time() < end and not STOP.exists():
@@ -429,7 +400,7 @@ def main():
             if STOP.exists():
                 break
             until = start_pause()
-            if until:  # GitHub's block is on: no resume, pick, run or auto start; 60 s naps keep the budget poll and STOP going
+            if until:  # GitHub's block is on: no resume, run or auto start; 60 s naps keep the budget poll and STOP going
                 nap(min(60, until - time.time()))
                 continue
             limit = threads()

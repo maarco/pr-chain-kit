@@ -75,15 +75,6 @@ def stop_file(ctx, args):
     return "go"
 
 
-def claim(ctx, args):
-    pc = ctx.pc
-    if not pc.claim(ctx.pr):  # another live chain owns it: touch nothing (die() would release its claim and overwrite its state)
-        pc.log(f"#{ctx.pr} CLAIMED: another chain holds this PR; leaving it alone")
-        pc.ledger(pr=ctx.pr, stage="claimed-skip")
-        return "claimed"
-    return "ok"
-
-
 def start_run(ctx, args):
     pc, sp = ctx.pc, ctx.pc.state_path(ctx.pr)
     ctx.prev = json.loads(sp.read_text()) if sp.exists() else {}  # how the last run ended

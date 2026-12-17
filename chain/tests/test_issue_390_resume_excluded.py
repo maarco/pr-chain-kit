@@ -15,6 +15,7 @@ os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("issue390_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
+pc.chain_engine.shared_steps.remote_resume_candidates = lambda probe: []  # this fixture has no origin to read: no remote-only PRs
 
 
 class ResumeExcluded(unittest.TestCase):
@@ -36,7 +37,7 @@ class ResumeExcluded(unittest.TestCase):
                             patch.object(pc, "OUR_AUTHORS", {"owner"}), patch.object(pc, "pr_info", return_value=info), \
                             patch.object(pc, "human_signal", return_value=("approved", None)), \
                             patch.object(pc, "ci_pending", return_value=False), patch.object(pc, "pr_updated", return_value=0), \
-                            patch.object(pc, "branch_head", return_value="h1"), patch.object(pc, "run_chain") as run, \
+                            patch.object(pc, "branch_head", return_value="h1"), patch.object(pc.chain_engine, "run") as run, \
                             patch.object(pc, "log") as log:
                         self.assertEqual(pc.resume_all(types.SimpleNamespace()), [])
                         run.assert_not_called()

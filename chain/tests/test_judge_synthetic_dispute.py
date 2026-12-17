@@ -69,10 +69,8 @@ check("an agent that cannot run leaves it to a person", pc.judge_dispute(262, vp
 pc.run_agent = agent("MAYBE\n")
 check("an unclear answer leaves it to a person", pc.judge_dispute(262, vp, note)[0], "ESCALATE")
 
-# Both engines route the dispute through the judge instead of parking it outright.
-src = (ROOT / "bin/pr-chain").read_text()
+# The flow engine routes the dispute through the judge instead of parking it outright.
 steps = (ROOT / "chain/chain_steps.py").read_text()
-check("the hand-written loop asks the judge", "decision, reason = judge_dispute(pr, vp, note)" in src, True)
 check("the flow engine asks the judge", "pc.judge_dispute(pr, ctx.vp, note)" in steps, True)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall synthetic-dispute checks passed")

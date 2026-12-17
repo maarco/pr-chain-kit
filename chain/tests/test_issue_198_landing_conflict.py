@@ -1,8 +1,7 @@
 """Conflicts discovered during landing go to the fixer."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
-import json
 import os
 import tempfile
 from pathlib import Path
@@ -38,7 +37,7 @@ with tempfile.TemporaryDirectory() as temp:
             calls.append(("approval", current))
             return state if approval_ok else None
 
-        with patch.multiple(pc, DRY=False, claim=lambda pr: True, release=lambda pr: None,
+        with patch.multiple(pc, DRY=False, release=lambda pr: None,
                             chain_label=lambda *a: None, pr_info=lambda pr: info,
                             branch_head=lambda info: head[0], fold=lambda *a: None if head[0] == "old" else head[0],
                             fix=fixer, standing_approval=approval, log=lambda *a: None,
@@ -55,7 +54,6 @@ with tempfile.TemporaryDirectory() as temp:
     result, calls = scenario("approved")
     assert ("approval", "merged") in calls, calls
     assert result == "MERGED", result
-    assert json.loads(pc.state_path(1).read_text())["status"] != "RESTING"
     assert scenario("audited")[0] == "MERGED"
     assert scenario("approved", outcome=None)[0] == "RESTING"
     assert scenario("approved", approval_ok=False)[0] == "RESTING"
