@@ -375,7 +375,9 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
                     settings[section][key] = os.path.abspath(path) if key == "python" else str(path.resolve())
         # Legacy batch-ready saves cannot land without shared claim records.
         # Keep the old work untouched and create fresh siblings for the shared workflow.
-        old_work = _p(paths["work"], old.parent, ROOT) if paths.get("work") else None
+        old_work = Path(os.environ["KIT_WORK"]) if os.environ.get("KIT_WORK") else _p(
+            paths.get("work") or str(state_home() / "work"), old.parent, ROOT
+        )
         work = destination.with_name(destination.name + "-work")
         wt = destination.with_name(destination.name + "-wt")
         if work.exists() or wt.exists():
