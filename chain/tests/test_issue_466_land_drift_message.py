@@ -7,8 +7,16 @@ step looks for. The other two ("STOP: BEHIND ...; not green" and "is no longer r
 the run as LAND-STOPPED, and a parked LAND-STOPPED pull request wakes only on a new push or a pull request update.
 The fake gh here turns the pull request BEHIND after the approval, at once or after one CLEAN reading. land_pr.py runs
 under a virtual clock. Scratch dir, fake gh first on PATH, no network."""
+import atexit
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
 import fixture_config  # noqa: E402,I001
-import atexit, json, os, pathlib, shutil, subprocess, sys, tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="land-drift--prc"))
