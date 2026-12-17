@@ -26,6 +26,18 @@ def solid_png(color=(255, 255, 255)):
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def transparent_white_png():
+    pixels = bytes(value for alpha in (251, 252, 253, 254, 255) for value in (255, 255, 255, alpha))
+
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", 5, 1, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(b"\0" + pixels)) + chunk(b"IEND", b""))
+
+
 def malformed_png_with_idat_before_ihdr():
     pixels = bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0, 255, 0, 255))
 
@@ -217,17 +229,22 @@ def test_unretried_blank_screenshot_still_gets_one_retry():
 
 def test_human_gate_does_not_publish_blank_screenshots():
     with tempfile.TemporaryDirectory() as directory:
-        _test_human_gate_does_not_publish_blank_screenshots(Path(directory))
+        _test_human_gate_does_not_publish_blank_screenshots(Path(directory), solid_png())
 
 
-def _test_human_gate_does_not_publish_blank_screenshots(tmp_path):
+def test_human_gate_does_not_publish_alpha_varied_blank_screenshots():
+    with tempfile.TemporaryDirectory() as directory:
+        _test_human_gate_does_not_publish_blank_screenshots(Path(directory), transparent_white_png())
+
+
+def _test_human_gate_does_not_publish_blank_screenshots(tmp_path, screenshot):
     chain = load_chain(tmp_path)
     chain.DRY = False
     ui_vp = tmp_path / "r1-ui" / "ui-verdict.md"
     shots = ui_vp.parent / "shots"
     shots.mkdir(parents=True)
     ui_vp.write_text("PASS\nSummary: rendered")
-    (shots / "relay-v1-phone-desktop-dark.png").write_bytes(solid_png())
+    (shots / "relay-v1-phone-desktop-dark.png").write_bytes(screenshot)
     events = []
     chain.die = lambda _pr, status, _why: events.append(("die", status)) or status
     chain.gh_json = lambda *_args, **_kwargs: {"labels": []}
@@ -304,6 +321,7 @@ if __name__ == "__main__":
     test_shooter_retry_record_stops_ui_review_after_persistent_blank()
     test_unretried_blank_screenshot_still_gets_one_retry()
     test_human_gate_does_not_publish_blank_screenshots()
+    test_human_gate_does_not_publish_alpha_varied_blank_screenshots()
     test_human_gate_does_not_publish_malformed_screenshots()
     test_human_gate_does_not_publish_bad_crc_screenshots()
     print("PASS issue #395 blank screenshot guards")
