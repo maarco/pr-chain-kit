@@ -33,7 +33,6 @@ pc.LIM["prs_at_once"] = 1
 check("prs_at_once 1, one in flight: unchanged, building waits", pc.focus_full([7]), True)
 pc.LIM["prs_at_once"] = math.inf
 check("no limit: building may go", pc.focus_full(list(range(40))), False)
-check("auto asks focus_full before skipping a build", "if focus_full(cmd_pick.focus):" in src.read_text(), True)
 if fails:
     raise SystemExit(f"{len(fails)} failed: {fails}")
 print("issue 248 build with focus room: PASS")

@@ -1,7 +1,7 @@
 """Both CLI entry points accept the same check lists as KIT_CHECKS."""
 
+import json
 import sys
-import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -40,7 +40,7 @@ def test_init_writes_check_names(tmp_path, monkeypatch, raw, expected):
         run.return_value.returncode = 0
         cli.init([])
 
-    settings = tomllib.loads((tmp_path / "pr-chain" / "pr-chain.toml").read_text())
+    settings = json.loads((tmp_path / "pr-chain" / "config" / "settings.json").read_text())
     assert settings["accounts"]["checks"] == expected
 
 

@@ -85,11 +85,6 @@ def threads():
         return 1
 
 
-def shared_mode():
-    """Whether the split workflow owns selection, rather than the legacy TOML picker."""
-    return getattr(config, "SHARED_CONFIG", None) is not None
-
-
 TAG = ("--repo", CONF.slug)  # every chain this loop starts names its repo, so loops for other repos on this host do not count it
 CHAIN_RE = re.compile(r"bin/pr-chain (auto|run|land|resume|issue|scout)\b")
 
@@ -373,6 +368,9 @@ def _reexec_if_selected(idle):
 
 
 def main():
+    if config.SHARED_CONFIG is None:  # a pr-chain.toml cannot run chains any more (#458)
+        print(config.LOCAL_MODE_REMOVED, flush=True)
+        raise SystemExit(2)
     say("started")
     running = {}  # pr -> [process, its run log, log size when it started]
     last_others = 0
@@ -462,53 +460,21 @@ def main():
                     p, pos = launched
                     running[free_resume] = [p, log, pos]
                     last_resume = time.time()
-            if shared_mode():
-                # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
-                # available slot so its configured ordering applies before any PR is started, including at threads=1.
-                # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
-                while (n_out := max(len(running), chains_out())) < limit and time.time() >= next_auto:
-                    slot = auto_slot(running)
-                    if slot is None or start_pause():
-                        break
-                    log = WORK / "logs" / f"run-{slot}.log"
-                    say(f"shared auto slot ({n_out + 1}/{limit}; output: {log})")
-                    launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)
-                    if launched is None:
-                        break
-                    p, pos = launched
-                    running[slot] = [p, log, pos]
-                    time.sleep(2)  # let the shared claim settle before another auto selection
-            else:
-                started = []
-                # Keep the legacy TOML loop's PR picker and its dedicated auto/build slot policy unchanged.
-                building = any(str(k).startswith("build") for k in running) or (WORK / "NO-BUILD").exists()
-                pr_limit = limit - 1 if limit > 1 and not building else limit
-                while (n_out := max(len(running), chains_out())) < pr_limit:
-                    free = [n for n in pick_free() if n not in running and n not in started]
-                    if not free:
-                        break
-                    target = free[0]
-                    tries[target].append(time.time())
-                    log = WORK / "logs" / f"run-{target}.log"
-                    say(f"next PR #{target} (chain {n_out + 1}/{limit}; output: {log})")
-                    launched = spawn_logged_current(log, "run", str(target), "--land", allow_exec=not running)
-                    if launched is None:
-                        break
-                    p, pos = launched
-                    running[target] = [p, log, pos]
-                    started.append(target)
-                    time.sleep(2)  # let the new chain take its claim before the next pick
-                # no free PR but a slot left: build an issue into a draft PR (one build at a time), unless building is switched off
-                builds = [k for k in running if str(k).startswith("build")]
-                slot = next((f"build{i}" for i in (1, 2, 3) if f"build{i}" not in running), None)  # at most 3 builds at once
-                if (max(len(running), chains_out()) < limit and slot and not (WORK / "NO-BUILD").exists() and time.time() >= next_auto
-                        and time.time() >= backoff_until(slot) and not start_pause()):
-                    log = WORK / "logs" / f"run-{slot}.log"  # one new build per lap, so two builds never pick the same issue at once
-                    say(f"auto slot: an urgent issue, else the next free PR, else a free issue ({len(builds) + 1}/3, output: {log})")
-                    launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)  # a built PR that passes goes on to CI and the merge, like any PR
-                    if launched is not None:
-                        p, pos = launched
-                        running[slot] = [p, log, pos]
+            # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
+            # available slot so its configured ordering applies before any PR is started, including at threads=1.
+            # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
+            while (n_out := max(len(running), chains_out())) < limit and time.time() >= next_auto:
+                slot = auto_slot(running)
+                if slot is None or start_pause():
+                    break
+                log = WORK / "logs" / f"run-{slot}.log"
+                say(f"auto slot ({n_out + 1}/{limit}; output: {log})")
+                launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)
+                if launched is None:
+                    break
+                p, pos = launched
+                running[slot] = [p, log, pos]
+                time.sleep(2)  # let the shared claim settle before another auto selection
             others = max(0, chains_out() - len(running))
             if others and others != last_others:
                 say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")

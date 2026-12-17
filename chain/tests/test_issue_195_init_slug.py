@@ -1,11 +1,11 @@
 """Init retries repository slugs until the configuration loader accepts them."""
+import json
 import contextlib
 import importlib
 import io
 import os
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +18,7 @@ cli = importlib.import_module("pr_chain_kit.cli")
 
 def check_init(dry_run):
     with tempfile.TemporaryDirectory() as tmp:
-        cfg = Path(tmp) / "pr-chain" / "pr-chain.toml"
+        cfg = Path(tmp) / "pr-chain" / "config" / "settings.json"
         answers = iter(["", "owner/bad repo", "owner/", "/repo", "a/b/c", "café/repo", "owner/name",
                         "org.valid/repo-name_1", tmp, "alice", "bot", "ci/tests"])
         prompts = []
@@ -39,7 +39,7 @@ def check_init(dry_run):
         if dry_run:
             assert not cfg.exists()
         else:
-            settings = tomllib.loads(cfg.read_text())
+            settings = json.loads(cfg.read_text())
             assert settings["repo"]["slug"] == "org.valid/repo-name_1"
             assert config.configure(settings, tmp).configured
 

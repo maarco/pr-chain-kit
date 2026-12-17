@@ -52,10 +52,11 @@ assert not cfg_dir.exists(), "dry run wrote configuration files"
 # The normal path writes the interview answers and bounded defaults, with sandboxing enabled.
 result, cfg_dir = run_init((), answers, path="stubs")
 assert result.returncode == 0, result.stderr
-config = (cfg_dir / "pr-chain.toml").read_text()
-assert "daily_token_cap = 500000" in config, config
-assert "require_sandbox = true" in config, config
-assert 'slug = "owner/project"' in config, config
+assert not (cfg_dir / "pr-chain.toml").exists(), "init writes one configuration folder, never a pr-chain.toml (#458)"
+config = json.loads((cfg_dir / "config" / "settings.json").read_text())
+assert config["limits"]["daily_token_cap"] == 500000, config
+assert config["agent"]["require_sandbox"] is True, config
+assert config["repo"]["slug"] == "owner/project", config
 
 # Matrix job names can contain commas. Pasting GitHub's JSON array must preserve
 # each name in either installation format, including when the wizard seeds an empty list.
@@ -65,7 +66,7 @@ for check_input, expected in ((json.dumps(matrix), matrix), ("package, ci/tests"
     check_answers = (*answers[:-1], check_input)
     result, cfg_dir = run_init((), check_answers, path="stubs")
     assert result.returncode == 0, result.stderr
-    assert tomllib.loads((cfg_dir / "pr-chain.toml").read_text())["accounts"]["checks"] == expected
+    assert json.loads((cfg_dir / "config" / "settings.json").read_text())["accounts"]["checks"] == expected
     with tempfile.TemporaryDirectory() as tmp:
         destination = pathlib.Path(tmp) / "shared"
         result, _ = run_init(("--shared", str(destination)), check_answers, path="stubs")

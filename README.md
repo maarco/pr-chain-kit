@@ -60,8 +60,11 @@ pr-chain init
 
 Alternatively, run each command with `uvx --from git+https://github.com/maarco/pr-chain-kit pr-chain` in place of
 `pr-chain`. `init` asks for the target's `owner/name`, local checkout, author and merger accounts, and required CI
-checks. It writes `~/.config/pr-chain/pr-chain.toml` and copies editable model files beside it. An existing config is
-not replaced unless you use `init --force`; back it up or edit it instead. `PR_CHAIN_CONFIG` selects another config.
+checks. It writes one configuration folder, `~/.config/pr-chain/config/`, whose `config.json` links the settings,
+workflow, models, prompts, GitHub, approval, environments and security files beside it. An existing folder is never
+replaced: edit its files, or run `pr-chain init DIR` for a second one and select it with `PR_CHAIN_CONFIG=DIR/config.json`.
+A `pr-chain.toml` from an older release no longer runs chains: convert it once with
+`pr-chain migrate-config OLD.toml NEW_DIR`.
 Enter checks as a comma-separated list such as `package,ci/tests`. If a name contains a comma, enter a JSON array
 such as `["package", "tests (ubuntu-latest, 3.14)"]` (or a `json:`-prefixed array).
 
@@ -71,7 +74,8 @@ landing path. New configs set a 500,000 daily token cap and enable reviewer sand
 
 ### 3. Configure the project
 
-Edit your config using [the commented template](pr-chain.toml) as a reference:
+Edit `settings.json` in your configuration folder. Its sections and keys are the ones described in
+[the commented template](pr-chain.toml):
 
 - Verify `[repo] slug`, `default_branch` and `checkout` point at the intended repository. Set its Python interpreter,
   `run_prefix`, source paths and `[[merge_checks]]` as appropriate for its actual local tests.
@@ -128,10 +132,10 @@ Stable release updates are off by default and require an explicit managed instal
 
 | What | Where |
 |---|---|
-| Your config | `~/.config/pr-chain/pr-chain.toml` (`PR_CHAIN_CONFIG` overrides it) |
-| Model choice per stage | `~/.config/pr-chain/models.json`, `commands.json`, `profiles.json` |
-| Prompts you edit on the board | `~/.config/pr-chain/prompts/<name>.md`; prompts you never edited keep updating with the kit |
-| Limits (PRs at once, rounds...) | `[limits]` in your `pr-chain.toml` |
+| Your config | `~/.config/pr-chain/config/config.json` (`PR_CHAIN_CONFIG` overrides it) |
+| Model choice per stage | `models.json` in the configuration folder |
+| Prompts you edit on the board | `prompts/<name>.md` in the configuration folder |
+| Limits (PRs at once, rounds...) | `limits` in the configuration folder's `settings.json` |
 | Stage execution location | Optional `[runner]` settings; see [runner guide](docs/RUNNERS.md) |
 | Run history, per-PR state, agent logs | `~/.local/state/pr-chain/work` |
 | Stage worktrees | `~/.local/state/pr-chain/wt`, removed when a chain ends |
