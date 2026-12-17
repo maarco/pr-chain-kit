@@ -1065,6 +1065,48 @@ class SharedIntakeTest(unittest.TestCase):
         saved = json.loads(state_path.read_text(encoding="utf-8"))
         self.assertIn("checkpoint configuration version does not match", saved["why"])
 
+    def test_resting_pr_checkpoint_warning_clears_after_validation(self):
+        number = 473
+        head = "b" * 40
+        self.add_resting_pr(number, head, head, 9_999_999_999)
+        self.pc.WORK = self.root
+        state_path = self.root / "prs" / str(number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"why": "cannot resume PR #473: checkpoint configuration version does not match"}),
+            encoding="utf-8",
+        )
+
+        def set_state(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.set_state = set_state
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        parked = self.claims[resource]
+        remote = SimpleNamespace(
+            claim_snapshot=parked,
+            manifest={
+                "workflow_state": {
+                    "saved_state": {
+                        "status": "RESTING",
+                        "head": head,
+                        "rest_until": 9_999_999_999,
+                    }
+                }
+            },
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(
+                    self.ctx, {"kind": "pr", "number": number, "requested": False}, parked
+                ),
+                (True, False),
+            )
+
+        self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["why"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
