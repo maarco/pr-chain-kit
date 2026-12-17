@@ -5535,10 +5535,6 @@ def _shared_batch_open_members(authority, batch):
                 if batch_member:
                     left_batch = True
                 continue
-            if active_recovery:  # a batch member held by a live owner joins this pass only once that owner is stale
-                observation = authority.observe_staleness(resource)
-                if not (observation and time.monotonic() >= observation.ready_at_monotonic):
-                    raise RuntimeError("still has an active batch owner; waiting for stale verification")
             info = _shared_batch_latest_info(number)
             state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
             branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
@@ -6286,11 +6282,7 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         return (b if after is None else after), False
     red = []  # the batch's checks do not speak for a member whose own required check is not green now
     for n in sorted(heads):
-        try:
-            res = kit.check_results(gh_json("pr", "view", str(n), "-R", REPO, "--json", "statusCheckRollup")["statusCheckRollup"] or [])
-        except Exception as exc:  # noqa: BLE001 -- a member whose checks cannot be read is not known green: it leaves the batch
-            log(f"#{n} checks unreadable: {str(exc)[:160]}")
-            res = {}
+        res = kit.check_results(gh_json("pr", "view", str(n), "-R", REPO, "--json", "statusCheckRollup")["statusCheckRollup"] or [])
         if any(res.get(c) not in BATCH_PASS for c in kit.CHECKS):
             red.append(n)
     if red:
@@ -6451,7 +6443,9 @@ def _batch_step_body(a):
                     live[n] = branch_head(info)
                     if info.get("baseRefName", CFG.branch) != CFG.branch:
                         stacked.add(n)  # its head carries the base branch's commits, which nobody approved for main
-            except Exception as e:  # noqa: BLE001 -- not in live: an open batch closes as changed and the others plan on
+            except RuntimeError as e:
+                if in_batch:  # nothing is decided about an open batch on a guess: the next lap looks again
+                    raise
                 log(f"#{n} unreadable, left for the next lap: {str(e)[:160]}")
                 continue
             if info["state"] != "OPEN":
