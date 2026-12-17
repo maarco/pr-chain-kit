@@ -18,7 +18,7 @@ os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("issue464_bad_member", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_authority
+shared_authority = importlib.import_module("shared_authority")
 
 
 def claim(number, lifecycle=shared_authority.ClaimLifecycle.WAITING, wake="status:BATCH-READY", pending=None):
@@ -87,7 +87,11 @@ class BadMember(unittest.TestCase):
         self.assertNotEqual(json.loads((self.work / "prs/1/STATE.json").read_text()).get("status"), "BATCH-READY")
 
     def test_author_outside_the_chain_leaves_only_that_member_out(self):
-        latest = lambda n: view(n, author={"login": "stranger"}) if n == 1 else view(n)
+        def latest(n):
+            if n == 1:
+                return view(n, author={"login": "stranger"})
+            return view(n)
+
         self.assertEqual(self.members({1: claim(1), 2: claim(2)}, latest), [2])
 
     def test_failed_gh_read_for_one_member_leaves_only_that_member_out(self):
@@ -98,7 +102,9 @@ class BadMember(unittest.TestCase):
         self.assertEqual(self.members({1: claim(1), 2: claim(2)}, latest), [2])
 
     def test_malformed_gh_answer_for_one_member_leaves_only_that_member_out(self):
-        latest = lambda n: None if n == 1 else view(n)
+        def latest(n):
+            return None if n == 1 else view(n)
+
         self.assertEqual(self.members({1: claim(1), 2: claim(2)}, latest), [2])
 
     def test_no_checkpoint_gate_for_one_member_leaves_only_that_member_out(self):
@@ -135,7 +141,10 @@ class BadMember(unittest.TestCase):
             return dict(b_, pr=None)
 
         green, red = next(iter(pc.BATCH_PASS)), next(iter(pc.BATCH_RED))
-        check = lambda rollup: {c: (red if rollup == ["bad"] else green) for c in pc.kit.CHECKS}
+
+        def check(rollup):
+            return {c: (red if rollup == ["bad"] else green) for c in pc.kit.CHECKS}
+
         chains = []
         with patch.object(pc, "WORK", self.work), patch.object(pc, "log", self.logged.append), \
                 patch.object(pc, "DRY", False), patch.object(pc, "gh_json", side_effect=gh_json), \

@@ -32,7 +32,10 @@ sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader))
 loader.exec_module(pc)
 # chain/ is on sys.path once pr-chain has loaded
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
+shared_authority = importlib.import_module("shared_authority")
+ClaimLifecycle = shared_authority.ClaimLifecycle
+ResourceIdentity = shared_authority.ResourceIdentity
+ResourceKind = shared_authority.ResourceKind
 
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 pc.log = lambda m: None
