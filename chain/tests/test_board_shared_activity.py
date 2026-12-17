@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory() as temp:
         board, WORK=work, refresh_pick=lambda: None, ledger_rows=list,
         spend=lambda *_args, **_kwargs: {"today": 0, "today_usd": 0, "today_runs": 0, "today_missing": 0,
                                          "by_end": {}, "by_end_usd": {}, "cur": 0, "cur_usd": 0, "cur_runs": []},
-        alive=lambda _pid: True, _procs=lambda: [],
+        alive=lambda _pid: True, _procs=list,
     ), patch.object(board.shared_activity, "process_start", return_value="old-process"), patch.object(
         board.github, "paused_until", return_value=None,
     ), patch.object(board.procs, "proc_cwds", side_effect=RuntimeError("process working folders unavailable")):
