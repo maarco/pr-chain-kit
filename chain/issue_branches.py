@@ -14,6 +14,8 @@ def remote_issue_branches(output, issue_states=None):
         if len(fields) != 2 or not fields[0] or not fields[1].startswith("refs/heads/"):
             continue
         branch = fields[1][len("refs/heads/"):]
+        if branch.startswith("pr-chain-"):
+            continue
         match = ISSUE_BRANCH.search(branch)
         if not match:
             continue
