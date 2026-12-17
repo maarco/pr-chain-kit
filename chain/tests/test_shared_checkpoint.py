@@ -542,6 +542,70 @@ class SharedCheckpointTest(unittest.TestCase):
 
         self.assertEqual(restored.manifest["stage"], "BUILD")
 
+    def test_adopted_legacy_checkpoint_restores_through_worker_path(self):
+        repo = make_repo(self.tmp / "legacy-worker-restore")
+        resource = self.resource
+        old_manifest = {"settings": {"accounts": {"checks": ["test (3.11)"]}}}
+        old_version = hashlib.sha256(
+            json.dumps(old_manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        ).hexdigest()
+        checkpoint = capture_checkpoint(
+            repo,
+            repository=resource.repository,
+            resource=resource,
+            generation="generation-1",
+            run_id="run-1",
+            stage="BUILD",
+            config_version=old_version,
+        )
+        manifest = {"settings": {"accounts": {"checks": ["package", "test (3.14)"]}}}
+        current_version = shared_steps.checkpoint_config_version(manifest)
+        state_path = self.tmp / "issues" / str(resource.number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"checkpoint_adopted_config_version": current_version}),
+            encoding="utf-8",
+        )
+        owner = SimpleNamespace(
+            snapshot=object(),
+            authority=object(),
+            resource=resource,
+            number=resource.number,
+            kind="issue",
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, WORK=self.tmp, WT_ROOT=self.tmp / "worktrees"),
+            shared=SimpleNamespace(
+                verified=True,
+                owner=owner,
+                workflow={},
+                config=manifest,
+            ),
+            counts={},
+        )
+
+        def validate_saved_checkpoint(_authority, _snapshot, _resource, _destination,
+                                      *, config_version, **_kwargs):
+            return validate_checkpoint(
+                repo,
+                checkpoint.commit_oid,
+                repository=resource.repository,
+                resource=resource,
+                generation="generation-1",
+                run_id="run-1",
+                config_version=config_version,
+            )
+
+        with patch.object(
+            shared_checkpoint,
+            "restore_for_resource",
+            side_effect=validate_saved_checkpoint,
+        ):
+            result = shared_steps._restore(ctx, "issue")
+
+        self.assertEqual(result, "restored", ctx.why if hasattr(ctx, "why") else "")
+        self.assertEqual(ctx.shared.restored_stage, "BUILD")
+
     def test_real_authority_publishes_checkpoint_and_another_clone_restores_it(self):
         remote, repo = make_remote_repo(self.tmp / "remote-case")
         resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 11)
