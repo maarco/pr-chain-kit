@@ -1202,7 +1202,8 @@ def lane_info(n, led, run=None):
     offset = run.get("log_offset", 0) if run else 0
     if type(offset) is not int or offset < 0:
         offset = 0
-    mine = [ln for ln in log_lines(rl if rl.exists() else None, offset) if f"#{n} " in ln]
+    source = rl if rl.exists() else None
+    mine = [ln for ln in log_lines(source, offset if source else 0) if f"#{n} " in ln]
     step = step_of(mine[-1].split("] ", 1)[-1]) if mine else None
     started = st.get("started", "")
     done = [dict(step=LEDGER_STEP[r["stage"]], verdict=r.get("verdict") or r.get("status") or "", ts=r.get("ts", "")[11:16])
