@@ -51,6 +51,12 @@ with tempfile.TemporaryDirectory() as tmp:
         retry = board.issue_chain(77)["retry"]
     assert retry.get("auto_retry") is True, retry
     assert 890 <= retry["cooldown_seconds"] <= 900, retry
+    migrated = chain.migrate_build_failure(77, state, history)
+    assert migrated["status"] == "BUILD-ERROR", migrated
+    with patch.object(chain, "build_history", return_value=history):
+        migrated_retry = board.issue_chain(77)["retry"]
+    assert migrated_retry.get("auto_retry") is True, migrated_retry
+    assert 890 <= migrated_retry["cooldown_seconds"] <= 900, migrated_retry
     subprocess.run(
         [node, str(pathlib.Path(__file__).with_suffix(".mjs"))], check=True
     )
