@@ -21,7 +21,7 @@ def main():
     )
     assert result.returncode != 0
     assert result.stdout == ""
-    assert result.stderr == "pr-chain.toml [accounts] must be a table\n", result.stderr
+    assert result.stderr == "settings [accounts] must be a table\n", result.stderr
     print("accounts config: non-table value rejected with a direct error: ok")
 
 

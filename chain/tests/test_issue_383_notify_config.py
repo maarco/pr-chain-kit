@@ -19,7 +19,7 @@ def main():
         try:
             cfg.load({"notify": value}, env={}, near=ROOT, fallback=ROOT)
         except SystemExit as exc:
-            assert str(exc) == "pr-chain.toml [notify] must be a table"
+            assert str(exc) == "settings [notify] must be a table"
         else:
             raise AssertionError(f"accepted invalid notify value: {value!r}")
     for data, expected in (({}, ""), ({"notify": {}}, ""), ({"notify": {"command": "page"}}, "page")):
@@ -33,7 +33,7 @@ def main():
         env=env, capture_output=True, text=True, check=False,
     )
     assert result.returncode != 0
-    assert result.stderr == "pr-chain.toml [notify] must be a table\n", result.stderr
+    assert result.stderr == "settings [notify] must be a table\n", result.stderr
     print("notify config: malformed values rejected, valid tables load: ok")
 
 

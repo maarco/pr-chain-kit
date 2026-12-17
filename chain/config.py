@@ -1,4 +1,6 @@
-"""One config file for everything project-specific: pr-chain.toml at the repo root (or $PR_CHAIN_CONFIG).
+"""Everything project-specific comes from one configuration folder: the config.json that $PR_CHAIN_CONFIG names
+(default ~/.config/pr-chain/config/config.json, written by `pr-chain init`). The kit's pr-chain.toml is only the stock
+settings a new folder starts from; it is never run.
 
 Importing this module reads nothing: CFG starts unconfigured, with every folder pointing at os.devnull. One call fills it.
   configure_standalone()      the bin/ scripts and `pr-chain init`: the file, then KIT_* / PR_CHAIN_* variables win over it
@@ -97,15 +99,15 @@ def parse_required_checks(
 def _sandbox_profiles(raw):
     """Validate the deliberately small, fail-closed profile format."""
     if not isinstance(raw, dict):
-        raise SystemExit("pr-chain.toml [agent].sandbox_profiles must be a table")
+        raise SystemExit("settings [agent].sandbox_profiles must be a table")
     profiles = {}
     fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend"}
     for name, values in raw.items():
         if not isinstance(name, str) or not name or not isinstance(values, dict):
-            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} must be a named table")
+            raise SystemExit(f"settings sandbox profile {name!r} must be a named table")
         unknown = set(values) - fields
         if unknown:
-            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
+            raise SystemExit(f"settings sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
         writable = values.get("writable", [])
         allowlist = values.get("env_allowlist")
         if not isinstance(writable, list) or not all(isinstance(path, str) and path for path in writable):
@@ -146,7 +148,7 @@ class Cfg:
         repo = data.get("repo", {})
         acc = data.get("accounts", {})
         if not isinstance(acc, dict):
-            raise SystemExit("pr-chain.toml [accounts] must be a table")
+            raise SystemExit("settings [accounts] must be a table")
         paths = data.get("paths", {})
         labels = data.get("labels", {})
         chlog = data.get("changelog", {})
@@ -157,7 +159,7 @@ class Cfg:
         proj = data.get("project", {})
         notify = data.get("notify", {})
         if not isinstance(notify, dict):
-            raise SystemExit("pr-chain.toml [notify] must be a table")
+            raise SystemExit("settings [notify] must be a table")
         updates = data.get("updates", {})
         budgets = data.get("budgets", {})
         tools = data.get("tools", {})
@@ -178,7 +180,7 @@ class Cfg:
 
         self.slug = env.get("KIT_REPO") or repo.get("slug", "")
         if not isinstance(self.slug, str):
-            raise SystemExit("pr-chain.toml [repo] slug must be a string")
+            raise SystemExit("settings [repo] slug must be a string")
         self.owner, _, self.name = self.slug.partition("/")
         # unset, malformed or the template placeholder: not configured. Nothing crashes; callers check this flag.
         self.configured = bool(SLUG_RE.match(self.slug)) and self.slug != TEMPLATE_SLUG
@@ -200,7 +202,7 @@ class Cfg:
         else:
             configured_checks = acc.get("checks", [])
             if not isinstance(configured_checks, list) or any(not isinstance(check, str) for check in configured_checks):
-                raise SystemExit("pr-chain.toml accounts.checks must be an array of check names (strings)")
+                raise SystemExit("settings accounts.checks must be an array of check names (strings)")
             self.checks = tuple(configured_checks)
 
         if standalone:
@@ -216,7 +218,7 @@ class Cfg:
         self.board_config = _p(paths["board_config"], near, fallback) if paths.get("board_config") else ""
         allowed_hosts = board.get("allowed_hosts", [])
         if not isinstance(allowed_hosts, list) or any(not isinstance(host, str) or not host for host in allowed_hosts):
-            raise SystemExit("pr-chain.toml [board] allowed_hosts must be a list of nonempty host strings")
+            raise SystemExit("settings [board] allowed_hosts must be a list of nonempty host strings")
         self.board_allowed_hosts = tuple(host.lower() for host in allowed_hosts)
         self.lane_status_dir = _p(paths["lane_status_dir"], near, fallback) if paths.get("lane_status_dir") else None  # <dir>/*<pr>*/STATUS.md of other writers
         # models.json; commands.json and profiles.json are read from the same folder
@@ -230,7 +232,7 @@ class Cfg:
 
         self.ui_enabled = ui.get("enabled", True)
         if not isinstance(self.ui_enabled, bool):
-            raise SystemExit("pr-chain.toml [ui] enabled must be a boolean")
+            raise SystemExit("settings [ui] enabled must be a boolean")
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")
@@ -243,36 +245,36 @@ class Cfg:
         # [land]: "pr" lands each approved PR on its own; "batch" lands approved PRs together through one batch PR
         self.land_mode = land.get("mode", "pr")
         if self.land_mode not in ("pr", "batch"):
-            logging.getLogger(__name__).warning('pr-chain.toml [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
+            logging.getLogger(__name__).warning('settings [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
             self.land_mode = "pr"
         age = land.get("max_base_age_hours", 48)
         if type(age) not in (int, float) or not (math.isfinite(age) and age >= 0):
-            raise SystemExit(f"pr-chain.toml [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
+            raise SystemExit(f"settings [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
         self.max_base_age_hours = float(age)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
         # only a value from the file is checked: loading the defaults needs no git
         if land.get("batch_branch_prefix") and subprocess.run(
                 ["git", "check-ref-format", "--branch", f"{self.batch_branch_prefix}-x"], capture_output=True).returncode:
-            raise SystemExit(f"pr-chain.toml [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
+            raise SystemExit(f"settings [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
 
         self.gh = str(tools.get("gh") or "")  # [tools] gh: the gh binary; empty = the first gh on PATH
         deny_prefixes = agent.get("env_deny_prefixes", [])
         if not isinstance(deny_prefixes, list) or any(not isinstance(p, str) or not p for p in deny_prefixes):
-            raise SystemExit("pr-chain.toml [agent].env_deny_prefixes must be a list of nonempty strings")
+            raise SystemExit("settings [agent].env_deny_prefixes must be a list of nonempty strings")
         self.env_deny_prefixes = tuple(deny_prefixes)
         agent_env = agent.get("env", {})
         if not isinstance(agent_env, dict):
-            raise SystemExit("pr-chain.toml [agent].env must be a table")
+            raise SystemExit("settings [agent].env must be a table")
         self.agent_env = dict(agent_env)
         # [agent] env_allowlist: when set (even empty) a stage agent sees only these names plus [agent] env. None = off.
         allowlist = agent.get("env_allowlist")
         if allowlist is not None and (not isinstance(allowlist, list) or not all(isinstance(key, str) for key in allowlist)):
-            raise SystemExit("pr-chain.toml [agent].env_allowlist must be a list of names")
+            raise SystemExit("settings [agent].env_allowlist must be a list of names")
         self.env_allowlist = tuple(allowlist) if allowlist is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         controls = agent.get("supervised_controls", False)
         if not isinstance(controls, bool):
-            raise SystemExit("pr-chain.toml [agent].supervised_controls must be a boolean")
+            raise SystemExit("settings [agent].supervised_controls must be a boolean")
         self.supervised_controls = controls
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
@@ -280,7 +282,7 @@ class Cfg:
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
             if not isinstance(role, str) or not isinstance(name, str) or name not in self.sandbox_profiles:
-                raise SystemExit(f"pr-chain.toml [agent].stage_profiles.{role}: unknown sandbox profile {name!r}")
+                raise SystemExit(f"settings [agent].stage_profiles.{role}: unknown sandbox profile {name!r}")
 
         self.tripwire_file = _p(trip["settings_file"], near, fallback) if trip.get("settings_file") else None
 
@@ -301,15 +303,15 @@ class Cfg:
 
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):
-            raise SystemExit("pr-chain.toml [dependencies] must be a table")
+            raise SystemExit("settings [dependencies] must be a table")
         raw_dep_authors = deps.get("authors", list(DEFAULT_DEP_AUTHORS))
         if not isinstance(raw_dep_authors, list) or not all(isinstance(a, str) and a.strip() for a in raw_dep_authors):
-            raise SystemExit("pr-chain.toml [dependencies].authors must be a list of non-empty strings")
+            raise SystemExit("settings [dependencies].authors must be a list of non-empty strings")
         self.dep_authors = tuple(raw_dep_authors)
         dep_policy = deps.get("land_policy", "major_human")
         if dep_policy not in VALID_LAND_POLICIES:
             raise SystemExit(
-                f"pr-chain.toml [dependencies].land_policy = {dep_policy!r}: must be one of {', '.join(VALID_LAND_POLICIES)}"
+                f"settings [dependencies].land_policy = {dep_policy!r}: must be one of {', '.join(VALID_LAND_POLICIES)}"
             )
         self.dep_land_policy = dep_policy
         dep_paths_re = str(deps.get("human_paths_regex", "") or "")
@@ -317,7 +319,7 @@ class Cfg:
             try:
                 re.compile(dep_paths_re)
             except re.error as exc:
-                raise SystemExit(f"pr-chain.toml [dependencies].human_paths_regex is not a valid regex: {exc}") from None
+                raise SystemExit(f"settings [dependencies].human_paths_regex is not a valid regex: {exc}") from None
         self.dep_human_paths_re = dep_paths_re
 
 
@@ -354,7 +356,7 @@ def _configure_manifest(path):
 
 
 def configure_standalone() -> Cfg:
-    """The bin/ scripts' entry: pr-chain.toml, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
+    """The bin/ scripts' entry: the configuration folder, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
     path = _cfg_path()
     if path.suffix.lower() == ".json":
         return _configure_manifest(path.resolve())
@@ -411,11 +413,11 @@ def prompt_names() -> list:
 
 
 def load_flow() -> dict:
-    """flow.json with pr-chain.toml [limits] applied on top (the flow itself always comes from the kit)."""
+    """flow.json with settings [limits] applied on top (the flow itself always comes from the kit)."""
     flow = json.loads(FLOW_FILE.read_text())
     for k, v in CFG.limits.items():
         if k not in flow["limits"]:
-            raise SystemExit(f"pr-chain.toml [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
+            raise SystemExit(f"settings [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v
     agent_limit(flow["limits"]["agent_timeout_minutes"]["value"], "agent_timeout_minutes")
     agent_limit(flow["limits"]["daily_token_cap"]["value"], "daily_token_cap")

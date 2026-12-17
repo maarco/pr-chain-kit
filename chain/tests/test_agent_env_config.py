@@ -17,7 +17,7 @@ for value in ('"bad"', '[]', '[["KEY", "value"]]', '42', 'true'):
     env["PR_CHAIN_CONFIG"] = fixture_config.make({"agent": {"env": json.loads(value)}})
     result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     assert result.returncode != 0
-    assert result.stderr.strip() == "pr-chain.toml [agent].env must be a table", result.stderr
+    assert result.stderr.strip() == "settings [agent].env must be a table", result.stderr
     assert not result.stdout
 
 for settings, expected in (({}, "{}"), ({"agent": {"env": {}}}, "{}"),

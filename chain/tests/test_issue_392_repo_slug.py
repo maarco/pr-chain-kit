@@ -22,7 +22,7 @@ def main():
         try:
             configure({"repo": {"slug": value}})
         except SystemExit as exc:
-            assert str(exc) == "pr-chain.toml [repo] slug must be a string"
+            assert str(exc) == "settings [repo] slug must be a string"
         else:
             raise AssertionError(f"accepted invalid slug: {value!r}")
     for settings, expected in (({}, ""), ({"repo": {"slug": ""}}, ""),
@@ -35,7 +35,7 @@ def main():
     result = subprocess.run([sys.executable, "-B", "-c", "import config; config.configure_standalone()"],
                             env=env, capture_output=True, text=True, check=False)
     assert result.returncode != 0
-    assert result.stderr == "pr-chain.toml [repo] slug must be a string\n", result.stderr
+    assert result.stderr == "settings [repo] slug must be a string\n", result.stderr
     env["KIT_REPO"] = "owner/name"
     result = subprocess.run([sys.executable, "-B", "-c", "import config; assert config.configure_standalone().slug == 'owner/name'"],
                             env=env, capture_output=True, text=True, check=False)
