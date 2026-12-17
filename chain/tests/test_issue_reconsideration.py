@@ -88,7 +88,7 @@ class Reconsideration(unittest.TestCase):
                 with patch.object(pc, "pid_alive", return_value=False):
                     self.assertIn("already tried", pc.local_issue_work(701))
 
-    def test_legacy_unreproduced_retries_after_issue_edit_only_under_cap(self):
+    def test_legacy_unreproduced_issue_edit_does_not_retry_without_fingerprint(self):
         failure_at = 1000
         now = failure_at + 10 * 24 * 3600
         issue = {
@@ -121,7 +121,7 @@ class Reconsideration(unittest.TestCase):
                 issue["updatedAt"] = time.strftime(
                     "%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at + 2 * 24 * 3600)
                 )
-                self.assertIsNone(pc.local_issue_work(701))
+                self.assertIn("already tried", pc.local_issue_work(701))
                 saved = json.loads(state.read_text())
                 saved["reconsiderations"] = pc.ISSUE_RECONSIDER_CAP
                 state.write_text(json.dumps(saved))
