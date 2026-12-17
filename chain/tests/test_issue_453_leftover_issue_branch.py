@@ -28,6 +28,50 @@ loader.exec_module(pc)
 
 
 class IssueBranchPicker(unittest.TestCase):
+    def test_same_named_merged_fork_pr_does_not_hold_stale_origin_branch(self):
+        issue = {"number": 457, "title": "stale origin branch", "labels": [{"name": "bug"}], "assignees": []}
+        branch = "fix/issue-457-fork-collision"
+        sha = "f" * 40
+        pull_requests = [{
+            "number": 903,
+            "headRefName": branch,
+            "state": "MERGED",
+            "mergedAt": "2026-12-01T00:00:00Z",
+            "isCrossRepository": True,
+        }]
+        now = time.time()
+        commit_reads = []
+
+        class FakeGitHub:
+            def prs(self, state="open", **_kwargs):
+                return pull_requests if state == "all" else []
+
+        def sh(*args, **_kwargs):
+            output = f"{sha}\trefs/heads/{branch}\n" if "ls-remote" in args else ""
+            return SimpleNamespace(stdout=output, returncode=0)
+
+        def commit_read(key, _ttl, *_args):
+            commit_reads.append(key)
+            committed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 4 * 86400))
+            return {"commit": {"committer": {"date": committed}}}
+
+        output = io.StringIO()
+        with (
+            patch.object(pc, "open_issues", return_value=[issue]),
+            patch.object(pc, "list_prs", return_value=[]),
+            patch.object(pc, "gh_client", return_value=FakeGitHub()),
+            patch.object(pc, "gh_cached", side_effect=commit_read),
+            patch.object(pc, "local_issue_work", return_value=None),
+            patch.object(pc, "build_history", return_value={}),
+            patch.object(pc, "sh", side_effect=sh),
+            contextlib.redirect_stdout(output),
+        ):
+            picked = pc.pick_issue()
+
+        self.assertEqual(picked, 457)
+        self.assertEqual(len(commit_reads), 1)
+        self.assertIn(f"{branch}: no PR", output.getvalue())
+
     def test_stale_orphan_is_reclaimed_and_pr_states_are_distinguished(self):
         issues = [
             {"number": number, "title": title, "labels": [{"name": "bug"}], "assignees": []}
