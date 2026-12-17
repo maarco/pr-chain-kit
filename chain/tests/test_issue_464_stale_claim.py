@@ -31,7 +31,8 @@ loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chai
 sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader))
 loader.exec_module(pc)
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind  # noqa: E402  chain/ is on sys.path now
+# chain/ is on sys.path once pr-chain has loaded
+from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 pc.log = lambda m: None
@@ -96,7 +97,7 @@ def scenario(local, claims, listed, heads=()):
     batch = {"pr": 900, "heads": {str(n): f"h{n}" for n in heads}}
     try:
         admitted = [m[0] for m in pc._shared_batch_open_members(FakeAuthority(claims), batch)]
-    except Exception as exc:  # a raise fails the whole lap, so every member goes on with it
+    except RuntimeError as exc:  # a raise fails the whole lap, so every member goes on with it
         return f"raised: {str(exc)[:90]}", None
     return admitted, sorted(pc.batch_ready())
 
