@@ -44,16 +44,28 @@ def user_config_path() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain" / "pr-chain.toml"
 
 
+def user_manifest_path() -> Path:
+    """~/.config/pr-chain/config/config.json, where `pr-chain init` writes the configuration. Read at call time."""
+    return user_config_path().parent / "config" / "config.json"
+
+
+# The TOML-only mode is gone (#458): chains and the loop run from the config.json manifest and nothing else.
+LOCAL_MODE_REMOVED = ("pr-chain: this configuration is a pr-chain.toml, and running chains from a pr-chain.toml was removed "
+                      "(#458). Convert it once with `pr-chain migrate-config OLD.toml NEW_DIR`, then set "
+                      "PR_CHAIN_CONFIG=NEW_DIR/config.json. A new setup: `pr-chain init`.")
+
+
 def state_home() -> Path:
     """The default folder for work + worktrees. Read at call time, not import."""
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "pr-chain"
 
 
 def _cfg_path() -> Path:
-    """PR_CHAIN_CONFIG, else <kit>/pr-chain.local.toml (a clone), else ~/.config/pr-chain/pr-chain.toml, else the template."""
+    """PR_CHAIN_CONFIG, else <kit>/pr-chain.local.toml (a clone), else ~/.config/pr-chain/config/config.json (what
+    `pr-chain init` writes), else an old ~/.config/pr-chain/pr-chain.toml (read-only commands still open it), else the template."""
     if os.environ.get("PR_CHAIN_CONFIG"):
         return Path(os.environ["PR_CHAIN_CONFIG"])
-    for c in (ROOT / "pr-chain.local.toml", user_config_path()):
+    for c in (ROOT / "pr-chain.local.toml", user_manifest_path(), user_config_path()):
         if c.exists():
             return c
     return ROOT / "pr-chain.toml"
