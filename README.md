@@ -82,9 +82,9 @@ Edit your config using [the commented template](pr-chain.toml) as a reference:
 - The shipped `models.json` selects Claude commands for every stage. To use Codex, edit the stage entries in the
   copied `models.json` to `cmd:` names from the adjacent `commands.json`, or use the board. Check the command, model,
   shell and CLI login work in your environment. See [model settings](docs/OPERATOR.md#commands).
-- On Linux, the legacy reviewer guard requires `[agent] require_sandbox = false` without macOS `sandbox-exec`.
-  This relies on a post-run clean-worktree check; it does not prevent writes. Optional Linux sandbox profiles are
-  described in the config template. On macOS the default requires `sandbox-exec`.
+- Reviewers run in a read-only sandbox by default: `sandbox-exec` on macOS, bubblewrap (`bwrap`) on Linux.
+  `[agent] require_sandbox = false` lets them run without one; the chain then relies on a post-run clean-worktree check,
+  which does not prevent writes. Optional Linux sandbox profiles are described in the config template.
 - Set `[ui] enabled = false` if you do not want UI review. Otherwise configure a project-specific stack script,
   frontend and screenshot settings; the template's example stack serves the kit's board, not your application.
 - Review `[changelog]`, `[labels]`, and `[limits]` for your repo. Agents run unattended with permission prompts off;
@@ -114,7 +114,8 @@ pr-chain board &                     # http://127.0.0.1:8790
 The dry run does not exercise agent execution or the full CI and landing path. Verify those with a suitable test PR
 and inspect its results before starting the unattended loop. `pr-chain run <pr> --land` runs the chain for real and can
 push, comment, approve and merge. In batch mode it can instead leave an approved PR `BATCH-READY`; `pr-chain resume`
-advances waiting PRs and batches and can write to GitHub. Each `pr-chain loop` lap calls `resume` and picks work:
+advances waiting PRs and batches and can write to GitHub. `pr-chain loop` picks work and keeps up to two `resume`
+processes going beside it:
 
 ```bash
 pr-chain run <pr> --land             # real run
@@ -147,7 +148,7 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 |---|---|
 | `[repo] run_prefix` | Prefix for the merge-time lint and test commands, e.g. `["uv", "run", "--project", "{wt}", "--"]`. Empty: the configured python. |
 | `[paths] models_file` | Which model runs each stage (`commands.json` and `profiles.json` sit beside it). The board edits the same file. `init` points it at `~/.config/pr-chain/`. |
-| `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` with writes to the checkout denied. On Linux set this to `false`: then a reviewer that changed the worktree has its verdict thrown out. |
+| `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. With `false` they can run without a sandbox, and a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
@@ -218,6 +219,7 @@ docs/                OPERATOR.md (running it), design.md (why it is built this w
 
 ```bash
 for t in chain/tests/test_*.py; do python3 -B "$t"; done
+python3 -m pytest -q $(python3 -B chain/check_test_discovery.py)   # the modules that only run under pytest
 ```
 
 The suite uses scratch repositories; tests may run real tools, downloads and a browser, but never need a GitHub login.
