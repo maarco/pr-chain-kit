@@ -52,4 +52,13 @@ assert state["current"]["agent"]["dir"] == "r1-review", state
 assert state["log"] == ["[00:00:00] #123 review started"]
 assert state["current"]["agent"]["events"] == [], state["current"]["agent"]
 assert "No agent output yet." in board.PAGE
+
+# A prior stage remains on disk while the shared run has advanced to review.
+run.rename(run.with_name(run.name + ".old"))
+old_stage = WORK / "prs" / "123" / "r1-fix"
+old_stage.mkdir()
+(old_stage / "brief.md").write_text("previous stage")
+os.utime(old_stage, (started - 0.005, started - 0.005))
+state = board.state()
+assert state["current"]["agent"]["dir"] == "", state
 print("PASS")
