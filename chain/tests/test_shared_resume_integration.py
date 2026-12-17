@@ -6,6 +6,7 @@ pytest dependency is needed.
 """
 
 from __future__ import annotations
+import fixture_config  # noqa: E402,I001
 
 import json
 import os
@@ -17,7 +18,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "chain" / "tests" / "test-config.toml"
+CONFIG = Path(fixture_config.path())
 TEST_FILE = Path(__file__).resolve()
 REPO_SLUG = "example-org/example-repo"
 ISSUE = 7
@@ -412,10 +413,8 @@ def child(mode: str, root: Path, clone: Path, controller_dir: Path) -> None:
         if observation is None or fake_time[0] < observation.ready_at_monotonic:
             raise AssertionError("test observer did not establish a stale issue owner")
 
-        def build_issue(
-            number, _a, *, shared=False, restore_worktree=None, restore_state=None
-        ):
-            if not shared or number != ISSUE:
+        def build_issue(number, _a, *, restore_worktree=None, restore_state=None):
+            if number != ISSUE:
                 raise AssertionError("shared build did not receive the issue identity")
             if restore_worktree is None or not Path(restore_worktree).is_dir():
                 raise AssertionError("issue build did not receive a restored worktree")

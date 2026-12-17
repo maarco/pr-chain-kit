@@ -1,4 +1,5 @@
 """Retrying a human gate and a rate-limited resume with stubbed GitHub."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -10,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("issue216_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
@@ -77,24 +78,24 @@ class GateRetry(unittest.TestCase):
                 pc.human_gate(1, "h0", self.verdict, None)
             push.assert_not_called()
 
-    def test_resume_other_error_remains_error(self):
-        with patch.object(pc, "pr_info", side_effect=RuntimeError("gh: permission denied")), \
-                patch.object(pc, "STOPFILE", self.work / "stop"), patch.object(pc, "log"), \
-                patch.object(pc, "chain_label"), patch.object(pc, "ledger"), patch.object(pc, "release"), \
-                patch.object(pc, "cleanup_pr"):
-            pc.resume_all(None)
-            self.assertEqual(json.loads(self.state.read_text())["status"], "ERROR")
-
     def test_resume_rate_limit_preserves_state_and_retries(self):
+        handed = []
+
+        def run(g, number, a, entry=None, context=None, **kw):
+            handed.append(number)
+            return "RECOVERY-RETRY"
+
         with patch.object(pc, "pr_info", side_effect=[RuntimeError("gh api graphql: API rate limit exceeded"),
                                                        {"state": "OPEN", "author": {"login": "owner"}}]), \
-                patch.object(pc, "OUR_AUTHORS", {"owner"}), patch.object(pc, "branch_head", return_value="h0"), \
-                patch.object(pc, "human_signal", return_value=(None, None)) as signal, \
+                patch.object(pc.chain_engine, "run", side_effect=run), \
+                patch.object(pc.chain_engine.shared_steps, "init"), \
+                patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=[]), \
                 patch.object(pc, "STOPFILE", self.work / "stop"), patch.object(pc, "log"):
-            pc.resume_all(None)
+            pc.shared_resume_all(types.SimpleNamespace())
             self.assertEqual(json.loads(self.state.read_text()), self.original)
-            pc.resume_all(None)
-            signal.assert_called_once()
+            self.assertEqual(handed, [1])
+            pc.shared_resume_all(types.SimpleNamespace())
+            self.assertEqual(handed, [1, 1])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """One gh resolver: config [tools] gh, else the first gh on PATH, else the old fixed paths. The board, bin/pr-chain's
 sh(), the agent-kit and the janitor all use it, so a gh shim first on PATH is the gh that runs. Scratch dirs only."""
+import fixture_config  # noqa: E402,I001
+import json
 import os
 import pathlib
 import shutil
@@ -19,7 +21,18 @@ shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
 emptydir = d / "empty"
 emptydir.mkdir()
 env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
-cfgfile = str(root / "chain/tests/test-config.toml")
+cfgfile = fixture_config.path()
+
+
+def config_folder(**sections):
+    """A private configuration folder: the stock test settings with these sections replaced, every folder under d."""
+    settings = json.loads((root / "chain/tests/test-settings.json").read_text())
+    settings["paths"] = {"work": str(d / "work"), "worktree_root": str(d / "wt")}
+    settings.update(sections)
+    return fixture_config.make(settings)
+
+
+tools_cfg = config_folder(tools={"gh": "/opt/custom/gh"})
 
 
 def child(code, path, **extra):
@@ -42,8 +55,8 @@ got = child(CH + "config.configure_standalone()\nprint(config.gh_bin())", PATH_S
 assert got == str(shim), f"gh_bin with a shim on PATH: {got}"
 
 # 2. [tools] gh wins over PATH (host settings)
-got = child(CH + "config.configure({'tools': {'gh': '/opt/custom/gh'}}, sys.argv[1] if len(sys.argv) > 1 else '.')\n"
-            "print(config.gh_bin())", PATH_SHIM)
+got = child(CH + "config.configure_standalone()\n"
+            "print(config.gh_bin())", PATH_SHIM, PR_CHAIN_CONFIG=tools_cfg)
 assert got == "/opt/custom/gh", f"[tools] gh must win: {got}"
 
 # 3. nothing on PATH and no config: a usable name or old fixed path, never an error
@@ -75,8 +88,6 @@ assert 'run("gh"' not in src and '["gh"' not in src, "janitor and land_pr must n
 assert "/opt/homebrew/bin/gh" not in (root / "bin/pr-chain-board").read_text(), "board must not prefer a fixed path"
 
 # fold.py resolves the configured gh even when PATH contains no gh; subprocess is mocked, so this cannot reach GitHub.
-fold_config = d / "fold.toml"
-fold_config.write_text((root / "chain/tests/test-config.toml").read_text() + '\n[tools]\ngh = "/opt/custom/gh"\n')
 fold = str(root / "agent-kit/land/fold.py")
 code = """import runpy, subprocess, sys
 from types import SimpleNamespace
@@ -96,6 +107,6 @@ assert len(reads) == 1, calls
 assert all(c[0][0] == "/opt/custom/gh" for c in calls), calls
 print(reads[0][0][0])
 """.replace("FOLD_PATH", repr(fold))
-got = child(code, str(emptydir), PR_CHAIN_CONFIG=str(fold_config), PR_CHAIN_STATE_DIR=str(d / "state"))
+got = child(code, str(emptydir), PR_CHAIN_CONFIG=tools_cfg, PR_CHAIN_STATE_DIR=str(d / "state"))
 assert got == "/opt/custom/gh", f"fold.py gh: {got}"
 print("PASS")

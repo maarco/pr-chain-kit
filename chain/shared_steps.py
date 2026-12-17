@@ -39,10 +39,6 @@ def _settings(ctx, node=None):
     return (workflow.get("nodes") or {}).get(node or ctx.node, {}).get("settings") or {}
 
 
-def _runtime(ctx):
-    return ctx.shared
-
-
 def _new_authority(ctx):
     injected = ctx.external_context.get("authority")
     if injected is not None:
@@ -62,13 +58,12 @@ def _new_authority(ctx):
 
 
 def init(ctx):
-    """Install an inert runtime in legacy runs and a lazily connected one in split-config runs."""
+    """Install the lazily connected runtime for split-config runs."""
     manifest = getattr(config, "SHARED_CONFIG", None)
-    enabled = isinstance(manifest, dict)
-    workflow = manifest.get("workflow") if enabled else None
+    workflow = manifest.get("workflow")
     injected = dict(ctx.external_context or {})
     ctx.shared = SimpleNamespace(
-        enabled=enabled,
+        enabled=True,
         config=manifest,
         workflow=workflow if isinstance(workflow, dict) else {},
         authority=injected.get("authority"),
@@ -197,7 +192,7 @@ def _run_identity(ctx):
 
 def checkpoint_config_version(manifest):
     """Fingerprint shared recovery policy independently of controller installation paths."""
-    data = deepcopy(manifest or {})
+    data = deepcopy(manifest)
     environments = data.get("environments")
     if isinstance(environments, dict):
         environments.pop("records", None)
@@ -416,7 +411,7 @@ def _reconcile_pending_effect(ctx, snapshot):
     authority = _authority(ctx)
     try:
         from shared_publisher import reconcile_pending_publication
-        if not reconcile_pending_publication(authority, snapshot, (ctx.shared.config or {}).get("github", {})):
+        if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {})):
             return False
         latest = authority.read(snapshot.record.resource)
         if latest is None or latest.record.generation != snapshot.record.generation:
@@ -473,7 +468,7 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
         from shared_visibility import Visibility
     except ImportError:
         return
-    github = (ctx.shared.config or {}).get("github", {})
+    github = ctx.shared.config.get("github", {})
     heartbeat = event_id.startswith("heartbeat:")
     if heartbeat:
         cadence = float(github.get("progress_update_interval_seconds", 900))
@@ -1189,8 +1184,6 @@ def remote_resume_candidates(ctx):
     """Find parked PRs whose latest workflow state exists only in remote checkpoints."""
     from shared_checkpoint import CheckpointConfigurationMismatch
 
-    if not ctx.shared.enabled:
-        return []
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
     if not statuses:
         statuses = {"AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY"}
@@ -1755,9 +1748,6 @@ def _explicit_issue_pick_outcome(ctx, number, route):
 
 
 def shared_select(ctx, args):
-    if not ctx.shared.enabled:
-        ctx.why = "shared workflow was selected without a split manifest"
-        return "error"
     if ctx.pc.STOPFILE.exists():
         ctx.why = "STOP file"
         return "error"
@@ -2309,7 +2299,6 @@ def shared_build(ctx, args):
         result = ctx.pc.build_issue(
             owner.number,
             ctx.a,
-            shared=True,
             restore_worktree=getattr(restored, "worktree", None),
             restore_state=getattr(ctx.shared, "restored_state", None),
         )
@@ -3017,7 +3006,7 @@ def before_node(ctx, node):
     owner = ctx.shared.owner
     if owner is None or ctx.pc.DRY:
         return True
-    github = (ctx.shared.config or {}).get("github", {})
+    github = ctx.shared.config.get("github", {})
     stage = node.get("settings", {}).get("state_label")
     if not stage:
         stage = github.get("stage_aliases", {}).get(ctx.node, ctx.node)

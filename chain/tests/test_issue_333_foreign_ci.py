@@ -1,4 +1,5 @@
 """Foreign-platform test failures should reach a fixer with their traceback."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -13,12 +14,13 @@ ROOT = Path(__file__).resolve().parents[2]
 class ForeignCi(unittest.TestCase):
     def test_default_chain_hands_readable_failure_to_fixer(self):
         with tempfile.TemporaryDirectory() as tmp:
-            os.environ.update(PR_CHAIN_CONFIG=str(ROOT / 'chain/tests/test-config.toml'), KIT_WORK=tmp,
+            os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp,
                               PR_CHAIN_WT_ROOT=str(Path(tmp) / 'wt'))
             os.environ.pop('PR_CHAIN_ENGINE', None)
             loader = importlib.machinery.SourceFileLoader('issue333', str(ROOT / 'bin/pr-chain'))
             pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
             loader.exec_module(pc)
+            fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
             pc.DRY = False
             pc.CHECKS = ('ci/tests',)
             pc.OUR_AUTHORS = ['owner']
@@ -38,13 +40,18 @@ class ForeignCi(unittest.TestCase):
                 'AssertionError: /var != /private/var\nFAILED tests/test_path.py::test_path\n'))
             pc.main_flake_rerun = lambda *_: False
             pc.die = lambda _pr, status, why: (status, why)
+            seen = []
+
             def capture(_pr, _rnd, _model, vp, *_args, **_kwargs):
-                raise RuntimeError(vp.read_text())
+                seen.append(vp.read_text())
+                raise RuntimeError('fixer stops the run here')
             pc.fix = capture
-            with self.assertRaisesRegex(RuntimeError, 'Traceback') as caught:
-                pc.run_chain(1, types.SimpleNamespace(max_rounds=4, vision_ok=False, fix_model='test'))
-            self.assertIn('cannot run', str(caught.exception))
-            self.assertIn('platform difference', str(caught.exception))
+            state = pc.run_chain(1, types.SimpleNamespace(max_rounds=4, vision_ok=False, fix_model='test'))
+            self.assertEqual(state, 'RECOVERY-RETRY')  # the shared engine ends a run whose step raised, safely
+            self.assertEqual(len(seen), 1, 'the fixer is called once')
+            self.assertIn('Traceback', seen[0])
+            self.assertIn('cannot run', seen[0])
+            self.assertIn('platform difference', seen[0])
 
 
 if __name__ == '__main__':
