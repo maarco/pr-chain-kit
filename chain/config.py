@@ -137,6 +137,8 @@ class Cfg:
         standalone = folder is None
         repo = data.get("repo", {})
         acc = data.get("accounts", {})
+        if not isinstance(acc, dict):
+            raise SystemExit("pr-chain.toml [accounts] must be a table")
         paths = data.get("paths", {})
         labels = data.get("labels", {})
         chlog = data.get("changelog", {})
