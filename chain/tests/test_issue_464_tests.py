@@ -216,6 +216,20 @@ class Issue464Tests(unittest.TestCase):
         cached = json.loads((self.work / "prs" / "1" / "STATE.json").read_text())
         self.assertEqual(cached.get("status"), "RESTING", "a stale local BATCH-READY must follow the shared claim")
 
+    def test_unwritable_stale_cache_does_not_stop_valid_batch_members(self):
+        self.use_batch([pr_row(1, head=HEADS[1]), pr_row(2, head=HEADS[2])])
+        self.write_local(1, {"status": "BATCH-READY", "gate_head": HEADS[1]})
+        self.write_local(2, {"status": "BATCH-READY", "gate_head": HEADS[2]})
+        authority = FakeAuthority({
+            1: claim("status:RESTING", "refs/heads/fix/1"),
+            2: claim("status:BATCH-READY", "refs/heads/fix/2"),
+        })
+        with patch.object(pc, "write_json_atomic", side_effect=PermissionError("cache directory denied")):
+            members = pc._shared_batch_open_members(
+                authority, {"pr": 900, "heads": {"1": HEADS[1], "2": HEADS[2]}}
+            )
+        self.assertEqual([member[0] for member in members], [2], "a stale cache write failure must not stop valid members")
+
     def test_batch_whose_only_member_left_ready_returns_no_members_instead_of_raising(self):
         self.use_batch([pr_row(1, head=HEADS[1])])
         self.write_local(1, {"status": "BATCH-READY", "gate_head": HEADS[1]})
