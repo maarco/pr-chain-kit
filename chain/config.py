@@ -360,7 +360,9 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
     try:
         settings = tomllib.loads(old.read_text(encoding="utf-8"))
         paths = settings.setdefault("paths", {})
-        source = _p(paths.pop("models_file", None) or str(CHAIN_DIR / "models.json"), old.parent, ROOT)
+        legacy_models_file = paths.pop("models_file", None)
+        source = (Path(os.environ["PR_CHAIN_MODELS_FILE"]) if os.environ.get("PR_CHAIN_MODELS_FILE")
+                  else _p(legacy_models_file or str(CHAIN_DIR / "models.json"), old.parent, ROOT))
         # Relative paths used to resolve beside the TOML or in the kit.
         for section, keys in (("repo", ("checkout", "python")),
                               ("paths", ("lane_root", "lane_status_dir", "board_config")),
