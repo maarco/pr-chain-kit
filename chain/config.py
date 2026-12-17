@@ -405,9 +405,10 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
                 data["profiles"][name] = {**data["role_models"],
                                           **{role: value or defaults[role] for role, value in profile.items()}}
             shared_config.write_json_atomic(target, data, indent=2, newline=True)
-            providers = source.with_name("providers.json")
-            if providers.is_file():
-                shutil.copyfile(providers, manifest.parent / providers.name)
+            # Operator files the board reads beside the models: providers and the pricing override.
+            for extra in ("providers.json", "rates.json"):
+                if source.with_name(extra).is_file():
+                    shutil.copyfile(source.with_name(extra), manifest.parent / extra)
             # Preserve prompt edits and the project guide, if present.
             for prompt in (old.parent / "prompts").glob("*.md"):
                 target_prompt = manifest.parent / "prompts" / prompt.name

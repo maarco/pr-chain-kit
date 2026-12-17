@@ -245,6 +245,7 @@ An install that still has a `pr-chain.toml` upgrades with no manual step, from t
   The `pr-chain.toml` is not read again: edit the files in `config/`.
 - `models.json`, `commands.json`, `profiles.json` and `providers.json` beside the old models file become the one
   `config/models.json`. A profile that named only some roles gets the other roles from the current models.
+  A pricing override (`rates.json`) beside the old models file is copied into `config/`.
 - Edited prompts, and the file that `field_guide` in the `project` section names, are copied into `config/prompts/`.
 - New empty work and worktree folders, `config-work/` and `config-wt/`, are created beside `config/`. The old folders
   are left untouched. `exclude.txt`, `exclude-issues.txt`, `NO-BUILD`, `STOP` and `board-config.json` are copied into
