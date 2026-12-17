@@ -310,6 +310,33 @@ class SharedIntakeTest(unittest.TestCase):
 
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
 
+    def test_shared_reconcile_ignores_a_confirmed_stale_unbound_branch(self):
+        issue = {"number": 34, "state": "OPEN"}
+        old_branch = "fix/issue-34-old-title"
+        owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref="refs/heads/fix/issue-34-retry-a1b2c3d4")),
+        )
+        self.ctx.shared.owner = owner
+        self.ctx.shared.verified = True
+        self.pc.REPO = "sample/example"
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.gh_json = Mock(return_value=issue)
+        self.pc.shared_existing_issue_pr = Mock(return_value=None)
+        self.pc.issue_branch_statuses = Mock(return_value={
+            34: {
+                "held": False,
+                "merged": False,
+                "branches": [{"branch": old_branch, "held": False, "merged": False}],
+            },
+        })
+        self.pc.sh = Mock(return_value=SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{old_branch}\n"))
+
+        self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "issue_without_pr")
+        self.pc.shared_existing_issue_pr.assert_called_once_with(34)
+        self.pc.issue_branch_statuses.assert_called_once_with([issue])
+
     def test_issue_priority_and_tie_breaker_order_are_configurable(self):
         self.add_issue(1, "ready", "low")
         self.add_issue(2, "ready", "high")
