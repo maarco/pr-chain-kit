@@ -1129,6 +1129,56 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertEqual(current.record.lifecycle.value, "working")
         self.assertIsNone(current.record.checkpoint_oid)
 
+    def test_final_park_configuration_mismatch_is_saved_for_status(self):
+        _remote, repo, resource, head, _workflow, policy, _config_version, authority, info = make_pr_claim_fixture(
+            self.tmp / "config-mismatch-remote", 440
+        )
+        ctx, _unused_path = make_finish_context(
+            self.tmp / "config-mismatch-host",
+            repo,
+            authority,
+            resource,
+            policy,
+            info,
+            head,
+            "run-a",
+            {"status": "WAITING-CI", "head": head, "why": "waiting for CI checks"},
+        )
+        state_path = self.tmp / "config-mismatch-host" / "prs" / str(resource.number) / "STATE.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps({"status": "WAITING-CI", "head": head, "why": "waiting for CI checks"}),
+            encoding="utf-8",
+        )
+        ctx.pc.WORK = self.tmp / "config-mismatch-host"
+        ctx.pc.state_path = lambda _number: state_path
+
+        def set_state(_number, **fields):
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            saved.update(fields)
+            state_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        ctx.pc.set_state = set_state
+        ctx.why = "waiting for CI checks"
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
+            checkpoint = shared_steps._publish_checkpoint_from_worktree(
+                ctx, ctx.shared.owner, repo, pinned_head=head
+            )
+            self.assertEqual(checkpoint.status, "confirmed")
+            policy["workflow"]["parallel_services"]["checkpoint"]["max_file_bytes"] = 16 * 1024 * 1024
+            self.assertEqual(
+                shared_steps.finish(
+                    ctx,
+                    "WAITING-CI",
+                    {"group": "waiting", "means": "waiting for CI checks"},
+                ),
+                "RECOVERY-RETRY",
+            )
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "WAITING-CI")
+        self.assertIn("checkpoint configuration version does not match", saved["why"])
+
     def test_final_park_rejects_pr_head_movement_during_capture_without_worktree_leak(self):
         _remote, repo, resource, head, _workflow, policy, _config_version, authority, info = make_pr_claim_fixture(
             self.tmp / "moving-remote", 9
