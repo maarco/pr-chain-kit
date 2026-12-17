@@ -101,6 +101,7 @@ import kit  # noqa: E402
 kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
+import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
 class IssueBudgetStop(Exception):
@@ -6285,7 +6286,7 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         if r == "MERGED" and pr_state(num) == "MERGED":
             batch_landed(b, rows)
             return b, False
-        if r.startswith("LAND-FAILED") and re.search(r"is (BEHIND|DIRTY)|not up to date with the base branch", r):
+        if r.startswith("LAND-FAILED") and chain_steps.LAND_DRIFT.search(r):
             batch_end(b, f"Closed: {CFG.branch} moved while the batch landed; planning again.", rows)
             return b, False
         tries += 1
