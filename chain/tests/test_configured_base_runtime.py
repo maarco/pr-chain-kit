@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="configured-base-runtime-"))
 atexit.register(shutil.rmtree, TMP, True)
 
-config_text = (ROOT / "chain/tests/test-config.toml").read_text().replace(
+config_text = (ROOT / "chain/tests/test-config/config.json").read_text().replace(
     'default_branch = "main"', 'default_branch = "release/2026"'
 )
 config_path = TMP / "pr-chain.toml"

@@ -9,7 +9,7 @@ from datetime import date
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="provider-prices--prc"))
-os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config.toml"))
+os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config/config.json"))
 os.environ.setdefault("KIT_WORK", str(TMP / "work"))
 loader = importlib.machinery.SourceFileLoader("board77prices", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board77prices", loader))

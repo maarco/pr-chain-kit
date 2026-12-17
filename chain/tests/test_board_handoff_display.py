@@ -29,7 +29,7 @@ def main():
             },
         }), encoding="utf-8")
 
-        os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+        os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
         os.environ["KIT_WORK"] = str(work)
         loader = importlib.machinery.SourceFileLoader("board_handoff_test", str(root / "bin/pr-chain-board"))
         bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board_handoff_test", loader))

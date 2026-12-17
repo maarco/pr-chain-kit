@@ -8,7 +8,7 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
 src = root / "bin/pr-chain"
-cfg = root / "chain/tests/test-config.toml"
+cfg = root / "chain/tests/test-config/config.json"
 paths = {
     "packages/web/frontend/src/plugins/tagged-text.test.ts": False,
     "packages/web/frontend/src/components/Foo.spec.tsx": False,
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="i255--prc") as tmp:
                        capture_output=True, text=True)
 if r.returncode:
     print(r.stdout, r.stderr)
-    sys.exit("FAIL: bin/pr-chain did not load with chain/tests/test-config.toml")
+    sys.exit("FAIL: bin/pr-chain did not load with chain/tests/test-config/config.json")
 got = json.loads(r.stdout.strip().splitlines()[-1])
 fails = [q for q, want in paths.items() if got[q] != want]
 for q, want in paths.items():

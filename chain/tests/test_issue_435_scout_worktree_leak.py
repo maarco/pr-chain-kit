@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="scout-leak-435-"))
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = str(TMP / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "worktrees")
 

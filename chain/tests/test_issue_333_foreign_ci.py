@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class ForeignCi(unittest.TestCase):
     def test_default_chain_hands_readable_failure_to_fixer(self):
         with tempfile.TemporaryDirectory() as tmp:
-            os.environ.update(PR_CHAIN_CONFIG=str(ROOT / 'chain/tests/test-config.toml'), KIT_WORK=tmp,
+            os.environ.update(PR_CHAIN_CONFIG=str(ROOT / 'chain/tests/test-config/config.json'), KIT_WORK=tmp,
                               PR_CHAIN_WT_ROOT=str(Path(tmp) / 'wt'))
             os.environ.pop('PR_CHAIN_ENGINE', None)
             loader = importlib.machinery.SourceFileLoader('issue333', str(ROOT / 'bin/pr-chain'))

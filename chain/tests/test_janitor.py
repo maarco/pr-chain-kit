@@ -1,7 +1,7 @@
 """worktree-janitor (bin/worktree-janitor): what goes and what stays, on a scratch repo. No GitHub, no real worktrees."""
 import atexit, importlib.machinery, importlib.util, json, os, pathlib, shutil, subprocess, sys, tempfile
 
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="janitor--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 src = pathlib.Path(__file__).resolve().parents[2] / "bin/worktree-janitor"

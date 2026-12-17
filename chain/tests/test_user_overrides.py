@@ -7,7 +7,7 @@ root = pathlib.Path(__file__).resolve().parents[2]
 d = pathlib.Path(tempfile.mkdtemp(prefix="pr-chain-user-")).resolve()
 (d / "prompts").mkdir()
 (d / "prompts" / "review.md").write_text("MINE {{CALLS_RULE}}\n")
-base = (root / "chain/tests/test-config.toml").read_text()
+base = (root / "chain/tests/test-config/config.json").read_text()
 (d / "pr-chain.toml").write_text(base + "\n[limits]\nprs_at_once = 7\n")
 probe = f"""
 import sys, json, pathlib, importlib.machinery, importlib.util

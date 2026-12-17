@@ -12,7 +12,7 @@ import tempfile
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="i248--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 src = root / "bin/pr-chain"

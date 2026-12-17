@@ -16,7 +16,7 @@ import tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="flow--prc"))
 atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 root = pathlib.Path(__file__).resolve().parents[2]
@@ -266,7 +266,7 @@ for k, v in saved.items():
 
 # Load the entry point with a configured -2 round cap, as opposed to a CLI override.
 configured_config = tmp / "round-cap.toml"
-configured_config.write_text((root / "chain/tests/test-config.toml").read_text() + "\n[limits]\nmax_rounds = -2\n")
+configured_config.write_text((root / "chain/tests/test-config/config.json").read_text() + "\n[limits]\nmax_rounds = -2\n")
 configured_env = os.environ.copy()
 configured_env.update(PR_CHAIN_CONFIG=str(configured_config), KIT_WORK=str(tmp / "configured-work"),
                       PR_CHAIN_WT_ROOT=str(tmp / "configured-wt"))

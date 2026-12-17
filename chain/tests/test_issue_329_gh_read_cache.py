@@ -17,7 +17,7 @@ import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=tempfile.mkdtemp(prefix="ghcache329--prc"),
+os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), KIT_WORK=tempfile.mkdtemp(prefix="ghcache329--prc"),
                   PR_CHAIN_STATE_DIR=tempfile.mkdtemp(prefix="ghcache329-state-"), GH_TOKEN="ghp_" + "E" * 36)
 sys.path.insert(0, str(ROOT / "chain"))
 github = importlib.import_module("github")

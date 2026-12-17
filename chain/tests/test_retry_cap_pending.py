@@ -10,7 +10,7 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     work = pathlib.Path(tmp)
-    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
     os.environ["KIT_WORK"] = str(work)
     loader = importlib.machinery.SourceFileLoader("pending_chain", str(root / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

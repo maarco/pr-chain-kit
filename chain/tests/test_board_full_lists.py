@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp)
     cache = Path(tmp) / 'board-gh-cache.json'
     cache.write_text(json.dumps({'list:open': [time.time(), ['old capped']], 'issue-pr-references': [time.time(), []],
                                  'pr:12': [time.time(), {'number': 12}]}))

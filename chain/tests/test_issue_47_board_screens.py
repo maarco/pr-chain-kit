@@ -4,7 +4,7 @@ import importlib.machinery, importlib.util, json, os, pathlib, shutil, struct, s
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="screenswork--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = str(WORK)
 l = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)

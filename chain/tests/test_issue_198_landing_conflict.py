@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
 with tempfile.TemporaryDirectory() as temp:
     os.environ["KIT_WORK"] = temp + "/work"
     os.environ["PR_CHAIN_WT_ROOT"] = temp + "/wt"

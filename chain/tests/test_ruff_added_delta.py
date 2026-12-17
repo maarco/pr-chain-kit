@@ -6,7 +6,7 @@ fixer (#1235 round 1). The fixer's own added violation still flags. Scratch git 
 import atexit, importlib.machinery, importlib.util, pathlib, re, shutil, subprocess, tempfile
 
 import os
-os.environ.setdefault("PR_CHAIN_CONFIG", str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml"))
+os.environ.setdefault("PR_CHAIN_CONFIG", str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json"))
 import sys
 if "KIT_PYTHON" not in os.environ:  # a python with ruff; skip when none is around
     for cand in (sys.executable, shutil.which("python3") or ""):

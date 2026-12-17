@@ -4,7 +4,7 @@ import atexit, importlib.machinery, importlib.util, json, pathlib, re, shutil, s
 import os as _os
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-_os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config.toml"))
+_os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config/config.json"))
 _os.environ.setdefault("KIT_WORK", tempfile.mkdtemp(prefix="kitwork--prc"))
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="threads--prc"))
 atexit.register(shutil.rmtree, tmp, True)

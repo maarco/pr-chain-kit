@@ -10,7 +10,7 @@ import tempfile
 
 def _load_pr_chain(work_dir: pathlib.Path):
     root = pathlib.Path(__file__).resolve().parents[2]
-    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
     os.environ["KIT_WORK"] = str(work_dir)
     os.environ["PR_CHAIN_WT_ROOT"] = str(work_dir / "wt")
     loader = importlib.machinery.SourceFileLoader("prchain_handoff_test", str(root / "bin/pr-chain"))

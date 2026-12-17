@@ -43,7 +43,7 @@ while True:
 '''
 with tempfile.TemporaryDirectory(prefix='control-full-flow-') as tmp:
     work = Path(tmp)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp)
     def load(name, path):
         loader = importlib.machinery.SourceFileLoader(name, str(path))
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

@@ -1,0 +1,1535 @@
+{
+  "start": "shared_intake_stop",
+  "nodes": {
+    "stop_check": {
+      "do": "stop_file",
+      "next": {
+        "stop": "STOPPED",
+        "go": "start_run"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "start_run": {
+      "do": "start_run",
+      "next": {
+        "ok": "pr_open"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "pr_open": {
+      "do": "pr_open",
+      "next": {
+        "closed": "CLOSED",
+        "not_ours": "NOT-OURS",
+        "ok": "lift_check"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "lift_check": {
+      "do": "lift_or_release",
+      "next": {
+        "ok": "mode",
+        "needs_person": "NEEDS-PERSON"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "mode": {
+      "do": "mode",
+      "next": {
+        "run": "approval_check",
+        "land": "land_audit",
+        "approved": "land_try"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "approval_check": {
+      "do": "standing_approval",
+      "next": {
+        "approved": "land_try",
+        "none": "rest_check"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "rest_check": {
+      "do": "rest_check",
+      "next": {
+        "below": "ui_seed",
+        "redesign": "redesign",
+        "stuck": "stuck_report",
+        "metadata_hold": "NEEDS-PERSON"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "redesign": {
+      "do": "agent_redesign",
+      "kind": "agent",
+      "args": {
+        "role": "redesign"
+      },
+      "next": {
+        "landed": "ui_seed",
+        "failed": "stuck_report",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "model_role": "redesign"
+      }
+    },
+    "stuck_report": {
+      "do": "stuck_report",
+      "next": {
+        "done": "STUCK"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ui_seed": {
+      "do": "ui_seed",
+      "next": {
+        "ok": "round_setup"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "round_setup": {
+      "do": "round_setup",
+      "next": {
+        "ok": "round"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "round": {
+      "do": "pass",
+      "count": "rounds",
+      "limit": "max_rounds",
+      "on_limit": "RESTING",
+      "why": "round cap: no audited PASS after {limit} rounds; the last fix is pushed and not reviewed yet; nothing to do by hand, the loop runs this PR again once its head is 45 min old",
+      "next": {
+        "ok": "round_stop"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "round_stop": {
+      "do": "stop_file",
+      "count": "round_laps",
+      "limit": "max_round_laps",
+      "on_limit": "RESTING",
+      "next": {
+        "stop": "STOPPED",
+        "go": "seed_check"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "seed_check": {
+      "do": "seed",
+      "next": {
+        "seed": "same_findings",
+        "none": "fold",
+        "dry": "DRY"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "fold": {
+      "do": "fold_main",
+      "next": {
+        "clean": "ci_red",
+        "tests_red": "same_findings",
+        "resource_hold": "NEEDS-PERSON",
+        "conflict": "same_findings",
+        "dry": "DRY"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ci_red": {
+      "do": "ci_red",
+      "next": {
+        "red": "same_findings",
+        "platform_hold": "NEEDS-PERSON",
+        "unfixable_gate": "NEEDS-PERSON",
+        "not_red": "merge_gates",
+        "dry": "DRY"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "merge_gates": {
+      "do": "merge_gates",
+      "next": {
+        "fails": "same_findings",
+        "unfixable": "NEEDS-PERSON",
+        "ok": "ci_pending",
+        "dry": "DRY"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ci_pending": {
+      "do": "ci_pending_review",
+      "next": {
+        "pending": "WAITING-CI",
+        "settled": "carry_gate"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "carry_gate": {
+      "do": "carry_gate",
+      "next": {
+        "same_head": "after_pass",
+        "moved": "carry_cover",
+        "none": "carry_review"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "carry_cover": {
+      "do": "agent_cover",
+      "kind": "agent",
+      "args": {
+        "role": "gate"
+      },
+      "next": {
+        "pass": "after_pass",
+        "fail": "same_findings",
+        "behind": "drift",
+        "no_verdict": "NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "model_role": "gate"
+      }
+    },
+    "carry_review": {
+      "do": "carry_review",
+      "next": {
+        "yes": "after_pass",
+        "no": "review"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "review": {
+      "do": "agent_review",
+      "kind": "agent",
+      "args": {
+        "role": "review"
+      },
+      "next": {
+        "pass": "after_pass",
+        "fail": "same_findings",
+        "behind": "drift",
+        "no_verdict": "NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED",
+        "dry": "DRY"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "review",
+        "model_role": "review"
+      }
+    },
+    "drift": {
+      "do": "pass",
+      "count": "drift",
+      "limit": "drift_tries",
+      "on_limit": "MAIN-MOVING",
+      "why": "main moved {count} times before a review could start; rerun the chain",
+      "next": {
+        "ok": "round_stop"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "after_pass": {
+      "do": "after_pass",
+      "next": {
+        "audit": "audit",
+        "skip": "ui_needed"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "audit": {
+      "do": "agent_audit",
+      "kind": "agent",
+      "args": {
+        "role": "gate"
+      },
+      "count": "audits",
+      "limit": "max_audits",
+      "on_limit": "RESTING",
+      "why": "the audit failed {limit} times",
+      "next": {
+        "pass": "ui_needed",
+        "fail": "same_findings",
+        "conflict": "audit_conflict",
+        "behind": "MAIN-MOVING",
+        "no_verdict": "NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "audit",
+        "model_role": "gate"
+      }
+    },
+    "audit_conflict": {
+      "do": "pass",
+      "uncount": "audits",
+      "next": {
+        "ok": "round"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ui_needed": {
+      "do": "ui_needed",
+      "next": {
+        "no": "ready",
+        "yes": "ui_review"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ui_review": {
+      "do": "agent_ui_review",
+      "kind": "agent",
+      "args": {
+        "role": "ui"
+      },
+      "next": {
+        "pass": "ui_pass",
+        "fail": "ui_fix",
+        "stack_down": "STACK-DOWN",
+        "no_verdict": "UI-NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "ui_review",
+        "model_role": "ui"
+      }
+    },
+    "ui_fix": {
+      "do": "agent_ui_fix",
+      "kind": "agent",
+      "args": {
+        "role": "fix"
+      },
+      "count": "ui_fails",
+      "limit": "max_ui",
+      "on_limit": "RESTING",
+      "why": "the UI review failed {count} times",
+      "next": {
+        "fixed": "ui_review",
+        "nothing": "RESTING",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "fix",
+        "model_role": "fix"
+      }
+    },
+    "ui_pass": {
+      "do": "ui_pass",
+      "next": {
+        "done": "ready",
+        "moved": "ui_audit"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ui_audit": {
+      "do": "agent_audit_after_ui",
+      "kind": "agent",
+      "args": {
+        "role": "gate"
+      },
+      "next": {
+        "pass": "ready",
+        "fail": "same_findings",
+        "behind": "MAIN-MOVING",
+        "no_verdict": "NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "audit",
+        "model_role": "gate"
+      }
+    },
+    "same_findings": {
+      "do": "same_findings",
+      "next": {
+        "same": "RESTING",
+        "new": "fix"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "fix": {
+      "do": "agent_fix",
+      "kind": "agent",
+      "args": {
+        "role": "fix"
+      },
+      "next": {
+        "fixed": "round",
+        "disputed": "round",
+        "synthetic_dispute": "NEEDS-PERSON",
+        "human_dispute": "AWAIT-HUMAN",
+        "evidence": "round",
+        "flaky_rerun": "round_stop",
+        "blocked_policy": "POLICY-HOLD",
+        "blocked_metadata": "NEEDS-PERSON",
+        "nothing": "RESTING",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "fix",
+        "model_role": "fix"
+      }
+    },
+    "ready": {
+      "do": "pass",
+      "next": {
+        "ok": "land_try"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "land_audit": {
+      "do": "agent_land_audit",
+      "kind": "agent",
+      "args": {
+        "role": "gate"
+      },
+      "next": {
+        "skip": "land_try",
+        "pass": "land_try",
+        "fold_conflict": "RESTING",
+        "fail": "RESTING",
+        "behind": "MAIN-MOVING",
+        "no_verdict": "NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "audit",
+        "model_role": "gate"
+      }
+    },
+    "land_try": {
+      "do": "land_try",
+      "count": "land_laps",
+      "limit": "max_land_laps",
+      "on_limit": "RESTING",
+      "next": {
+        "stop": "STOPPED",
+        "conflict": "RESTING",
+        "fetch_failed": "FETCH-FAILED",
+        "moved": "land_cover",
+        "same": "ui_final_check"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "land_cover": {
+      "do": "agent_land_cover",
+      "kind": "agent",
+      "args": {
+        "role": "gate"
+      },
+      "next": {
+        "retry": "land_try",
+        "pass": "ui_carry",
+        "fail_approved": "land_fix",
+        "fail": "RESTING",
+        "behind": "MAIN-MOVING",
+        "no_verdict": "NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "model_role": "gate"
+      }
+    },
+    "land_fix": {
+      "do": "agent_land_fix",
+      "kind": "agent",
+      "args": {
+        "role": "fix"
+      },
+      "next": {
+        "again": "land_try",
+        "cap": "RESTING",
+        "nothing": "RESTING",
+        "pushed_code": "RESTING",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "fix",
+        "model_role": "fix"
+      }
+    },
+    "ui_carry": {
+      "do": "ui_carry",
+      "next": {
+        "ok": "ui_final_check"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ui_final_check": {
+      "do": "ui_final_needed",
+      "next": {
+        "yes": "ui_final",
+        "no": "mark_ready"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "ui_final": {
+      "do": "agent_ui_final",
+      "kind": "agent",
+      "args": {
+        "role": "ui"
+      },
+      "next": {
+        "pass": "mark_ready",
+        "fail": "RESTING",
+        "no_verdict": "UI-NO-VERDICT",
+        "fetch_failed": "FETCH-FAILED"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "ui_review",
+        "model_role": "ui"
+      }
+    },
+    "mark_ready": {
+      "do": "mark_ready",
+      "next": {
+        "human_gate": "shared_screenshot_approval",
+        "no_land": "READY",
+        "land": "ci_pending_land"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "human_gate": {
+      "do": "human_gate",
+      "next": {
+        "posted": "AWAIT-HUMAN",
+        "no_shots": "RESTING"
+      },
+      "settings": {
+        "enabled": true,
+        "state_label": "human_gate"
+      }
+    },
+    "ci_pending_land": {
+      "do": "ci_pending_land",
+      "next": {
+        "pending": "WAITING-CI",
+        "settled": "wait_ci"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "wait_ci": {
+      "do": "wait_ci",
+      "next": {
+        "green": "land",
+        "head_moved_retry": "land_try",
+        "red": "CI-RED",
+        "timeout": "CI-TIMEOUT",
+        "head_moved": "CI-HEAD-MOVED"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "land": {
+      "do": "land",
+      "next": {
+        "merged": "MERGED",
+        "batch_ready": "BATCH-READY",
+        "retry": "land_try",
+        "check_red": "CI-RED",
+        "refused": "LAND-STOPPED"
+      },
+      "settings": {
+        "enabled": true
+      }
+    },
+    "shared_intake_stop": {
+      "do": "stop_file",
+      "next": {
+        "stop": "STOPPED",
+        "go": "shared_select"
+      },
+      "settings": {
+        "guard_before_any_issue_or_pr_scan": true,
+        "guard_before_any_fresh_claim": true,
+        "enabled": true
+      }
+    },
+    "shared_select": {
+      "do": "shared_select",
+      "next": {
+        "issue": "shared_pick_issue",
+        "pr": "shared_candidate_reconcile",
+        "stale": "shared_recover",
+        "none": "shared_scout",
+        "build_disabled": "IDLE",
+        "error": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "prefer": "eligible_pull_request",
+        "urgent_issue_preempts_lower_priority_pr": true,
+        "urgent_issue_priorities": [
+          "priority/p0",
+          "priority/p1"
+        ],
+        "stop_if_stopped": true,
+        "respect_focus_and_pr_limits": true,
+        "build_disabled_pr_fallback": "continue_eligible_pr_work_then_skip_issue_building",
+        "respect_no_build_before_issue_selection": true,
+        "uncached_claim_scan": true,
+        "retain_eligible_pr_candidate_while_checking_issue_priority": true,
+        "explicit_resume_or_pr_run_still_requires_claim": true,
+        "reconcile_pending_draft_pr_creation_intents_before_pr_claim": true
+      }
+    },
+    "shared_pick_issue": {
+      "do": "shared_pick_issue",
+      "next": {
+        "picked": "shared_claim",
+        "pr_fallback": "shared_candidate_reconcile",
+        "none_free": "shared_scout",
+        "build_disabled": "shared_candidate_reconcile",
+        "unavailable": "CLAIMED",
+        "unresolved": "RECOVERY-RETRY",
+        "error": "ERROR"
+      },
+      "settings": {
+        "eligible_labels": [
+          "bug",
+          "status/ready-for-agent",
+          "status/accepted"
+        ],
+        "blocked_labels": [
+          "wontfix",
+          "duplicate",
+          "invalid",
+          "question",
+          "status/blocked",
+          "status/needs-info",
+          "status/needs-repro",
+          "status/ready-for-human"
+        ],
+        "exclude_assigned": true,
+        "exclude_existing_pr": true,
+        "respect_excluded_issues": true,
+        "skip_previously_blocked_or_failed": true,
+        "respect_build_error_cooldown": true,
+        "priority_order": [
+          "priority/p0",
+          "priority/p1",
+          "priority/p2",
+          "priority/p3"
+        ],
+        "tie_breakers": [
+          "ready_for_agent",
+          "bug",
+          "oldest_issue_number"
+        ],
+        "existing_branch_policy": "reconcile_existing_branch_and_claim",
+        "respect_stop_and_no_build": true,
+        "one_issue_per_selection": true,
+        "retain_selected_pr_for_fallback": true,
+        "fallback_to_retained_pr_when_no_urgent_issue_or_no_build_flips": true,
+        "never_scout_or_idle_if_retained_eligible_pr_exists": true
+      }
+    },
+    "shared_claim": {
+      "do": "shared_claim",
+      "next": {
+        "issue_acquired": "shared_issue_verify",
+        "pr_acquired": "shared_pr_verify",
+        "retry_selection": "RECOVERY-RETRY",
+        "build_disabled": "IDLE",
+        "unavailable": "CLAIMED",
+        "stale": "shared_recover",
+        "error": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "fresh_selection_only": true,
+        "resource_type_from_selection_context": [
+          "issue",
+          "pr"
+        ],
+        "first_successful_atomic_claim_wins": true,
+        "claim_id": "utc-milliseconds-visible",
+        "generation": "unique_never_reused_internal_token",
+        "atomic_authority": "github_conditional_refs",
+        "recheck_stop_before_acquire": true,
+        "never_overwrite_populated_claim": true,
+        "verification_policy": "ownership_verification",
+        "eligible_resource_revision": {
+          "new": "absent",
+          "released": "exact_released_revision",
+          "parked": "exact_parked_revision_after_wake_condition"
+        }
+      }
+    },
+    "shared_issue_verify": {
+      "do": "shared_issue_verify",
+      "next": {
+        "verified": "shared_restore",
+        "lost": "CLAIMED",
+        "error": "RECOVERY-RETRY",
+        "capacity_full": "IDLE"
+      },
+      "settings": {
+        "verification_policy": "ownership_verification",
+        "resource_type": "issue",
+        "verify_generation_after_automatic_takeover": true,
+        "verify_generation_before_work": true,
+        "reserve_repository_capacity_before_work": true
+      }
+    },
+    "shared_pr_verify": {
+      "do": "shared_pr_verify",
+      "next": {
+        "verified": "shared_pr_restore",
+        "lost": "CLAIMED",
+        "error": "RECOVERY-RETRY",
+        "capacity_full": "IDLE"
+      },
+      "settings": {
+        "verification_policy": "ownership_verification",
+        "resource_type": "pr",
+        "verify_generation_after_automatic_takeover": true,
+        "verify_generation_before_work": true,
+        "reserve_repository_capacity_before_work": true
+      }
+    },
+    "shared_restore": {
+      "do": "shared_restore",
+      "next": {
+        "restored": "shared_reconcile",
+        "none": "shared_reconcile",
+        "invalid_or_unavailable": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "only_after_current_generation_verification": true,
+        "restore_latest_confirmed_checkpoint_only": true,
+        "validate_digest_repository_config_generation_and_ancestry": true,
+        "resume_stage_only_when_head_proof_remains_valid": true,
+        "no_checkpoint": "record_absence_and_reconcile_existing_work_before_restarting",
+        "restore_into_isolated_worktree": true,
+        "resource_type": "issue"
+      }
+    },
+    "shared_reconcile": {
+      "do": "shared_reconcile",
+      "next": {
+        "issue_without_pr": "shared_build",
+        "issue_with_pr": "shared_handoff",
+        "closed_or_merged": "CLOSED",
+        "unknown": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "reconcile_linked_existing_pr_before_rebuild": true,
+        "reconcile_existing_branch_before_rebuild": true,
+        "never_create_duplicate_pr": true,
+        "closed_or_merged_pr": "do_not_rebuild_or_reopen_implicitly",
+        "preserve_multiple_issue_links": true,
+        "resource_type": "issue",
+        "issue_context_required": true
+      }
+    },
+    "shared_build": {
+      "do": "shared_build",
+      "next": {
+        "pr_opened": "shared_handoff",
+        "failed": "BUILD-FAILED",
+        "retry": "RECOVERY-RETRY",
+        "closed": "CLOSED",
+        "wait_pr": "WAITING-PR",
+        "build_error": "BUILD-ERROR"
+      },
+      "settings": {
+        "prompt": "build",
+        "model_role": "build",
+        "require_open_issue": true,
+        "respect_stop_and_build_disabled": true,
+        "respect_max_open_prs": true,
+        "require_builder_success_report": true,
+        "require_commits": true,
+        "require_clean_tracked_worktree": true,
+        "require_changed_test_file": true,
+        "check_red_first": true,
+        "check_forbidden_changelog_files": true,
+        "require_fragment_when_configured": true,
+        "check_added_line_ruff": true,
+        "open_draft_pr": true,
+        "recheck_stop_and_no_build_before_build_and_publish": true,
+        "issue_claim_must_be_current_for_all_build_side_effects": true,
+        "minimum_free_disk_gb": 5,
+        "check_disk_space_before_build_and_worktree_creation": true,
+        "preflight": {
+          "enabled": true,
+          "model_role": "review",
+          "prompt": "issue-preflight"
+        }
+      }
+    },
+    "shared_handoff": {
+      "do": "shared_handoff",
+      "next": {
+        "pr_claim_established": "shared_handoff_verify",
+        "pr_joined_active": "shared_join_active_pr",
+        "conflict": "RECOVERY-RETRY",
+        "error": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "purpose": "durable_issue_to_pr_handoff_not_fresh_selection",
+        "require_current_issue_generation": true,
+        "establish_pr_ownership_before_releasing_issue": true,
+        "retain_issue_claim_until_pr_verification_and_restore_complete": true,
+        "record_issue_pr_branch_association_before_release": true,
+        "idempotent_and_reconcilable": true,
+        "reconcile_preexisting_pr_before_retry": true,
+        "no_second_shared_claim_allocation": true,
+        "serialize_conflicting_resource_side_effects": true,
+        "link_same_repository_closing_issues_atomically": true,
+        "leave_live_secondary_issue_claims_unchanged_and_report_them_for_reconciliation": true,
+        "preserve_one_current_pr_generation_and_reviewer": true
+      }
+    },
+    "shared_join_active_pr": {
+      "do": "shared_join_active_pr",
+      "next": {
+        "joined": "IDLE",
+        "error": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "existing_pr_owner_keeps_its_generation_and_worker": true,
+        "joining_issue_claim_is_released_only_after_reciprocal_link_confirmation": true,
+        "never_adopt_existing_pr_credentials": true,
+        "stop_joining_issue_worker_after_link_commit": true
+      }
+    },
+    "shared_handoff_verify": {
+      "do": "shared_pr_verify",
+      "next": {
+        "verified": "shared_handoff_restore",
+        "lost": "RECOVERY-RETRY",
+        "error": "RECOVERY-RETRY",
+        "capacity_full": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "verification_policy": "ownership_verification",
+        "resource_type": "pr",
+        "handoff": true,
+        "verify_pr_generation_before_pr_work": true,
+        "reserve_repository_capacity_before_work": true
+      }
+    },
+    "shared_handoff_restore": {
+      "do": "shared_restore",
+      "next": {
+        "restored": "shared_release_issue",
+        "none": "shared_release_issue",
+        "invalid_or_unavailable": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "only_after_current_generation_verification": true,
+        "restore_latest_confirmed_pr_checkpoint_only": true,
+        "reconcile_head_proof_before_pr_work": true
+      }
+    },
+    "shared_release_issue": {
+      "do": "shared_release_issue",
+      "next": {
+        "released": "stop_check",
+        "error": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "require_verified_pr_generation": true,
+        "release_issue_only_after_pr_ownership_established_and_verified": true
+      }
+    },
+    "shared_recover": {
+      "do": "shared_recover",
+      "next": {
+        "issue": "shared_issue_verify",
+        "pr": "shared_pr_verify",
+        "unsafe_or_unavailable": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "automatic": true,
+        "trigger": "three_missed_heartbeat_intervals_after_conservative_monotonic_observation",
+        "conditional_takeover": "replace_exact_observed_state_object_id",
+        "takeover_and_fencing": "conditional_reference_and_controlled_publisher",
+        "generation_never_reused": true,
+        "reconcile_ambiguous_mutation_before_retry": true,
+        "verify_new_generation_after_takeover": true,
+        "restore_checkpoint_only_after_verification": true,
+        "unknown_state_is_not_empty": true
+      }
+    },
+    "shared_scout": {
+      "do": "shared_scout",
+      "next": {
+        "finished": "IDLE",
+        "skipped": "IDLE",
+        "error": "ERROR"
+      },
+      "settings": {
+        "model_role": "scout",
+        "prompt": "scout",
+        "max_issues_per_run": 5,
+        "minimum_interval_seconds": 21600,
+        "new_issue_labels": [
+          "bug",
+          "status/ready-for-agent"
+        ],
+        "deduplicate_issue_titles": true,
+        "require_issue_title_and_body": true,
+        "respect_stop_and_build_disabled": true,
+        "can_create_issues_only_when_issue_building_enabled": true
+      }
+    },
+    "shared_screenshot_approval": {
+      "do": "shared_screenshot_approval",
+      "next": {
+        "approved_land": "ci_pending_land",
+        "approved_no_land": "READY",
+        "human_required": "human_gate",
+        "dependency_human": "human_gate",
+        "uncertain": "human_gate",
+        "head_moved": "human_gate",
+        "failed": "human_gate"
+      },
+      "settings": {
+        "policy_ref": "approval.json#/agent_screenshot_approval",
+        "invoke_only_for_ui_screenshot_gate": true,
+        "dependency_human_gate_always_uses_person": true,
+        "requires_exact_current_pr_head_and_head_bound_screenshot_evidence": true,
+        "uncertain_moved_head_or_failure_falls_back_to_person": true,
+        "record_verdict_separately_without_setting_human_or_github_approval": true,
+        "exact_pass_with_land_uses_existing_ci_path": true,
+        "exact_pass_without_land_returns_ready": true
+      }
+    },
+    "shared_candidate_reconcile": {
+      "do": "shared_candidate_reconcile",
+      "next": {
+        "ready": "shared_claim",
+        "stale": "shared_recover",
+        "none": "IDLE",
+        "unresolved": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "reconcile_pending_draft_pr_creation_intents_before_claim": true,
+        "resolve_ambiguous_creation_outcome_before_retry": true,
+        "never_claim_as_new_if_a_matching_pr_creation_intent_may_have_succeeded": true,
+        "require_uncached_authoritative_pr_and_claim_reads": true
+      }
+    },
+    "shared_resume_dispatch": {
+      "do": "shared_resume_dispatch",
+      "next": {
+        "new_pr": "stop_check",
+        "resume_land_audit": "land_audit",
+        "resume_land_try": "land_try",
+        "resume_seed_check": "seed_check",
+        "resume_stop_check": "stop_check",
+        "unknown": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "requires_verified_current_pr_generation_and_completed_reconciliation": true,
+        "end_state_resume_targets_are_continuation_hints_only": true,
+        "honor_saved_resume_reason_and_head_bound_evidence": true,
+        "external_entry_must_not_jump_directly_to_resume_target": true,
+        "restore_required_stage_context_before_continuation": true,
+        "recheck_stop_before_dispatch": true
+      }
+    },
+    "shared_pr_restore": {
+      "do": "shared_restore",
+      "next": {
+        "restored": "shared_pr_reconcile",
+        "none": "shared_pr_reconcile",
+        "invalid_or_unavailable": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "resource_type": "pr",
+        "only_after_current_generation_verification": true,
+        "restore_latest_confirmed_checkpoint_only": true,
+        "validate_digest_repository_config_generation_and_ancestry": true,
+        "resume_stage_only_when_head_proof_remains_valid": true,
+        "no_checkpoint": "record_absence_and_reconcile_existing_work_before_resuming",
+        "restore_into_isolated_worktree": true
+      }
+    },
+    "shared_pr_reconcile": {
+      "do": "shared_reconcile",
+      "next": {
+        "pr_ready": "shared_resume_dispatch",
+        "closed_or_merged": "CLOSED",
+        "unknown": "RECOVERY-RETRY"
+      },
+      "settings": {
+        "resource_type": "pr",
+        "reconcile_current_pr_and_pending_operations_before_resume": true,
+        "never_create_duplicate_pr": true,
+        "resume_only_under_verified_current_pr_generation": true
+      }
+    }
+  },
+  "end_states": {
+    "MERGED": {
+      "group": "finished",
+      "means": "landed on main",
+      "then": "worktrees cleaned, human-approved and chain/* labels removed"
+    },
+    "READY": {
+      "group": "waiting",
+      "means": "review and gate passed, run had no --land",
+      "then": "resume lands it",
+      "resume": {
+        "rerun_as_land": "land_audit"
+      }
+    },
+    "BATCH-READY": {
+      "group": "waiting",
+      "means": "approved at the audited head; waits for a merge-flow batch",
+      "then": "resume lands it in a batch PR; a new push runs the chain again",
+      "exit_by": "the merge-flow batch lander, or a new push"
+    },
+    "AWAIT-HUMAN": {
+      "group": "waiting",
+      "means": "UI PR passed, screenshots posted",
+      "then": "label human-approved lands it, a comment goes to a fixer",
+      "resume": {
+        "label_human_approved": "land_try",
+        "person_comment": "seed_check",
+        "head_moved": "stop_check"
+      }
+    },
+    "WAITING-CI": {
+      "group": "waiting",
+      "means": "required checks still running",
+      "then": "slot freed; resume continues when none is pending",
+      "resume": {
+        "ci_done_before_review": "stop_check",
+        "ci_never_finished": "seed_check",
+        "ci_done_after_gate": "land_try",
+        "head_moved": "stop_check"
+      }
+    },
+    "RESTING": {
+      "group": "parked",
+      "label": "chain/resting",
+      "means": "agents could not finish this run",
+      "then": "back after the rest back-off; a new head resets the back-off"
+    },
+    "MAIN-MOVING": {
+      "group": "parked",
+      "retryable": true,
+      "means": "main moved too often for a stage to start",
+      "then": "retried at the same head"
+    },
+    "NO-VERDICT": {
+      "group": "parked",
+      "retryable": true,
+      "means": "agent wrote no PASS or FAIL",
+      "then": "retried at the same head"
+    },
+    "UI-NO-VERDICT": {
+      "group": "parked",
+      "retryable": true,
+      "means": "UI agent wrote no PASS or FAIL",
+      "then": "retried at the same head"
+    },
+    "BUILD-FAILED": {
+      "group": "parked",
+      "retryable": true,
+      "unused": false,
+      "means": "the issue builder or a build check failed",
+      "then": "after correcting the failure, explicitly retry the open issue with pr-chain issue N"
+    },
+    "STACK-DOWN": {
+      "group": "parked",
+      "retryable": true,
+      "means": "UI stack infrastructure failed",
+      "then": "retried at the same head"
+    },
+    "ERROR": {
+      "group": "parked",
+      "retryable": true,
+      "means": "script exception",
+      "then": "retried at the same head"
+    },
+    "FETCH-FAILED": {
+      "group": "parked",
+      "retryable": true,
+      "means": "the remote fetch of the PR head failed before its worktree was made",
+      "then": "retried at the same head"
+    },
+    "CI-RED": {
+      "group": "parked",
+      "retryable": true,
+      "means": "a required check failed",
+      "then": "retried; red tests go to a fixer first"
+    },
+    "CI-TIMEOUT": {
+      "group": "parked",
+      "retryable": true,
+      "means": "checks did not finish in 45 minutes",
+      "then": "retried at the same head"
+    },
+    "CI-HEAD-MOVED": {
+      "group": "parked",
+      "means": "the head kept moving while CI ran",
+      "then": "parked until the head moves again",
+      "exit_by": "a new push to the PR starts a new run"
+    },
+    "HOLD-UI": {
+      "group": "parked",
+      "retryable": true,
+      "unused": true,
+      "means": "listed as retryable in the code, nothing sets it today",
+      "then": "none"
+    },
+    "LAND-STOPPED": {
+      "group": "parked",
+      "means": "merge was refused",
+      "then": "PR goes back to draft, resume retries when the PR changes",
+      "resume": {
+        "pr_changed": "land_try"
+      }
+    },
+    "STUCK": {
+      "group": "stopped",
+      "label": "chain/stuck",
+      "means": "rest_stop rests and redesign_tries redesigns, same area keeps failing",
+      "then": "one comment and one design issue; a real new push lifts it"
+    },
+    "NEEDS-PERSON": {
+      "group": "stopped",
+      "label": "chain/needs-person",
+      "means": "the PR-wide agent-run cap was reached, CI failed only on an unsupported host platform, or STUCK was lifted stuck_lifts_max times and came back each time",
+      "then": "waits until a person removes the label; the end reason records the cap or CI platform evidence"
+    },
+    "POLICY-HOLD": {
+      "group": "stopped",
+      "label": "chain/needs-person",
+      "means": "only fix breaks a project rule, or the PR declares a hold",
+      "then": "labels chain/needs-person with an explanation comment; parked until a person removes the label or pushes a new head"
+    },
+    "CLOSED": {
+      "group": "stopped",
+      "means": "PR closed without merge",
+      "then": "cleanup, labels removed"
+    },
+    "NOT-OURS": {
+      "group": "stopped",
+      "means": "author is not a configured chain author",
+      "then": "never touched"
+    },
+    "STOPPED": {
+      "group": "stopped",
+      "means": "STOP file exists",
+      "then": "every chain stops after its stage"
+    },
+    "CLAIMED": {
+      "group": "stopped",
+      "means": "another worker owns the selected issue or PR",
+      "then": "skipped, nothing changes",
+      "no_die": true
+    },
+    "DRY": {
+      "group": "finished",
+      "no_die": true,
+      "means": "--dry-run stopped after the first review launch line",
+      "then": "nothing"
+    },
+    "IDLE": {
+      "group": "waiting",
+      "exit_by": "next scheduled selection lap"
+    },
+    "RECOVERY-RETRY": {
+      "group": "waiting",
+      "exit_by": "automatic retry after connectivity or safe reconciliation"
+    },
+    "WAITING-PR": {
+      "group": "waiting",
+      "means": "pre-build review found an open pull request covering this issue",
+      "then": "reconsider after that pull request closes",
+      "exit_by": "automatic reconsideration after the related pull request closes"
+    },
+    "BUILD-ERROR": {
+      "group": "waiting",
+      "means": "issue review or builder launch failed",
+      "retryable": true,
+      "then": "retry after the build error cooldown"
+    }
+  },
+  "parallel_services": {
+    "heartbeat": {
+      "starts": "after verified claim while worker active",
+      "stops": "on worker exit, transfer or release",
+      "interval_seconds": 900,
+      "missed_before_stale": 3
+    },
+    "checkpoint": {
+      "starts": "after verified claim while worker has a worktree",
+      "stops": "on worker exit, transfer or release",
+      "interval_seconds": 900,
+      "requires_current_ownership": true,
+      "allow_untracked": [],
+      "exclusions": [],
+      "max_file_bytes": 8388608,
+      "max_total_bytes": 67108864
+    }
+  },
+  "limits": {
+    "max_rounds": {
+      "value": 4,
+      "what": "review/fix rounds per run"
+    },
+    "max_audits": {
+      "value": 2,
+      "what": "gate attempts per run"
+    },
+    "max_ui": {
+      "value": 3,
+      "what": "UI review failures per run"
+    },
+    "drift_tries": {
+      "value": 3,
+      "what": "times one stage folds main in again"
+    },
+    "land_fix_cap": {
+      "value": 2,
+      "what": "landing fixes per head on an approved PR"
+    },
+    "max_round_laps": {
+      "value": 12,
+      "what": "entries to round_stop in one run, fix rounds plus flaky-CI reruns, before it rests; a backstop so a rerun loop that skips the round counter still ends"
+    },
+    "max_land_laps": {
+      "value": 6,
+      "what": "laps of the landing loop in one run before it rests; a backstop above drift_tries plus land_fix_cap, which the steps check themselves"
+    },
+    "land_tries": {
+      "value": 3,
+      "what": "times resume lands a LAND-STOPPED PR again per head"
+    },
+    "retry_cap": {
+      "value": 3,
+      "what": "runs ending in a machine-caused state per head"
+    },
+    "rest_stop": {
+      "value": 6,
+      "what": "rests across all heads before the redesign agent"
+    },
+    "redesign_tries": {
+      "value": 2,
+      "what": "redesign agents before STUCK"
+    },
+    "rest_hours_max": {
+      "value": 8,
+      "what": "rest back-off doubles 1, 2, 4 hours up to this many"
+    },
+    "head_min_age_minutes": {
+      "value": 45,
+      "what": "a head someone else pushed is left alone this long"
+    },
+    "prs_at_once": {
+      "value": 3,
+      "what": "PRs the chain works on at once; one stays in focus through its CI waits until it merges or parks on a person or a rest"
+    },
+    "max_open_prs": {
+      "value": 20,
+      "what": "the builder opens no new PR while this many chain PRs are open; CI is shared, so more PRs only lengthen the queue"
+    },
+    "stuck_lifts_max": {
+      "value": 2,
+      "what": "times a new push lifts STUCK before NEEDS-PERSON"
+    },
+    "ci_wait_max_minutes": {
+      "value": 60,
+      "what": "minutes before a pre-review CI wait asks an operator to inspect it; batch waits use this as a timeout"
+    },
+    "max_steps": {
+      "value": 400,
+      "what": "nodes one run may enter before it ends as ERROR (no flow can loop forever)"
+    },
+    "max_agent_runs_per_pr": {
+      "value": 24,
+      "what": "agent runs across every run and head of one PR before NEEDS-PERSON"
+    },
+    "agent_runs_ceiling": {
+      "value": 48,
+      "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"
+    },
+    "agent_timeout_minutes": {
+      "value": 60,
+      "what": "minutes one agent may run before its process group is killed; -1 = no timeout"
+    },
+    "daily_token_cap": {
+      "value": -1,
+      "what": "tokens used by agents per local calendar day before new agent runs are refused; -1 = no cap"
+    }
+  },
+  "agent_calls": {
+    "escalate": -1,
+    "review": -1,
+    "gate": -1,
+    "addendum": -1,
+    "fix": -1,
+    "build": -1,
+    "scout": -1,
+    "ui": -1,
+    "redesign": -1
+  },
+  "counters": {
+    "rounds": {
+      "scope": "per run, starts at 1; a run that parks for CI before its review saves its round and last findings, and the next run goes on from there",
+      "limit": "max_rounds",
+      "when_hit": {
+        "status": "RESTING",
+        "label": "chain/resting",
+        "github": "label added; verdict comments already posted stay",
+        "comes_back": "after the rest back-off; the next run starts at round 1"
+      }
+    },
+    "same_findings": {
+      "scope": "per run",
+      "when_hit": {
+        "status": "RESTING",
+        "label": "chain/resting",
+        "github": "label added",
+        "comes_back": "after the rest back-off"
+      },
+      "rule": "the same files named in the findings two rounds in a row"
+    },
+    "audits": {
+      "scope": "per run",
+      "limit": "max_audits",
+      "when_hit": {
+        "status": "RESTING",
+        "label": "chain/resting",
+        "github": "label added",
+        "comes_back": "after the rest back-off; audits start at 0 again"
+      }
+    },
+    "ui_fails": {
+      "scope": "per run",
+      "limit": "max_ui",
+      "when_hit": {
+        "status": "RESTING",
+        "label": "chain/resting",
+        "github": "label added",
+        "comes_back": "after the rest back-off; the next run's fixer takes the last UI findings first"
+      }
+    },
+    "rests_at_head": {
+      "scope": "per head, a new head starts at 0",
+      "limit": "rest_hours_max",
+      "when_hit": {
+        "status": "RESTING",
+        "label": "chain/resting",
+        "github": "label stays",
+        "comes_back": "1, 2, 4, then 8 hours, and 8 hours from then on"
+      }
+    },
+    "rest_total": {
+      "scope": "per PR, all heads; reset by a landed redesign, a lifted STUCK or a released NEEDS-PERSON",
+      "limit": "rest_stop",
+      "at_2": "every review is told all past findings are one class and must FAIL unless the class is closed",
+      "when_hit": {
+        "status": "redesign agent runs",
+        "github": "nothing yet",
+        "comes_back": "a landed redesign resets rest_total to 0 and the loop carries on"
+      }
+    },
+    "redesigns": {
+      "scope": "per PR, reset by a lifted STUCK",
+      "limit": "redesign_tries",
+      "when_hit": {
+        "status": "STUCK",
+        "label": "chain/stuck",
+        "github": "label, one comment saying why and how to restart, one issue 'Design needed: #N keeps failing review in the same area' (label bug, filed once per PR)",
+        "comes_back": "a new push that is more than a merge of main lifts STUCK and resets rest_total, rests and redesigns"
+      }
+    },
+    "stuck_lifts": {
+      "scope": "per PR, lifetime",
+      "limit": "stuck_lifts_max",
+      "when_hit": {
+        "status": "NEEDS-PERSON",
+        "label": "chain/needs-person",
+        "github": "label swapped from chain/stuck",
+        "comes_back": "only when a person removes the chain/needs-person label; every counter starts over"
+      }
+    },
+    "retries": {
+      "scope": "per head, machine-caused states only (retryable)",
+      "limit": "retry_cap",
+      "when_hit": {
+        "status": "the same state, parked",
+        "label": "chain/needs-person",
+        "github": "label added",
+        "comes_back": "a new head, or a person removes the label"
+      }
+    },
+    "land_tries": {
+      "scope": "per head",
+      "limit": "land_tries",
+      "when_hit": {
+        "status": "LAND-STOPPED",
+        "github": "PR back to draft",
+        "comes_back": "a new head"
+      }
+    },
+    "land_fixes": {
+      "scope": "per head, approved PRs only",
+      "limit": "land_fix_cap",
+      "when_hit": {
+        "status": "RESTING",
+        "label": "chain/resting",
+        "github": "label added",
+        "comes_back": "after the rest back-off"
+      }
+    },
+    "drift": {
+      "scope": "per stage",
+      "limit": "drift_tries",
+      "when_hit": {
+        "status": "MAIN-MOVING",
+        "github": "nothing",
+        "comes_back": "next lap, at most retry_cap times per head"
+      }
+    },
+    "ci_wait": {
+      "scope": "per head",
+      "limit": "ci_wait_max_minutes",
+      "when_hit": {
+        "status": "WAITING-CI with an operator-facing reason; focus slot released",
+        "github": "nothing",
+        "comes_back": "resume rechecks until required CI settles"
+      }
+    },
+    "ci_reruns": {
+      "scope": "per head",
+      "rule": "one rerun of failed jobs for a flaky or main-also-red check",
+      "when_hit": {
+        "status": "CI-RED",
+        "github": "nothing",
+        "comes_back": "red tests go to a fixer next run"
+      }
+    }
+  },
+  "needs_person_label": "chain/needs-person",
+  "labels": {
+    "chain/resting": "pr-chain paused this PR; it retries on its own (see the PR's last verdict)",
+    "chain/stuck": "pr-chain stopped: same area keeps failing; a new push restarts it",
+    "chain/needs-person": "pr-chain gave up; remove this label to let it try again"
+  },
+  "ownership_verification": {
+    "wait_seconds": 10,
+    "read": "uncached_authoritative_claim_reference",
+    "must_match": [
+      "resource_type_and_id",
+      "never_reused_generation",
+      "run_id",
+      "environment_id"
+    ],
+    "before_any_work_or_mutation": true,
+    "applies_to": [
+      "fresh_issue_claim",
+      "fresh_pr_claim",
+      "automatic_issue_takeover",
+      "automatic_pr_takeover",
+      "issue_to_pr_handoff"
+    ],
+    "unknown_or_unavailable": "pause_and_retry_without_work"
+  },
+  "external_entry_and_lifecycle": {
+    "entry": {
+      "all_auto_run_resume_land_board_resume_and_explicit_pr_invocations": "shared_intake_stop_then_shared_select_then_shared_claim_then_typed_verify_then_typed_restore_then_typed_reconcile_then_shared_resume_dispatch",
+      "existing_end_state_resume_targets": "continuation_hints_only_after_verified_entry",
+      "stop_guard_before_scan_and_claim": true
+    },
+    "batch_step": {
+      "every_member_pr_requires_current_verified_generation_before_branch_or_merge_side_effects": true,
+      "acquire_resources_in_deterministic_order": true,
+      "serialize_member_side_effects_and_reconcile_ambiguous_operations": true,
+      "any_unverified_member_blocks_batch_publication": true
+    },
+    "park_and_release": {
+      "on_end_state_record_stage_checkpoint_and_gate_evidence_under_current_generation": true,
+      "stop_heartbeat_and_checkpoint_when_worker_exits_or_claim_releases": true,
+      "release_or_park_only_after_durable_state_and_ambiguous_side_effect_reconciliation": true,
+      "waiting_or_parked_pr_is_reacquired_through_shared_claim_before_resume": true,
+      "preserve_head_retry_counts_findings_and_approval_evidence_across_release": true,
+      "never_release_issue_before_verified_pr_handoff": true
+    }
+  }
+}

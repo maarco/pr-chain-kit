@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
 with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
     os.environ["KIT_WORK"] = tmp
     loader = importlib.machinery.SourceFileLoader("prchain_ui_prompt", str(root / "bin/pr-chain"))

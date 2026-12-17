@@ -12,7 +12,7 @@ import budgets
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRATCH = pathlib.Path(tempfile.mkdtemp(prefix="issue-budget-test-")).resolve()
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=str(SCRATCH / "work"))
+os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), KIT_WORK=str(SCRATCH / "work"))
 sys.path.insert(0, str(ROOT / "agent-kit"))
 loader = importlib.machinery.SourceFileLoader("prchain_budget", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_budget", loader))

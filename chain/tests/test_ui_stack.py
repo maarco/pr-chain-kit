@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="drop-wt-") as tmp:
     (repo / "other.txt").write_text("original")
     git("add", ".")
     git("commit", "-qm", "initial")
-    os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), KIT_WORK=str(tmp / "work"),
+    os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"), KIT_WORK=str(tmp / "work"),
                       PR_CHAIN_WT_ROOT=str(tmp / "worktrees"))
     loader = importlib.machinery.SourceFileLoader("prchain_test", str(root / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_test", loader))

@@ -17,7 +17,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "chain/tests/test-config.toml"  # no [tools] gh: every child resolves gh from the PATH set below
+CONFIG = ROOT / "chain/tests/test-config/config.json"  # no [tools] gh: every child resolves gh from the PATH set below
 STATE = tempfile.mkdtemp(prefix="gh353-kit-state-")
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="gh353-kit-work-"))
 atexit.register(shutil.rmtree, STATE, True)

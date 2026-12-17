@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='board-refresh-') as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp)
     loader = importlib.machinery.SourceFileLoader('board_refresh_failure', str(root / 'bin/pr-chain-board'))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(board)

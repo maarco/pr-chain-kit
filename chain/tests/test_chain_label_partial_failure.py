@@ -13,7 +13,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pr-chain-label-transition-") as raw_tmp:
         work = pathlib.Path(raw_tmp) / "work"
         work.mkdir()
-        os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+        os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
         os.environ["KIT_WORK"] = str(work)
         os.environ["PR_CHAIN_WT_ROOT"] = str(work / "wt")
         loader = importlib.machinery.SourceFileLoader("prchain_partial_label_test", str(root / "bin/pr-chain"))

@@ -26,7 +26,7 @@ import chain_engine, chain_steps
 {assertions}
 """
     env = os.environ.copy()
-    env["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+    env["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
     env["KIT_WORK"] = str(tmp_path / "work")
     env["PR_CHAIN_WT_ROOT"] = str(tmp_path / "worktrees")
     env["PYTHONDONTWRITEBYTECODE"] = "1"

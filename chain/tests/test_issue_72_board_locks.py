@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 def test_lock_status():
     with tempfile.TemporaryDirectory(prefix="lockswork--") as work:
-        env = {"PR_CHAIN_CONFIG": str(ROOT / "chain/tests/test-config.toml"), "KIT_WORK": work}
+        env = {"PR_CHAIN_CONFIG": str(ROOT / "chain/tests/test-config/config.json"), "KIT_WORK": work}
         with mock.patch.dict(os.environ, env):
             loader = importlib.machinery.SourceFileLoader("board_locks", str(ROOT / "bin/pr-chain-board"))
             board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -98,7 +98,7 @@ def test_lock_status_without_waitid():
 
 def test_pid_exit_between_kill_and_ps_is_dead():
     with tempfile.TemporaryDirectory(prefix="lockswork--") as work:
-        env = {"PR_CHAIN_CONFIG": str(ROOT / "chain/tests/test-config.toml"), "KIT_WORK": work}
+        env = {"PR_CHAIN_CONFIG": str(ROOT / "chain/tests/test-config/config.json"), "KIT_WORK": work}
         with mock.patch.dict(os.environ, env):
             loader = importlib.machinery.SourceFileLoader("board_pid_race", str(ROOT / "bin/pr-chain-board"))
             board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

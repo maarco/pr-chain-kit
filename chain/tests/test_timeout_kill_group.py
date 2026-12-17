@@ -12,7 +12,7 @@ tmp = pathlib.Path(tempfile.mkdtemp(prefix="timeout-kill-group--prc"))
 work = tmp / "work"
 work.mkdir()
 os.environ.update(
-    PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"),
     KIT_WORK=str(work),
     PR_CHAIN_WT_ROOT=str(tmp / "wt"),
 )

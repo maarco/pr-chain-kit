@@ -1,0 +1,1 @@
+{"primary": {"command": "cmd:primary", "fallbacks": ["backup"]}, "backup": {"command": "cmd:backup", "fallbacks": []}}

@@ -47,7 +47,7 @@ def _load_pr_gates_dod():
 
 
 def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
-    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config.toml"))
+    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config/config.json"))
     os.environ["KIT_WORK"] = str(work_root / "work")
     os.environ["PR_CHAIN_WT_ROOT"] = str(work_root / "wt")
     cfg_mod = _load_config_module()
@@ -64,7 +64,7 @@ def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None
 
 
 def _load_board(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
-    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config.toml"))
+    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config/config.json"))
     os.environ["KIT_WORK"] = str(work_root / "work")
     cfg_mod = _load_config_module()
     cfg_mod.CONFIGURED = False

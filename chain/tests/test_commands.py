@@ -2,7 +2,7 @@
 import atexit, importlib.machinery, importlib.util, json, os, pathlib, shutil, sys, tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="cmds--prc")); atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
 os.environ["PR_CHAIN_MODELS_FILE"] = str(tmp / "models.json")
 sys.dont_write_bytecode = True
 def load(name, path):

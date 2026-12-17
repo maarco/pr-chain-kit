@@ -1,0 +1,26 @@
+{
+  "discovery": {
+    "enabled": true,
+    "registry": {
+      "ref": "refs/heads/pr-chain-state/environments",
+      "file": "environments.json",
+      "publisher_managed_key": "records"
+    },
+    "requires_authorization": true,
+    "reauthenticate_on_registration": true,
+    "refresh_on": [
+      "startup",
+      "scheduler_lap"
+    ]
+  },
+  "records": [],
+  "concurrent_updates": {
+    "identity_key": [
+      "repository",
+      "id"
+    ],
+    "expected_revision": "last_read_registry_commit",
+    "on_conflict": "reread_and_reapply_one_authorized_registration",
+    "on_read_failure": "keep_cached_records_mark_visibility_unknown"
+  }
+}

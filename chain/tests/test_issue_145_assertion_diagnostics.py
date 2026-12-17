@@ -7,7 +7,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='issue145-assertion-') as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp)
     loader = importlib.machinery.SourceFileLoader('pc145assertion', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(pc)

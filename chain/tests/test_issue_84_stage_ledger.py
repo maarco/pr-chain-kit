@@ -13,7 +13,7 @@ work = tmp / "work"
 cwd = work / "repo"
 cwd.mkdir(parents=True)
 os.environ.update(
-    PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"),
     KIT_WORK=str(work),
     PR_CHAIN_WT_ROOT=str(tmp / "wt"),
 )

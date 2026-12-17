@@ -15,7 +15,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STATE = tempfile.mkdtemp(prefix="gh353-chain-state-")
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), PR_CHAIN_STATE_DIR=STATE,
+os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), PR_CHAIN_STATE_DIR=STATE,
                   KIT_WORK=tempfile.mkdtemp(prefix="gh353-chain-work-"), GH_TOKEN="ghp_" + "C" * 36)
 os.environ.pop("PR_CHAIN_DRY", None)
 sys.path.insert(0, str(ROOT / "chain"))

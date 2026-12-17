@@ -29,7 +29,7 @@ assert cfg.checks == tuple(names), cfg.checks
 
 config.CFG = cfg
 config.CONFIGURED = False
-config.CFG_PATH = Path("test-config.toml")
+config.CFG_PATH = Path("test-config/config.json")
 os.environ.pop("KIT_CHECKS", None)
 config.kit_env_defaults()
 kit = importlib.import_module("kit")

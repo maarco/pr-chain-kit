@@ -6,7 +6,7 @@ import atexit, importlib.machinery, importlib.util, json, os, pathlib, re, shuti
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="scen--prc"))
 atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 # no test reaches GitHub: a gh that always fails sits first on PATH for every module this file loads

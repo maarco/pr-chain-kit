@@ -16,7 +16,7 @@ for i, role in enumerate(("build", "review", "fix", "gate") * 3):
                  "cost": 0.01 + i * 0.001, "secs": 60 + i * 10, "ts": "2026-11-01T00:00:00"})
 (WORK / "ledger.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
 env = os.environ.copy()
-env.update(KIT_WORK=str(WORK), PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"))
+env.update(KIT_WORK=str(WORK), PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"))
 cmd = [sys.executable, "-B", str(ROOT / "bin/pr-chain"), "simulate-spend", "101", "102", "--build-model", "build-model",
        "--review-model", "review-model", "--fix-model", "fix-model", "--gate-model", "gate-model", "--review-rounds", "2"]
 result = subprocess.run(cmd, cwd=ROOT, env=env, text=True, capture_output=True, check=False)

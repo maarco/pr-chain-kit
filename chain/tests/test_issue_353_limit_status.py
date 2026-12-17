@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_rate_limit_does_not_end_pr_as_error(tmp_path, monkeypatch):
-    monkeypatch.setenv("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config.toml"))
+    monkeypatch.setenv("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config/config.json"))
     monkeypatch.setenv("KIT_WORK", str(tmp_path / "work"))
     monkeypatch.setenv("PR_CHAIN_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("GH_TOKEN", "ghp_" + "X" * 36)

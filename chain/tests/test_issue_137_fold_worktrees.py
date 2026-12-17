@@ -10,7 +10,7 @@ import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue-137-fold--"))
-config = ROOT / "chain/tests/test-config.toml"
+config = ROOT / "chain/tests/test-config/config.json"
 os.environ["PR_CHAIN_CONFIG"] = str(config)
 os.environ["KIT_WORK"] = str(tmp / "work")
 (tmp / "work").mkdir()

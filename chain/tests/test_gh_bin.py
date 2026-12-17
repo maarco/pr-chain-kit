@@ -19,7 +19,7 @@ shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
 emptydir = d / "empty"
 emptydir.mkdir()
 env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
-cfgfile = str(root / "chain/tests/test-config.toml")
+cfgfile = str(root / "chain/tests/test-config/config.json")
 
 
 def child(code, path, **extra):
@@ -76,7 +76,7 @@ assert "/opt/homebrew/bin/gh" not in (root / "bin/pr-chain-board").read_text(), 
 
 # fold.py resolves the configured gh even when PATH contains no gh; subprocess is mocked, so this cannot reach GitHub.
 fold_config = d / "fold.toml"
-fold_config.write_text((root / "chain/tests/test-config.toml").read_text() + '\n[tools]\ngh = "/opt/custom/gh"\n')
+fold_config.write_text((root / "chain/tests/test-config/config.json").read_text() + '\n[tools]\ngh = "/opt/custom/gh"\n')
 fold = str(root / "agent-kit/land/fold.py")
 code = """import runpy, subprocess, sys
 from types import SimpleNamespace

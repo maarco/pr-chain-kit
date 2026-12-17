@@ -21,7 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TOP = pathlib.Path(tempfile.mkdtemp(prefix="loop353--prc"))
 atexit.register(shutil.rmtree, TOP, True)
 os.environ["HOME"] = str(TOP / "home")  # a throwaway HOME: nothing is written under the real one
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = str(TOP / "work")
 os.environ["PR_CHAIN_STATE_DIR"] = str(TOP / "state")
 os.environ.pop("GH_TOKEN", None)

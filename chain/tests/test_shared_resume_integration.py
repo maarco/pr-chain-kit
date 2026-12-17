@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "chain" / "tests" / "test-config.toml"
+CONFIG = ROOT / "chain" / "tests" / "test-config/config.json"
 TEST_FILE = Path(__file__).resolve()
 REPO_SLUG = "example-org/example-repo"
 ISSUE = 7

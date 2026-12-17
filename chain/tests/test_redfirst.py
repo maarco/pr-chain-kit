@@ -4,7 +4,7 @@ another branch) are not the fixer's; a fixer editing its own red test still flag
 Scratch git repo, no agents, no gh."""
 import atexit, importlib.machinery, importlib.util, pathlib, shutil, subprocess, tempfile
 import os as _os, pathlib as _pl, tempfile as _tf
-_os.environ.setdefault("PR_CHAIN_CONFIG", str(_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml"))
+_os.environ.setdefault("PR_CHAIN_CONFIG", str(_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json"))
 _os.environ.setdefault("KIT_WORK", _tf.mkdtemp(prefix="kitwork--prc"))
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="redfirst--prc"))

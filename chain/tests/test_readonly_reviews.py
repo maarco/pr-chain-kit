@@ -13,7 +13,7 @@ import types
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="pr-chain-readonly-review-"))
 os.environ["KIT_WORK"] = str(tmp / "work")
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt-root")
 sys.dont_write_bytecode = True
 source = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"

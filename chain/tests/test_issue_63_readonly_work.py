@@ -12,7 +12,7 @@ env = dict(os.environ)
 env.update(
     HOME=str(tmp / "home"),
     KIT_WORK=str(work),
-    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"),
 )
 
 for args in (("status",), ("pick",), ("report", "--no-git")):

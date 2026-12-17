@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
 loader = importlib.machinery.SourceFileLoader("loop_foreign_paths", str(root / "bin/pr-chain-loop"))
 loop = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(loop)

@@ -10,7 +10,7 @@ import time
 root = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     work = pathlib.Path(tmp)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=str(work),
+    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=str(work),
                       PR_CHAIN_WT_ROOT=str(work / 'wt'))
     loader = importlib.machinery.SourceFileLoader('board_issue_pr_indicator', str(root / 'bin/pr-chain-board'))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

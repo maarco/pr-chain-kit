@@ -9,7 +9,7 @@ import types
 
 root = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as raw:
-    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
     os.environ["KIT_WORK"] = raw
     loader = importlib.machinery.SourceFileLoader("fold_records", str(root / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

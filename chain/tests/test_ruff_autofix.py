@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="ruff-autofix-"))
 atexit.register(shutil.rmtree, TMP, True)
 os.environ.update(
-    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"),
     KIT_WORK=str(TMP / "work"),
     PR_CHAIN_WT_ROOT=str(TMP / "wt"),
 )

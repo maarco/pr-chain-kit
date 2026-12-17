@@ -17,7 +17,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 os.environ.update(
     HOME=tempfile.mkdtemp(prefix="board353-home-"),
-    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"),
+    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"),
     KIT_WORK=tempfile.mkdtemp(prefix="board353-work-"),
     PR_CHAIN_STATE_DIR=tempfile.mkdtemp(prefix="board353-state-"),
     GH_TOKEN="ghp_" + "A" * 36,  # a fake token: it is never printed or written to disk
@@ -28,7 +28,7 @@ import github
 
 WORK = pathlib.Path(os.environ["KIT_WORK"])
 STATE = pathlib.Path(os.environ["PR_CHAIN_STATE_DIR"])
-SLUG = "example-org/example-repo"  # the slug in chain/tests/test-config.toml
+SLUG = "example-org/example-repo"  # the slug in chain/tests/test-config/config.json
 SHA = "a" * 40
 PULLS = f"repos/{SLUG}/pulls?state=open&per_page=100"
 ISSUES = f"repos/{SLUG}/issues?state=open&per_page=100"

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain" / "tests" / "test-config.toml"))
+os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain" / "tests" / "test-config/config.json"))
 os.environ.setdefault("KIT_WORK", tempfile.mkdtemp(prefix="shared-loop-import-"))
 
 _loader = importlib.machinery.SourceFileLoader("pr_chain_loop_policy_test", str(ROOT / "bin" / "pr-chain-loop"))

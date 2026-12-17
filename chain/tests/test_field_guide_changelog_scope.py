@@ -15,7 +15,7 @@ assert "attribution rule stays per commit" in text, \
     "commit-message attribution must remain a per-commit check"
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = tempfile.mkdtemp(prefix="field-guide-render-")
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader))

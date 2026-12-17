@@ -90,7 +90,7 @@ def land_when_the_bot_merges():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "LAND_"))}
     env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(fake), CLOCK_OUT=str(clock_out),
                KIT_REPO="owner/name", KIT_MERGER="bot", KIT_CHECKS=",".join(CHECKS), KIT_WORK=str(work),
-               PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), LAND_PAUSE="0")
+               PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"), LAND_PAUSE="0")
     land = str(root / "agent-kit/land/land_pr.py")
     try:
         p = subprocess.run([sys.executable, "-B", "-c", CLOCK_SHIM, land, "1", head, "bot", head, "rev"],

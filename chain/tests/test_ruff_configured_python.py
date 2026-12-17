@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
 os.environ["KIT_PYTHON"] = sys.executable
 loader = importlib.machinery.SourceFileLoader("prchain_configured_ruff", str(ROOT / "bin/pr-chain"))
 chain = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

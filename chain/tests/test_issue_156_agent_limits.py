@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "chain"))
 config = __import__("config")
 
 # The public CLI must reject invalid environment overrides before running a command.
-env = dict(os.environ, PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), CHAIN_AGENT_TIMEOUT="-2")
+env = dict(os.environ, PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), CHAIN_AGENT_TIMEOUT="-2")
 result = subprocess.run([sys.executable, "-B", str(ROOT / "bin/pr-chain"), "models"], env=env, text=True, capture_output=True, check=False)
 assert result.returncode != 0 and "CHAIN_AGENT_TIMEOUT" in result.stderr, (result.returncode, result.stderr)
 

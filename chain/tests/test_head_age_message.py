@@ -8,7 +8,7 @@ import time
 import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
 os.environ["KIT_WORK"] = tempfile.mkdtemp(prefix="headage--prc")
 loader = importlib.machinery.SourceFileLoader("prchain", str(ROOT / "bin/pr-chain"))
 sys_module = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader))

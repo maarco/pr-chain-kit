@@ -9,7 +9,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-TEST_CONFIG = ROOT / "chain/tests/test-config.toml"
+TEST_CONFIG = ROOT / "chain/tests/test-config/config.json"
 CHECKS = []
 
 

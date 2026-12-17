@@ -122,7 +122,7 @@ assert config.stage_env(environ=PARENT)["HOME"] == "/srv/home"
 # 4. run_agent uses all of it: a stub agent prints its environment and HOME
 env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 os.environ.clear(); os.environ.update(env_os)
-os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), KIT_WORK=str(tmp / "work"),
+os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"), KIT_WORK=str(tmp / "work"),
                   PR_CHAIN_WT_ROOT=str(tmp / "wt"), STRAY_SECRET="ghp_leak", LANG="C")
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "chain" / "tests" / "test-config.toml"
+CONFIG = ROOT / "chain" / "tests" / "test-config/config.json"
 REPO = "fixture/example"
 ISSUE = 34
 BRANCH = "fix/issue-34-recovery"

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ['PR_CHAIN_CONFIG'] = str(ROOT / 'chain/tests/test-config.toml')
+os.environ['PR_CHAIN_CONFIG'] = str(ROOT / 'chain/tests/test-config/config.json')
 with tempfile.TemporaryDirectory() as tmp:
     os.environ['KIT_WORK'] = tmp
     loader = importlib.machinery.SourceFileLoader('board_links', str(ROOT / 'bin/pr-chain-board'))

@@ -11,7 +11,7 @@ import types
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix="issue-145-fold-lock-") as raw:
     tmp = pathlib.Path(raw)
-    os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), KIT_WORK=str(tmp / "work"),
+    os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), KIT_WORK=str(tmp / "work"),
                       PR_CHAIN_WT_ROOT=str(tmp / "wt"))
     loader = importlib.machinery.SourceFileLoader("prchain_issue_145_concurrency", str(ROOT / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
