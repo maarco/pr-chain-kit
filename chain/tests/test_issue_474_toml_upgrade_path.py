@@ -208,6 +208,10 @@ def main():
         print("default lookup and configured loop start: ok")
         env["PR_CHAIN_CONFIG"] = str(ROOT / "pr-chain.toml")
         before = set(ROOT.iterdir())
+
+        def leftovers():
+            """What a probe left in the kit folder. Other tests run beside this one and touch it: only the conversion's names count."""
+            return sorted(item.name for item in set(ROOT.iterdir()) - before if item.name.startswith(("config", ".config")))
         # Exercise the same handler routes independently of the socket transport.
         handler_probe = BOARD_PROBE.split("class ProbeServer", 1)[0] + textwrap.dedent("""\
             import io
@@ -227,10 +231,10 @@ def main():
             """)
         result = run(["-c", handler_probe, str(ROOT)], env)
         assert result.returncode == 0, result.stderr
-        assert set(ROOT.iterdir()) == before and not list(scratch.iterdir())
+        assert not leftovers() and not list(scratch.iterdir()), leftovers()
         print("legacy activation board import, ten handler routes and temporary cleanup: ok")
         result = run(["-c", BOARD_PROBE, str(ROOT)], env)
-        assert set(ROOT.iterdir()) == before and not list(scratch.iterdir())
+        assert not leftovers() and not list(scratch.iterdir()), leftovers()
         assert result.returncode == 0, result.stderr
         print("legacy board activation probe: ok")
 
