@@ -1313,12 +1313,15 @@ def state(pick_pr=None):
         node_step = step_of(shared_prs[cur]["node"].replace("_", "-"))
         roles = {"Review": ("review",), "Fix": ("fix",), "Audit": ("gate", "addendum"), "UI Review": ("ui",)}.get(node_step, ())
         generation = shared_prs[cur].get("generation")
+        started = shared_prs[cur]["started"]
         active_stage_dirs = []
         for sd in stage_dirs:
             if not any(sd.name.endswith(f"-{role}") for role in roles):
                 continue
             try:
-                if generation and (sd / ".shared-run").read_text() == generation:
+                matches_run = ((sd / ".shared-run").read_text() == generation if generation
+                               else sd.stat().st_mtime >= started - 1)
+                if matches_run:
                     active_stage_dirs.append(sd)
             except OSError:
                 continue
