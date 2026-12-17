@@ -1285,9 +1285,14 @@ def state(pick_pr=None):
     mine = [ln for ln in lines if f"#{cur} " in ln]
     step = step_of(mine[-1].split("] ", 1)[-1]) if mine else None
     stage_dirs = sorted([p for p in d.glob("*") if p.is_dir() and ".old" not in p.name], key=lambda p: p.stat().st_mtime)
+    active_stage_dirs = stage_dirs
+    if cur in shared_prs:
+        node_step = step_of(shared_prs[cur]["node"].replace("_", "-"))
+        roles = {"Review": ("review",), "Fix": ("fix",), "Audit": ("gate", "addendum"), "UI Review": ("ui",)}.get(node_step, ())
+        active_stage_dirs = [sd for sd in stage_dirs if any(sd.name.endswith(f"-{role}") for role in roles)]
     agent = dict(dir="", events=[], idle=None, role="")
-    if stage_dirs and (cur not in shared_prs or stage_dirs[-1].stat().st_mtime >= since - 1):
-        sd = stage_dirs[-1]
+    if active_stage_dirs and (cur not in shared_prs or active_stage_dirs[-1].stat().st_mtime >= since - 1):
+        sd = active_stage_dirs[-1]
         # the agent's transcript is the bigger of the two: Codex streams to err.txt, claude -p streams stream-json to
         # out.jsonl (its err.txt holds only startup warnings)
         cands = [f for f in (sd / "err.txt", sd / "out.jsonl") if f.exists() and f.stat().st_size]
