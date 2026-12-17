@@ -5,7 +5,7 @@ built, tested behavior; the code and `chain/flow.json` are the source of truth.
 
 ## What it does
 
-One PR at a time. A fresh agent runs every stage, so no agent grades or fixes its own work. The script —
+`prs_at_once` PRs at a time (3 by default). A fresh agent runs every stage, so no agent grades or fixes its own work. The script —
 never the agents — pushes, posts and merges.
 
 1. `pick` ranks open PRs and skips the ones someone owns (running agent, live claim, uncommitted lane
@@ -69,7 +69,7 @@ costs 10-20 minutes, an addendum 3.
 
 | Guard | Where |
 |---|---|
-| one chain per PR, one claim per PR, an `ops` lock for multi-PR commands | `<work>/locks/`, `<work>/claims/` |
+| one chain per PR, one claim per PR, a shared `ops` lock for `issue` and `scout`, a per-process lock for each `auto` and `resume` | `<work>/locks/`, `<work>/claims/` |
 | STOP file checked between stages | `pr-chain stop` |
 | settings-file tripwire after every agent (digests, never values; stops only on damage) | `cfg_snapshot`/`cfg_damage` |
 | wall-clock timeout per agent (`agent_timeout_minutes`), call budgets in the brief | `run_agent`, `CAPS` |
