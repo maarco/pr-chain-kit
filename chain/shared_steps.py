@@ -1682,6 +1682,10 @@ def _wake_satisfied(ctx, selected, snapshot):
     remote = None
     remote_state = False
     try:
+        from shared_checkpoint import CheckpointConfigurationMismatch
+    except ImportError:
+        CheckpointConfigurationMismatch = ()
+    try:
         remote = _read_remote_checkpoint(ctx, snapshot.record.resource)
         if remote is not None:
             current = remote.claim_snapshot
@@ -1693,13 +1697,30 @@ def _wake_satisfied(ctx, selected, snapshot):
                 or _claim_lifecycle(current) != "waiting"
             ):
                 return True, False
+            _clear_checkpoint_mismatch_reason(ctx, snapshot.record.resource)
             workflow_state = remote.manifest.get("workflow_state") or {}
             if isinstance(workflow_state, dict):
                 saved = workflow_state.get("saved_state")
                 if isinstance(saved, dict):
                     state = saved
                     remote_state = True
-    except Exception:  # noqa: BLE001 -- unknown remote checkpoint cannot fall back to stale local state
+    except Exception as exc:  # noqa: BLE001 -- unknown remote checkpoint cannot fall back to stale local state
+        if isinstance(exc, CheckpointConfigurationMismatch):
+            resource = snapshot.record.resource
+            ctx.why = (
+                f"cannot resume {resource.kind.value} #{resource.number}: {exc}"
+            )
+            log = getattr(ctx.pc, "log", None)
+            if callable(log):
+                log(ctx.why)
+            if not _read_only_observer(ctx):
+                writer = getattr(
+                    ctx.pc,
+                    "issue_set" if resource.kind.value == "issue" else "set_state",
+                    None,
+                )
+                if callable(writer):
+                    writer(resource.number, why=ctx.why)
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
     if callable(checker):
