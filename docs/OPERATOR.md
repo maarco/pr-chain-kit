@@ -36,6 +36,7 @@ comma-separated `KIT_CHECKS` values remain supported.
 The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
 `chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
 entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.14)"]'`.
+`chain/merge_flow.py --prs` accepts a comma-separated list of positive PR numbers and reports malformed lists as a usage error.
 
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
@@ -632,6 +633,10 @@ For an unchanged generated main-red report, the builder checks the linked same-r
 ### Builder launch failures
 
 A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way.
+
+An unreproduced build can be reconsidered twice after a 15-minute cooldown when the issue title or body changes. Legacy states without a text fingerprint can also wake when GitHub reports an issue update after the recorded failure time; unchanged legacy issues stay parked. A base change alone qualifies only for a generated main-red report whose current-base CI and cancelled-job evidence confirm the report is incomplete. Legacy states without a text fingerprint qualify for that base-change path only within 24 hours of the failure. Other failures stay parked. Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching claim must also be confirmed before waking. Use `pr-chain issue N` for an explicit retry after addressing another failure.
+
+For an unchanged generated main-red report, the builder checks the linked same-repository Actions run and commit, and requires a successful push run for the current base. If the failed `ci/tests` aggregate is explained solely by a job cancelled before runner assignment, it records `BUILD-FAILED` with both run links and leaves the issue open. The cancellation reason itself remains unknown. Changed issue text can wake the report after the cooldown, within the same retry cap. Failed test jobs, incomplete job data, other cancellations and mismatched runs retain the normal review and build path.
 
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
 

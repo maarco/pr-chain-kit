@@ -1,4 +1,5 @@
 """A managed upgrade must exec the selected release and keep the board port (#327)."""
+import fixture_config  # noqa: E402,I001
 import http.client
 import io
 import json
@@ -63,11 +64,7 @@ def main():
         root = tmp / "managed"
         work = tmp / "work"
         work.mkdir()
-        config_path = tmp / "pr-chain.toml"
-        config_path.write_text(
-            '[repo]\nslug = "org/app"\n\n[updates]\nenabled = false\n',
-            encoding="utf-8",
-        )
+        config_path = pathlib.Path(fixture_config.make({"repo": {"slug": "org/app"}, "updates": {"enabled": False}}))
         config_path.chmod(0o600)
 
         initial_version = updates.install(root, ROOT, ROOT / "pr_chain_kit")

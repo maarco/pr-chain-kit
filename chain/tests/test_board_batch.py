@@ -1,10 +1,11 @@
 """Merge-flow batch on the board: GET /api/batch (open batch, none, missing, broken), batch-* ledger rows without a
 pr field next to the APIs the main page calls, and the Merge-Flow Batch panel in the page. Stubs only: no gh, no network."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, threading, time, urllib.request
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="batchwork--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)  # set before the import: the board reads its paths then, so nothing real is touched
 l = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)

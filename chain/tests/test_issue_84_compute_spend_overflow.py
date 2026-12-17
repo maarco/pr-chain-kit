@@ -1,10 +1,13 @@
 """Spend totals stay JSON-safe when finite compute costs overflow an aggregate."""
+import fixture_config
 import importlib.machinery
 import importlib.util
 import json
+import os
 import pathlib
 
 root = pathlib.Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("board", str(root / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))
 loader.exec_module(board)

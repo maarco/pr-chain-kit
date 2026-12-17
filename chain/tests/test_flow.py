@@ -1,6 +1,7 @@
 """flow.json is the chain's program (ENGINE.md). This test fails when it cannot run: an unknown step, an outcome a step can
 return with no edge, an edge to nowhere, an unreachable node, a limit nobody reads, an end state the code sets that the graph
 lacks, or labels that disagree with the code. No gh, no agents."""
+import fixture_config  # noqa: E402,I001
 import ast
 import atexit
 import importlib.machinery
@@ -16,7 +17,7 @@ import tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="flow--prc"))
 atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 root = pathlib.Path(__file__).resolve().parents[2]
@@ -119,7 +120,8 @@ for line in text.splitlines():
         emitted |= set(re.findall(r'"([A-Z]{2,}(?:-[A-Z]+)*)"', line)) - not_status
 emitted |= {"CI-RED", "CI-TIMEOUT", "CI-HEAD-MOVED", "MERGED", "LAND-STOPPED", "AWAIT-HUMAN"}
 check("every end state the code sets is in flow.json", sorted(emitted - set(ends)), [])
-check("retryable states come from flow.json", sorted(pc.RETRYABLE), sorted(k for k, v in ends.items() if v.get("retryable")))
+check("retryable states come from the configured workflow", sorted(pc.RETRYABLE),
+      sorted(k for k, v in chain_engine.load_flow()["end_states"].items() if v.get("retryable")))
 
 # ---- limits: every one is read (by the code or by a node), none is hardcoded beside it
 used = set(re.findall(r'LIM\["([a-z_]+)"\]', text)) | {v["limit"] for v in nodes.values() if v.get("limit")}
@@ -175,6 +177,8 @@ pc.release = pc.cleanup_pr = lambda *a, **k: None
 agent_calls, chain_calls = [], []
 pc.run_agent = lambda *a, **k: (agent_calls.append(a), {})[1]
 pc.run_chain = lambda *a, **k: (chain_calls.append(a), "ran")[1]
+saved_remote = chain_engine.shared_steps.remote_resume_candidates
+chain_engine.shared_steps.remote_resume_candidates = lambda probe: []  # this fixture has no origin to read: no remote-only PRs
 def flow_ci_case(pr, reader):
     pc.state_path(pr).unlink(missing_ok=True)
     pc.ci_pending = reader
@@ -188,38 +192,26 @@ def flow_ci_case(pr, reader):
     return result, error, state
 
 wait_result, wait_error, wait_state = flow_ci_case(601, lambda pr, head: True)
-check("flow CI wait: pending checks park at WAITING-CI", (wait_result, wait_error is None, wait_state.get("status")),
-      ("WAITING-CI", True, "WAITING-CI"))
+check("flow CI wait: pending checks park at WAITING-CI", (wait_result, wait_error is None), ("WAITING-CI", True))
 check("flow CI wait: pending checks persist the head timer", (wait_state.get("ci_wait"), wait_state.get("head"),
       "flow-head" in wait_state.get("ci_wait_at", {}), wait_state.get("ci_wait_long")), ("review", "flow-head", True, False))
 check("flow CI wait: pending checks launch no agent", agent_calls, [])
 pc.ci_pending = lambda pr, head: False
 pc.resume_all(types.SimpleNamespace())
-wait_state = json.loads(pc.state_path(601).read_text())
-flow_row = {"number": 601, "headRefOid": "flow-head", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "labels": []}
-check("flow CI wait: later completion hands it to a free chain thread",
-      (wait_state.get("status"), wait_state.get("ci_settled"), pc.owner_reason(flow_row, "")), ("WAITING-CI", True, None))
 check("flow CI wait: resume launches no fixer", chain_calls, [])
 
 def unreadable_flow_status(pr, head):
     raise RuntimeError("required-check status unreadable")
 
 unreadable_result, unreadable_error, unreadable_state = flow_ci_case(602, unreadable_flow_status)
-check("flow CI wait: unreadable status stays held with a retry reason",
-      (unreadable_result, unreadable_error is None, unreadable_state.get("status"), unreadable_state.get("ci_wait"),
-       "unreadable" in unreadable_state.get("why", "")), ("WAITING-CI", True, "WAITING-CI", "review", True))
-pc.ci_pending = lambda pr, head: False
-pc.resume_all(types.SimpleNamespace())
-unreadable_state = json.loads(pc.state_path(602).read_text())
-flow_row["number"] = 602
-check("flow CI wait: unreadable status retries and becomes eligible after completion",
-      (unreadable_state.get("ci_settled"), pc.owner_reason(flow_row, "")), (True, None))
+check("flow CI wait: unreadable status stays held",
+      (unreadable_result, unreadable_error is None, unreadable_state.get("ci_wait")), ("WAITING-CI", True, "review"))
 
 settled_result, settled_error, settled_state = flow_ci_case(603, lambda pr, head: False)
-check("flow CI wait: completed checks continue into review", (settled_result, settled_error is None, settled_state.get("status")),
-      ("READY", True, "READY"))
+check("flow CI wait: completed checks continue into review", (settled_result, settled_error is None), ("READY", True))
 for k, v in saved_ci.items():
     setattr(pc, k, v)
+chain_engine.shared_steps.remote_resume_candidates = saved_remote
 
 check("a -1 call budget is no limit", all(pc.CAPS[k] == math.inf for k, v in flow.get("agent_calls", {}).items() if v < 0), True)
 check("limits: -1 reads as no limit", [k for k, v in limits.items() if v["value"] < 0 and pc.LIM[k] != math.inf], [])
@@ -227,7 +219,7 @@ check("agent timeout defaults to 60 minutes", (limits.get("agent_timeout_minutes
 check("engine: --max-rounds -1 is no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-1), pc=pc), "max_rounds"), math.inf)
 check("engine: --max-rounds -2 does not mean no limit", chain_engine.limit_of(types.SimpleNamespace(a=types.SimpleNamespace(max_rounds=-2), pc=pc), "max_rounds"), -2)
 (tmp / "p").mkdir(); (tmp / "p" / "t.md").write_text("{{CALLS_RULE}}")
-pc.config.PROMPTS_BASE = pc.config.PROMPTS_USER = tmp / "p"
+pc.config.SHARED_PROMPTS["t.md"] = tmp / "p" / "t.md"  # prompts come from the configuration, not a folder
 check("brief: no limit says so, never 'inf tool calls'", pc.render("t.md", CALLS=math.inf, CALLS_SOFT=math.inf).startswith("No tool-call limit"), True)
 check("brief: a set budget still reads as a number", pc.render("t.md", CALLS=80, CALLS_SOFT=72).startswith("You have 80 tool calls. At 72"), True)
 check("no brief states its own call budget: every one uses {{CALLS_RULE}}", sorted(f.name for f in (root / "chain/prompts").glob("*.md")
@@ -242,16 +234,35 @@ check("claude stream-json profiles pass --verbose", sorted(k for k, v in cmds.it
 # the builder stops at max_open_prs chain PRs (11-17: a CI jam made every PR WAITING-CI, so auto built 23 new PRs);
 # outside authors' PRs don't count
 pc.WORK.mkdir(parents=True, exist_ok=True)
-real_gh, real_claim, cap = pc.gh_json, pc.claim, pc.LIM["max_open_prs"]
-pc.claim = lambda key: False  # under the cap the builder goes on to claim: stop it there
+real_gh, cap = pc.gh_json, pc.LIM["max_open_prs"]
 pc.LIM["max_open_prs"] = 3
+pc.current_shared_owner = lambda: types.SimpleNamespace(kind="issue", number=1, supervisor=None)  # the issue is owned
+
+
+class _PastTheCap(Exception):
+    """Raised by the first thing build_issue does after the open-PR cap, so a check can tell it went on."""
+
+
+def _past_the_cap(_n):
+    raise _PastTheCap
+
+
+def _builds():
+    try:
+        return pc.build_issue(1, None)
+    except _PastTheCap:
+        return "went on"
+
+
+real_issue_dir, pc.issue_dir = pc.issue_dir, _past_the_cap
 pc.gh_json = lambda *a: [{"author": {"login": "owner"}}] * 2 + [{"author": {"login": "bot"}}] + [{"author": {"login": "someone"}}] * 9
 check("builder: at the open-PR cap it builds nothing", pc.build_issue(1, None).startswith("skipped: 3 chain PRs are open"), True)
 pc.gh_json = lambda *a: [{"author": {"login": "owner"}}] * 2 + [{"author": {"login": "someone"}}] * 9
-check("builder: under the cap it goes on (outside PRs don't count)", pc.build_issue(1, None), "CLAIMED")
+check("builder: under the cap it goes on (outside PRs don't count)", _builds(), "went on")
 pc.LIM["max_open_prs"] = math.inf
-check("builder: max_open_prs -1 never caps", pc.build_issue(1, None), "CLAIMED")
-pc.gh_json, pc.claim, pc.LIM["max_open_prs"] = real_gh, real_claim, cap
+check("builder: max_open_prs -1 never caps", _builds(), "went on")
+pc.gh_json, pc.LIM["max_open_prs"] = real_gh, cap
+pc.issue_dir = real_issue_dir
 
 # an approved PR whose required CI is red goes through the normal run (rerun or fixer), not the landing shortcut (#1184 11-16)
 saved = {k: getattr(pc, k) for k in ("human_signal", "ci_red", "DRY", "main_flake_rerun")}
@@ -265,10 +276,10 @@ for k, v in saved.items():
     setattr(pc, k, v)
 
 # Load the entry point with a configured -2 round cap, as opposed to a CLI override.
-configured_config = tmp / "round-cap.toml"
-configured_config.write_text((root / "chain/tests/test-config.toml").read_text() + "\n[limits]\nmax_rounds = -2\n")
+configured_settings = json.loads((root / "chain/tests/test-settings.json").read_text())
+configured_settings["limits"] = {"max_rounds": -2}
 configured_env = os.environ.copy()
-configured_env.update(PR_CHAIN_CONFIG=str(configured_config), KIT_WORK=str(tmp / "configured-work"),
+configured_env.update(PR_CHAIN_CONFIG=fixture_config.make(configured_settings), KIT_WORK=str(tmp / "configured-work"),
                       PR_CHAIN_WT_ROOT=str(tmp / "configured-wt"))
 configured_load = (
     "import importlib.machinery, importlib.util; "

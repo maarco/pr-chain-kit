@@ -1,6 +1,11 @@
 """Board Agent Output: claude -p stream-json transcripts parse; hook/system lines are skipped."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery, importlib.util, json, pathlib, sys
 sys.dont_write_bytecode = True
+import os as _os, tempfile as _tf
+# set before the board loads: its import configures itself from PR_CHAIN_CONFIG and KIT_WORK
+_os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
+_os.environ.setdefault("KIT_WORK", _tf.mkdtemp(prefix="kitwork--prc"))
 l = importlib.machinery.SourceFileLoader("board", str(pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)
 J = lambda o: json.dumps(o, separators=(",", ":"))
@@ -18,9 +23,6 @@ assert bd.log_epoch("no time") == 0.0 and bd.log_epoch("[00:00:01] x") > 0
 # phone view: iOS Safari inflates small wrapped text unless text-size-adjust is pinned (replay: chat and tool-call text stayed big after the px sizes were cut)
 assert "-webkit-text-size-adjust:100%" in bd.PAGE, "html must pin text-size-adjust"
 import re
-import os as _os, pathlib as _pl, tempfile as _tf
-_os.environ.setdefault("PR_CHAIN_CONFIG", str(_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml"))
-_os.environ.setdefault("KIT_WORK", _tf.mkdtemp(prefix="kitwork--prc"))
 mob = re.search(r"@media\(max-width:700px\)\{#feed\{[^\n]*\.e\.run,\.e\.out,\.e\.tool\{font-size:(\d+(?:\.\d+)?)px", bd.PAGE)
 assert mob and float(mob.group(1)) <= 9, "tool-call text must be 9px or less at phone widths"
 # an open tab reloads itself when the board restarts with a new page: token in the page, token in /api/state, one reload per token

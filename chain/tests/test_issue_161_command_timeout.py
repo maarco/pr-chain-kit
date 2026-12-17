@@ -1,4 +1,5 @@
 """A timed-out command must not leave its ordinary descendants running."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -11,7 +12,7 @@ import time
 root = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     work = pathlib.Path(tmp)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'),
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(),
                       KIT_WORK=str(work / 'work'), PR_CHAIN_WT_ROOT=str(work / 'wt'))
     loader = importlib.machinery.SourceFileLoader('pc161', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

@@ -1,4 +1,5 @@
 """Fold flake reports are recorded and reuse the issue for the same file."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -9,7 +10,7 @@ import types
 
 root = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as raw:
-    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
     os.environ["KIT_WORK"] = raw
     loader = importlib.machinery.SourceFileLoader("fold_records", str(root / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

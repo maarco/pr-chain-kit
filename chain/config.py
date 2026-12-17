@@ -1,10 +1,10 @@
-"""One config file for everything project-specific: pr-chain.toml at the repo root (or $PR_CHAIN_CONFIG).
+"""Everything project-specific comes from one configuration folder: the config.json that $PR_CHAIN_CONFIG names
+(default ~/.config/pr-chain/config/config.json, written by `pr-chain init`). The kit's pr-chain.toml is only the stock
+settings a new folder starts from; it is never run.
 
 Importing this module reads nothing: CFG starts unconfigured, with every folder pointing at os.devnull. One call fills it.
   configure_standalone()      the bin/ scripts and `pr-chain init`: the file, then KIT_* / PR_CHAIN_* variables win over it
                               (a test or an operator can override one value without editing anything).
-  configure(settings, data_dir)  a host plugin: settings as a dict, every folder under data_dir; no
-                              environment variable and no file is read.
 Everything in the file is a default.
 
 Relative paths in the file resolve against the repo root; ~ expands. The neutral pr-chain.toml ships safe
@@ -22,11 +22,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 
 import shared_config
-from atomic import write_json_atomic
 from dependencies import DEFAULT_DEP_AUTHORS, VALID_LAND_POLICIES
 from mise_env import keep_mise_home
 
@@ -101,15 +99,15 @@ def parse_required_checks(
 def _sandbox_profiles(raw):
     """Validate the deliberately small, fail-closed profile format."""
     if not isinstance(raw, dict):
-        raise SystemExit("pr-chain.toml [agent].sandbox_profiles must be a table")
+        raise SystemExit("settings [agent].sandbox_profiles must be a table")
     profiles = {}
     fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend"}
     for name, values in raw.items():
         if not isinstance(name, str) or not name or not isinstance(values, dict):
-            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} must be a named table")
+            raise SystemExit(f"settings sandbox profile {name!r} must be a named table")
         unknown = set(values) - fields
         if unknown:
-            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
+            raise SystemExit(f"settings sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
         writable = values.get("writable", [])
         allowlist = values.get("env_allowlist")
         if not isinstance(writable, list) or not all(isinstance(path, str) and path for path in writable):
@@ -150,7 +148,7 @@ class Cfg:
         repo = data.get("repo", {})
         acc = data.get("accounts", {})
         if not isinstance(acc, dict):
-            raise SystemExit("pr-chain.toml [accounts] must be a table")
+            raise SystemExit("settings [accounts] must be a table")
         paths = data.get("paths", {})
         labels = data.get("labels", {})
         chlog = data.get("changelog", {})
@@ -161,7 +159,7 @@ class Cfg:
         proj = data.get("project", {})
         notify = data.get("notify", {})
         if not isinstance(notify, dict):
-            raise SystemExit("pr-chain.toml [notify] must be a table")
+            raise SystemExit("settings [notify] must be a table")
         updates = data.get("updates", {})
         budgets = data.get("budgets", {})
         tools = data.get("tools", {})
@@ -182,7 +180,7 @@ class Cfg:
 
         self.slug = env.get("KIT_REPO") or repo.get("slug", "")
         if not isinstance(self.slug, str):
-            raise SystemExit("pr-chain.toml [repo] slug must be a string")
+            raise SystemExit("settings [repo] slug must be a string")
         self.owner, _, self.name = self.slug.partition("/")
         # unset, malformed or the template placeholder: not configured. Nothing crashes; callers check this flag.
         self.configured = bool(SLUG_RE.match(self.slug)) and self.slug != TEMPLATE_SLUG
@@ -204,7 +202,7 @@ class Cfg:
         else:
             configured_checks = acc.get("checks", [])
             if not isinstance(configured_checks, list) or any(not isinstance(check, str) for check in configured_checks):
-                raise SystemExit("pr-chain.toml accounts.checks must be an array of check names (strings)")
+                raise SystemExit("settings accounts.checks must be an array of check names (strings)")
             self.checks = tuple(configured_checks)
 
         if standalone:
@@ -220,7 +218,7 @@ class Cfg:
         self.board_config = _p(paths["board_config"], near, fallback) if paths.get("board_config") else ""
         allowed_hosts = board.get("allowed_hosts", [])
         if not isinstance(allowed_hosts, list) or any(not isinstance(host, str) or not host for host in allowed_hosts):
-            raise SystemExit("pr-chain.toml [board] allowed_hosts must be a list of nonempty host strings")
+            raise SystemExit("settings [board] allowed_hosts must be a list of nonempty host strings")
         self.board_allowed_hosts = tuple(host.lower() for host in allowed_hosts)
         self.lane_status_dir = _p(paths["lane_status_dir"], near, fallback) if paths.get("lane_status_dir") else None  # <dir>/*<pr>*/STATUS.md of other writers
         # models.json; commands.json and profiles.json are read from the same folder
@@ -234,7 +232,7 @@ class Cfg:
 
         self.ui_enabled = ui.get("enabled", True)
         if not isinstance(self.ui_enabled, bool):
-            raise SystemExit("pr-chain.toml [ui] enabled must be a boolean")
+            raise SystemExit("settings [ui] enabled must be a boolean")
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")
@@ -247,36 +245,36 @@ class Cfg:
         # [land]: "pr" lands each approved PR on its own; "batch" lands approved PRs together through one batch PR
         self.land_mode = land.get("mode", "pr")
         if self.land_mode not in ("pr", "batch"):
-            logging.getLogger(__name__).warning('pr-chain.toml [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
+            logging.getLogger(__name__).warning('settings [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
             self.land_mode = "pr"
         age = land.get("max_base_age_hours", 48)
         if type(age) not in (int, float) or not (math.isfinite(age) and age >= 0):
-            raise SystemExit(f"pr-chain.toml [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
+            raise SystemExit(f"settings [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
         self.max_base_age_hours = float(age)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
         # only a value from the file is checked: loading the defaults needs no git
         if land.get("batch_branch_prefix") and subprocess.run(
                 ["git", "check-ref-format", "--branch", f"{self.batch_branch_prefix}-x"], capture_output=True).returncode:
-            raise SystemExit(f"pr-chain.toml [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
+            raise SystemExit(f"settings [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
 
         self.gh = str(tools.get("gh") or "")  # [tools] gh: the gh binary; empty = the first gh on PATH
         deny_prefixes = agent.get("env_deny_prefixes", [])
         if not isinstance(deny_prefixes, list) or any(not isinstance(p, str) or not p for p in deny_prefixes):
-            raise SystemExit("pr-chain.toml [agent].env_deny_prefixes must be a list of nonempty strings")
+            raise SystemExit("settings [agent].env_deny_prefixes must be a list of nonempty strings")
         self.env_deny_prefixes = tuple(deny_prefixes)
         agent_env = agent.get("env", {})
         if not isinstance(agent_env, dict):
-            raise SystemExit("pr-chain.toml [agent].env must be a table")
+            raise SystemExit("settings [agent].env must be a table")
         self.agent_env = dict(agent_env)
         # [agent] env_allowlist: when set (even empty) a stage agent sees only these names plus [agent] env. None = off.
         allowlist = agent.get("env_allowlist")
         if allowlist is not None and (not isinstance(allowlist, list) or not all(isinstance(key, str) for key in allowlist)):
-            raise SystemExit("pr-chain.toml [agent].env_allowlist must be a list of names")
+            raise SystemExit("settings [agent].env_allowlist must be a list of names")
         self.env_allowlist = tuple(allowlist) if allowlist is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         controls = agent.get("supervised_controls", False)
         if not isinstance(controls, bool):
-            raise SystemExit("pr-chain.toml [agent].supervised_controls must be a boolean")
+            raise SystemExit("settings [agent].supervised_controls must be a boolean")
         self.supervised_controls = controls
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
@@ -284,7 +282,7 @@ class Cfg:
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
             if not isinstance(role, str) or not isinstance(name, str) or name not in self.sandbox_profiles:
-                raise SystemExit(f"pr-chain.toml [agent].stage_profiles.{role}: unknown sandbox profile {name!r}")
+                raise SystemExit(f"settings [agent].stage_profiles.{role}: unknown sandbox profile {name!r}")
 
         self.tripwire_file = _p(trip["settings_file"], near, fallback) if trip.get("settings_file") else None
 
@@ -305,15 +303,15 @@ class Cfg:
 
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):
-            raise SystemExit("pr-chain.toml [dependencies] must be a table")
+            raise SystemExit("settings [dependencies] must be a table")
         raw_dep_authors = deps.get("authors", list(DEFAULT_DEP_AUTHORS))
         if not isinstance(raw_dep_authors, list) or not all(isinstance(a, str) and a.strip() for a in raw_dep_authors):
-            raise SystemExit("pr-chain.toml [dependencies].authors must be a list of non-empty strings")
+            raise SystemExit("settings [dependencies].authors must be a list of non-empty strings")
         self.dep_authors = tuple(raw_dep_authors)
         dep_policy = deps.get("land_policy", "major_human")
         if dep_policy not in VALID_LAND_POLICIES:
             raise SystemExit(
-                f"pr-chain.toml [dependencies].land_policy = {dep_policy!r}: must be one of {', '.join(VALID_LAND_POLICIES)}"
+                f"settings [dependencies].land_policy = {dep_policy!r}: must be one of {', '.join(VALID_LAND_POLICIES)}"
             )
         self.dep_land_policy = dep_policy
         dep_paths_re = str(deps.get("human_paths_regex", "") or "")
@@ -321,11 +319,11 @@ class Cfg:
             try:
                 re.compile(dep_paths_re)
             except re.error as exc:
-                raise SystemExit(f"pr-chain.toml [dependencies].human_paths_regex is not a valid regex: {exc}") from None
+                raise SystemExit(f"settings [dependencies].human_paths_regex is not a valid regex: {exc}") from None
         self.dep_human_paths_re = dep_paths_re
 
 
-CFG = Cfg()                       # unconfigured: nothing is read until configure() or configure_standalone() runs
+CFG = Cfg()                       # unconfigured: nothing is read until configure_standalone() runs
 CONFIGURED = False                # set by either configure call
 CFG_PATH = None                   # the file configure_standalone() read; None for a host
 FLOW_FILE = CHAIN_DIR / "flow.json"
@@ -358,44 +356,13 @@ def _configure_manifest(path):
 
 
 def configure_standalone() -> Cfg:
-    """The bin/ scripts' entry: pr-chain.toml, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
+    """The bin/ scripts' entry: the configuration folder, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
     path = _cfg_path()
     if path.suffix.lower() == ".json":
         return _configure_manifest(path.resolve())
-    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
-    CONFIGURED = True
-    CFG_PATH = path
-    if os.environ.get("PR_CHAIN_CONFIG") and not CFG_PATH.exists():
-        raise SystemExit(f"PR_CHAIN_CONFIG points at {CFG_PATH}, which does not exist")
-    data = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")) if CFG_PATH.exists() else {}
-    CFG.load(data, env=dict(os.environ), near=CFG_PATH.parent, fallback=ROOT)
-    FLOW_FILE = Path(os.environ.get("PR_CHAIN_FLOW") or CHAIN_DIR / "flow.json")  # PR_CHAIN_FLOW: try a variant
-    # Prompt edits (board Save Prompt) go beside the config, so an installed kit keeps them across upgrades and a prompt
-    # nobody edited still updates with the kit. From a clone (config inside the kit) edits go to chain/prompts itself.
-    PROMPTS_USER = PROMPTS_BASE if ROOT in CFG_PATH.resolve().parents else CFG_PATH.resolve().parent / "prompts"
-    return CFG
-
-
-SEEDED = ".seeded.json"  # beside the seeded prompts: the kit prompt names already copied, so a deleted one stays deleted
-
-
-def seed_prompts(dest: Path) -> None:
-    """Copy each kit prompt into dest the first time that name is seen. An edited prompt is never overwritten and a
-    prompt the user deleted is never copied again; a prompt a later kit version adds is copied once. Safe to call every run."""
-    try:
-        cached = json.loads((dest / SEEDED).read_text())
-        done = set(cached) if isinstance(cached, list) and all(isinstance(name, str) for name in cached) else set()
-    except (OSError, ValueError):
-        done = set()
-    new = [f for f in sorted(PROMPTS_BASE.glob("*.md")) if f.name not in done]
-    if not new:
-        return
-    dest.mkdir(parents=True, exist_ok=True)
-    for f in new:
-        if not (dest / f.name).exists():
-            shutil.copyfile(f, dest / f.name)
-    write_json_atomic(dest / SEEDED, sorted(done | {f.name for f in new}))
+    if not path.exists() or path == ROOT / "pr-chain.toml":
+        raise SystemExit("pr-chain: no configuration yet. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
+    raise SystemExit(LOCAL_MODE_REMOVED)
 
 
 def ensure_standalone() -> Cfg:
@@ -405,9 +372,7 @@ def ensure_standalone() -> Cfg:
 
 
 def _updates_table():
-    if SHARED_CONFIG is not None:
-        return shared_config.read_object(SHARED_PATHS["settings"]).get("updates", {})
-    return tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+    return shared_config.read_object(SHARED_PATHS["settings"]).get("updates", {})
 
 
 def updates_enabled() -> bool:
@@ -438,41 +403,21 @@ def updates_check_interval_seconds() -> int:
     return default
 
 
-def configure(settings: dict, data_dir) -> Cfg:
-    """The host plugin's entry: settings as a dict, every folder under data_dir. Reads no environment
-    variable and no file, so two installs on one host never share settings or folders."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
-    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
-    CONFIGURED = True
-    data = Path(data_dir)
-    CFG.load(dict(settings or {}), env={}, near=data, fallback=data, folder=data)
-    CFG_PATH = None
-    FLOW_FILE = CHAIN_DIR / "flow.json"
-    PROMPTS_USER = data / "prompts"
-    seed_prompts(PROMPTS_USER)
-    return CFG
-
-
 def prompt_file(name: str) -> Path:
     """The prompt the chain uses: the user's edited copy when there is one, else the kit's."""
-    if SHARED_CONFIG is not None:
-        return SHARED_PROMPTS[name]
-    mine = PROMPTS_USER / name
-    return mine if mine.is_file() else PROMPTS_BASE / name
+    return SHARED_PROMPTS[name]
 
 
 def prompt_names() -> list:
-    if SHARED_CONFIG is not None:
-        return sorted(SHARED_PROMPTS)
-    return sorted({f.name for d in (PROMPTS_BASE, PROMPTS_USER) if d.is_dir() for f in d.glob("*.md") if f.is_file()})
+    return sorted(SHARED_PROMPTS)
 
 
 def load_flow() -> dict:
-    """flow.json with pr-chain.toml [limits] applied on top (the flow itself always comes from the kit)."""
+    """flow.json with settings [limits] applied on top (the flow itself always comes from the kit)."""
     flow = json.loads(FLOW_FILE.read_text())
     for k, v in CFG.limits.items():
         if k not in flow["limits"]:
-            raise SystemExit(f"pr-chain.toml [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
+            raise SystemExit(f"settings [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v
     agent_limit(flow["limits"]["agent_timeout_minutes"]["value"], "agent_timeout_minutes")
     agent_limit(flow["limits"]["daily_token_cap"]["value"], "daily_token_cap")
@@ -502,10 +447,7 @@ def agent_timeout(flow_timeout, override):
 
 
 def kit_env_defaults():
-    """os.environ.setdefault calls so the vendored agent-kit kit.py picks the toml up unchanged. Does nothing under a host
-    (configure() was called): a host's settings never go into the process environment."""
-    if CONFIGURED and CFG_PATH is None:
-        return
+    """os.environ.setdefault calls so the vendored agent-kit kit.py picks the toml up unchanged."""
     for k, v in (("KIT_REPO", CFG.slug), ("KIT_CHECKOUT", str(CFG.checkout)),
                  ("KIT_PYTHON", str(CFG.python)), ("KIT_MERGER", CFG.merger),
                  ("KIT_CHECKS", "json:" + json.dumps(CFG.checks)),
