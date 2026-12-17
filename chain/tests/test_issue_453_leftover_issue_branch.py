@@ -98,6 +98,17 @@ class IssueBranchPicker(unittest.TestCase):
         self.assertIn("fix/issue-456-open", lines)
         self.assertIn("OPEN PR #902", lines)
 
+    def test_internal_pr_chain_refs_are_not_issue_branches(self):
+        output = "\n".join((
+            f"{'a' * 40}\trefs/heads/pr-chain-state/issue-34",
+            f"{'b' * 40}\trefs/heads/pr-chain-staging/issue-35/run-1",
+            f"{'c' * 40}\trefs/heads/fix/issue-36-stale",
+        ))
+
+        branches = pc.issue_branches.remote_issue_branches(output)
+
+        self.assertEqual([branch["branch"] for branch in branches], ["fix/issue-36-stale"])
+
 
 if __name__ == "__main__":
     unittest.main()
