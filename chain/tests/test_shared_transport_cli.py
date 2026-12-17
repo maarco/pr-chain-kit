@@ -274,6 +274,17 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
                 if label and label not in [entry["name"] for entry in labels]:
                     labels.append({"name": label})
                 return cp
+            if args[:2] == ["pr", "close"]:
+                self.prs[int(args[2])]["state"] = "CLOSED"
+                return cp
+            if args[:2] == ["pr", "comment"]:
+                number = int(args[2])
+                body_path = self.option(args, "--body-file", "-F")
+                body = Path(body_path).read_text(encoding="utf-8") if body_path else ""
+                comments = self.prs[number].setdefault("comments", [])
+                comments.append(body)
+                url = f"{self.prs[number]['html_url']}#issuecomment-{len(comments)}"
+                return subprocess_module.CompletedProcess(argv, 0, url, "")
             if args[:2] == ["pr", "view"]:
                 number = int(args[2])
                 if number not in self.prs:
@@ -563,6 +574,13 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
     pc.pr_state = lambda number: fake.prs.get(number, {}).get("state")
     pc.set_shared_operation_scope("batch-fixture")
     merge_flow._linked_issues = lambda *_args: []
+    chain_calls = []
+
+    def run_chain_fixture(number, _args, *, entry, **_kwargs):
+        chain_calls.append((number, entry))
+        return "IDLE"
+
+    pc.run_chain = run_chain_fixture
 
     sys.argv = [str(ROOT / "bin" / "pr-chain"), "resume", "--count", "1"]
     pc.main()
@@ -590,6 +608,7 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
 
     sys.argv = [str(ROOT / "bin" / "pr-chain"), "resume", "--count", "1"]
     pc.main()
+    assert chain_calls == [(23, "resume")], chain_calls
     assert len(fake.create_calls) == 1, "lost create receipt must not cause a second batch PR"
     assert fake.prs[900]["state"] == "CLOSED", fake.prs[900]
     comments = fake.prs[900]["comments"]
