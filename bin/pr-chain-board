@@ -1289,9 +1289,18 @@ def state(pick_pr=None):
     if cur in shared_prs:
         node_step = step_of(shared_prs[cur]["node"].replace("_", "-"))
         roles = {"Review": ("review",), "Fix": ("fix",), "Audit": ("gate", "addendum"), "UI Review": ("ui",)}.get(node_step, ())
-        active_stage_dirs = [sd for sd in stage_dirs if any(sd.name.endswith(f"-{role}") for role in roles)]
+        generation = shared_prs[cur].get("generation")
+        active_stage_dirs = []
+        for sd in stage_dirs:
+            if not any(sd.name.endswith(f"-{role}") for role in roles):
+                continue
+            try:
+                if generation and (sd / ".shared-run").read_text() == generation:
+                    active_stage_dirs.append(sd)
+            except OSError:
+                continue
     agent = dict(dir="", events=[], idle=None, role="")
-    if active_stage_dirs and (cur not in shared_prs or active_stage_dirs[-1].stat().st_mtime >= since - 1):
+    if active_stage_dirs:
         sd = active_stage_dirs[-1]
         # the agent's transcript is the bigger of the two: Codex streams to err.txt, claude -p streams stream-json to
         # out.jsonl (its err.txt holds only startup warnings)

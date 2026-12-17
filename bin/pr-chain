@@ -3007,6 +3007,8 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         retire_wt(d)
         d.rename(d.with_name(d.name + f".old{int(time.time())}"))
     d.mkdir(parents=True, exist_ok=True)
+    if SHARED_OWNER is not None and SHARED_OWNER.kind == "pr" and SHARED_OWNER.number == pr:
+        (d / ".shared-run").write_text(SHARED_OWNER.generation)
     wt = wt_for(d)
     if not DRY:
         make_wt(wt, head)
@@ -3083,6 +3085,8 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             retire_wt(d)
             d.rename(d.with_name(d.name + f".old{int(time.time())}"))
         d.mkdir(parents=True, exist_ok=True)
+        if SHARED_OWNER is not None and SHARED_OWNER.kind == "pr" and SHARED_OWNER.number == pr:
+            (d / ".shared-run").write_text(SHARED_OWNER.generation)
         wt = wt_for(d)
         if DRY:
             run_agent("fix", model, d / "brief.md", d, d, pr)
