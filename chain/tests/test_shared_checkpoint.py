@@ -1026,6 +1026,103 @@ class SharedCheckpointTest(unittest.TestCase):
             "failed final capture left a temporary worktree registered",
         )
 
+    def test_waiting_ci_park_discards_dirty_checkpoint_from_replaced_head(self):
+        remote, repo, resource, head, _workflow, policy, config_version, authority, info = (
+            make_pr_claim_fixture(self.tmp / "replaced-head-remote", 10)
+        )
+        generation = authority.read(resource).record.generation
+        prior_worktree = self.tmp / "review-worker"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "--quiet", "--detach", str(prior_worktree), head],
+            check=True,
+            capture_output=True,
+        )
+        (prior_worktree / "new-file.txt").write_text("review probe\n", encoding="utf-8")
+        prior = capture_checkpoint(
+            prior_worktree,
+            repository="example/project",
+            resource=resource,
+            generation=generation,
+            run_id="run-a",
+            stage="review",
+            config_version=config_version,
+            workflow_state={"node": "review", "head": head, "saved_state": {"status": "READY"}},
+            allow_untracked=["new-file.txt"],
+            operation_id="review-checkpoint-before-fix",
+        )
+        ref = checkpoint_ref_for(resource, generation, "run-a")
+        self.assertEqual(
+            publish_checkpoint(
+                authority,
+                resource,
+                prior,
+                checkpoint_ref=ref,
+                expected_checkpoint_oid=None,
+            ).status,
+            "confirmed",
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "remove", "--force", str(prior_worktree)],
+            check=True,
+            capture_output=True,
+        )
+
+        (repo / "file.txt").write_text("fixed PR head\n", encoding="utf-8")
+        git(repo, "add", "file.txt")
+        git(repo, "commit", "-m", "fix PR head")
+        git(repo, "push", "origin", info["headRefName"])
+        new_head = git(repo, "rev-parse", "HEAD")
+        info["headRefOid"] = new_head
+        ctx, _state_path = make_finish_context(
+            self.tmp / "host-a",
+            repo,
+            authority,
+            resource,
+            policy,
+            info,
+            new_head,
+            "run-a",
+            {"status": "WAITING-CI", "head": new_head, "ci_wait": "review", "ci_settled": False},
+        )
+        ctx.node = "ci_pending"
+
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
+            self.assertEqual(
+                shared_steps.finish(
+                    ctx,
+                    "WAITING-CI",
+                    {"group": "waiting", "means": "pending checks"},
+                ),
+                "WAITING-CI",
+            )
+
+        parked = authority.read(resource)
+        self.assertEqual(parked.record.lifecycle.value, "waiting")
+        self.assertEqual(parked.record.wake_condition, "status:WAITING-CI")
+        final = shared_checkpoint.read_checkpoint_manifest_for_resource(
+            authority, resource, config_version=config_version
+        )
+        self.assertEqual(final.manifest["base_oid"], new_head)
+        self.assertEqual(final.manifest["workflow_state"]["saved_state"]["ci_wait"], "review")
+
+        host_b = self.tmp / "host-b-checkout"
+        subprocess.run(
+            ["git", "clone", "--quiet", str(remote), str(host_b)],
+            check=True,
+            capture_output=True,
+        )
+        authority_b = SharedAuthority(GitPushRefStore(host_b), verify_delay_seconds=0)
+        resumed = authority_b.acquire(
+            resource,
+            "host-b",
+            "run-b",
+            expected_oid=parked.oid,
+            wake_condition_satisfied=True,
+            owned_branch_ref=f"refs/heads/{info['headRefName']}",
+        )
+        self.assertEqual(resumed.record.lifecycle.value, "claimed")
+        self.assertEqual(resumed.record.run_id, "run-b")
+
 
 if __name__ == "__main__":
     unittest.main()
