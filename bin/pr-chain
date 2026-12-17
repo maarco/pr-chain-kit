@@ -4771,25 +4771,44 @@ def issue_fingerprint(issue):
     return hashlib.sha256(json.dumps([issue["title"], issue["body"]], ensure_ascii=False).encode()).hexdigest()
 
 
-def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False):
-    """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
+def issue_retry_policy(st, at=None):
+    """Describe the automatic retry triggers available for a failed issue build."""
+    at = time.time() if at is None else at
     why = str(st.get("why", "")).casefold()
     unreproduced = why.startswith("builder said: blocked cannot reproduce")
     incomplete_ci = why.startswith("main ci incomplete:")
+    count = st.get("reconsiderations", 0)
+    retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
+    policy = {"on_issue_edit": False, "on_main_change": False, "main_change_hours": None,
+              "retries_left": retries_left, "cooldown_seconds": 0}
     if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
             or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
-            or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))
-            or type(st.get("reconsiderations", 0)) is not int
-            or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
-        return False
+            or type(count) is not int or not 0 <= count < ISSUE_RECONSIDER_CAP):
+        return policy
     try:
         ended = time.mktime(time.strptime(st["updated"], "%Y-%m-%dT%H:%M:%S"))
     except (KeyError, TypeError, ValueError, OverflowError):
+        return policy
+    has_fingerprint = bool(st.get("issue_fingerprint"))
+    age = at - ended
+    recent = has_fingerprint or 0 <= age <= LEGACY_RECONSIDER_WINDOW
+    policy["on_issue_edit"] = has_fingerprint
+    policy["on_main_change"] = unreproduced and recent
+    if policy["on_main_change"] and not has_fingerprint:
+        policy["main_change_hours"] = 24
+    policy["cooldown_seconds"] = max(0, int(ended + BUILD_ERROR_COOLDOWN - at + 0.999))
+    return policy
+
+
+def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False):
+    """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
+    policy = issue_retry_policy(st, at)
+    if (not (policy["on_issue_edit"] or policy["on_main_change"])
+            or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))):
         return False
     text_changed = bool(fingerprint and st.get("issue_fingerprint") and fingerprint != st["issue_fingerprint"])
-    recent = bool(st.get("issue_fingerprint")) or 0 <= at - ended <= LEGACY_RECONSIDER_WINDOW
-    changed = (unreproduced and base != st["base"] and base_relevant and recent) or text_changed
-    return changed and at >= ended + BUILD_ERROR_COOLDOWN
+    main_changed = policy["on_main_change"] and base != st["base"] and base_relevant
+    return (main_changed or policy["on_issue_edit"] and text_changed) and not policy["cooldown_seconds"]
 
 
 def issue_retry_evidence(n, st):

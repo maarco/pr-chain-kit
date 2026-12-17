@@ -2296,6 +2296,8 @@ def issue_chain(n):
     """What pr-chain recorded when it built this issue into a pull request (None: never tried)."""
     try:
         st = json.loads((WORK / "issues" / str(n) / "STATE.json").read_text())
+        mod = _chain_mod()
+        retry = mod.issue_retry_policy(st, time.time()) if mod and hasattr(mod, "issue_retry_policy") else None
         return {
             "status": str(st.get("status") or ""),
             "why": str(st.get("why") or "")[:300],
@@ -2304,6 +2306,7 @@ def issue_chain(n):
             "branch": str(st.get("branch") or ""),
             "base": str(st.get("base") or ""),
             "handoff_event": st.get("handoff_event") if isinstance(st.get("handoff_event"), dict) else None,
+            "retry": retry,
         }
     except Exception:
         return None
@@ -2351,7 +2354,7 @@ def issue_row(r, referenced_prs=()):
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
-                chain=build.get("status", ""))
+                chain=build.get("status", ""), chain_why=build.get("why", ""))
 
 
 def issue_rows(which):
