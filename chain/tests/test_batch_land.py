@@ -564,6 +564,20 @@ with section("left the batch"):
     pc.batch_step(ARGS)
     check("a PR no longer BATCH-READY closes the batch", (w.prs[900]["state"], list(w.batch()["heads"]), st(1).get("batch")), ("CLOSED", ["2"], None))
 
+with section("remote claim left BATCH-READY with a stale local cache"):
+    w = World(); w.pr(1, {"f1.py": "1\n"}); h2 = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    w.rest(1)
+    w.prs[900]["checks"] = "SUCCESS"
+    pc.batch_step(ARGS)
+    authority = shared_authority.SharedAuthority.from_config(config.SHARED_CONFIG, w.repo)
+    resource = shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, 1)
+    claim = authority.read(resource)
+    batch = w.batch() or {}
+    check("a RESTING shared claim is not landed from stale local BATCH-READY state",
+          (w.prs[900]["state"], w.lands, claim.record.wake_condition, st(1)["status"], batch.get("heads")),
+          ("CLOSED", [], "status:RESTING", "RESTING", {"2": h2}))
+
 with section("a closed PR ends CLOSED and closes the batch"):
     w = World(); w.pr(1, {"f1.py": "1\n"}, ready=False); w.pr(2, {"f2.py": "2\n"})  # the batch is PR 2 alone, as after a leave
     pc.batch_step(ARGS)
