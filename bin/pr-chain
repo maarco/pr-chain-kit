@@ -5664,17 +5664,18 @@ def ui_review(pr, rnd, head, a):
                 shooter_retries = set(retry_record.get("retried", [])) if isinstance(retry_record, dict) else set()
             except (OSError, json.JSONDecodeError):
                 shooter_retries = set()
-            if {Path(name).stem for name in blank} & shooter_retries:
+            retry_needed = [name for name in blank if Path(name).stem not in shooter_retries]
+            if not retry_needed:
                 screenshot_failure = sorted(set(blank))
                 log(f"#{pr} UI screenshots remain blank after the shooter's retry: {', '.join(screenshot_failure)}")
             else:
-                log(f"#{pr} UI screenshot harness returned blank or unreadable shots; retrying once: {', '.join(blank)}")
-                for name in blank:
+                log(f"#{pr} UI screenshot harness returned blank or unreadable shots; retrying once: {', '.join(retry_needed)}")
+                for name in retry_needed:
                     (shots / name).unlink(missing_ok=True)
                 vp.unlink(missing_ok=True)
                 retry_note = (
                     "\n\n## Required screenshot retry\n"
-                    f"The kit found blank or unreadable screenshots: {', '.join(blank)}. Re-shoot each listed route once, "
+                    f"The kit found blank or unreadable screenshots: {', '.join(retry_needed)}. Re-shoot each listed route once, "
                     "after reloading it, and replace the named PNG before inspecting the screenshots. If any remains blank, "
                     "write NO-VERDICT and stop the review.\n"
                 )
