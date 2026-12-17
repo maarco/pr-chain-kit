@@ -33,13 +33,15 @@ board.procs.proc_cwds = unavailable_cwds
 (WORK / "active-runs").mkdir(parents=True)
 board.shared_activity.process_start = lambda pid: "start-123"  # the record must match the process start time
 started = time.time()
+generation = "current-run"
 (WORK / "active-runs" / "123.json").write_text(json.dumps({
-    "kind": "pr", "number": 123, "started": started, "node": "review",
+    "kind": "pr", "number": 123, "started": started, "node": "review", "generation": generation,
     "host": board.shared_activity.host_session(), "pid": os.getpid(), "process_start": "start-123",
 }))
 run = WORK / "prs" / "123" / "r1-review"
 run.mkdir(parents=True)
 (run / "brief.md").write_text("review prompt")
+(run / ".shared-run").write_text(generation)
 os.utime(run, (started - 0.005, started - 0.005))
 run_log = WORK / "logs" / "run-123.log"
 run_log.write_text("[00:00:00] #123 review started\n")
@@ -59,6 +61,15 @@ old_stage = WORK / "prs" / "123" / "r1-fix"
 old_stage.mkdir()
 (old_stage / "brief.md").write_text("previous stage")
 os.utime(old_stage, (started - 0.005, started - 0.005))
+state = board.state()
+assert state["current"]["agent"]["dir"] == "", state
+
+# A retained directory with the current role still belongs to the prior run.
+stale_same_role = WORK / "prs" / "123" / "r1-review"
+stale_same_role.mkdir()
+(stale_same_role / "brief.md").write_text("previous review round")
+(stale_same_role / ".shared-run").write_text("previous-run")
+os.utime(stale_same_role, (started - 0.005, started - 0.005))
 state = board.state()
 assert state["current"]["agent"]["dir"] == "", state
 print("PASS")
