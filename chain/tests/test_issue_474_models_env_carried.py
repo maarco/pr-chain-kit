@@ -25,7 +25,19 @@ def main():
         assert result.returncode == 0, (result.stdout, result.stderr)
         converted = json.loads((home / "new" / "models.json").read_text())
         assert converted["role_models"]["review"] == "operator-review", converted["role_models"]
-    print("the configured PR_CHAIN_MODELS_FILE model survives conversion: ok")
+        invalid = home / "invalid-models.json"
+        invalid.write_text(json.dumps({"unknown_role": "custom"}))
+        probe_env = {**env, "PR_CHAIN_MODELS_FILE": str(invalid)}
+        script = """import sys
+from pathlib import Path
+from pr_chain_kit import migrations
+error = migrations.probe_config(Path(sys.argv[1]), Path(sys.argv[2]))
+assert error and "unknown roles" in error, error
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(ROOT), str(old)], cwd=ROOT,
+                                env=probe_env, capture_output=True, text=True, check=False, timeout=30)
+        assert result.returncode == 0, result.stderr
+    print("the configured PR_CHAIN_MODELS_FILE survives conversion and is checked by the upgrade probe: ok")
 
 
 if __name__ == "__main__":
