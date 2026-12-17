@@ -66,6 +66,19 @@ def malformed_png_with_bad_idat_crc():
             + chunk(b"IDAT", image_data, corrupt_crc=True) + chunk(b"IEND", b""))
 
 
+def png_with_invalid_filter_after_five_colors():
+    pixels = bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0))
+
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", 5, 2, 8, 2, 0, 0, 0)
+    image_data = zlib.compress(b"\0" + pixels + b"\x05" + pixels)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", image_data) + chunk(b"IEND", b""))
+
+
 def load_chain(tmp_path):
     os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
     os.environ["KIT_WORK"] = str(tmp_path / "work")
@@ -284,7 +297,7 @@ def _test_human_gate_does_not_publish_blank_screenshots(tmp_path, screenshot):
 
     result = chain.human_gate(7, "h" * 40, ui_vp, None)
 
-    assert result == "NO-VERDICT", f"blank screenshot reached status {result}"
+    assert result == "NO-VERDICT", f"screenshot reached status {result}"
     assert not any(event[0] in {"push", "gh"} for event in events), events
 
 
@@ -342,6 +355,13 @@ def test_human_gate_does_not_publish_bad_crc_screenshots():
         assert not any(event[0] in {"push", "gh"} for event in events), events
 
 
+def test_human_gate_does_not_publish_invalid_filter_screenshots():
+    with tempfile.TemporaryDirectory() as directory:
+        _test_human_gate_does_not_publish_blank_screenshots(
+            Path(directory), png_with_invalid_filter_after_five_colors()
+        )
+
+
 if __name__ == "__main__":
     test_blank_review_screenshot_is_retried_once_then_returns_no_verdict()
     test_shooter_retry_record_stops_ui_review_after_persistent_blank()
@@ -351,4 +371,5 @@ if __name__ == "__main__":
     test_cached_pass_with_blank_screenshot_is_rejected()
     test_human_gate_does_not_publish_malformed_screenshots()
     test_human_gate_does_not_publish_bad_crc_screenshots()
+    test_human_gate_does_not_publish_invalid_filter_screenshots()
     print("PASS issue #395 blank screenshot guards")
