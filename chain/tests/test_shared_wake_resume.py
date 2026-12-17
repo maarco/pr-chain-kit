@@ -83,6 +83,31 @@ class SharedWakeResumeTest(unittest.TestCase):
             },
         )
 
+    def test_checkpointless_issue_wake_does_not_require_checkpoint_service(self):
+        resource = ResourceIdentity(REPO, ResourceKind.ISSUE, 34)
+        snapshot = SimpleNamespace(
+            oid="issue-claim",
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="issue-generation",
+                wake_condition="status:BUILD-FAILED",
+                pending_effect=None,
+                checkpoint_oid=None,
+            ),
+        )
+        self.ctx.external_entry = "issue"
+        self.ctx.shared.authority = SimpleNamespace(read=Mock(return_value=snapshot))
+
+        with patch.dict(sys.modules, {"shared_checkpoint": None}):
+            result = shared_steps._wake_satisfied(
+                self.ctx,
+                {"kind": "issue", "number": 34, "requested": True},
+                snapshot,
+            )
+
+        self.assertEqual(result, (True, True))
+
     def test_waiting_ci_wakes_when_pr_head_changes(self):
         parked, saved_state = parked_snapshot()
         parked.record.wake_condition = "status:WAITING-CI"
