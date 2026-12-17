@@ -2301,6 +2301,7 @@ def issue_chain(n):
         return {
             "status": str(st.get("status") or ""),
             "why": str(st.get("why") or "")[:300],
+            "search_why": str(st.get("why") or ""),
             "pr": st.get("pr"),
             "updated": st.get("updated") or "",
             "branch": str(st.get("branch") or ""),
@@ -2354,7 +2355,7 @@ def issue_row(r, referenced_prs=()):
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
-                chain=build.get("status", ""), chain_why=build.get("why", ""))
+                chain=build.get("status", ""), chain_why=build.get("search_why", build.get("why", "")))
 
 
 def issue_rows(which):
