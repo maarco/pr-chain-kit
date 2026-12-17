@@ -1,4 +1,4 @@
-"""Board upgrade HTTP APIs, same-origin protection, migration preview/apply, drain, and restart hook. Stubs only."""
+"""Board upgrade HTTP APIs, same-origin protection, breaking-migration refusal, drain, and restart hook. Stubs only."""
 import importlib.machinery
 import importlib.util
 import io
@@ -11,7 +11,6 @@ import tarfile
 import tempfile
 import threading
 import time
-import tomllib
 import urllib.error
 import urllib.request
 
@@ -19,13 +18,13 @@ sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from pr_chain_kit import updates
+import fixture_config  # noqa: E402,I001
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-upg--")).resolve()
 WORK = TMP / "work"
 WORK.mkdir()
-CFG_FILE = TMP / "pr-chain.toml"
-CFG_FILE.write_text('[repo]\nslug = "org/app"\n\n[updates]\nenabled = false\n', encoding="utf-8")
-CFG_FILE.chmod(0o600)
+CFG_FILE = pathlib.Path(fixture_config.make())  # this test's private configuration folder: its config.json
+SETTINGS_FILE = CFG_FILE.with_name("settings.json")
 
 os.environ["PR_CHAIN_CONFIG"] = str(CFG_FILE)
 os.environ["KIT_WORK"] = str(WORK)
@@ -40,7 +39,6 @@ def make_archive(version="0.2.0", *, manifest=None, config_py: str | None = None
         "pr_chain_kit/__init__.py": f'__version__ = "{version}"\n',
         "pr_chain_kit/cli.py": 'from pathlib import Path\nprint(Path(__file__).resolve().parent.parent)\n',
         "pr_chain_kit/updates.py": "# fixture\n",
-        "pr-chain.toml": "[repo]\nslug = 'owner/name'\n",
         "bin/pr-chain": "#!/bin/sh\n",
         "bin/pr-chain-loop": "#!/bin/sh\n",
         "chain/budgets.py": (ROOT / "chain" / "budgets.py").read_text(encoding="utf-8"),
@@ -116,7 +114,7 @@ def run_suite(req):
     # Toggle auto-updates on/off via POST /api/updates/settings.
     st, _, raw = req("/api/updates/settings", "POST", {"enabled": True})
     assert st == 200 and json.loads(raw)["auto_enabled"] is True, (st, raw)
-    assert tomllib.loads(CFG_FILE.read_text(encoding="utf-8"))["updates"]["enabled"] is True
+    assert json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))["updates"]["enabled"] is True
     st, _, raw = req("/api/updates/settings", "POST", {"enabled": False})
     assert st == 200 and json.loads(raw)["auto_enabled"] is False, (st, raw)
 
@@ -143,9 +141,8 @@ def run_suite(req):
     assert restarts == ["v0.2.0"], (restarts, updates.status(mroot))
     assert (mroot / "current").resolve().name == "v0.2.0"
 
-    # 4. Breaking release v0.3.0: upgrade refused, preview works, migrate applies + backs up + upgrades.
+    # 4. Breaking release v0.3.0: detected, direct upgrade refused, migrate refused during activation.
     bd.BOARD_RELEASE = (mroot / "releases" / "v0.2.0").resolve()
-    restarts.clear()
     breaking_manifest = {
         "schema_version": 1,
         "releases": [
@@ -178,13 +175,8 @@ def run_suite(req):
     st, _, _ = req("/api/updates/upgrade", "POST", {"version": "v0.3.0"})
     assert st == 400, "direct upgrade must be rejected before breaking migration"
 
-    st, _, raw = req("/api/updates/preview", "POST", {"version": "v0.3.0", "answers": {"land-mode": "batch"}})
-    prev = json.loads(raw)
-    assert st == 200 and prev["valid"] is True and 'mode = "batch"' in prev["diff"], prev
-
-    # Concurrent activation must reject migration without rewriting config or leaving a backup.
+    # Concurrent activation must reject migration without rewriting config.
     before_cfg = CFG_FILE.read_text(encoding="utf-8")
-    before_baks = set(TMP.glob("pr-chain.toml.bak.*"))
     req_file = mroot / "state" / "upgrade-request.json"
     req_file.write_text(json.dumps({"target_version": "v0.3.0", "state": "activating"}), encoding="utf-8")
     try:
@@ -192,38 +184,9 @@ def run_suite(req):
         err = json.loads(raw)
         assert st == 400 and "activation" in err.get("error", "").lower(), (st, err)
         assert CFG_FILE.read_text(encoding="utf-8") == before_cfg, "config must stay unchanged when upgrade request is rejected"
-        assert set(TMP.glob("pr-chain.toml.bak.*")) == before_baks, "rejected migration must not leave a backup file"
     finally:
         req_file.unlink(missing_ok=True)
 
-    # Even a late failure while recording the upgrade request must roll back pr-chain.toml.
-    orig_write_atomic = updates._write_json_atomic
-
-    def _fail_request_write(path, payload):
-        if pathlib.Path(path).name == "upgrade-request.json":
-            raise OSError("simulated request write failure")
-        return orig_write_atomic(path, payload)
-
-    updates._write_json_atomic = _fail_request_write
-    try:
-        st, _, raw = req("/api/updates/migrate", "POST", {"version": "v0.3.0", "answers": {"land-mode": "batch"}})
-        assert st == 400 and "simulated" in json.loads(raw).get("error", ""), (st, raw)
-        assert CFG_FILE.read_text(encoding="utf-8") == before_cfg, "config must roll back on late request write error"
-        assert set(TMP.glob("pr-chain.toml.bak.*")) == before_baks, "rolled-back migration must clean up its backup"
-    finally:
-        updates._write_json_atomic = orig_write_atomic
-
-    st, _, raw = req("/api/updates/migrate", "POST", {"version": "v0.3.0", "answers": {"land-mode": "batch"}})
-    mig = json.loads(raw)
-    assert st == 200 and pathlib.Path(mig["backup"]).is_file(), (st, mig)
-    assert tomllib.loads(CFG_FILE.read_text(encoding="utf-8"))["land"]["mode"] == "batch"
-
-    # Allow the same release validation probes to finish before checking restart.
-    deadline = time.time() + 30
-    while not restarts and time.time() < deadline:
-        time.sleep(0.1)
-    assert restarts == ["v0.3.0"], (restarts, updates.status(mroot))
-    assert (mroot / "current").resolve().name == "v0.3.0"
     updates.unregister_loop(mroot, os.getpid())
 
 
@@ -281,7 +244,7 @@ def main():
                 return exc.code, exc.headers.get("Content-Type", ""), exc.read().decode("utf-8")
 
         run_suite(http_req)
-        print("board upgrades: api/same-origin/settings/drain/breaking-preview-migrate/restart: ok")
+        print("board upgrades: api/same-origin/settings/drain/breaking-refused/restart: ok")
     finally:
         updates.latest_release = original_latest
         if srv is not None:

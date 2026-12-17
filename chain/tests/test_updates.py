@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Transactional update contract tests use temporary managed installs and synthetic release archives."""
 import io
+import json
 import multiprocessing
 import os
 import pathlib
@@ -8,6 +9,8 @@ import sys
 import tarfile
 import tempfile
 import urllib.error
+
+import fixture_config
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -51,8 +54,13 @@ def prompt_file(name): return Path('/tmp') / name
         "chain/recovery.py": (ROOT / "chain" / "recovery.py").read_text(),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
         "chain/github.py": (ROOT / "chain" / "github.py").read_text(),  # the board imports it (#353)
+        "chain/shared_config.py": (ROOT / "chain" / "shared_config.py").read_text(),  # the release probe builds the config folder
+        **{f"chain/{name}": (ROOT / "chain" / name).read_text() for name in ("flow.json", "models.json", "commands.json", "profiles.json")},
+        **{f"docs/specs/github-coordination/proposed/{name}.json": (ROOT / "docs/specs/github-coordination/proposed" / f"{name}.json").read_text()
+           for name in ("approval", "environments", "github", "security", "workflow")},
+        **{f"chain/prompts/{path.name}": path.read_text() for path in sorted((ROOT / "chain" / "prompts").glob("*.md"))},
         **{f"chain/{name}": (ROOT / "chain" / name).read_text()
-           for name in ("atomic.py", "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py")},
+           for name in ("atomic.py", "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py", "shared_authority.py")},
     }
     if missing:
         del files[missing]
@@ -90,70 +98,6 @@ def race_worker(root, release, barrier, calls):
     updates.update(pathlib.Path(root))
 
 
-def run_under_ascii_locale(code, config_path):
-    """Run a child Python whose text encoding is ASCII (LANG=C, no UTF-8 mode), as an operator's shell may be."""
-    env = dict(os.environ, LANG="C", LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0",
-               PR_CHAIN_CONFIG=str(config_path))
-    return __import__("subprocess").run([sys.executable, "-B", "-c", code, str(ROOT), str(config_path)],
-                                        capture_output=True, env=env, timeout=60)
-
-
-def check_utf8_config_under_ascii_locale():
-    """An operator's UTF-8 comment in pr-chain.toml must not crash the managed loop, startup, or the CLI under an ASCII locale."""
-    with tempfile.TemporaryDirectory() as tmp:
-        cfg = pathlib.Path(tmp) / "pr-chain.toml"
-        cfg.write_text("# opérateur\n[updates]\nenabled = true\n", encoding="utf-8")
-        setup = "import sys\nsys.path.insert(0, sys.argv[1] + '/chain')\nimport config\n"
-        loop = run_under_ascii_locale(setup + "from pathlib import Path\n"
-                                      "config.CFG_PATH = Path(sys.argv[2])\nprint(config.updates_enabled())\n", cfg)
-        assert loop.returncode == 0 and loop.stdout.strip() == b"True", ("loop check", loop.stdout + loop.stderr)
-        startup = run_under_ascii_locale(setup + "config.configure_standalone()\nprint(config.CFG.updates_enabled)\n", cfg)
-        assert startup.returncode == 0 and startup.stdout.strip() == b"True", ("startup load", startup.stdout + startup.stderr)
-        cli = run_under_ascii_locale("import sys\nsys.path.insert(0, sys.argv[1])\nfrom pr_chain_kit import updates\n"
-                                     "updates.set_enabled(False)\n", cfg)
-        assert cli.returncode == 0 and cfg.read_text(encoding="utf-8") == "# opérateur\n[updates]\nenabled = false\n", \
-            ("disable", cli.stderr)
-
-
-def enable_edit(text, enabled=True):
-    """Apply updates.set_enabled to a config holding `text`; return the file afterwards and the error, if any."""
-    with tempfile.TemporaryDirectory() as tmp:
-        cfg = pathlib.Path(tmp) / "pr-chain.toml"
-        cfg.write_text(text, encoding="utf-8")
-        old_config = os.environ.get("PR_CHAIN_CONFIG")
-        os.environ["PR_CHAIN_CONFIG"] = str(cfg)
-        error = None
-        try:
-            updates.set_enabled(enabled)
-        except (OSError, ValueError) as exc:  # refusals are ValueErrors (TOML, encoding, or the guard); a bug is not
-            error = exc
-        finally:
-            if old_config is None:
-                os.environ.pop("PR_CHAIN_CONFIG", None)
-            else:
-                os.environ["PR_CHAIN_CONFIG"] = old_config
-        return cfg.read_text(encoding="utf-8"), error
-
-
-def check_enable_disable_edits():
-    """Enable and disable change the setting in place for valid indented or commented [updates] TOML, never in another table."""
-    import tomllib
-    for text, enabled in [("[updates]\n  enabled = false\n", True), ("[updates]\n\tenabled = true\n", False),
-                          ('["updates"]\nenabled = false\n', True),
-                          ("  [updates]\n  enabled = false\n", True), ("[updates] # opt-in\nenabled = true\n", False),
-                          ("  [updates]\n", True)]:
-        out, error = enable_edit(text, enabled)
-        assert error is None and tomllib.loads(out) == {"updates": {"enabled": enabled}}, (text, out, error)
-    # An indented table after [updates] owns its keys: the setting goes into [updates], not into [other].
-    out, error = enable_edit("[updates]\n  [other]\nenabled = 1\n")
-    assert error is None and tomllib.loads(out) == {"updates": {"enabled": True}, "other": {"enabled": 1}}, (out, error)
-    assert type(tomllib.loads(out)["other"]["enabled"]) is int, out
-    # A header this editor does not recognise must make it refuse, never rewrite another table's key.
-    text = '[updates]\n["a]b"]\nenabled = 1\n'
-    out, error = enable_edit(text)
-    assert error is not None and out == text, (out, error)
-
-
 def main():
     with tarfile.open(fileobj=io.BytesIO(archive())) as release:
         release_files = release.getnames()
@@ -164,8 +108,7 @@ def main():
     # The installed entrypoint hands its arguments to the real CLI unchanged (python -c already leaves them in sys.argv[1:]).
     entry = __import__("subprocess").run([str(root / "bin" / "pr-chain"), "path"], capture_output=True, text=True, timeout=15)
     assert entry.returncode == 0 and pathlib.Path(entry.stdout.strip()).resolve() == (root / "current").resolve(), entry.stdout + entry.stderr
-    cfg = base / "pr-chain.toml"
-    cfg.write_text("[repo]\nslug='owner/project'\n\n[updates]\nenabled=false\n")
+    cfg = pathlib.Path(fixture_config.make({"repo": {"slug": "owner/project"}, "updates": {"enabled": False}}))
     prompt = base / "prompts" / "review.md"
     prompt.parent.mkdir()
     prompt.write_text("operator prompt\n")
@@ -181,13 +124,14 @@ def main():
     cfg.chmod(0o600)
     old = updates.status(root)["installed_version"]
     assert old == "v0.1.0"
-    assert "enabled=false" in cfg.read_text().replace(" ", "")
+    settings_file = cfg.parent / "settings.json"
+    assert json.loads(settings_file.read_text())["updates"]["enabled"] is False
     updates.set_enabled(True)
-    assert "enabled=true" in cfg.read_text().replace(" ", "")
+    assert json.loads(settings_file.read_text())["updates"]["enabled"] is True
     updates.set_enabled(False)
     assert prompt.read_text() == "operator prompt\n" and work.read_text() == "operator work\n"
     assert credentials.read_text() == "operator credentials\n" and service.read_text() == "operator service definition\n"
-    assert cfg.stat().st_mode & 0o777 == 0o600, "enabling updates must preserve private config permissions"
+    assert settings_file.stat().st_mode & 0o777 == 0o600, "enabling updates must preserve private config permissions"
     assert updates.root_for(ROOT / "pr_chain_kit") is None, "an ordinary checkout is not managed"
 
     original_latest = updates.latest_release
@@ -265,8 +209,6 @@ def main():
         os.environ.pop("PR_CHAIN_CONFIG", None)
     else:
         os.environ["PR_CHAIN_CONFIG"] = old_config
-    check_utf8_config_under_ascii_locale()
-    check_enable_disable_edits()
     print("updates: install/default-off/no-release/offline/verification rollback/interrupted activation/race/data preservation: ok")
 
 

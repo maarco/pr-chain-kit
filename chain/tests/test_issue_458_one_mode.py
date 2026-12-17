@@ -47,7 +47,7 @@ def main():
             assert "migrate-config" in result.stderr and "#458" in result.stderr, (cmd, result.stderr)
             assert not (home / "work").exists(), "a refused command must not create the work folder"
         result = run([str(ROOT / "bin" / "pr-chain-loop")], env)
-        assert result.returncode == 2 and "migrate-config" in result.stdout, (result.returncode, result.stdout, result.stderr)
+        assert result.returncode == 1 and "migrate-config" in result.stderr, (result.returncode, result.stdout, result.stderr)
 
         cli = ["-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from pr_chain_kit.cli import main; main()", str(ROOT)]
         new = home / "new"

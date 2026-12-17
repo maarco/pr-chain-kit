@@ -41,7 +41,8 @@ def check_init(dry_run):
         else:
             settings = json.loads(cfg.read_text())
             assert settings["repo"]["slug"] == "org.valid/repo-name_1"
-            assert config.configure(settings, tmp).configured
+            os.environ["PR_CHAIN_CONFIG"] = str(cfg.with_name("config.json"))
+            assert config.configure_standalone().configured
 
 
 check_init(False)

@@ -84,7 +84,10 @@
    "value": 24,
    "what": "agent runs across every run and head of one PR before NEEDS-PERSON"
   },
-  "agent_runs_ceiling": {"value": 48, "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"},
+  "agent_runs_ceiling": {
+   "value": 48,
+   "what": "at the run cap an escalation agent may allow a PR more runs, never past this many; at it the PR waits on a person"
+  },
   "agent_timeout_minutes": {
    "value": 60,
    "what": "minutes one agent may run before its process group is killed; -1 = no timeout"
@@ -110,14 +113,7 @@
    "do": "stop_file",
    "next": {
     "stop": "STOPPED",
-    "go": "claim"
-   }
-  },
-  "claim": {
-   "do": "claim",
-   "next": {
-    "claimed": "CLAIMED",
-    "ok": "start_run"
+    "go": "start_run"
    }
   },
   "start_run": {
@@ -720,12 +716,6 @@
    "means": "STOP file exists",
    "then": "every chain stops after its stage"
   },
-  "CLAIMED": {
-   "group": "stopped",
-   "means": "another chain holds this PR",
-   "then": "skipped, nothing changes",
-   "no_die": true
-  },
   "DRY": {
    "group": "finished",
    "no_die": true,
@@ -882,7 +872,7 @@
     "label chain/needs-person"
    ],
    "next": {
-    "pr": "claim",
+    "pr": "start_run",
     "issue": "pick_issue",
     "nothing": "scout",
     "exception_in_any_step": "ERROR"
@@ -926,7 +916,7 @@
     "no NO-BUILD file"
    ],
    "next": {
-    "pr_opened": "claim",
+    "pr_opened": "start_run",
     "build_failed": "BUILD-FAILED"
    }
   },

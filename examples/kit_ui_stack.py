@@ -123,10 +123,16 @@ def up(args):
     work = root / "fixture-work"
     seed(work, args.python)
     port = free_port()
+    # The board runs on a configuration folder built from this worktree's stock settings.
+    sys.path.insert(0, str(wt / "chain"))
+    import shared_config
+    import tomllib
+    shutil.rmtree(root / "config", ignore_errors=True)
+    manifest = shared_config.create_manifest(root / "config", wt, tomllib.loads((wt / "pr-chain.toml").read_text(encoding="utf-8")))
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
     env.update(HOME=str(root / "home"), KIT_WORK=str(work), KIT_CHECKOUT=str(wt), KIT_REPO="fixture/board",
-               KIT_GH_FIXTURE=str(work / "gh-fixture.json"), PR_CHAIN_CONFIG=str(wt / "pr-chain.toml"),
+               KIT_GH_FIXTURE=str(work / "gh-fixture.json"), PR_CHAIN_CONFIG=str(manifest),
                PATH=str(work / "bin") + os.pathsep + os.environ.get("PATH", ""))
     (root / "home").mkdir(exist_ok=True)
     log = (root / "board.log").open("w")

@@ -1,4 +1,5 @@
 """Missing or malformed result usage must not become zero for issue budgets."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -8,7 +9,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix="issue-73-usage-") as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp)
     loader = importlib.machinery.SourceFileLoader("prchain_usage_test", str(root / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(pc)

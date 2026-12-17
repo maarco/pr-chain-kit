@@ -9,6 +9,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(root / "chain"), str(root / "agent-kit")]
 import config
+import fixture_config
 
 invalid = config.Cfg()
 try:
@@ -29,7 +30,7 @@ assert cfg.checks == tuple(names), cfg.checks
 
 config.CFG = cfg
 config.CONFIGURED = False
-config.CFG_PATH = Path("test-config.toml")
+config.CFG_PATH = Path(fixture_config.path())
 os.environ.pop("KIT_CHECKS", None)
 config.kit_env_defaults()
 kit = importlib.import_module("kit")

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Thread cap: the loop, the board server and both board pages allow 1 to 8 threads, and agree."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, json, pathlib, re, shutil, sys, tempfile
 import os as _os
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-_os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config.toml"))
+_os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 _os.environ.setdefault("KIT_WORK", tempfile.mkdtemp(prefix="kitwork--prc"))
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="threads--prc"))
 atexit.register(shutil.rmtree, tmp, True)
