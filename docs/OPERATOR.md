@@ -243,8 +243,9 @@ An install that still has a `pr-chain.toml` upgrades with no manual step, from t
   that does not convert leaves nothing behind and the start fails with the validation error.
 - `PR_CHAIN_CONFIG` and service units can keep naming the `pr-chain.toml`. The release follows it to `config/config.json`.
   The `pr-chain.toml` is not read again: edit the files in `config/`.
-- `models.json`, `commands.json`, `profiles.json` and `providers.json` beside the old models file become the one
-  `config/models.json`. A profile that named only some roles gets the other roles from the current models.
+- `models.json`, `commands.json` and `profiles.json` beside the old models file become the one `config/models.json`;
+  `providers.json` is copied separately to `config/providers.json`. A profile that named only some roles gets the
+  other roles from the current models.
   A pricing override (`rates.json`) beside the old models file is copied into `config/`.
 - Edited prompts, and the file that `field_guide` in the `project` section names, are copied into `config/prompts/`.
 - New empty work and worktree folders, `config-work/` and `config-wt/`, are created beside `config/`. The old folders
