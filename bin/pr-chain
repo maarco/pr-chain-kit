@@ -5516,7 +5516,10 @@ def _shared_batch_open_members(authority, batch):
             if cached.get("status") == "BATCH-READY":
                 cached.pop("status")
                 cached["updated"] = now()
-                write_json_atomic(path, cached, indent=1)
+                try:
+                    write_json_atomic(path, cached, indent=1)
+                except OSError as exc:
+                    log(f"#{number} stale local batch cache could not be reconciled: {str(exc)[:160]}")
         left_batch = left_batch or batch_member
 
     for number in sorted(numbers):
