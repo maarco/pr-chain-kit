@@ -4311,7 +4311,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     portable_issue = portable.get("issue") if isinstance(portable.get("issue"), dict) else {}
     saved_state = portable.get("saved_state") if isinstance(portable.get("saved_state"), dict) else {}
     restored_path = Path(restore_worktree).resolve() if restore_worktree else None
-    owner = _shared_owner_context()
+    owner = current_shared_owner()
     if owner is None or owner.kind != "issue" or owner.number != n:
         raise RuntimeError("shared issue build has no matching verified issue owner")
     if owner.supervisor is not None:
