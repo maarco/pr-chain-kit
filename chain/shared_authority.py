@@ -850,8 +850,6 @@ class SharedAuthority:
         """Build a Git transport from a dict/config object with safe defaults."""
         if not isinstance(config, Mapping):
             candidate = getattr(config, "SHARED_CONFIG", None)
-            if candidate is None:
-                raise TypeError("config must be a mapping or expose SHARED_CONFIG")
             config = candidate
         shared = config.get("shared_authority", config.get("shared", {}))
         if not isinstance(shared, Mapping):

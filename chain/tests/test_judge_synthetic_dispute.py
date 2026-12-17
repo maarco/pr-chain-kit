@@ -1,6 +1,7 @@
 """A fixer that disputes the chain's own findings (red fold, red CI) goes to the escalation agent, not straight to a person:
 CONTINUE runs the next round with the fixer's evidence, ESCALATE parks the PR with the agent's reason.
 Stubs only: the agent is a function that writes decision.md; no gh, no network."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -12,7 +13,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="dispute--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)
 loader = importlib.machinery.SourceFileLoader("prchain_dispute", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

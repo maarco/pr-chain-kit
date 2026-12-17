@@ -3,8 +3,6 @@
 Importing this module reads nothing: CFG starts unconfigured, with every folder pointing at os.devnull. One call fills it.
   configure_standalone()      the bin/ scripts and `pr-chain init`: the file, then KIT_* / PR_CHAIN_* variables win over it
                               (a test or an operator can override one value without editing anything).
-  configure(settings, data_dir)  a host plugin: settings as a dict, every folder under data_dir; no
-                              environment variable and no file is read.
 Everything in the file is a default.
 
 Relative paths in the file resolve against the repo root; ~ expands. The neutral pr-chain.toml ships safe
@@ -22,7 +20,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 
 import shared_config
@@ -325,7 +322,7 @@ class Cfg:
         self.dep_human_paths_re = dep_paths_re
 
 
-CFG = Cfg()                       # unconfigured: nothing is read until configure() or configure_standalone() runs
+CFG = Cfg()                       # unconfigured: nothing is read until configure_standalone() runs
 CONFIGURED = False                # set by either configure call
 CFG_PATH = None                   # the file configure_standalone() read; None for a host
 FLOW_FILE = CHAIN_DIR / "flow.json"
@@ -359,22 +356,12 @@ def _configure_manifest(path):
 
 def configure_standalone() -> Cfg:
     """The bin/ scripts' entry: pr-chain.toml, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
     path = _cfg_path()
     if path.suffix.lower() == ".json":
         return _configure_manifest(path.resolve())
-    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
-    CONFIGURED = True
-    CFG_PATH = path
-    if os.environ.get("PR_CHAIN_CONFIG") and not CFG_PATH.exists():
-        raise SystemExit(f"PR_CHAIN_CONFIG points at {CFG_PATH}, which does not exist")
-    data = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")) if CFG_PATH.exists() else {}
-    CFG.load(data, env=dict(os.environ), near=CFG_PATH.parent, fallback=ROOT)
-    FLOW_FILE = Path(os.environ.get("PR_CHAIN_FLOW") or CHAIN_DIR / "flow.json")  # PR_CHAIN_FLOW: try a variant
-    # Prompt edits (board Save Prompt) go beside the config, so an installed kit keeps them across upgrades and a prompt
-    # nobody edited still updates with the kit. From a clone (config inside the kit) edits go to chain/prompts itself.
-    PROMPTS_USER = PROMPTS_BASE if ROOT in CFG_PATH.resolve().parents else CFG_PATH.resolve().parent / "prompts"
-    return CFG
+    if not path.exists() or path == ROOT / "pr-chain.toml":
+        raise SystemExit("pr-chain: no configuration yet. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
+    raise SystemExit(LOCAL_MODE_REMOVED)
 
 
 SEEDED = ".seeded.json"  # beside the seeded prompts: the kit prompt names already copied, so a deleted one stays deleted
@@ -405,9 +392,7 @@ def ensure_standalone() -> Cfg:
 
 
 def _updates_table():
-    if SHARED_CONFIG is not None:
-        return shared_config.read_object(SHARED_PATHS["settings"]).get("updates", {})
-    return tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+    return shared_config.read_object(SHARED_PATHS["settings"]).get("updates", {})
 
 
 def updates_enabled() -> bool:
@@ -438,33 +423,13 @@ def updates_check_interval_seconds() -> int:
     return default
 
 
-def configure(settings: dict, data_dir) -> Cfg:
-    """The host plugin's entry: settings as a dict, every folder under data_dir. Reads no environment
-    variable and no file, so two installs on one host never share settings or folders."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
-    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
-    CONFIGURED = True
-    data = Path(data_dir)
-    CFG.load(dict(settings or {}), env={}, near=data, fallback=data, folder=data)
-    CFG_PATH = None
-    FLOW_FILE = CHAIN_DIR / "flow.json"
-    PROMPTS_USER = data / "prompts"
-    seed_prompts(PROMPTS_USER)
-    return CFG
-
-
 def prompt_file(name: str) -> Path:
     """The prompt the chain uses: the user's edited copy when there is one, else the kit's."""
-    if SHARED_CONFIG is not None:
-        return SHARED_PROMPTS[name]
-    mine = PROMPTS_USER / name
-    return mine if mine.is_file() else PROMPTS_BASE / name
+    return SHARED_PROMPTS[name]
 
 
 def prompt_names() -> list:
-    if SHARED_CONFIG is not None:
-        return sorted(SHARED_PROMPTS)
-    return sorted({f.name for d in (PROMPTS_BASE, PROMPTS_USER) if d.is_dir() for f in d.glob("*.md") if f.is_file()})
+    return sorted(SHARED_PROMPTS)
 
 
 def load_flow() -> dict:
@@ -502,10 +467,7 @@ def agent_timeout(flow_timeout, override):
 
 
 def kit_env_defaults():
-    """os.environ.setdefault calls so the vendored agent-kit kit.py picks the toml up unchanged. Does nothing under a host
-    (configure() was called): a host's settings never go into the process environment."""
-    if CONFIGURED and CFG_PATH is None:
-        return
+    """os.environ.setdefault calls so the vendored agent-kit kit.py picks the toml up unchanged."""
     for k, v in (("KIT_REPO", CFG.slug), ("KIT_CHECKOUT", str(CFG.checkout)),
                  ("KIT_PYTHON", str(CFG.python)), ("KIT_MERGER", CFG.merger),
                  ("KIT_CHECKS", "json:" + json.dumps(CFG.checks)),

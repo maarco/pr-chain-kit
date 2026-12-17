@@ -1,4 +1,5 @@
 """Issue #44: fall back to the merger when the approver cannot post a commit status."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import json
 import os
@@ -90,7 +91,7 @@ def land(status):
            if not k.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "LAND_"))}
     env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(fake), KIT_REPO="owner/name",
                KIT_MERGER=MERGER, KIT_CHECKS=",".join(CHECKS), KIT_WORK=str(work),
-               PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"), LAND_PAUSE="0")
+               PR_CHAIN_CONFIG=fixture_config.path(), LAND_PAUSE="0")
     script = str(root / "agent-kit/land/land_pr.py")
     p = subprocess.run([sys.executable, "-B", "-c", CLOCK_SHIM, script, "1", HEAD, APPROVER, HEAD, "rev"],
                        check=False, capture_output=True, text=True, env=env, timeout=60)

@@ -1,4 +1,5 @@
 """An unlimited PR agent cap must not consult or depend on the ledger."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import math
@@ -9,7 +10,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='issue133-unlimited-') as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp,
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp,
                       PR_CHAIN_WT_ROOT=str(Path(tmp) / 'wt'))
     loader = importlib.machinery.SourceFileLoader('pc133unlimited', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

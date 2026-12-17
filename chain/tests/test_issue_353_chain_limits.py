@@ -1,6 +1,7 @@
 """#353: bin/pr-chain reads GitHub through chain/github.py. Its hot reads come from conditional REST answers in the shapes
 the chain always read, and a rate-limit block stops a pr-chain process with `RESULT: LIMITED until=<epoch>` and exit 75
 without starting gh."""
+import fixture_config  # noqa: E402,I001
 import hashlib
 import importlib
 import importlib.machinery
@@ -15,7 +16,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STATE = tempfile.mkdtemp(prefix="gh353-chain-state-")
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), PR_CHAIN_STATE_DIR=STATE,
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), PR_CHAIN_STATE_DIR=STATE,
                   KIT_WORK=tempfile.mkdtemp(prefix="gh353-chain-work-"), GH_TOKEN="ghp_" + "C" * 36)
 os.environ.pop("PR_CHAIN_DRY", None)
 sys.path.insert(0, str(ROOT / "chain"))

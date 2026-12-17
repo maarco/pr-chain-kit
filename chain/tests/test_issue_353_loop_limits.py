@@ -2,6 +2,7 @@
 prints LIMITED, is a GitHub limit and not a crash; a build or resume slot that ends with no RESULT line twice in a row
 waits 30 s, 60 s, ... (600 s at most) before it starts again, and a RESULT line clears that; the budget is read every
 60 s and a failed read never stops the loop. The loop runs against a stub pr-chain and a fake gh: no GitHub."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import contextlib
 import importlib.machinery
@@ -21,7 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TOP = pathlib.Path(tempfile.mkdtemp(prefix="loop353--prc"))
 atexit.register(shutil.rmtree, TOP, True)
 os.environ["HOME"] = str(TOP / "home")  # a throwaway HOME: nothing is written under the real one
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(TOP / "work")
 os.environ["PR_CHAIN_STATE_DIR"] = str(TOP / "state")
 os.environ.pop("GH_TOKEN", None)

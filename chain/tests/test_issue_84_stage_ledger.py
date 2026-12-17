@@ -1,4 +1,5 @@
 """Completed enabled agent stages persist their compute estimate inputs and unknown state."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -13,7 +14,7 @@ work = tmp / "work"
 cwd = work / "repo"
 cwd.mkdir(parents=True)
 os.environ.update(
-    PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"),
+    PR_CHAIN_CONFIG=fixture_config.path(),
     KIT_WORK=str(work),
     PR_CHAIN_WT_ROOT=str(tmp / "wt"),
 )

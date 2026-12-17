@@ -1,4 +1,5 @@
 """auto builds an issue while the focus set has room; it waits only when the set is full (#248). Stubs only (no gh, no agents)."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -12,7 +13,7 @@ import tempfile
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="i248--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 src = root / "bin/pr-chain"

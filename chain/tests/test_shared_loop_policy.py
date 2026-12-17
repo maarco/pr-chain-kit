@@ -1,6 +1,7 @@
 """The shared loop delegates each free slot to the normal auto selector."""
 
 from __future__ import annotations
+import fixture_config  # noqa: E402,I001
 
 import importlib.machinery
 import importlib.util
@@ -13,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain" / "tests" / "test-config/config.json"))
+os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 os.environ.setdefault("KIT_WORK", tempfile.mkdtemp(prefix="shared-loop-import-"))
 
 _loader = importlib.machinery.SourceFileLoader("pr_chain_loop_policy_test", str(ROOT / "bin" / "pr-chain-loop"))

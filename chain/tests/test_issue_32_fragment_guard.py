@@ -3,6 +3,7 @@
 Drive build_issue() through a temporary local Git repository. GitHub, network-shaped Git
 commands, and the builder are stubbed; the build's actual commit and changed-file checks run.
 """
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -15,7 +16,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="issue32-fragment--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_PYTHON"] = sys.executable
 os.environ["KIT_WORK"] = str(TMP / "import-work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "import-wt")

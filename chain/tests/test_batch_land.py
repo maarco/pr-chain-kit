@@ -1,4 +1,5 @@
 """Batch landing ([land] mode = "batch"): real git in a scratch repo, an in-process fake gh, no network, no agents."""
+import fixture_config  # noqa: E402,I001
 import atexit, contextlib, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, types
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="batch--prc"))
@@ -6,7 +7,7 @@ atexit.register(shutil.rmtree, tmp, True)
 GIT_TEMPLATE = tmp / "git-template"
 GIT_TEMPLATE.mkdir()
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 os.environ.pop("PR_CHAIN_ENGINE", None)

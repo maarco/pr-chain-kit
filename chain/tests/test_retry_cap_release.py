@@ -1,4 +1,5 @@
 """Retry-cap label failures remain actionable and can be released from the board."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -9,7 +10,7 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     work = pathlib.Path(tmp)
-    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
     os.environ["KIT_WORK"] = str(work)
     loader = importlib.machinery.SourceFileLoader("retry_chain", str(root / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

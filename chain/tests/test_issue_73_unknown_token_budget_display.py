@@ -1,4 +1,5 @@
 """Missing token usage must remain unknown in issue budget comparisons."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -8,7 +9,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="unknown-token-budget--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)
 loader = importlib.machinery.SourceFileLoader("board_unknown_tokens", str(ROOT / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board_unknown_tokens", loader))

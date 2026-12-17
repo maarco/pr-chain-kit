@@ -1,4 +1,5 @@
 """Conflicts discovered during landing go to the fixer."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 with tempfile.TemporaryDirectory() as temp:
     os.environ["KIT_WORK"] = temp + "/work"
     os.environ["PR_CHAIN_WT_ROOT"] = temp + "/wt"

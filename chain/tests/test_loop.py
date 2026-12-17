@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """pr-chain-loop: a chain's output lands in its own run log, and `ended` reports only that run's RESULT.
 No agents, no gh: the chain is a stub script in a scratch folder."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, json, pathlib, shutil, tempfile
 import os as _os, pathlib as _pl, tempfile as _tf
 from unittest.mock import patch
-_os.environ.setdefault("PR_CHAIN_CONFIG", str(_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json"))
+_os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 _os.environ.setdefault("KIT_WORK", _tf.mkdtemp(prefix="kitwork--prc"))
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="loop--prc"))

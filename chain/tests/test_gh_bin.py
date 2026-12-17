@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One gh resolver: config [tools] gh, else the first gh on PATH, else the old fixed paths. The board, bin/pr-chain's
 sh(), the agent-kit and the janitor all use it, so a gh shim first on PATH is the gh that runs. Scratch dirs only."""
+import fixture_config  # noqa: E402,I001
 import os
 import pathlib
 import shutil
@@ -19,7 +20,7 @@ shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
 emptydir = d / "empty"
 emptydir.mkdir()
 env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
-cfgfile = str(root / "chain/tests/test-config/config.json")
+cfgfile = fixture_config.path()
 
 
 def child(code, path, **extra):

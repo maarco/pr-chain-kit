@@ -1,4 +1,5 @@
 """A read-only stage can write its own temp folder, and still nothing else under the worktree root."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import math
@@ -33,7 +34,7 @@ def make_repo(path):
 def launch(tmp, execute=False):
     """Start a read-only addendum stage and return what its runner was handed."""
     env = {"KIT_WORK": str(tmp / "work"), "PR_CHAIN_WT_ROOT": str(tmp / "wt-root"),
-           "PR_CHAIN_CONFIG": str(source.parents[1] / "chain/tests/test-config/config.json")}
+           "PR_CHAIN_CONFIG": fixture_config.path()}
     with mock.patch.dict(os.environ, env), mock.patch.object(sys, "dont_write_bytecode", True):
         loader = importlib.machinery.SourceFileLoader("prchain_stage_tmp", str(source))
         pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_stage_tmp", loader))

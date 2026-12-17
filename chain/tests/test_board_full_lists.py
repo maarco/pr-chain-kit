@@ -1,4 +1,5 @@
 """The board includes items beyond its former list cutoffs."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp)
     cache = Path(tmp) / 'board-gh-cache.json'
     cache.write_text(json.dumps({'list:open': [time.time(), ['old capped']], 'issue-pr-references': [time.time(), []],
                                  'pr:12': [time.time(), {'number': 12}]}))

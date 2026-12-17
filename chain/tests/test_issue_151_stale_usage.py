@@ -1,4 +1,5 @@
 """A recreated agent must not inherit usage from an earlier attempt's log."""
+import fixture_config  # noqa: E402,I001
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -10,7 +11,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='issue151-usage-') as raw:
     tmp = Path(raw)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=str(tmp / 'work'),
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(tmp / 'work'),
                       PR_CHAIN_WT_ROOT=str(tmp / 'wt'))
     loader = importlib.machinery.SourceFileLoader('pc151usage', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

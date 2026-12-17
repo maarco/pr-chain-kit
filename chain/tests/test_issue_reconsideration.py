@@ -1,4 +1,5 @@
 """Issue retries require changed evidence and CI infrastructure diagnoses must be conclusive."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -15,7 +16,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 _tmp = tempfile.TemporaryDirectory(prefix="issue-reconsider-")
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = _tmp.name
 os.environ["PR_CHAIN_WT_ROOT"] = str(Path(_tmp.name) / "wt")
 loader = importlib.machinery.SourceFileLoader("pc_reconsider", str(ROOT / "bin/pr-chain"))

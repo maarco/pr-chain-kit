@@ -5,6 +5,7 @@ Covers: the loop may start a second resume child while the first is busy (resume
 lock key (command_lock_key); a lock another live process holds can be skipped at once (with_lock if_held); a second local
 resume pass skips a batch fixer another pass is running; a shared pass moves past a PR another process holds (CLAIMED).
 """
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -21,7 +22,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="resume-388-"))
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(TMP / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "worktrees")
 

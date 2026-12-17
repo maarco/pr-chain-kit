@@ -1,4 +1,5 @@
 """A completed fast worker remains reusable when its process marker is already gone."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -14,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix="issue83-fast-exit-") as raw:
     starts = tmp / "starts"
     agent.write_text(f"#!/bin/sh\necho run >> {starts}\nexit 0\n")
     agent.chmod(0o755)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"),
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(),
                       KIT_WORK=str(tmp / "work"), PR_CHAIN_WT_ROOT=str(tmp / "wt"))
     loader = importlib.machinery.SourceFileLoader("pc_issue83_fast_exit", str(root / "bin/pr-chain"))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

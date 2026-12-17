@@ -1,4 +1,5 @@
 """Launch failures remain retryable and repeated failures are visible to operators."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -13,7 +14,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     root = Path(tmp)
-    os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
     os.environ["KIT_PYTHON"] = sys.executable
     os.environ["KIT_WORK"] = str(root / "work")
     os.environ["PR_CHAIN_WT_ROOT"] = str(root / "wt")

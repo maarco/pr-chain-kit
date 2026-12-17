@@ -1,4 +1,5 @@
 """CI findings carry GitHub's ##[error] annotation lines, so a workflow error reaches the fixer with evidence (#315)."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -11,7 +12,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix="issue315-") as tmp:
     root = Path(tmp)
-    os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
     os.environ["KIT_PYTHON"] = sys.executable
     os.environ["KIT_WORK"] = str(root / "work")
     os.environ["PR_CHAIN_WT_ROOT"] = str(root / "wt")

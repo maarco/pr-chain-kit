@@ -1,4 +1,5 @@
 """pr-chain must record and post scrubbed, deduplicated explanations whenever chain/needs-person or an issue stop is applied."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -10,7 +11,7 @@ import tempfile
 
 def _load_pr_chain(work_dir: pathlib.Path):
     root = pathlib.Path(__file__).resolve().parents[2]
-    os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
     os.environ["KIT_WORK"] = str(work_dir)
     os.environ["PR_CHAIN_WT_ROOT"] = str(work_dir / "wt")
     loader = importlib.machinery.SourceFileLoader("prchain_handoff_test", str(root / "bin/pr-chain"))

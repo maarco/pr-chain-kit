@@ -1,4 +1,5 @@
 """A stopped agent's clean but committed detached worktree must not be removed."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='control-worktree-') as tmp:
     git('commit', '-qm', 'saved', cwd=wt)
     saved = git('rev-parse', 'HEAD', cwd=wt)
     assert not git('status', '--porcelain', cwd=wt)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=str(base / 'work'))
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(base / 'work'))
     loader = importlib.machinery.SourceFileLoader('control_worktree_test', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(pc)

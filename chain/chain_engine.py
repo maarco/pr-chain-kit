@@ -150,10 +150,8 @@ def dead_ends(flow):
 
 
 def load_flow():
-    """Load the shared graph only when the split manifest loader opted in; otherwise preserve flow.json."""
+    """Load the shared graph from the configuration's workflow."""
     shared = getattr(config, "SHARED_CONFIG", None)
-    if not isinstance(shared, dict):
-        return config.load_flow()
     flow = shared.get("workflow")
     if not isinstance(flow, dict):
         raise TypeError("split configuration workflow must be an object")
@@ -177,10 +175,8 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
     flow = flow or load_flow()
     problems = check(flow)
     if problems:
-        if getattr(config, "SHARED_CONFIG", None) is not None:
-            pc.log("shared workflow is invalid: " + "; ".join(problems)[:300])
-            return "ERROR"
-        return pc.die(pr, "ERROR", "flow.json: " + "; ".join(problems)[:300])
+        pc.log("shared workflow is invalid: " + "; ".join(problems)[:300])
+        return "ERROR"
     nodes, ends = flow["nodes"], flow["end_states"]
     limits = {k: (float("inf") if v["value"] == -1 else v["value"]) for k, v in flow.get("limits", {}).items()}
     ctx = SimpleNamespace(pc=pc, pr=pr, a=a, from_gate=from_gate, approved=approved, seed=seed,
@@ -188,7 +184,7 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
                           external_entry=entry, limits=limits, external_context=dict(context or {}))
     chain_steps.init(ctx)
     shared_steps.init(ctx)
-    work = getattr(pc, "WORK", None) if ctx.shared.enabled and not pc.DRY else None
+    work = getattr(pc, "WORK", None) if not pc.DRY else None
     with shared_activity.Activity(work) as activity:
         return _run_nodes(ctx, a, flow["start"], nodes, ends, activity)
 
@@ -200,29 +196,21 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         # An issue can hand off to a different numbered PR during this run.
         pr = ctx.pr
         if at in ends:
-            if ends[at].get("no_die"):
-                if ctx.shared.enabled:
-                    return shared_steps.finish(ctx, at, ends[at])
-                return at
-            if ctx.shared.enabled:
-                return shared_steps.finish(ctx, at, ends[at])
-            return pc.die(pr, at, ctx.why or ends[at]["means"])
+            return shared_steps.finish(ctx, at, ends[at])
         steps += 1
         if steps > limits.get("max_steps", pc.LIM["max_steps"]):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
             continue
         node, ctx.node = nodes[at], at
-        if ctx.shared.enabled and node.get("settings", {}).get("enabled") is False:
+        if node.get("settings", {}).get("enabled") is False:
             ctx.why, at = f"workflow step {at} is disabled in the shared configuration", "STOPPED"
             continue
         if node.get("kind") == "agent":
             why = pc.cap_stop(pr)
             if why:
                 ctx.why = why
-                if ctx.shared.enabled:
-                    at = "NEEDS-PERSON"
-                    continue
-                return pc.die(pr, "NEEDS-PERSON", ctx.why)
+                at = "NEEDS-PERSON"
+                continue
         if node.get("uncount"):
             ctx.counts[node["uncount"]] -= 1
         if node.get("count"):
@@ -235,41 +223,33 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         if node.get("kind") == "agent" and pc.STOPFILE.exists():
             ctx.why, at = "STOP file", "STOPPED"
             continue
-        if ctx.shared.enabled:
-            scope = getattr(pc, "set_shared_operation_scope", None)
-            if callable(scope):
-                counts = ",".join(f"{key}={value}" for key, value in sorted(ctx.counts.items()))
-                scope(f"{at}:{counts}")
-        if ctx.shared.enabled and not shared_steps.before_node(ctx, node):
+        scope = getattr(pc, "set_shared_operation_scope", None)
+        if callable(scope):
+            counts = ",".join(f"{key}={value}" for key, value in sorted(ctx.counts.items()))
+            scope(f"{at}:{counts}")
+        if not shared_steps.before_node(ctx, node):
             activity.clear()
             at = "CLAIMED"
             continue
-        if ctx.shared.enabled:
-            activity.update(ctx.shared.owner, at)
+        activity.update(ctx.shared.owner, at)
         # Keep legacy tests and plugins that replace chain_steps.STEPS live. The shared registry contains
         # only the split-manifest handlers, while validation uses the merged registry above.
         handler = chain_steps.STEPS.get(node["do"])
         if handler is None:
             handler = shared_steps.STEPS[node["do"]]
         try:
-            if ctx.shared.enabled:
-                ctx.a = stage_arguments(a, node)
+            ctx.a = stage_arguments(a, node)
             outcome = handler(ctx, node.get("args") or {})
         except Exception as exc:
-            if not ctx.shared.enabled:
-                raise
             ctx.why = f"shared workflow step {at} failed safely: {str(exc)[:160]}"
             pc.log(f"#{pr} {ctx.why}")
             at = "RECOVERY-RETRY"
             continue
         finally:
-            if ctx.shared.enabled:
-                ctx.a = a
+            ctx.a = a
         if outcome == "ended":  # the step ended the run itself (the human gate posts and parks); its status stands
-            if ctx.shared.enabled:
-                status = str(ctx.ended or "RECOVERY-RETRY")
-                return shared_steps.finish(ctx, status, ends.get(status, {"group": "parked", "means": ctx.why or status}))
-            return ctx.ended
+            status = str(ctx.ended or "RECOVERY-RETRY")
+            return shared_steps.finish(ctx, status, ends.get(status, {"group": "parked", "means": ctx.why or status}))
         pc.log(f"#{pr} [{at}] {outcome}")
         nxt = node["next"].get(outcome)
         if nxt is None:

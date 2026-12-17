@@ -1,4 +1,5 @@
 """Host storage exhaustion parks merge checks without sending a fixer."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -8,7 +9,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='issue145-fold-') as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp,
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp,
                       PR_CHAIN_WT_ROOT=str(Path(tmp) / 'wt'))
     loader = importlib.machinery.SourceFileLoader('prchain_issue145', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

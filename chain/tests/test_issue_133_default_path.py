@@ -1,4 +1,5 @@
 """The PR-wide cap and foreign-platform hold apply to the default engine."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -8,7 +9,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='issue133-default-') as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp,
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp,
                       PR_CHAIN_WT_ROOT=str(Path(tmp) / 'wt'))
     os.environ.pop('PR_CHAIN_ENGINE', None)
     loader = importlib.machinery.SourceFileLoader('prchain_issue133_default', str(root / 'bin/pr-chain'))
@@ -27,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='issue133-default-') as tmp:
     assert result[0] == 'NEEDS-PERSON' and 'repeated failure' in result[1], result
 print('issue 133 default-path cap: PASS')
 with tempfile.TemporaryDirectory(prefix='issue133-platform-') as tmp:
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp,
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp,
                       PR_CHAIN_WT_ROOT=str(Path(tmp) / 'wt'))
     loader = importlib.machinery.SourceFileLoader('prchain_issue133_platform', str(root / 'bin/pr-chain'))
     pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

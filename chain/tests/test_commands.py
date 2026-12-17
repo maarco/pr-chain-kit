@@ -1,8 +1,9 @@
 """Named commands (commands.json, stage value cmd:<name>) in pr-chain and the board's save/delete guards. Scratch files only."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, json, os, pathlib, shutil, sys, tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="cmds--prc")); atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["PR_CHAIN_MODELS_FILE"] = str(tmp / "models.json")
 sys.dont_write_bytecode = True
 def load(name, path):

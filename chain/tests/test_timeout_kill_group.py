@@ -1,4 +1,5 @@
 """A timeout racing an exited agent group still returns the timeout status on macOS."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -12,7 +13,7 @@ tmp = pathlib.Path(tempfile.mkdtemp(prefix="timeout-kill-group--prc"))
 work = tmp / "work"
 work.mkdir()
 os.environ.update(
-    PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"),
+    PR_CHAIN_CONFIG=fixture_config.path(),
     KIT_WORK=str(work),
     PR_CHAIN_WT_ROOT=str(tmp / "wt"),
 )

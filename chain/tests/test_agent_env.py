@@ -3,6 +3,7 @@
 from the original HOME. [agent] env_allowlist = [...]: the child gets only those names plus [agent] env and mise paths,
 the GH_/GITHUB_ strip still applies, and token-looking values are dropped whatever the name.
 [agent] home = "per-stage": every stage agent gets a fresh HOME under the work folder, created and removed by the kit."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, logging, os, pathlib, shutil, stat, sys, tempfile
 from unittest import mock
 
@@ -122,7 +123,7 @@ assert config.stage_env(environ=PARENT)["HOME"] == "/srv/home"
 # 4. run_agent uses all of it: a stub agent prints its environment and HOME
 env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 os.environ.clear(); os.environ.update(env_os)
-os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"), KIT_WORK=str(tmp / "work"),
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(tmp / "work"),
                   PR_CHAIN_WT_ROOT=str(tmp / "wt"), STRAY_SECRET="ghp_leak", LANG="C")
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)

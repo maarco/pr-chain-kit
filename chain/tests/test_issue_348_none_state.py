@@ -2,6 +2,7 @@
 set_state(None) returns {} and writes nothing, state_path(None) makes no folder, `status` lists only PR-number folders,
 and the board's BATCH-READY scan skips a folder whose name is a Unicode digit that int() rejects. No gh and no git: sh()
 is stubbed; each scenario gets its own work folder."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import contextlib
 import importlib.machinery
@@ -18,7 +19,7 @@ import types
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue348--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 sys.dont_write_bytecode = True

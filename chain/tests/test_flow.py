@@ -1,6 +1,7 @@
 """flow.json is the chain's program (ENGINE.md). This test fails when it cannot run: an unknown step, an outcome a step can
 return with no edge, an edge to nowhere, an unreachable node, a limit nobody reads, an end state the code sets that the graph
 lacks, or labels that disagree with the code. No gh, no agents."""
+import fixture_config  # noqa: E402,I001
 import ast
 import atexit
 import importlib.machinery
@@ -16,7 +17,7 @@ import tempfile
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="flow--prc"))
 atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 root = pathlib.Path(__file__).resolve().parents[2]

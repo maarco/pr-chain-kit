@@ -2,11 +2,12 @@
 The end states are read out of the script itself: a new die() status with no row in POLICY fails this test.
 Replays from the real ledger (2026-11-09 to 11-13): DoD gate refusing the merge, stale worktree ERROR, reviewer
 with no verdict, CI timeout, fixer blocked, same findings twice, outside-contributor PR parked at the human gate."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, types
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="scen--prc"))
 atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 # no test reaches GitHub: a gh that always fails sits first on PATH for every module this file loads

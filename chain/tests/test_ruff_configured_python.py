@@ -1,4 +1,5 @@
 """The added-line gate uses the same Ruff as the staged hook."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -9,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_PYTHON"] = sys.executable
 loader = importlib.machinery.SourceFileLoader("prchain_configured_ruff", str(ROOT / "bin/pr-chain"))
 chain = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

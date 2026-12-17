@@ -1,6 +1,7 @@
 """#353 board lane: the board's GitHub reads go through github.py, so a rate limit pauses them. No gh process starts while
 the guard is blocked, the last good answer is served, no request ends in a 500 and no background thread dies, and
 /api/state carries the pause for the page's line. A fake gh stands in for every gh start."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -17,7 +18,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 os.environ.update(
     HOME=tempfile.mkdtemp(prefix="board353-home-"),
-    PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"),
+    PR_CHAIN_CONFIG=fixture_config.path(),
     KIT_WORK=tempfile.mkdtemp(prefix="board353-work-"),
     PR_CHAIN_STATE_DIR=tempfile.mkdtemp(prefix="board353-state-"),
     GH_TOKEN="ghp_" + "A" * 36,  # a fake token: it is never printed or written to disk

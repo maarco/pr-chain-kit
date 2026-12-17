@@ -2,8 +2,7 @@
 """pr-chain-loop: run pr-chain continuously, up to `threads` PRs at a time.
 
 Each lap: stop if the STOP file in the work folder exists -> `pr-chain resume` (lands PRs a person approved; only
-when no chain is out, this loop's or any other) -> fill free slots -> reap finished chains -> nap. The legacy TOML
-loop uses `pr-chain pick` and `pr-chain run <free PR> --land`, keeping its existing builder slot. The shared workflow
+when no chain is out, this loop's or any other) -> fill free slots -> reap finished chains -> nap. The shared workflow
 uses `pr-chain auto --land` for each free slot so its configured issue/PR priority decides the first and later slots.
 PRs parked at their current head (NEEDS-HUMAN, waiting at the human gate, merged) are skipped by the selected
 workflow until a person or a new push changes them. With NO-BUILD on, shared auto still selects eligible PRs while
@@ -155,18 +154,6 @@ def chains_out():
                 continue
         count += 1
     return count
-
-
-def spawn(*args):
-    return subprocess.Popen([sys.executable, "-B", CHAIN, *args, *TAG], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-
-
-def follow(p, out):
-    for line in p.stdout:
-        out.append(line)
-        if not line.startswith(("  ", "   PR")) or "next target" in line:
-            print(line, end="", flush=True)
-    p.wait()
 
 
 def spawn_logged(log, *args):
@@ -368,9 +355,6 @@ def _reexec_if_selected(idle):
 
 
 def main():
-    if config.SHARED_CONFIG is None:  # a pr-chain.toml cannot run chains any more (#458)
-        print(config.LOCAL_MODE_REMOVED, flush=True)
-        raise SystemExit(2)
     say("started")
     running = {}  # pr -> [process, its run log, log size when it started]
     last_others = 0

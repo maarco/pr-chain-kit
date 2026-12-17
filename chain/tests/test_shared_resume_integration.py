@@ -6,6 +6,7 @@ pytest dependency is needed.
 """
 
 from __future__ import annotations
+import fixture_config  # noqa: E402,I001
 
 import json
 import os
@@ -17,7 +18,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "chain" / "tests" / "test-config/config.json"
+CONFIG = Path(fixture_config.path())
 TEST_FILE = Path(__file__).resolve()
 REPO_SLUG = "example-org/example-repo"
 ISSUE = 7

@@ -1,4 +1,5 @@
 """Lock visibility must never grant control over a running chain."""
+import fixture_config  # noqa: E402,I001
 
 import importlib.machinery
 import importlib.util
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def board(tmp_path, monkeypatch):
-    monkeypatch.setenv("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config/config.json"))
+    monkeypatch.setenv("PR_CHAIN_CONFIG", fixture_config.path())
     monkeypatch.setenv("KIT_WORK", str(tmp_path))
     # Bound the previous implementation's acknowledgement wait in red runs.
     monkeypatch.setenv("PR_CHAIN_REQUEST_TIMEOUT", "0")

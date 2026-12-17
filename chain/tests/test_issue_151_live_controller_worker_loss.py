@@ -1,4 +1,5 @@
 """A lost supervisor must not leave its running agent behind while the controller proceeds."""
+import fixture_config  # noqa: E402,I001
 import json
 import os
 import pathlib
@@ -28,7 +29,7 @@ result = pc.run_agent('build', 'codex:test', pathlib.Path('/dev/null'), out, out
 print('RECOVERED_RC=' + str(result['rc']), flush=True)
 ''')
     env = dict(os.environ, ROOT=str(root), AGENT=str(agent), OUTDIR=str(tmp),
-               PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=str(tmp / 'work'),
+               PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(tmp / 'work'),
                PR_CHAIN_WT_ROOT=str(tmp / 'wt'))
     (tmp / 'work').mkdir()
     proc = subprocess.Popen([sys.executable, '-B', str(controller)], env=env,

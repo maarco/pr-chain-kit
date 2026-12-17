@@ -1,4 +1,5 @@
 """Issue #70: bound and serialize chain agent work; tests use child processes and files only."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -32,7 +33,7 @@ def child_running(pid):
     return True
 
 
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), KIT_WORK=str(TMP / "work"),
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(TMP / "work"),
                   PR_CHAIN_WT_ROOT=str(TMP / "wt"))
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "chain"))
@@ -150,7 +151,7 @@ claim_code = (
     "import importlib.machinery,importlib.util,os,pathlib,sys,time; "
     f"root=pathlib.Path({str(ROOT)!r}); work=pathlib.Path({str(pc.WORK)!r}); "
     f"gate=pathlib.Path({str(gate)!r}); done=pathlib.Path({str(done)!r}); ready=pathlib.Path(sys.argv[1]); "
-    "os.environ.update(PR_CHAIN_CONFIG=str(root/'chain/tests/test-config/config.json'), KIT_WORK=str(work), "
+    "os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(work), "
     f"PR_CHAIN_WT_ROOT={str(pc.WT_ROOT)!r}); sys.path.insert(0,str(root/'chain')); "
     "l=importlib.machinery.SourceFileLoader('claimpc',str(root/'bin/pr-chain')); "
     "m=importlib.util.module_from_spec(importlib.util.spec_from_loader('claimpc',l)); l.exec_module(m); "

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Resolve another process's configuration in its own home and working directory."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -10,7 +11,7 @@ import time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("loop_foreign_paths", str(root / "bin/pr-chain-loop"))
 loop = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(loop)

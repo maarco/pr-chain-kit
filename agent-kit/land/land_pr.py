@@ -46,10 +46,9 @@ if os.environ.get("PR_CHAIN_LANDING_OWNERS") or os.environ.get("PR_CHAIN_CONFIG"
     import shared_landing
 
     config.configure_standalone()
-    if config.SHARED_CONFIG is not None:
-        expected_base = config.CFG.branch
-        shared_publisher = shared_landing.publisher_from_context(config, os.environ.get(shared_landing.CONTEXT, "{}"),
-                                                                REPO, int(number), head)
+    expected_base = config.CFG.branch
+    shared_publisher = shared_landing.publisher_from_context(config, os.environ.get(shared_landing.CONTEXT, "{}"),
+                                                            REPO, int(number), head)
 
 
 def gh(user, *args, check=True):

@@ -1,4 +1,5 @@
 """Quota-only provider fallback uses fake agent outcomes and records the selected provider."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -13,7 +14,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="fallback--prc"))
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["PR_CHAIN_MODELS_FILE"] = str(TMP / "models.json")
 os.environ["KIT_WORK"] = str(TMP / "work")
 sys.dont_write_bytecode = True

@@ -1,10 +1,11 @@
 """Issue #30: the board's Wiki page shows batch landing. GET /api/config carries land_mode from the loaded [land] config;
 GET /wiki carries the Batch Land step, its rules, the header's landing mode and the Loop Lap order. Stubs only: no gh, no network."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, threading, time, urllib.request
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="wikibatch--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")  # no [land] table, so the mode is the default "pr"
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()  # no [land] table, so the mode is the default "pr"
 os.environ["KIT_WORK"] = str(WORK)  # set before the import: the board reads its paths then, so nothing real is touched
 l = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)

@@ -4,6 +4,7 @@ The loop runs `pick` every 10 seconds while chains are out. Before #329 every pi
 500 issues and one commit per open PR again: 1,221 gh calls in 15 minutes on one host. Since #353 the lists come through
 chain/github.py: inside the window no request at all, after it a conditional request that costs no rate limit when
 nothing changed. A second module load stands for a second pr-chain process of the same repo."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import importlib
@@ -17,7 +18,7 @@ import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), KIT_WORK=tempfile.mkdtemp(prefix="ghcache329--prc"),
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tempfile.mkdtemp(prefix="ghcache329--prc"),
                   PR_CHAIN_STATE_DIR=tempfile.mkdtemp(prefix="ghcache329-state-"), GH_TOKEN="ghp_" + "E" * 36)
 sys.path.insert(0, str(ROOT / "chain"))
 github = importlib.import_module("github")

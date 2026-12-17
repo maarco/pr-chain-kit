@@ -1,4 +1,5 @@
 """A CLI that returns static branded help cannot pass provider selection."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -8,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="provider-static-spoof--prc"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(TMP / "work")
 loader = importlib.machinery.SourceFileLoader(
     "board77staticspoof", str(ROOT / "bin/pr-chain-board")

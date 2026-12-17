@@ -1,4 +1,5 @@
 """Board HTTP controls drive the real supervised runner with disposable fake agents."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -43,7 +44,7 @@ while True:
 '''
 with tempfile.TemporaryDirectory(prefix='control-full-flow-') as tmp:
     work = Path(tmp)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config/config.json'), KIT_WORK=tmp)
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=tmp)
     def load(name, path):
         loader = importlib.machinery.SourceFileLoader(name, str(path))
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

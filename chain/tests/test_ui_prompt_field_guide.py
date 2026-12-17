@@ -1,4 +1,5 @@
 """The UI prompt must expand built-ins after the shared guide is inserted."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -6,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
     os.environ["KIT_WORK"] = tmp
     loader = importlib.machinery.SourceFileLoader("prchain_ui_prompt", str(root / "bin/pr-chain"))

@@ -7,6 +7,7 @@ person. A PR's own failure text that merely mentions a rate limit still counts.
 `doctor` gives one retry back to a PR an older release parked at its retry cap because of a rate limit (each limit was then
 counted as a retry), once, and leaves a PR that a chain/needs-person label holds to the person. No gh and no git: sh() and
 the GitHub client are stubbed."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import contextlib
 import importlib.machinery
@@ -23,7 +24,7 @@ import types
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue353-park--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 os.environ["PR_CHAIN_STATE_DIR"] = str(tmp / "state")

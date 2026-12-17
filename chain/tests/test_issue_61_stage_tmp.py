@@ -1,4 +1,5 @@
 """Agents use a worktree-local temp folder that is removed with their stage worktree."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -14,7 +15,7 @@ root = pathlib.Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 scratch = pathlib.Path(tempfile.mkdtemp(prefix="issue-61--prc")).resolve()
 atexit.register(shutil.rmtree, scratch, True)
-os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config/config.json"), KIT_WORK=str(scratch / "work"),
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(scratch / "work"),
                   PR_CHAIN_WT_ROOT=str(scratch / "wt"))
 sys.path.insert(0, str(root / "chain"))
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))

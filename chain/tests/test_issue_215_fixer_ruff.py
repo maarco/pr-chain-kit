@@ -1,4 +1,5 @@
 """Fix rounds gate only their own additions, excluding changes merged from main."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -13,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="fixer-ruff-"))
 atexit.register(shutil.rmtree, TMP, True)
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"), KIT_WORK=str(TMP / "work"))
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(TMP / "work"))
 loader = importlib.machinery.SourceFileLoader("chain_issue_215", str(ROOT / "bin/pr-chain"))
 chain = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(chain)

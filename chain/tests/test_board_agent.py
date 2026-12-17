@@ -1,4 +1,5 @@
 """Board Agent Output: claude -p stream-json transcripts parse; hook/system lines are skipped."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery, importlib.util, json, pathlib, sys
 sys.dont_write_bytecode = True
 l = importlib.machinery.SourceFileLoader("board", str(pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain-board"))
@@ -19,7 +20,7 @@ assert bd.log_epoch("no time") == 0.0 and bd.log_epoch("[00:00:01] x") > 0
 assert "-webkit-text-size-adjust:100%" in bd.PAGE, "html must pin text-size-adjust"
 import re
 import os as _os, pathlib as _pl, tempfile as _tf
-_os.environ.setdefault("PR_CHAIN_CONFIG", str(_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config/config.json"))
+_os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 _os.environ.setdefault("KIT_WORK", _tf.mkdtemp(prefix="kitwork--prc"))
 mob = re.search(r"@media\(max-width:700px\)\{#feed\{[^\n]*\.e\.run,\.e\.out,\.e\.tool\{font-size:(\d+(?:\.\d+)?)px", bd.PAGE)
 assert mob and float(mob.group(1)) <= 9, "tool-call text must be 9px or less at phone widths"

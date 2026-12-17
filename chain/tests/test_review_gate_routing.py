@@ -1,4 +1,5 @@
 """Defer only reviewer-owned DoD failures to the review/land stages."""
+import fixture_config  # noqa: E402,I001
 
 import os
 import subprocess
@@ -27,7 +28,7 @@ __import__('gh_legacy').legacy(module)
 {assertions}
 """
     env = os.environ.copy()
-    env["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config/config.json")
+    env["PR_CHAIN_CONFIG"] = fixture_config.path()
     env["KIT_WORK"] = str(tmp_path / "work")
     env["PR_CHAIN_WT_ROOT"] = str(tmp_path / "worktrees")
     env["PYTHONDONTWRITEBYTECODE"] = "1"

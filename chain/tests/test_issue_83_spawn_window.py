@@ -1,4 +1,5 @@
 """A controller crash immediately after Popen must not start a second stage agent."""
+import fixture_config  # noqa: E402,I001
 import os
 import pathlib
 import signal
@@ -28,7 +29,7 @@ pc.run_agent("build", "codex:test", pathlib.Path("/dev/null"), pathlib.Path(os.e
 ''')
     env = dict(os.environ, HOME=str(root), ROOT=str(ROOT),
                DIR=str(root), AGENT=str(agent), STARTS=str(root / "starts"), READY=str(root / "ready"),
-               PAUSE_AFTER_SPAWN="1", PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config/config.json"),
+               PAUSE_AFTER_SPAWN="1", PR_CHAIN_CONFIG=fixture_config.path(),
                KIT_WORK=str(root / "work"), PR_CHAIN_WT_ROOT=str(root / "wt"))
     (root / "work").mkdir()
     first = subprocess.Popen([sys.executable, "-B", str(controller)], env=env)

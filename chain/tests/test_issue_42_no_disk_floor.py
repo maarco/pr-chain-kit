@@ -1,4 +1,5 @@
 """Issue #42: issue builds proceed even when the temp volume reports no free bytes."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -10,7 +11,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="issue42-no-disk-floor--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config/config.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(TMP / "import-work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "import-wt")
 os.environ["PR_CHAIN_" + "DISK_" + "FLOOR_GB"] = "1000000"

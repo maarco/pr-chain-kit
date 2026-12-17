@@ -3,6 +3,7 @@
 Pure local stubs only: no gh, no network, no real git push.
 """
 from __future__ import annotations
+import fixture_config  # noqa: E402,I001
 
 import importlib.machinery
 import importlib.util
@@ -47,7 +48,7 @@ def _load_pr_gates_dod():
 
 
 def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
-    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config/config.json"))
+    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or fixture_config.path())
     os.environ["KIT_WORK"] = str(work_root / "work")
     os.environ["PR_CHAIN_WT_ROOT"] = str(work_root / "wt")
     cfg_mod = _load_config_module()
@@ -64,7 +65,7 @@ def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None
 
 
 def _load_board(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
-    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config/config.json"))
+    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or fixture_config.path())
     os.environ["KIT_WORK"] = str(work_root / "work")
     cfg_mod = _load_config_module()
     cfg_mod.CONFIGURED = False
