@@ -260,7 +260,7 @@ def test_cached_pass_with_blank_screenshot_is_rejected():
         )
 
         assert result[0] == "NO-VERDICT", f"cached blank screenshot returned {result[0]}"
-        assert chain.parse_verdict(verdict_path) == "NO-VERDICT", "cached PASS was left reusable"
+        assert verdict_path.read_text().startswith("NO-VERDICT\n"), "cached PASS was left reusable"
 
 
 def _test_human_gate_does_not_publish_blank_screenshots(tmp_path, screenshot):
