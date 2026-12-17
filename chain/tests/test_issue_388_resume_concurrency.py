@@ -40,7 +40,7 @@ pc = load("prchain_388", ROOT / "bin/pr-chain")
 class ResumeSlots(unittest.TestCase):
     def test_second_resume_child_starts_while_the_first_is_busy(self):
         now, live = 10_000.0, ["live"]
-        no_backoff = lambda slot: 0  # noqa: E731
+        no_backoff = lambda slot: 0
         self.assertEqual(loop.resume_slot({}, now - 200, now, no_backoff), "resume")
         self.assertEqual(loop.resume_slot({"resume": live}, now - 200, now, no_backoff), "resume2")
         self.assertIsNone(loop.resume_slot({"resume": live, "resume2": live}, now - 200, now, no_backoff))
