@@ -591,7 +591,10 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
     sys.argv = [str(ROOT / "bin" / "pr-chain"), "resume", "--count", "1"]
     pc.main()
     assert len(fake.create_calls) == 1, "lost create receipt must not cause a second batch PR"
-    assert authority.store.read_ref(planned_ref) == planned_oid, "changed gate must fail closed before branch deletion"
+    assert fake.prs[900]["state"] == "CLOSED", fake.prs[900]
+    comments = fake.prs[900]["comments"]
+    assert any("changed or left the batch" in comment for comment in comments), comments
+    assert authority.store.read_ref(planned_ref) is None, "closed batch branch should be deleted after its moved member leaves"
     batch_claim = authority.read(resource)
     assert batch_claim is not None and batch_claim.record.wake_condition == "status:BATCH-READY", batch_claim
 
@@ -635,6 +638,9 @@ class SharedTransportCliTests(unittest.TestCase):
                 self.assertIn("RESULT: ERROR", result.stdout)
             elif mode in ("landing-moved", "landing-retargeted", "landing-unconfirmed"):
                 self.assertRegex(result.stdout, r"RESULT: (?:RECOVERY-RETRY|LAND-REFUSED)")
+            elif mode == "batch":
+                self.assertIn("has a new push since its approval: it leaves the batch flow", result.stdout)
+                self.assertIn("RESULT: [(23, 'IDLE')]", result.stdout)
             else:
                 self.assertIn("command stopped safely", result.stdout)
             if mode.startswith("landing-"):
