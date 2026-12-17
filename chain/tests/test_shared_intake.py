@@ -936,6 +936,45 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIn("issue #34", self.ctx.why)
         self.pc.issue_set.assert_called_once_with(34, why=self.ctx.why)
 
+    def test_issue_wake_saves_checkpoint_configuration_mismatch_for_status(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        parked = self.explicit_parked_issue()
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"why": "BUILD-FAILED: previous build failed"}),
+            encoding="utf-8",
+        )
+
+        def issue_set(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        self.pc.log = Mock()
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertEqual(
+                shared_steps._wake_satisfied(
+                    self.ctx, self.ctx.shared.selected, parked
+                ),
+                (True, False),
+            )
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn(
+            "checkpoint configuration version does not match",
+            saved.get("why", ""),
+        )
+
     def test_explicit_handoff_retry_saves_checkpoint_configuration_mismatch(self):
         from shared_checkpoint import CheckpointConfigurationMismatch
 
