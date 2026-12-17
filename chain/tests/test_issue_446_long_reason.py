@@ -6,9 +6,11 @@ import os
 import pathlib
 import tempfile
 
+import fixture_config
+
 root = pathlib.Path(__file__).resolve().parents[2]
 os.environ.update(
-    PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'),
+    PR_CHAIN_CONFIG=fixture_config.make(),
     KIT_WORK=str(root / 'chain/tests'),
 )
 os.environ['PR_CHAIN_WT_ROOT'] = str(root / 'chain/tests/wt')

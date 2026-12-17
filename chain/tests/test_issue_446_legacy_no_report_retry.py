@@ -10,6 +10,8 @@ import tempfile
 import time
 from unittest.mock import patch
 
+import fixture_config
+
 root = pathlib.Path(__file__).resolve().parents[2]
 node = shutil.which("node")
 if node is None:
@@ -18,7 +20,7 @@ if node is None:
 with tempfile.TemporaryDirectory() as tmp:
     work = pathlib.Path(tmp)
     os.environ.update(
-        PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"),
+        PR_CHAIN_CONFIG=fixture_config.make(),
         KIT_WORK=str(work),
         PR_CHAIN_WT_ROOT=str(work / "wt"),
     )
