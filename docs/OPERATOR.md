@@ -249,8 +249,10 @@ An install that still has a `pr-chain.toml` upgrades with no manual step, from t
 - New empty work and worktree folders, `config-work/` and `config-wt/`, are created beside `config/`. The old folders
   are left untouched. `exclude.txt`, `exclude-issues.txt`, `NO-BUILD`, `STOP` and `board-config.json` are copied into
   the new work folder, so held pull requests stay held.
-- Saved state of open pull requests is not carried over: the chain reviews each open pull request again, and an
-  approval a person gave under the old release has to be given again.
+- Pull requests parked for a person (`NEEDS-PERSON`, `STUCK`, `POLICY-HOLD`, or stopped by the operator) keep their
+  saved state and stay parked.
+- Saved state of every other open pull request is not carried over: the chain reviews it again, and an approval a
+  person gave under the old release has to be given again.
 
 `pr-chain migrate-config OLD.toml NEW_DIR` runs the same conversion into a folder of your choice.
 

@@ -430,6 +430,16 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
                 for name in ("exclude.txt", "exclude-issues.txt", "NO-BUILD", "STOP", "board-config.json"):
                     if old_work and (old_work / name).is_file():
                         shutil.copy2(old_work / name, work / name)
+                # A pull request a person parked stays parked: that hold is read from this saved state, not from its label.
+                for saved in (old_work.glob("prs/*/STATE.json") if old_work else ()):
+                    try:
+                        state = json.loads(saved.read_text(encoding="utf-8"))
+                        held = {state.get(field) for field in ("operator_stopped", "status")}
+                    except (OSError, ValueError, TypeError, AttributeError):  # an unreadable save is not a hold
+                        continue
+                    if held & {True, "NEEDS-PERSON", "STUCK", "POLICY-HOLD"}:
+                        (work / "prs" / saved.parent.name).mkdir(parents=True)
+                        shutil.copy2(saved, work / "prs" / saved.parent.name / "STATE.json")
                 os.rename(manifest.parent, destination)
             except BaseException:
                 for folder in reversed(created):
