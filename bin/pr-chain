@@ -4822,9 +4822,10 @@ def ui_review(pr, rnd, head, a):
         return "FETCH-FAILED", None, head
     d = WORK / "prs" / str(pr) / f"r{rnd}-ui"
     vp = d / "ui-verdict.md"
-    if (vp.exists() and head in vp.read_text() and parse_verdict(vp)
-            and (DRY or has_readonly_proof(d, head))):  # reuse only a verdict with a clean, sandboxed review
-        return parse_verdict(vp), vp, head
+    cached_verdict = parse_verdict(vp) if vp.exists() and head in vp.read_text() else None
+    if (cached_verdict and (DRY or has_readonly_proof(d, head))
+            and (cached_verdict != "PASS" or not blank_screenshots(d / "shots"))):
+        return cached_verdict, vp, head  # reuse only a clean review with readable screenshots
     ui_files = [f["path"] for f in info["files"] if UI_RE.search(f["path"])]
     if DRY:
         log(f"[dry] would run the UI review ({a.ui_model}) on {len(ui_files)} UI files at {head[:8]}")
