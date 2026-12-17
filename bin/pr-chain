@@ -5298,6 +5298,23 @@ def resume_worker_limit():
         return 1
 
 
+def acquire_resume_worker_slot(limit):
+    """Acquire a board-wide resume slot; closing its file handle releases it, including after process exit."""
+    slots = WORK / "resume-slots"
+    slots.mkdir(parents=True, exist_ok=True)
+    while not STOPFILE.exists():
+        for index in range(limit):
+            slot = (slots / str(index)).open("a")
+            try:
+                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                slot.close()
+                continue
+            return slot
+        time.sleep(0.1)
+    return None
+
+
 def shared_resume_all(a):
     """Resume local saves and remote-only parked PRs through the shared graph."""
     owned = tuple(status for status in RESUME_OWNED
@@ -5352,25 +5369,35 @@ def shared_resume_all(a):
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     a.land = True
+    worker_limit = resume_worker_limit()
+
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
             return None
+        slot = acquire_resume_worker_slot(worker_limit)
+        if slot is None:
+            return None
         try:
-            result = chain_engine.run(
-                globals(), number, a, entry="resume",
-                context={"resume_candidates": [(number, state)]},
-            )
-        except Exception as exc:
-            log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
-            result = "RECOVERY-RETRY"
+            if STOPFILE.exists():
+                return None
+            try:
+                result = chain_engine.run(
+                    globals(), number, a, entry="resume",
+                    context={"resume_candidates": [(number, state)]},
+                )
+            except Exception as exc:
+                log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
+                result = "RECOVERY-RETRY"
+        finally:
+            slot.close()
         return number, result
 
     candidates = sorted(by_number.items())
     if DRY:
         candidates = candidates[:1]
     if candidates:
-        with ThreadPoolExecutor(max_workers=min(resume_worker_limit(), len(candidates))) as workers:
+        with ThreadPoolExecutor(max_workers=min(worker_limit, len(candidates))) as workers:
             results.extend(result for result in workers.map(resume_candidate, candidates) if result is not None)
     if CFG.land_mode == "batch" and not STOPFILE.exists():
         results.extend(batch_step(a))
