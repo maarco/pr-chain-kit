@@ -565,7 +565,9 @@ with section("left the batch"):
     check("a PR no longer BATCH-READY closes the batch", (w.prs[900]["state"], list(w.batch()["heads"]), st(1).get("batch")), ("CLOSED", ["2"], None))
 
 with section("remote claim left BATCH-READY with a stale local cache"):
-    w = World(); w.pr(1, {"f1.py": "1\n"}); h2 = w.pr(2, {"f2.py": "2\n"})
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    h2 = w.pr(2, {"f2.py": "2\n"})
     pc.batch_step(ARGS)
     w.rest(1)
     w.prs[900]["checks"] = "SUCCESS"
