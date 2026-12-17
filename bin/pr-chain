@@ -7469,10 +7469,10 @@ def _batch_step_body(a):
 
 
 def batch_step(a):
-    """Use group ownership in split mode and the established local batch path otherwise."""
-    if config.SHARED_CONFIG is not None:
-        return _shared_batch_step(a)
-    return _batch_step_body(a)
+    """Use group ownership in split mode and the established local batch path otherwise. One resume child at a time: another
+    child that finds it held skips it (its own PRs still land) rather than waiting out a batch fixer (#388)."""
+    body = _shared_batch_step if config.SHARED_CONFIG is not None else _batch_step_body
+    return with_lock(lambda: body(a), key="batch-step", if_held=[])
 
 
 def resume_note():
@@ -7482,10 +7482,24 @@ def resume_note():
     return f"no PR moved; still waiting on a person: {', '.join(f'#{p}' for p in waiting)}" if waiting else "nobody is waiting on a person"
 
 
-def with_lock(fn, key="ops"):
+_RAISE = object()  # with_lock's default: a lock another live process holds is an error for the caller
+
+
+def command_lock_key(a):
+    """The lock one command holds for its run. A resume child takes its own key, so the loop can run more than one: a child
+    skips the PRs another child holds (#388). Chains take their PR's key; auto takes one key per process; the rest share ops."""
+    if a.cmd in ("run", "land"):
+        return a.pr
+    if a.cmd == "resume":
+        return f"resume-{os.getpid()}"
+    return f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
+
+
+def with_lock(fn, key="ops", if_held=_RAISE):
     """One chain per key: locks/<pr> for a single PR, locks/ops for commands that
-    touch several PRs (auto, issue, scout, resume). Chains on different PRs may
-    run in parallel; the per-PR claim still keeps two agents off one PR."""
+    touch several PRs (auto, issue, scout). Chains on different PRs may
+    run in parallel; the per-PR claim still keeps two agents off one PR.
+    if_held: returned at once when another live process holds the key (#388), instead of exiting."""
     # a pre-threads crash may have left the old global chain.lock behind
     if LOCK.exists():
         pid = (LOCK / "pid").read_text().strip() if (LOCK / "pid").exists() else ""
@@ -7498,6 +7512,8 @@ def with_lock(fn, key="ops"):
     except FileExistsError:
         pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
         if pid_alive(pid):
+            if if_held is not _RAISE:
+                return if_held
             scope = "another chain" if key != "ops" else "a multi-PR command"
             raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
         shutil.rmtree(lk)
@@ -7721,7 +7737,7 @@ def main():
                     return scout(a)
                 if a.cmd == "resume":
                     a.land = True  # an approved PR goes on to CI and the merge
-                    doctor()  # every loop lap runs resume: the doctor rides along without a loop restart
+                    with_lock(doctor, key="doctor", if_held=None)  # every loop lap runs resume: the doctor rides along (#388: one at a time)
                     return resume_all(a) or resume_note()
             except RuntimeError as e:
                 if config.SHARED_CONFIG is not None:
@@ -7769,7 +7785,7 @@ def main():
         # resume lands approved PRs one by one under their own per-PR locks; it must not wait for an issue build (auto holds
         # "ops" for its whole run: #813 could not land at 03:2x on 11-14)
         # auto: one lock per build process (up to 3 builds run at once; each claims its issue as i<N>, so two never build the same one)
-        key = a.pr if a.cmd in ("run", "land") else "resume" if a.cmd == "resume" else f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
+        key = command_lock_key(a)
         def go_or_pause():
             try:
                 return go()
