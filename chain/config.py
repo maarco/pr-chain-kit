@@ -495,7 +495,8 @@ def configure_standalone() -> Cfg:
             if not manifest.is_file():
                 migrate_legacy_config(path, destination)
                 converted = True
-    if converted or sys.stderr.isatty():  # services start many times a minute: say it once there, always to a person
+    service_start = Path(sys.argv[0]).name in {"pr-chain-loop", "pr-chain-board"}
+    if converted or service_start or sys.stderr.isatty():
         print(f"pr-chain: configuration now lives at {manifest}; the pr-chain.toml is no longer read.",
               file=sys.stderr, flush=True)
     return _configure_manifest(manifest)
