@@ -5496,6 +5496,18 @@ def _shared_batch_open_members(authority, batch):
                          and snapshot.record.wake_condition == "status:BATCH-READY")
         active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
         if not waiting_ready and not (batch_member and active_recovery):
+            if number in local_ready:
+                local_path = state_path(number)
+                if local_path.exists():
+                    cached = json.loads(local_path.read_text())
+                    if cached.get("status") == "BATCH-READY":
+                        wake = snapshot.record.wake_condition or ""
+                        if snapshot.record.lifecycle == ClaimLifecycle.WAITING and wake.startswith("status:"):
+                            set_state(number, status=wake.removeprefix("status:"))
+                        else:
+                            cached.pop("status")
+                            cached["updated"] = now()
+                            write_json_atomic(local_path, cached, indent=1)
             if batch_member:
                 left_batch = True
             continue
