@@ -26,7 +26,7 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "XDG_"))}
         env.update(HOME=tmp, PR_CHAIN_CONFIG=str(old))
         result = subprocess.run([sys.executable, "-B", "-c", PROBE, str(ROOT / "chain")], cwd=ROOT,
-                                env=env, capture_output=True, text=True, timeout=30)
+                                env=env, capture_output=True, text=True, timeout=30, check=False)
         install.chmod(0o755)
         assert result.returncode != 0, "compatibility probe accepted a destination that cannot be written"
         assert "writable" in result.stderr.lower(), result.stderr

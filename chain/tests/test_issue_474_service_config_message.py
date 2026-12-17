@@ -26,12 +26,12 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "XDG_"))}
         env.update(HOME=tmp, PR_CHAIN_CONFIG=str(old))
         loop = subprocess.run([sys.executable, "-B", str(ROOT / "bin/pr-chain-loop")], cwd=ROOT, env=env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, check=False)
         assert loop.returncode == 0, loop.stderr
         assert "configuration now lives" in loop.stderr, loop.stderr
         board = subprocess.run([sys.executable, "-B", "-c", BOARD_IMPORT,
                                 str(ROOT / "bin/pr-chain-board")], cwd=ROOT, env=env,
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True, timeout=30, check=False)
         assert board.returncode == 0, board.stderr
         assert "configuration now lives" in board.stderr, board.stderr
     print("loop and board report the converted configuration path: ok")
