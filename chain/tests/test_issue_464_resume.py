@@ -85,6 +85,15 @@ class ResumeLane(unittest.TestCase):
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
         self.assertEqual([(c["number"], c["approved"]) for c in out["chain"]], [(412, None)])
 
+    def test_malformed_local_cache_recovers_from_remote_batch_ready_state(self):
+        path = self.work / "prs" / "412" / "STATE.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("{broken json")
+        saved = dict(GATE)
+        out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
+        self.assertEqual([(c["number"], c["approved"]["gate_head"]) for c in out["chain"]], [(412, HEAD)])
+        self.assertEqual(out["results"], [(412, "IDLE")])
+
     def test_each_withdrawn_approval_reason_ends_needs_person_without_a_chain_run(self):
         hold = min(pc.HOLD_LABELS | pc.BLOCK_LABELS)
         reasons = {
