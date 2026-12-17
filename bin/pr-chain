@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import fcntl
@@ -5249,6 +5250,15 @@ def resume_all(a):
     return shared_resume_all(a)
 
 
+def resume_worker_limit():
+    """Read the same 1-8 worker limit as the loop; an absent or invalid board setting keeps resume serial."""
+    board_config = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CFG.board_config or WORK / "board-config.json"))
+    try:
+        return max(1, min(8, int(json.loads(board_config.read_text())["threads"])))
+    except Exception:  # noqa: BLE001 -- a missing or malformed board setting keeps the safe single-worker default
+        return 1
+
+
 def shared_resume_all(a):
     """Resume local saves and remote-only parked PRs through the shared graph."""
     owned = tuple(status for status in RESUME_OWNED
@@ -5303,9 +5313,10 @@ def shared_resume_all(a):
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     a.land = True
-    for number, state in sorted(by_number.items()):
+    def resume_candidate(candidate):
+        number, state = candidate
         if STOPFILE.exists():
-            break
+            return None
         try:
             result = chain_engine.run(
                 globals(), number, a, entry="resume",
@@ -5314,9 +5325,14 @@ def shared_resume_all(a):
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
-        results.append((number, result))
-        if DRY:
-            break
+        return number, result
+
+    candidates = sorted(by_number.items())
+    if DRY:
+        candidates = candidates[:1]
+    if candidates:
+        with ThreadPoolExecutor(max_workers=min(resume_worker_limit(), len(candidates))) as workers:
+            results.extend(result for result in workers.map(resume_candidate, candidates) if result is not None)
     if CFG.land_mode == "batch" and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results
