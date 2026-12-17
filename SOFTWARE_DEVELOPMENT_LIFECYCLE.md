@@ -1,20 +1,25 @@
 # Software Development Lifecycle
 
-This document is the standard for how work moves from idea to merged code in
-this repository. The short version: trunk-based development, one isolated
-worktree and branch per active writer, one named integrator, draft PRs by
-default, and releases tagged only when the maintainer explicitly decides.
+> **Template for repositories adopting pr-chain:** This document describes a
+> sample process, not the process this repository runs. Before adopting it,
+> replace sample checks, document references, accounts, paths, and policies
+> with those used by the target repository.
+
+This template describes a sample process for moving work from idea to merged
+code: trunk-based development, one isolated worktree and branch per active
+writer, one named integrator, draft PRs by default, and releases tagged only
+when the maintainer explicitly decides.
 
 ## Standard
 
-We follow Trunk-Based Development: `main` is the single source of truth for
-merged work. Each active writing lane uses its own worktree and branch based on
-the latest `origin/main`; source changes reach `main` through a reviewed PR.
+The sample follows Trunk-Based Development: `main` is the single source of
+truth for merged work. Each active writing lane uses its own worktree and
+branch based on the latest `origin/main`; source changes reach `main` through
+a reviewed PR.
 Conventional Commits 1.0.0 apply to commit messages and SemVer 2.0.0 to
-versions. Release mechanics live in your repo's release doc (this file assumes
-`docs/release-process.md`). The rules
-below are canonical for this repository; shorter repo instructions and templates point
-here for detail.
+versions. Release mechanics belong in the adopting repository's release guide;
+adapt this section to identify that guide. The rules below are sample policies
+for adopters, not requirements for this repository.
 
 ## Roles
 
@@ -224,8 +229,8 @@ unset turns it off. It merges a PR only when every gate holds on the current
 head, including the commit status `review/independent`, which the approving
 account posts after an independent review of that exact head. It leaves any PR
 touching `.github/` to the integrator, who otherwise merges as described below.
-Changing the variable is a repository owner's decision; see
-`docs/operations/pr-gates-auto-merge.md`.
+Changing the variable is a repository owner's decision; see the equivalent
+operations guide in the adopting repository.
 
 A PR must be current with `main`, have the required approval, all configured
 checks green, and all review conversations resolved. After the bootstrap above,
@@ -379,13 +384,13 @@ patches, and contributor declarations are not execution evidence.
 
 A finding no test can reproduce, such as documentation wording, explains why
 in its fix commit. The independent reviewer accepts that exception using the
-exact-occurrence annotation documented in `docs/operations/pr-gates-dod.md`;
+exact-occurrence annotation documented in the adopting repository's operations guide;
 the contributor cannot grant their own exemption. Review changes require a
 fresh gate evaluation before merge; see the operational guide for triggers.
 
 ## Release process
 
-Full mechanics: `docs/release-process.md`. Summary:
+Full mechanics belong in the adopting repository's release guide. Summary:
 
 - Author release source and version-preparation changes in a dedicated
   worktree/branch and merge them through the same reviewed PR gate.
@@ -413,11 +418,11 @@ extension, agent, or plugin). The toggle defaults to off; repo, owner, check
 names, identities, schedules, and paths come from config or provider discovery.
 Hub job registration and ruleset or required-status changes need separate owner
 sign-off. The checklist to copy into the PR body and the #711-#730 surface
-mapping are in [docs/productization.md](docs/productization.md).
+mapping belong in the adopting repository's productization guide.
 
 ## Definition of done
 
-- The PR body contains the complete product-ready checklist from `docs/product-ready-checklist.md`, with evidence for completed items and a specific reason for every N/A.
+- The PR body contains the product-ready checklist adopted by that repository, with evidence for completed items and a specific reason for every N/A.
 - Tracked task complete, tests green on the required CI checks.
 - The PR is covered by the maintainer's authorized concrete plan, batch, or class order
   (or is individually authorized). The designated integrator independently reviews
