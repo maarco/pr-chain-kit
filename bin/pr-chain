@@ -5252,8 +5252,11 @@ def resume_all(a):
 def _local_needs_person_why(number):
     """The why of PR `number`'s local NEEDS-PERSON ("" when it has none), or None when its local state is not NEEDS-PERSON."""
     path = state_path(number)
-    cur = json.loads(path.read_text()) if path.exists() else {}
-    return (cur.get("why") or "") if cur.get("status") == "NEEDS-PERSON" else None
+    try:
+        cur = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        return None
+    return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
 def shared_resume_all(a):
@@ -5261,14 +5264,16 @@ def shared_resume_all(a):
     owned = tuple(status for status in RESUME_OWNED
                   if status != "BATCH-READY" or CFG.land_mode != "batch")
     by_number = {}
-    for state_path in pr_state_files():
+    for state_file in pr_state_files():
         try:
-            state = json.loads(state_path.read_text())
+            state = json.loads(state_file.read_text())
         except (OSError, ValueError):
+            continue
+        if not isinstance(state, dict):
             continue
         if state.get("status") in owned:
             try:
-                number = int(state_path.parent.name)
+                number = int(state_file.parent.name)
             except ValueError:
                 continue
             by_number[number] = state
@@ -5306,6 +5311,18 @@ def shared_resume_all(a):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
+            if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch" and not DRY:
+                local_path = state_path(number)
+                if local_path.exists():
+                    try:
+                        local = json.loads(local_path.read_text())
+                    except (OSError, ValueError):
+                        local = None
+                    if not isinstance(local, dict):
+                        try:
+                            write_json_atomic(local_path, state, indent=1)
+                        except OSError as exc:
+                            log(f"#{number} malformed local resume cache could not be restored: {str(exc)[:160]}")
             by_number[number] = {**by_number.get(number, {}), **state}
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
