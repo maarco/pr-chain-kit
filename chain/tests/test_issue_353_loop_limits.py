@@ -171,6 +171,7 @@ naps = []
 loop.nap = lambda secs: (naps.append(secs), loop.STOP.touch())  # one lap, then the STOP file ends the loop
 calls_before = len(fake.calls)
 out = io.StringIO()
+loop.config.SHARED_CONFIG = {"workflow": {}}  # the loop only runs from a configuration folder (#458)
 with contextlib.redirect_stdout(out):
     loop.main()
 assert naps and 0 < naps[0] <= 60, naps
