@@ -460,7 +460,15 @@ def _legacy_probe(path: Path) -> bool:
     if sys.argv[0] != "-c" or len(sys.argv) != 2:
         return False
     argument = Path(sys.argv[1]).resolve()
-    return argument == CHAIN_DIR or (argument == ROOT and path == ROOT / "pr-chain.toml")
+    if argument == CHAIN_DIR:
+        if path != ROOT / "pr-chain.toml" and not (path.parent / "config" / "config.json").is_file():
+            destination = path.parent / "config"
+            if destination.exists():
+                raise SystemExit("invalid legacy configuration: config destination already exists")
+            if not os.access(path.parent, os.W_OK | os.X_OK):
+                raise SystemExit("invalid legacy configuration: directory containing pr-chain.toml is not writable")
+        return True
+    return argument == ROOT and path == ROOT / "pr-chain.toml"
 
 
 def configure_standalone() -> Cfg:
