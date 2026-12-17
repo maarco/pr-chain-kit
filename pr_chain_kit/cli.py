@@ -277,9 +277,21 @@ def main():
         print(KIT)
         return
     if cmd == "updates":
-        from . import updates
         action = args[1] if len(args) > 1 else "status"
-        if action == "install" and len(args) == 3:
+        usage = "usage: pr-chain updates [status|check|upgrade|cancel|enable|disable|install <directory>]"
+        if action == "install":
+            if len(args) != 3:
+                sys.exit(usage)
+        elif action == "status":
+            if len(args) not in (1, 2):
+                sys.exit(usage)
+        elif action in ("check", "upgrade", "cancel", "enable", "disable"):
+            if len(args) != 2:
+                sys.exit(usage)
+        else:
+            sys.exit(usage)
+        from . import updates
+        if action == "install":
             version = updates.install(Path(args[2]), KIT, HERE)
             print(f"managed installation ready at {Path(args[2]).expanduser().absolute()} ({version}); add its bin directory to PATH")
             return
@@ -315,7 +327,7 @@ def main():
         elif action == "status":
             result = updates.status(root, config_path=cfg_path)
         else:
-            sys.exit("usage: pr-chain updates [status|check|upgrade|cancel|enable|disable|install <directory>]")
+            sys.exit(usage)
         available = result.get("available_version") or ("none" if result.get("status") == "no-release" else "unknown")
         extra = ""
         if result.get("breaking"):

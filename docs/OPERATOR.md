@@ -505,6 +505,8 @@ Previous versions are retained for rollback. CLI controls: `pr-chain updates sta
 `pr-chain updates cancel` (cancel an active drain before activation), `pr-chain updates enable`, and
 `pr-chain updates disable`. See [the managed update spec](specs/17-managed-updates.md) for trust, coordination,
 migration schema, recovery, and unsupported-platform details.
+Each action accepts only its documented arguments: `install` takes one destination directory and all other actions take
+none; extra arguments show usage instead of running the action.
 
 ## GitHub reads and rate limits
 
