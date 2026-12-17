@@ -19,13 +19,14 @@ os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = _IMPORT_TMP.name
 os.environ["PR_CHAIN_WT_ROOT"] = str(Path(os.environ["KIT_WORK"]) / "wt")
 sys.path.insert(0, str(ROOT / "chain"))
+import chain_steps
+import shared_steps
+from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
+
 loader = importlib.machinery.SourceFileLoader("issue_482_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
 __import__("gh_legacy").legacy(pc)
-import chain_steps
-import shared_steps
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 PR = 482
 HEAD = "a" * 40
