@@ -17,8 +17,8 @@ const rows = [
 
 function renderList(query) {
   const elements = {q: {value: query}, tools: {}, list: {}, sw: {}};
-  const listHtml = new Function('P', 'items', 'which', 'FLT', 'BoardActions', 'SORT', 'save', 'seen', '$', 'document', 'esc', 'low', 'money', 'tk', 'us', 'ago', 'vcls', 'markSeen',
-    `${listSource}; return listHtml;`)({flt: {[failedFilter[0]]: true}, sort: 'updated'}, rows, 'open', filters,
+  const listHtml = new Function('P', 'items', 'which', 'sel', 'FLT', 'BoardActions', 'SORT', 'save', 'seen', '$', 'document', 'esc', 'low', 'money', 'tk', 'us', 'ago', 'vcls', 'markSeen',
+    `${listSource}; return listHtml;`)({flt: {[failedFilter[0]]: true}, sort: 'updated'}, rows, 'open', null, filters,
     {buttons: () => ''}, {updated: 'Updated'}, () => {}, {}, key => elements[key], {querySelectorAll: () => []},
     value => String(value), value => String(value), () => '', value => String(value), () => '', () => '', () => '', () => {});
   listHtml();
