@@ -410,7 +410,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   authority (hostname or IP address and port as sent in the HTTP `Host` header) to `allowed_hosts` in `pr-chain.toml`,
   for example `[board]` followed by `allowed_hosts = ["board.example:8443"]`, then restart the board.
   Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
-- While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
+- While a new agent run is starting, the board shows its current stage before the first transcript is written; the feed says “No agent output yet.” until then.
+  ![A shared stage appears before its first output](images/issue-479-shared-stage.png)
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
 - Each loop lap starts `resume` when a resume slot is due, then runs `pick` and starts `run <PR> --land` for free PRs
   up to the thread count, and starts `auto` if a slot is free and issue building is on. When no chain is running,
