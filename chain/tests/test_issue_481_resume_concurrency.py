@@ -80,6 +80,59 @@ class SharedResumeConcurrency(unittest.TestCase):
                 item.stop()
         self.assertFalse(resume.is_alive(), "the resume pass did not finish after releasing the first continuation")
 
+    def test_resume_continuations_respect_the_configured_worker_limit(self):
+        WORK.mkdir(parents=True, exist_ok=True)
+        (WORK / "board-config.json").write_text(json.dumps({"threads": 2}), encoding="utf-8")
+        candidates = [
+            (441, {"status": "WAITING-CI", "ci_settled": True}),
+            (443, {"status": "WAITING-CI", "ci_settled": True}),
+            (445, {"status": "WAITING-CI", "ci_settled": True}),
+        ]
+        started = {number: threading.Event() for number, _state in candidates}
+        release = {number: threading.Event() for number, _state in candidates}
+        active_lock = threading.Lock()
+        active = 0
+        max_active = 0
+
+        def run(_globals, number, _args, **_kwargs):
+            nonlocal active, max_active
+            with active_lock:
+                active += 1
+                max_active = max(max_active, active)
+            started[number].set()
+            release[number].wait(5)
+            with active_lock:
+                active -= 1
+            return "MERGED"
+
+        patches = [
+            patch.object(pc, "pr_state_files", return_value=[]),
+            patch.object(pc, "STOPFILE", TMP / "no-stop"),
+            patch.object(pc, "log"),
+            patch.object(pc.CFG, "land_mode", "pr"),
+            patch.object(pc.chain_engine.shared_steps, "init"),
+            patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=candidates),
+            patch.object(pc.chain_engine, "run", side_effect=run),
+        ]
+        for item in patches:
+            item.start()
+        resume = threading.Thread(target=pc.shared_resume_all, args=(types.SimpleNamespace(),), daemon=True)
+        try:
+            resume.start()
+            self.assertTrue(started[441].wait(2), "the first resume continuation never started")
+            self.assertTrue(started[443].wait(2), "the second resume continuation never started")
+            self.assertFalse(started[445].wait(0.1), "resume exceeded the configured two-worker limit")
+            release[441].set()
+            self.assertTrue(started[445].wait(2), "the queued continuation did not start when a worker freed")
+            self.assertEqual(max_active, 2)
+        finally:
+            for event in release.values():
+                event.set()
+            resume.join(2)
+            for item in reversed(patches):
+                item.stop()
+        self.assertFalse(resume.is_alive(), "the resume pass did not finish after releasing its workers")
+
 
 if __name__ == "__main__":
     unittest.main()
