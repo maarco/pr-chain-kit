@@ -15,7 +15,7 @@ loader.exec_module(pc)
 __import__("gh_legacy").legacy(pc)
 
 STATUS = ("shared run ended with AWAIT-HUMAN: UI PR passed, screenshots posted\n\n"
-          "Environment `env` · run `run` · checkpoint `abc`\n\n<!-- pr-chain-event:0123abcd -->")
+          "Environment `env` · run `run` · checkpoint `abc`\n\n<!-- pr-chain-event:" + "0" * 64 + " -->")
 ENDPOINTS = ("issues/1/comments", "pulls/1/reviews", "pulls/1/comments")
 
 
@@ -36,6 +36,14 @@ class StatusComments(unittest.TestCase):
         for endpoint in ENDPOINTS:
             with self.subTest(endpoint=endpoint):
                 kind, notes = self.signal("Please move the button to the left.", endpoint)
+                self.assertEqual(kind, "feedback")
+                self.assertEqual(len(notes), 1)
+
+    def test_a_person_s_comment_that_contains_an_event_marker_is_still_feedback(self):
+        body = "Please investigate this status:\n\n<!-- pr-chain-event:" + "0" * 64 + " -->"
+        for endpoint in ENDPOINTS:
+            with self.subTest(endpoint=endpoint):
+                kind, notes = self.signal(body, endpoint)
                 self.assertEqual(kind, "feedback")
                 self.assertEqual(len(notes), 1)
 
