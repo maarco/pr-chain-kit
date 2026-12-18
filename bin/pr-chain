@@ -5598,7 +5598,8 @@ def _shared_batch_open_members(authority, batch):
 
     SHARED_BATCH_VERIFIED = set()
     local_ready = batch_ready()
-    open_rows = gh_client().prs(state="all", max_pages=10, max_age=0, limit=500)
+    # Open PRs only: every row costs a remote claim read, and stored batch members are read below either way (#526).
+    open_rows = gh_client().prs(state="open", max_pages=10, max_age=0, limit=500)
     rows = {int(row["number"]): row for row in open_rows if type(row.get("number")) is int}
     numbers = set(local_ready) | {int(n) for n in (batch.get("heads") or {})}
     # Remote claim state is the cross-host candidate list; batch.json and STATE.json
