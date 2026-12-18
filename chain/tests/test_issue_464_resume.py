@@ -205,6 +205,20 @@ class ResumeLane(unittest.TestCase):
                 self.assertEqual((state["status"], state["gate_head"]), ("BATCH-READY", HEAD))
                 self.assertEqual(path.exists(), not dry)
 
+    def test_dry_run_writes_nothing_for_a_restored_approval_or_a_merged_pull_request(self):
+        """The two remaining writes of the resume pass (#497): the local NEEDS-PERSON that goes back to BATCH-READY when
+        approval returns, and the end state of a pull request merged or closed outside the chain."""
+        path = self.work / "prs" / "412" / "STATE.json"
+        saved = self.seed(self.work, 412, **GATE)
+        resume_pass(self.work, {412: pr(isDraft=True)}, remote=[(412, saved)])  # live: withdrawn, local NEEDS-PERSON
+        before = path.read_text()
+        resume_pass(self.work, {412: pr()}, remote=[(412, saved)], dry=True)  # approval is back
+        self.assertEqual(path.read_text(), before)
+        self.seed(self.work, 412, status="AWAIT-HUMAN", head=HEAD)
+        before = path.read_text()
+        out = resume_pass(self.work, {412: pr(state="MERGED")}, dry=True)
+        self.assertEqual((out["results"], path.read_text()), ([(412, "MERGED")], before))
+
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
