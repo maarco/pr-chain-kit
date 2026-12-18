@@ -68,16 +68,12 @@ class GitHangTest(unittest.TestCase):
 
 
 class OtherRemoteGitCallsTest(unittest.TestCase):
-    def test_merge_flow_and_checkpoint_fetch_abort_stalled_transfers(self) -> None:
+    def test_merge_flow_aborts_stalled_transfers(self) -> None:
         sys.path.insert(0, str(ROOT / "chain"))  # merge_flow imports the chain's github module by bare name
-        from chain import merge_flow, shared_checkpoint
+        from chain import merge_flow
 
         self.assertEqual(merge_flow._ENV["GIT_HTTP_LOW_SPEED_LIMIT"], "1000")
         self.assertEqual(merge_flow._ENV["GIT_HTTP_LOW_SPEED_TIME"], "30")
-        # The checkpoint fetch is the one remote call in fetch_checkpoint that bypasses _git.
-        source = Path(shared_checkpoint.__file__).read_text()
-        fetch = source[source.index("def fetch_checkpoint("):source.index("checkpoint fetch failed")]
-        self.assertIn('"GIT_HTTP_LOW_SPEED_LIMIT": "1000"', fetch)
 
 
 class TimedOutOutcomeTest(unittest.TestCase):
@@ -232,6 +228,43 @@ class GitEnvironmentTest(unittest.TestCase):
         ):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
                 self.assertEqual(self.store._git("fetch", "origin").stdout.strip(), expected)
+
+
+class CheckpointFetchTimeoutTest(unittest.TestCase):
+    def test_checkpoint_fetch_is_bounded_and_never_prompts(self) -> None:
+        sys.path.insert(0, str(ROOT / "chain"))
+        from chain import shared_checkpoint
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        repo = root / "repo"
+        subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+        real_git = subprocess.run(["sh", "-c", "command -v git"], capture_output=True, text=True, check=True).stdout.strip()
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        envfile = root / "fetch-env"
+        # Only `fetch` hangs, like a dead connection; every other git call is the real one.
+        (fake_bin / "git").write_text(
+            "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = fetch ]; then "
+            f"printf '%s|%s' \"$GIT_TERMINAL_PROMPT\" \"$SSH_ASKPASS_REQUIRE\" > {envfile}; exec sleep 30; fi; done\n"
+            f'exec {real_git} "$@"\n', encoding="utf-8")
+        (fake_bin / "git").chmod(0o755)
+        resource = {"repository": "o/r", "kind": "pr", "number": 1}
+        ref = "refs/heads/pr-chain-staging/pr-1/run-a/run-b"
+        # fetch_checkpoint imports the plain module, the one bin/pr-chain loads with chain/ on sys.path.
+        import importlib
+
+        plain_authority = importlib.import_module("shared_authority")
+        started = time.monotonic()
+        with mock.patch.object(plain_authority, "GIT_TIMEOUT_SECONDS", 1), \
+                mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch.object(shared_checkpoint, "_resource_payload",
+                                  return_value={"repository": "o/r", "kind": "pr", "number": 1}), \
+                self.assertRaisesRegex(shared_checkpoint.CheckpointError, "timed out"):
+            shared_checkpoint.fetch_checkpoint(repo, ref, "a" * 40, resource=resource)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(envfile.read_text(), "0|never")
 
 
 if __name__ == "__main__":

@@ -297,6 +297,42 @@ def _kill_and_reap(proc: subprocess.Popen[str]) -> None:
         if stream is not None:
             stream.close()
 
+def run_git(command: list[str], *, input_text: str | None = None, text: bool = True) -> subprocess.CompletedProcess:
+    """Run a git command that may talk to a remote: bounded, never prompting, and fully killed on timeout.
+
+    A timeout returns returncode GIT_TIMEOUT_RC with the reason in stderr; it never raises TimeoutExpired.
+    """
+    env = dict(os.environ)
+    # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection.
+    env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+    env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+    # Unattended: never prompt on a terminal or through an ssh askpass program. No GIT_SSH_COMMAND default,
+    # which would override a host's core.sshCommand; the timeout bounds anything else.
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    env.setdefault("SSH_ASKPASS_REQUIRE", "never")
+    # Own process group, so a timeout also kills git's transport child (git-remote-https, ssh).
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=text,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(input_text, timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill_and_reap(proc)
+        message = f"git {' '.join(command[3:6])} timed out after {GIT_TIMEOUT_SECONDS}s"
+        return subprocess.CompletedProcess(command, GIT_TIMEOUT_RC, "" if text else b"",
+                                           message if text else message.encode())
+    except BaseException:
+        _kill_and_reap(proc)
+        raise
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
 
 class GitPushRefStore:
     """Git object/ref store using remote atomic push and exact old-value leases.
@@ -334,36 +370,9 @@ class GitPushRefStore:
 
     def _git(self, *args: str, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
         command = ["git", "-C", str(self.repo_path), *args]
-        env = dict(os.environ)
-        # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection.
-        env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
-        env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
-        # start_new_session drops the controlling tty, so a prompt would fail oddly: make "never prompt" explicit.
-        env.setdefault("GIT_TERMINAL_PROMPT", "0")
-        # No GIT_SSH_COMMAND default: it would override a host's core.sshCommand. Without a controlling
-        # terminal (own session) ssh cannot prompt, and the timeout bounds anything else.
-        # Own process group, so a timeout also kills git's transport child (git-remote-https, ssh).
-        proc = subprocess.Popen(
-            command,
-            stdin=None if input_text is None else subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-            start_new_session=True,
-        )
-        try:
-            stdout, stderr = proc.communicate(input_text, timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as exc:
-            _kill_and_reap(proc)
-            message = f"git {' '.join(args[:3])} timed out after {GIT_TIMEOUT_SECONDS}s"
-            if check:
-                raise RefStoreError(message) from exc
-            return subprocess.CompletedProcess(command, GIT_TIMEOUT_RC, "", message)
-        except BaseException:
-            _kill_and_reap(proc)
-            raise
-        result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+        result = run_git(command, input_text=input_text)
+        if result.returncode == GIT_TIMEOUT_RC and check:
+            raise RefStoreError(result.stderr)
         if check and result.returncode:
             raise RefStoreError(
                 f"git {' '.join(args[:3])} failed ({result.returncode}): "

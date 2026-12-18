@@ -540,21 +540,12 @@ def fetch_checkpoint(
             )
         _git(root, "cat-file", "-e", f"{expected_oid}^{{commit}}")
         return expected_oid
-    fetched = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            remote,
-            f"+{checkpoint_ref}:{local_ref}",
-        ],
-        check=False,
-        capture_output=True,
-        # Abort a stalled HTTP transfer instead of waiting on a dead connection (#524).
-        env={"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30", **os.environ},
+    from shared_authority import run_git  # bounded and never prompting (#524)
+
+    fetched = run_git(
+        ["git", "-C", str(root), "fetch", "--no-tags", "--no-write-fetch-head",
+         remote, f"+{checkpoint_ref}:{local_ref}"],
+        text=False,
     )
     if fetched.returncode:
         detail = fetched.stderr.decode("utf-8", errors="replace").strip()
