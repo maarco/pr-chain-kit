@@ -4866,7 +4866,7 @@ def ui_review(pr, rnd, head, a):
         except (OSError, json.JSONDecodeError):
             shooter_retries = set()
         retry_needed = [name for name in blank if Path(name).stem not in shooter_retries]
-        if DRY or len(retry_needed) != len(blank):
+        if DRY or not retry_needed:
             vp.write_text(
                 f"NO-VERDICT\nhead {head}\nCached PASS has blank or unreadable screenshots and cannot be retried: "
                 f"{', '.join(blank)}\n"
