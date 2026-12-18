@@ -1743,7 +1743,9 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
     if profile is not None:
-        if profile.get("egress_allowlist") is not None and CFG.runner.get("type") == "container":
+        if profile.get("egress_allowlist") is not None:
+            if CFG.runner.get("type") != "container":
+                raise RuntimeError("egress allowlists need the container runner: set [runner].type = 'container' or remove egress_allowlist")
             if profile.get("writable"):
                 raise RuntimeError("container egress profiles cannot add writable host paths")
             return cmd
@@ -1778,7 +1780,7 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
                 args += ["--ro-bind", str(root), str(root)]
         for path in dict.fromkeys(writable):
             args += ["--bind", str(path), str(path)]
-        if not profile.get("network", True) and profile.get("egress_allowlist") is None:
+        if not profile.get("network", True):
             args.append("--unshare-net")
         return [*args, "--", *cmd]
     sandbox = shutil.which("sandbox-exec")
