@@ -407,8 +407,20 @@ class SharedBuildCLI(unittest.TestCase):
             attempts = []
             restart_command = [sys.executable, str(Path(__file__).resolve()), "observer-at", *command[1:]]
             for elapsed in range(0, 4 * interval + 1, interval):
-                continued = subprocess.run(restart_command, check=False, env={**other_env, "FIXTURE_OBSERVED_AT": str(10000 + elapsed)},
-                                           cwd=second_checkout, capture_output=True, text=True, timeout=120)
+                try:
+                    continued = subprocess.run(
+                        restart_command, check=False,
+                        env={**other_env, "FIXTURE_OBSERVED_AT": str(10000 + elapsed)},
+                        cwd=second_checkout, capture_output=True, text=True, timeout=120,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    stdout = exc.stdout or ""
+                    stderr = exc.stderr or ""
+                    if isinstance(stdout, bytes):
+                        stdout = stdout.decode("utf-8", errors="replace")
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode("utf-8", errors="replace")
+                    self.fail(f"observer command timed out after {exc.timeout}s\nstdout:\n{stdout}\nstderr:\n{stderr}")
                 attempts.append(continued.stdout + continued.stderr)
                 if "[shared_release_issue] released" in continued.stdout:
                     break
