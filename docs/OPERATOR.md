@@ -46,7 +46,7 @@ protection API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
 Merge-flow requires every distinct check run sharing a required name to pass; with no required names,
 every reported check must pass.
-A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
+A batch PR with a null body, malformed merge-flow marker JSON, or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
 
