@@ -80,6 +80,13 @@ class ResumeLane(unittest.TestCase):
         self.assertEqual(out["chain"][0]["approved"]["gate_head"], HEAD)
         self.assertEqual(out["needs_person_rows"], 0)
 
+    def test_local_save_without_a_shared_claim_resumes_without_its_approval(self):
+        """A BATCH-READY save that exists only on this host (carried from an older release, or left by a lost claim) is
+        not proof of approval: the chain runs again from review."""
+        self.seed(self.work, 412, **GATE)
+        out = resume_pass(self.work, {412: pr()}, remote=[])
+        self.assertEqual([(c["number"], c["approved"]) for c in out["chain"]], [(412, None)])
+
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
