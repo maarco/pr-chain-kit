@@ -65,11 +65,12 @@ git("commit", "-q", "-m", "base")
 git("push", "-q", "origin", "main")
 
 
-def branch(name, changed_file, contents):
+def branch(name, changed_file, contents, also=()):
     git("checkout", "-q", "-b", name, "main")
-    path = seed / changed_file
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(contents)
+    for rel, text in ((changed_file, contents), *also):
+        path = seed / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
     git("add", "-A")
     git("commit", "-q", "-m", name)
     git("push", "-q", "origin", name)
@@ -193,6 +194,64 @@ check(
     f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
 )
 
+# A flaky test does not stop the changed tests after it: a real failure after it is still run and reported.
+FLAKY_A = (
+    "import os, pathlib, sys\n"
+    "state = pathlib.Path(os.environ['FLAKE_STATE'])\n"
+    "if not state.exists():\n"
+    "    state.touch()\n"
+    "    print('a first attempt timed out')\n"
+    "    sys.exit(124)\n"
+    "print('a retry passed')\n"
+)
+BROKEN_B = "print('B-RAN')\nimport sys\nsys.exit(7)\n"
+heads["flake-then-fail"] = branch("flake-then-fail", "tests/test_a_flaky.py", FLAKY_A,
+                                  also=(("tests/test_b_broken.py", BROKEN_B),))
+r = fold("flake-then-fail", FLAKE_STATE=str(tmp / "flake-then-fail-state"))
+check(
+    "a flaky test does not stop the changed tests after it: the failure after it is run and reported",
+    r.returncode == 3 and "B-RAN" in r.stdout and "fold-flake" in r.stdout
+    and "cmd has no {files}" not in r.stdout
+    and [(e["test"], e["result"]) for e in fold_events(r.stdout)] == [("tests/test_b_broken.py", "failed")],
+    f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
+)
+
+# A cmd without {files} prints one line per check saying each changed test file runs as a standalone script.
+settings["merge_checks"][0]["cmd"] = ["sh", "-c", "echo WHOLE-SUITE-RAN; exit 0"]
+config = fixture_config.make(settings)
+r = fold("flake-then-fail", FLAKE_STATE=str(tmp / "flake-no-files-state"))
+check(
+    "a cmd without {files} prints the standalone-run line once per check",
+    r.stdout.count("python-suite: cmd has no {files}; running each changed test file as a standalone script") == 1
+    and "WHOLE-SUITE-RAN" not in r.stdout and "B-RAN" in r.stdout,
+    f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
+)
+
+# A timed-out test is not retried once the check's time budget is used up: the retry gets only what is left.
+HANG = (
+    "import os, time\n"
+    "with open(os.environ['HANG_LOG'], 'a') as log:\n"
+    "    print('run', file=log)\n"
+    "time.sleep(60)\n"
+)
+settings["merge_checks"][0]["cmd"] = ["python", "-B", "{files}"]
+settings["merge_checks"][0]["timeout"] = 2
+config = fixture_config.make(settings)
+heads["hang"] = branch("hang", "tests/test_hang.py", HANG)
+hang_log = tmp / "hang-log"
+r = fold("hang", HANG_LOG=str(hang_log))
+hang_events = fold_events(r.stdout)
+hang_runs = hang_log.read_text().splitlines() if hang_log.exists() else []
+check(
+    "a timed-out test is not retried after the check's time budget is used up",
+    r.returncode == 3 and hang_runs == ["run"]
+    and [(e["test"], e["result"]) for e in hang_events] == [("tests/test_hang.py", "timeout")]
+    and hang_events[0]["retry"].startswith("not run"),
+    f"runs={hang_runs} rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
+)
+settings["merge_checks"][0]["timeout"] = 10
+config = fixture_config.make(settings)
+
 # An exhausted shared time budget reports the first unrun test as a timeout, not as a deferral.
 settings["merge_checks"][0]["timeout"] = 0
 config = fixture_config.make(settings)
@@ -268,6 +327,13 @@ budget_finding = ctx.vp.read_text()
 check(
     "exhausted fold time budget reaches the fixer as a fold timeout, not a generic fold failure",
     "P1 fold-timeout:tests/test_timeout.py" in budget_finding and "P1 fold:0" not in budget_finding,
+    budget_finding,
+)
+check(
+    "a fold timeout for a test that never ran says so and does not tell the fixer to fix that test",
+    "did not run: the fold time budget ran out first" in budget_finding
+    and "the fold must fit its time budget" in budget_finding
+    and "rerun and fix" not in budget_finding and "BLOCKED" in budget_finding,
     budget_finding,
 )
 
