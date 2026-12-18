@@ -54,7 +54,8 @@ def read_json(path: Path, default=None):
         return default
 
 
-def wait_for(path: Path, process: subprocess.Popen, timeout: float = 30) -> None:
+def wait_for(path: Path, process: subprocess.Popen, timeout: float = 120) -> None:
+    # The limit only tells a hang from a slow host: a controller that exits early fails at once below (#504).
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.exists():
