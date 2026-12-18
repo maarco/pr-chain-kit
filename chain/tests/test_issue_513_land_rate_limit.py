@@ -4,7 +4,16 @@ land_pr.py prints RESULT: LIMITED until=<epoch> and exits with github.EX_LIMITED
 land() turned every non-zero exit into LAND-FAILED, so an approved, green pull request was parked as LAND-STOPPED
 and woke only on a new push. land() must raise github.Limited instead, so resume lands it after the block."""
 import fixture_config  # noqa: I001
-import atexit, importlib.machinery, importlib.util, os, pathlib, shutil, subprocess, sys, tempfile
+import atexit
+import importlib
+import importlib.machinery
+import importlib.util
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -12,8 +21,8 @@ root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "chain"))
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="land-limited--prc")).resolve()
 atexit.register(shutil.rmtree, tmp, True)
-import github
-import shared_landing
+github = importlib.import_module("github")
+shared_landing = importlib.import_module("shared_landing")
 
 env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 os.environ.clear()
