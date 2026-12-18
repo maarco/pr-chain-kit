@@ -60,6 +60,34 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=(), dry=False):
     return {"results": results, "chain": chain, "direct": direct, "batch": batch.call_count, "needs_person_rows": len(needs_person)}
 
 
+def dispatch_routes(work, rows, remote=(), land_mode="pr", dry=False):
+    """One shared_resume_all pass whose chain runs go through the real shared_resume_dispatch. Returns one
+    (route, approval handed over) pair per pull request the pass handed to the chain. A pull request with a shared
+    claim gets that claim's state as its restored checkpoint, as a real resume does."""
+    routes, steps, claims = [], pc.chain_engine.shared_steps, dict(remote)
+
+    def dispatch(number, approved, context):
+        restored = {"saved_state": claims[number], "counts": {}} if number in claims else {}
+        ctx = types.SimpleNamespace(
+            pc=pc, pr=number, info=None, why="", counts={}, approved=approved, external_entry="resume",
+            external_context=dict(context or {}),
+            shared=types.SimpleNamespace(verified=True, owner=types.SimpleNamespace(kind="pr"), restored_state=restored,
+                                         gate_evidence={}))
+        routes.append((steps.shared_resume_dispatch(ctx, {}), approved is not None))
+        return "IDLE"
+
+    with patch.multiple(pc, WORK=work, STOPFILE=work / "STOP", DRY=dry, pr_info=lambda n, **_kw: rows[n],
+                        chain_label=MagicMock(), ledger=MagicMock(), log=MagicMock(), cleanup_pr=MagicMock(),
+                        human_signal=lambda *_a, **_kw: ("none", None), batch_step=MagicMock(return_value=[]),
+                        run_chain=lambda n, _a, **kw: dispatch(n, kw.get("approved"), kw.get("context"))), \
+            patch.object(pc.CFG, "land_mode", land_mode), \
+            patch.object(pc.chain_engine, "run", side_effect=lambda _g, n, _a, **kw: dispatch(n, None, kw.get("context"))), \
+            patch.object(steps, "init"), \
+            patch.object(steps, "remote_resume_candidates", return_value=list(remote)):
+        pc.shared_resume_all(types.SimpleNamespace())
+    return routes
+
+
 class ResumeLane(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -130,6 +158,37 @@ class ResumeLane(unittest.TestCase):
                 out = resume_pass(self.work, {412: pr()}, remote=remote, land_mode=land_mode, dry=True)
                 self.assertEqual((out["chain"], out["direct"]), ([], []))
                 self.assertEqual(path.read_text(), before)
+
+    def test_only_a_shared_claim_for_this_head_routes_a_batch_ready_file_to_landing(self):
+        """#497, every combination: the local file says BATCH-READY at the current head (or is missing), crossed with what
+        the shared claim holds, the land mode, a withdrawn approval and a dry run. The route comes from the real dispatch.
+        Only a shared BATCH-READY claim for the current head, approval intact, reaches resume_land_try."""
+        ready, old = dict(GATE), {**GATE, "gate_head": OLD, "head": OLD}
+        waiting = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
+        land = [("resume_land_try", True)]
+        review = [("new_pr", False)]
+        table = [  # (land mode, local file, shared claim, PR row, live routes, dry routes)
+            ("pr", ready, None, pr(), review, review),
+            ("pr", ready, waiting, pr(), [("unknown", False)], []),
+            ("pr", ready, ready, pr(), land, land),
+            ("pr", ready, old, pr(), review, review),
+            ("pr", ready, ready, pr(isDraft=True), [], []),
+            ("pr", ready, None, pr(isDraft=True), [], []),
+            ("pr", None, ready, pr(), land, land),
+            ("pr", None, old, pr(), review, review),
+            ("batch", ready, None, pr(), [], []),
+            ("batch", ready, waiting, pr(), [("unknown", False)], []),
+        ]
+        path = self.work / "prs" / "412" / "STATE.json"
+        for land_mode, local, claim, row, live, dry_routes in table:
+            for dry, expected in ((False, live), (True, dry_routes)):
+                with self.subTest(land_mode=land_mode, local=local and local["gate_head"][:1], dry=dry,
+                                  claim=claim and (claim["status"], claim["gate_head"][:1]), draft=row["isDraft"]):
+                    path.unlink(missing_ok=True)
+                    if local:
+                        self.seed(self.work, 412, **local)
+                    remote = [(412, dict(claim))] if claim else []
+                    self.assertEqual(dispatch_routes(self.work, {412: row}, remote, land_mode, dry), expected)
 
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
