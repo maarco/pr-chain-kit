@@ -5335,6 +5335,16 @@ def shared_resume_all(a):
         for number, state in shared_steps.remote_resume_candidates(probe):
             if state.get("status") == "BATCH-READY":
                 claimed_ready.add(number)
+            else:
+                # The chain's dispatch reads the local file. A BATCH-READY left there while the shared claim holds another
+                # status would route to landing, so the shared state replaces it; a failed write stops this pass (#497).
+                try:
+                    stale = json.loads(state_path(number).read_text()).get("status") == "BATCH-READY"
+                except (OSError, ValueError, AttributeError):
+                    stale = False
+                if stale and not DRY:
+                    log(f"#{number} local BATCH-READY replaced by the shared claim's {state.get('status')}")
+                    write_json_atomic(state_path(number), state, indent=1)
             if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch" and not DRY:
                 local_path = state_path(number)
                 if local_path.exists():
