@@ -263,7 +263,13 @@ def _check_symlink(path: str, target: bytes) -> None:
         raise CheckpointPolicyError(f"symlink escapes the worktree: {path}")
 
 
-def _check_content(path: str, mode: str, data: bytes, max_file_bytes: int) -> None:
+def _secret_matches(data: bytes) -> set[bytes]:
+    return {match.group(0) for pattern in _SECRET_PATTERNS for match in pattern.finditer(data)}
+
+
+def _check_content(
+    path: str, mode: str, data: bytes, max_file_bytes: int, before: bytes = b""
+) -> None:
     if len(data) > max_file_bytes:
         raise CheckpointPolicyError(
             f"checkpoint file exceeds {max_file_bytes} bytes: {path}"
@@ -273,7 +279,9 @@ def _check_content(path: str, mode: str, data: bytes, max_file_bytes: int) -> No
         return
     if mode not in {"100644", "100755"}:
         raise CheckpointPolicyError(f"unsupported Git file mode {mode} at {path}")
-    if any(pattern.search(data) for pattern in _SECRET_PATTERNS):
+    # Only secret-like strings the previous version lacked count: a test fixture's
+    # fake key already in the base is not a leak (#517).
+    if _secret_matches(data) - _secret_matches(before):
         raise CheckpointPolicyError(
             f"secret-like content blocks checkpoint capture: {path}"
         )
@@ -369,7 +377,9 @@ def _check_tree(
                 f"checkpoint file exceeds {max_file_bytes} bytes: {path}"
             )
         data = _git(repo, "cat-file", "blob", oid)
-        _check_content(path, mode, data, max_file_bytes)
+        old = base.get(path)
+        before = _git(repo, "cat-file", "blob", old[2]) if old and old[1] == "blob" else b""
+        _check_content(path, mode, data, max_file_bytes, before)
         total += size
         symlinks += mode == "120000"
     if count_total is not None:
