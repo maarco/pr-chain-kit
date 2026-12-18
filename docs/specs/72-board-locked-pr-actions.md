@@ -8,7 +8,7 @@ A PR may be held by a per-PR command lock or by a claim owned by `auto` or `resu
 
 Set `[agent] supervised_controls = true` in `pr-chain.toml`. This is disabled by default and currently requires Linux, cgroup v2, and a working user systemd manager. Upgrade and restart **all** chain processes that share the work directory before enabling it: older versions do not understand the durable control hold and could reclaim a PR after its supervisor dies. Agents on unsupported hosts fail to start rather than silently falling back to an uncontained process.
 
-Each opted-in PR agent runs in a uniquely named user systemd scope. Before launch, the runner writes a control hold under the existing per-PR claim lock. Once systemd reports the scope active, the runner records the unit and cgroup identity and publishes a per-run mailbox. A stale owner PID, a reused PID, an absent hold, a different run identity, or an out-of-tree mailbox is not a controllable registration.
+Each opted-in PR agent runs in a uniquely named user systemd scope. Before launch, the runner writes a control hold under the existing per-PR claim lock. Once systemd reports the scope active, the runner records the unit and cgroup identity and publishes a per-run mailbox. A stale owner PID, a reused PID, an absent hold, a different run identity, or an out-of-tree mailbox is not a controllable registration. The mailbox's `active` field must be null or a string request ID; other types are rejected as malformed state.
 
 ## Actions
 

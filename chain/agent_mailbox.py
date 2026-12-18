@@ -48,6 +48,9 @@ class AgentMailbox:
             raise MailboxError('mailbox state is unreadable') from exc
         if not isinstance(data, dict) or data.get('run') != self.run_id or not isinstance(data.get('requests'), dict):
             raise MailboxError('mailbox state has the wrong identity or format')
+        active = data.get('active')
+        if active is not None and not isinstance(active, str):
+            raise MailboxError('mailbox state has the wrong identity or format')
         return data
 
     def submit(self, action, message=''):
