@@ -5377,7 +5377,9 @@ def shared_resume_all(a):
                 if why := approval_withdrawn(info, state):
                     note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
                     # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
-                    result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
+                    # A dry run records nothing: die() writes the local state.
+                    seen = DRY or _local_needs_person_why(number) == note
+                    result = "NEEDS-PERSON" if seen else die(number, "NEEDS-PERSON", note)
                 elif number not in claimed_ready or branch_head(info) != state.get("gate_head"):
                     # No shared claim backs this save, or the claim approved another head. The local file may still say
                     # BATCH-READY at this head and the dispatch reads it, so the dispatch is told the saved approval does
@@ -5479,8 +5481,8 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
     # Rehydrate the local cache from a validated remote checkpoint when a new host
     # has no STATE.json. Existing local state is kept for its additional retry data.
     merged = {**saved, **local, "status": "BATCH-READY", "gate_head": gate_head}
-    if not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head:
-        set_state(number, **merged)
+    if not DRY and (not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head):
+        set_state(number, **merged)  # a dry run writes nothing
     return merged
 
 
