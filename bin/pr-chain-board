@@ -2256,8 +2256,11 @@ def issue_chain(n):
     """What pr-chain recorded when it built this issue into a pull request (None: never tried)."""
     try:
         st = json.loads((WORK / "issues" / str(n) / "STATE.json").read_text())
-        mod = _chain_mod()
-        retry = mod.issue_retry_policy(st, time.time(), issue=n) if mod and hasattr(mod, "issue_retry_policy") else None
+        try:
+            mod = _chain_mod()
+            retry = mod.issue_retry_policy(st, time.time(), issue=n) if mod and hasattr(mod, "issue_retry_policy") else None
+        except Exception:  # noqa: BLE001 -- a retry-policy error must not hide the recorded build status
+            retry = None
         return {
             "status": str(st.get("status") or ""),
             "why": str(st.get("why") or "")[:300],

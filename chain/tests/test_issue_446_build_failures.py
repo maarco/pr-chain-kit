@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from unittest.mock import patch
 
 import fixture_config
 
@@ -47,5 +48,17 @@ with tempfile.TemporaryDirectory() as tmp:
     row = board.issue_row({'number': 103, 'title': 'Ruff failure', 'state': 'OPEN', 'labels': [], 'assignees': []})
     assert row['chain'] == 'BUILD-FAILED' and row['chain_why'] == states[103]['why'], row
 
+    # A retry-policy error must keep the recorded build status; only the retry guidance is lost.
+    no_report = {'status': 'BUILD-FAILED', 'why': 'builder said: NO-REPORT', 'base': base, 'updated': old}
+    path = work / 'issues' / '104' / 'STATE.json'
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(no_report))
+    (path.parent / 'build-report.md').write_bytes(b'\xff\xfe not utf-8')
+    pc = board._chain_mod()
+    pc.WORK = work
+    history = [(104, {'secs': 30}, {'status': 'BUILD-FAILED', 'why': 'builder said: NO-REPORT'})]
+    with patch.object(pc, 'build_history', return_value=history):
+        broken = board.issue_chain(104)
+    assert broken is not None and broken['status'] == 'BUILD-FAILED' and broken['retry'] is None, broken
 
 print('PASS: board API includes failed-build reasons and retry policy')
