@@ -11,6 +11,9 @@ from pathlib import Path
 LAND_DRIFT = re.compile(r"is (BEHIND|DIRTY)\b|not up to date with the base branch")
 # The "first" or "retry" marker agent-kit/land/fold.py writes when the fold time budget ran out before a test, or its rerun, started.
 FOLD_BUDGET_NOT_RUN = "not run: fold time budget used up"
+# The tail agent-kit/land/fold.py adds to a rerun's "timed out after N s" marker when the fold time budget, not the test's
+# own timeout, stopped that rerun.
+FOLD_BUDGET_CUT = "cut short by the fold time budget"
 
 
 def init(ctx):
@@ -281,6 +284,9 @@ def fold_main(ctx, args):
                     # The test ran and timed out or failed, but the fold time budget ran out before its rerun.
                     findings.append(f"- P1 fold-timeout:{test} - the rerun of {test} did not run: the fold time budget ran out "
                                     f"first; the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout" and FOLD_BUDGET_CUT in str(event.get("retry")):
+                    findings.append(f"- P1 fold-timeout:{test} - the rerun of {test} was cut short when the fold time budget "
+                                    f"ran out; the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
                 elif event["result"] == "timeout":
                     findings.append(f"- P1 fold-timeout:{test} - {test} did not finish in the fold after "
                                     f"{base_ref} was merged; rerun and fix it, or say BLOCKED when "

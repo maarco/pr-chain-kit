@@ -347,5 +347,19 @@ check(
     hang_finding,
 )
 
+ctx = types.SimpleNamespace(pc=pc, pr=494, counts={"rounds": 1})
+cut = json.dumps({"stage": "fold-test-result", "test": "tests/test_slow.py", "result": "timeout",
+                  "first": "FAILED ./tests/test_slow.py exit 1",
+                  "retry": f"timed out after 12 s; {chain_steps.FOLD_BUDGET_CUT}"})
+pc.fold_or_red = lambda _pr: FoldRed(cut)
+chain_steps.fold_main(ctx, {})
+cut_finding = ctx.vp.read_text()
+check(
+    "a rerun the fold time budget cut short blames the budget, not the test",
+    "the rerun of tests/test_slow.py was cut short when the fold time budget ran out" in cut_finding
+    and "rerun and fix" not in cut_finding and "BLOCKED" in cut_finding,
+    cut_finding,
+)
+
 print("\nall passed" if not fails else f"\n{len(fails)} failed")
 sys.exit(1 if fails else 0)

@@ -246,7 +246,10 @@ def configured_checks():
                     retry_output = captured(exc).strip()
                     retry_timeout = True
                     retry_code = 124
-                    retry_marker = f"timed out after {c['timeout']} s"
+                    retry_marker = f"timed out after {round(retry_remaining)} s"
+                    if retry_remaining < c["timeout"]:
+                        # Must match chain/chain_steps.py FOLD_BUDGET_CUT: the budget, not the test, stopped this rerun.
+                        retry_marker += "; cut short by the fold time budget"
 
                 if retry_code == 0:
                     print(json.dumps({"stage": "fold-flake", "test": f"./{path}", "first": first_marker,
