@@ -26,6 +26,7 @@ def boom(ctx, args):
 
 
 chain_steps.STEPS["boom_513"] = boom
+real_visibility = shared_steps._visibility
 shared_steps.before_node = lambda ctx, node: True
 shared_steps.finish = lambda ctx, status, end: finished.append((status, ctx.why)) or status
 pc = SimpleNamespace(LIM={"max_steps": 50}, cap_stop=lambda pr: None, log=logs.append,
@@ -42,6 +43,26 @@ try:
 except github.Limited as got:
     assert got is lim, got
 assert [s for s, _ in finished] == ["RECOVERY-RETRY"], f"the run must end through finish: {finished}"
-assert "GitHub rate limit: paused" in finished[0][1], finished  # die() counts it as a limit, not a retry (#353)
+assert "GitHub rate limit: paused" in finished[0][1], finished
+
+# finish() and before_node() post a best-effort visibility event first; during the same pause that GitHub write
+# raises Limited too, and their `except Exception` let it escape before the claim was parked or released.
+event_calls = []
+
+
+class PausedVisibility:
+    def __init__(self, *a, **k):
+        pass
+
+    def event(self, event_id, **k):
+        event_calls.append(event_id)
+        raise lim
+
+
+sys.modules["shared_visibility"] = SimpleNamespace(Visibility=PausedVisibility)
+owner = SimpleNamespace(kind="pr", authority=None, snapshot=None)
+vctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, log=logs.append), shared=SimpleNamespace(config={"github": {}}))
+real_visibility(vctx, owner, "complete:g:RECOVERY-RETRY", stage="parked", message="ended")
+assert event_calls == ["complete:g:RECOVERY-RETRY"], event_calls
 
 print("test_issue_513_limited_finishes: ok")
