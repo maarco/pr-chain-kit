@@ -40,6 +40,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 
 
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
+GIT_TIMEOUT_SECONDS = 60  # ponytail: one wall-clock ceiling for every git call; a healthy transfer slower than this gets cut, add per-call timeouts then
 
 
 class SharedAuthorityError(RuntimeError):
@@ -316,13 +317,26 @@ class GitPushRefStore:
         self.observation_store_path = self.observation_store_path.resolve()
 
     def _git(self, *args: str, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(
-            ["git", "-C", str(self.repo_path), *args],
-            input=input_text,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        command = ["git", "-C", str(self.repo_path), *args]
+        env = dict(os.environ)
+        # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection.
+        env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+        env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+        try:
+            result = subprocess.run(
+                command,
+                input=input_text,
+                text=True,
+                capture_output=True,
+                check=False,
+                env=env,
+                timeout=GIT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            message = f"git {' '.join(args[:3])} timed out after {GIT_TIMEOUT_SECONDS}s"
+            if check:
+                raise RefStoreError(message) from exc
+            return subprocess.CompletedProcess(command, 124, "", message)
         if check and result.returncode:
             raise RefStoreError(
                 f"git {' '.join(args[:3])} failed ({result.returncode}): "
