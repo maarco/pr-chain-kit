@@ -5322,6 +5322,7 @@ def shared_resume_all(a):
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
     claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
+    dry_stale = set()  # a dry run writes nothing, so a stale local BATCH-READY it cannot replace is not resumed
     try:
         from types import SimpleNamespace
 
@@ -5342,7 +5343,9 @@ def shared_resume_all(a):
                     stale = json.loads(state_path(number).read_text()).get("status") == "BATCH-READY"
                 except (OSError, ValueError, AttributeError):
                     stale = False
-                if stale and not DRY:
+                if stale and DRY:
+                    dry_stale.add(number)
+                elif stale:
                     log(f"#{number} local BATCH-READY replaced by the shared claim's {state.get('status')}")
                     write_json_atomic(state_path(number), state, indent=1)
             if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch" and not DRY:
@@ -5366,7 +5369,10 @@ def shared_resume_all(a):
             break
         try:
             resume_context = {"resume_candidates": [(number, state)]}
-            if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
+            if number in dry_stale:
+                log(f"#{number} dry run: the local BATCH-READY file differs from the shared claim; not resumed")
+                result = "IDLE"
+            elif state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
                 info = pr_info(number)
                 if why := approval_withdrawn(info, state):
                     note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
@@ -5375,10 +5381,18 @@ def shared_resume_all(a):
                 elif number not in claimed_ready:
                     # The chain's dispatch reads the local status and would route BATCH-READY to landing: clear it first.
                     # A state file that cannot be rewritten raises, so this pull request does not run this pass (#497).
-                    log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
-                    cleared = {k: v for k, v in json.loads(state_path(number).read_text()).items() if k != "status"}
-                    write_json_atomic(state_path(number), {**cleared, "updated": now()}, indent=1)
-                    result = run_chain(number, a, entry="resume", context=resume_context)
+                    local = json.loads(state_path(number).read_text())
+                    if DRY:  # a dry run writes nothing, so the status cannot be cleared: not resumed
+                        log(f"#{number} dry run: BATCH-READY save has no shared claim; not resumed")
+                        result = "IDLE"
+                    elif not isinstance(local, dict) or local.get("status") != "BATCH-READY":
+                        log(f"#{number} local state changed during this pass; the next pass reads it again")
+                        result = "RECOVERY-RETRY"
+                    else:
+                        log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
+                        cleared = {k: v for k, v in local.items() if k != "status"}
+                        write_json_atomic(state_path(number), {**cleared, "updated": now()}, indent=1)
+                        result = run_chain(number, a, entry="resume", context=resume_context)
                 elif branch_head(info) != state.get("gate_head"):
                     result = run_chain(number, a, entry="resume", context=resume_context)
                 else:
