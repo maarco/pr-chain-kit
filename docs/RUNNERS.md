@@ -30,7 +30,7 @@ container networking; `egress_allowlist = []` denies every destination. Entries 
 wildcard support. IP address entries are accepted, but a TLS client sends no server name for an IP address, so
 those tunnels are denied. HTTPS CONNECT on port 443 is allowed only to listed names. The
 proxy resolves each name itself and refuses the connection if any returned address is private, reserved,
-loopback, link-local, or otherwise non-public.
+loopback, link-local, or otherwise non-public. The proxy matches the TLS server name (SNI) to the listed name and never reads the HTTP Host header inside the tunnel, so an allowlisted name on a shared CDN address can front another site on that CDN.
 
 The runner puts each stage on a private Docker bridge with isolated IPv4 and IPv6 gateways. Only its temporary
 proxy sidecar has an outbound Docker network. External DNS lookups from the worker go to its own loopback, where
@@ -43,7 +43,7 @@ workspaces are mounted read-only by Docker; egress profiles cannot add writable 
 Proxy-denied connections are written to the stage error log; direct socket attempts fail at the Docker network
 layer and are not individually logged. Egress profiles remove environment variables with
 credential-like suffixes such as `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_PASS`, and `_CREDENTIAL`; model
-provider authentication is not forwarded. This slice does not mint task-scoped credentials or inspect encrypted
+provider authentication is not forwarded. Egress profiles are for command stages only; an agent stage whose model needs a credential refuses to start under one. This slice does not mint task-scoped credentials or inspect encrypted
 HTTPS contents. Do not bake long-lived credentials into the runner image. An allowlisted host can still receive
 data the agent sends to it.
 
