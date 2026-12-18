@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -40,6 +41,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 
 
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
+GIT_TIMEOUT_RC = 124  # returncode a timed-out _git(check=False) call reports
 GIT_TIMEOUT_SECONDS = 60  # ponytail: one wall-clock ceiling for every git call; a healthy transfer slower than this gets cut, add per-call timeouts then
 
 
@@ -322,21 +324,29 @@ class GitPushRefStore:
         # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection.
         env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
         env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+        # Own process group, so a timeout also kills git's transport child (git-remote-https, ssh).
+        proc = subprocess.Popen(
+            command,
+            stdin=None if input_text is None else subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
         try:
-            result = subprocess.run(
-                command,
-                input=input_text,
-                text=True,
-                capture_output=True,
-                check=False,
-                env=env,
-                timeout=GIT_TIMEOUT_SECONDS,
-            )
+            stdout, stderr = proc.communicate(input_text, timeout=GIT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as exc:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
             message = f"git {' '.join(args[:3])} timed out after {GIT_TIMEOUT_SECONDS}s"
             if check:
                 raise RefStoreError(message) from exc
-            return subprocess.CompletedProcess(command, 124, "", message)
+            return subprocess.CompletedProcess(command, GIT_TIMEOUT_RC, "", message)
+        result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
         if check and result.returncode:
             raise RefStoreError(
                 f"git {' '.join(args[:3])} failed ({result.returncode}): "
@@ -592,18 +602,21 @@ class GitPushRefStore:
         pushed = self._git(*push_args, check=False)
         if pushed.returncode == 0:
             return True
+        timed_out = pushed.returncode == GIT_TIMEOUT_RC
 
         # Reconcile a dropped response, or establish that an expected-old check
         # failed. Never translate an unrelated server/permission error to false.
         observed = {ref: self.read_ref(ref) for ref in normalized}
         if all(observed[ref] == target for ref, (_, target) in normalized.items()):
             return True
-        if any(
+        # A killed push may still land later, so after a timeout nothing short of
+        # the target proves the outcome: only a real rejection is a lost race.
+        if not timed_out and any(
             observed[ref] not in (expected, target)
             for ref, (expected, target) in normalized.items()
         ):
             return False
-        if any(
+        if not timed_out and any(
             observed[ref] != expected
             for ref, (expected, _) in normalized.items()
         ):
@@ -651,6 +664,8 @@ class GitPushRefStore:
 
     def _has_object(self, oid: str) -> bool:
         result = self._git("cat-file", "-e", f"{oid}^{{commit}}", check=False)
+        if result.returncode == GIT_TIMEOUT_RC:
+            raise RefStoreError(result.stderr)
         return result.returncode == 0
 
 
