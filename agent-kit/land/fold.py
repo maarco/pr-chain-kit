@@ -207,7 +207,8 @@ def configured_checks():
                 return output.decode(errors="replace") if isinstance(output, bytes) else output
 
             suite_deadline = time.monotonic() + c["timeout"]
-            failed = None
+            if not any("{files}" in arg for arg in c["cmd"]):
+                print("python-suite: cmd has no {files}; running each changed test file as a standalone script")
             for path in test_files:
                 display = f"./{path}"
                 remaining = suite_deadline - time.monotonic()
@@ -226,39 +227,38 @@ def configured_checks():
                 if first_code == 0:
                     print("python-suite:", first_output.splitlines()[-1] if first_output else f"{path} passed")
                     continue
-                failed = (path, display, first_output, f"FAILED {display} exit {first_code}")
-                break
-
-            if failed is None:
-                continue
-            path, display, first_output, first_marker = failed
-            retry_deadline = time.monotonic() + c["timeout"]
-            retry_remaining = retry_deadline - time.monotonic()
-            try:
+                first_marker = f"FAILED {display} exit {first_code}"
+                # The rerun gets at most a fresh c["timeout"], and never more than the suite budget has left.
+                retry_remaining = min(c["timeout"], suite_deadline - time.monotonic())
                 if retry_remaining <= 0:
-                    raise subprocess.TimeoutExpired(command_for(path), c["timeout"], output="")
-                retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining, merge_output=True)
-                retry_output = retry.stdout.strip()
-                retry_timeout = retry.returncode == 124
-                retry_code = retry.returncode
-                retry_marker = retry_output.splitlines()[-1] if retry_output else f"exit {retry_code}"
-            except subprocess.TimeoutExpired as exc:
-                retry_output = captured(exc).strip()
-                retry_timeout = True
-                retry_code = 124
-                retry_marker = f"timed out after {c['timeout']} s"
+                    bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\n"
+                               f"Rerun {display}: not run, the fold time budget ran out first")
+                    bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": "timeout",
+                                           "first": first_marker, "retry": "not run: fold time budget used up"}))
+                    continue
+                try:
+                    retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining, merge_output=True)
+                    retry_output = retry.stdout.strip()
+                    retry_timeout = retry.returncode == 124
+                    retry_code = retry.returncode
+                    retry_marker = retry_output.splitlines()[-1] if retry_output else f"exit {retry_code}"
+                except subprocess.TimeoutExpired as exc:
+                    retry_output = captured(exc).strip()
+                    retry_timeout = True
+                    retry_code = 124
+                    retry_marker = f"timed out after {c['timeout']} s"
 
-            if retry_code == 0:
-                print(json.dumps({"stage": "fold-flake", "test": f"./{path}", "first": first_marker,
-                                  "retry": retry_marker}))
-                continue
+                if retry_code == 0:
+                    print(json.dumps({"stage": "fold-flake", "test": f"./{path}", "first": first_marker,
+                                      "retry": retry_marker}))
+                    continue
 
-            # The retry decides: a timed-out first run that then fails for real is a failure, not a timeout.
-            result = "timeout" if retry_timeout else "failed"
-            bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\nRerun {display}: {retry_marker}\n"
-                       f"{retry_output[-600:]}")
-            bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": result,
-                                   "first": first_marker, "retry": retry_marker}))
+                # The retry decides: a timed-out first run that then fails for real is a failure, not a timeout.
+                result = "timeout" if retry_timeout else "failed"
+                bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\nRerun {display}: {retry_marker}\n"
+                           f"{retry_output[-600:]}")
+                bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": result,
+                                       "first": first_marker, "retry": retry_marker}))
             continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
         try:

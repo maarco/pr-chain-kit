@@ -9,6 +9,8 @@ from pathlib import Path
 # What a failed landing says when the base branch moved under the pull request: land_pr.py's "#N is BEHIND" and GitHub's
 # own refusal. The land step and the batch step fold the base in again on it instead of ending the run.
 LAND_DRIFT = re.compile(r"is (BEHIND|DIRTY)\b|not up to date with the base branch")
+# The "first" or "retry" marker agent-kit/land/fold.py writes when the fold time budget ran out before a test, or its rerun, started.
+FOLD_BUDGET_NOT_RUN = "not run: fold time budget used up"
 
 
 def init(ctx):
@@ -271,7 +273,15 @@ def fold_main(ctx, args):
             findings = []
             for event in fold_test_results:
                 test = event["test"]
-                if event["result"] == "timeout":
+                if event["result"] == "timeout" and event.get("first") == FOLD_BUDGET_NOT_RUN:
+                    # The fold ran out of time before this test started: the fold has to fit its budget, the test is not at fault.
+                    findings.append(f"- P1 fold-timeout:{test} - {test} did not run: the fold time budget ran out first; "
+                                    f"the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout" and event.get("retry") == FOLD_BUDGET_NOT_RUN:
+                    # The test ran and timed out or failed, but the fold time budget ran out before its rerun.
+                    findings.append(f"- P1 fold-timeout:{test} - the rerun of {test} did not run: the fold time budget ran out "
+                                    f"first; the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout":
                     findings.append(f"- P1 fold-timeout:{test} - {test} did not finish in the fold after "
                                     f"{base_ref} was merged; rerun and fix it, or say BLOCKED when "
                                     f"{pc.CFG.branch} alone times out the same way")

@@ -240,7 +240,8 @@ config = fixture_config.make(settings)
 heads["hang"] = branch("hang", "tests/test_hang.py", HANG)
 hang_log = tmp / "hang-log"
 r = fold("hang", HANG_LOG=str(hang_log))
-hang_events = fold_events(r.stdout)
+hang_stdout = r.stdout
+hang_events = fold_events(hang_stdout)
 hang_runs = hang_log.read_text().splitlines() if hang_log.exists() else []
 check(
     "a timed-out test is not retried after the check's time budget is used up",
@@ -335,6 +336,15 @@ check(
     and "the fold must fit its time budget" in budget_finding
     and "rerun and fix" not in budget_finding and "BLOCKED" in budget_finding,
     budget_finding,
+)
+ctx = types.SimpleNamespace(pc=pc, pr=494, counts={"rounds": 1})
+pc.fold_or_red = lambda _pr: FoldRed(hang_stdout)
+chain_steps.fold_main(ctx, {})
+hang_finding = ctx.vp.read_text()
+check(
+    "a timed-out test whose rerun the budget cut off says the rerun did not run and does not tell the fixer to fix it",
+    "the rerun of tests/test_hang.py did not run" in hang_finding and "rerun and fix" not in hang_finding,
+    hang_finding,
 )
 
 print("\nall passed" if not fails else f"\n{len(fails)} failed")
