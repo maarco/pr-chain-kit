@@ -31,7 +31,7 @@ def pr(**kw):
     return row
 
 
-def resume_pass(work, rows, remote=(), land_mode="pr", raises=()):
+def resume_pass(work, rows, remote=(), land_mode="pr", raises=(), dry=False):
     """One shared_resume_all pass. rows: {number: PR row}. remote: the (number, saved state) pairs the shared scan returns.
     raises: numbers whose chain run raises. Returns what the pass did."""
     chain, direct, batch, ledger = [], [], MagicMock(return_value=[]), MagicMock()
@@ -47,7 +47,7 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=()):
         direct.append({"number": number, "entry": kw.get("entry"), "context": kw.get("context")})
         return "IDLE"
 
-    with patch.multiple(pc, WORK=work, STOPFILE=work / "STOP", DRY=False, pr_info=lambda n, **_kw: rows[n],
+    with patch.multiple(pc, WORK=work, STOPFILE=work / "STOP", DRY=dry, pr_info=lambda n, **_kw: rows[n],
                         chain_label=MagicMock(), ledger=ledger, log=MagicMock(), cleanup_pr=MagicMock(),
                         run_chain=run_chain, batch_step=batch), \
             patch.object(pc.CFG, "land_mode", land_mode), \
@@ -114,6 +114,40 @@ class ResumeLane(unittest.TestCase):
         with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")), \
                 self.assertRaises(RuntimeError):
             resume_pass(self.work, {412: pr()}, remote=[(412, remote)])
+
+    def test_dry_run_neither_rewrites_nor_resumes_a_local_batch_ready_without_a_ready_claim(self):
+        """A dry run writes nothing, so it cannot reconcile the local file: the pull request is not handed to the chain."""
+        path = self.work / "prs" / "412" / "STATE.json"
+        cases = {"no shared claim": [], "shared claim at another status": [(412, {"status": "AWAIT-HUMAN", "head": HEAD})]}
+        for land_mode in ("pr", "batch"):
+            for name, remote in cases.items():
+                if land_mode == "batch" and not remote:
+                    continue  # batch mode leaves a local BATCH-READY to the batch step
+                with self.subTest(land_mode=land_mode, case=name):
+                    self.seed(self.work, 412, **GATE)
+                    before = path.read_text()
+                    out = resume_pass(self.work, {412: pr()}, remote=remote, land_mode=land_mode, dry=True)
+                    self.assertEqual((out["chain"], out["direct"]), ([], []))
+                    self.assertEqual(path.read_text(), before)
+
+    def test_local_save_that_changed_during_the_pass_is_not_cleared(self):
+        """Another process moved the pull request on between the scan and the clean-up: its newer status stays."""
+        path = self.work / "prs" / "412" / "STATE.json"
+        self.seed(self.work, 412, **GATE)
+
+        class Rows(dict):
+            reads = 0
+
+            def __getitem__(self, number):
+                Rows.reads += 1
+                if Rows.reads == 2:  # the dispatch loop's read, after the scan
+                    path.write_text(json.dumps({**GATE, "status": "AWAIT-HUMAN"}))
+                return super().__getitem__(number)
+
+        out = resume_pass(self.work, Rows({412: pr()}), remote=[])
+        self.assertEqual(out["chain"], [])
+        self.assertEqual(json.loads(path.read_text())["status"], "AWAIT-HUMAN")
+        self.assertEqual(out["results"], [(412, "RECOVERY-RETRY")])
 
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
