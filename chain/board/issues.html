@@ -190,7 +190,7 @@ function issueAttn(d){
   const cooldown=retry.cooldown_seconds>0?` after the ${Math.ceil(retry.cooldown_seconds/60)} minute launch cooldown`:' on the next chain pass';
   retryText=`The chain can retry this issue automatically${cooldown}. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
  }else retryText=`The issue builder will not retry this issue automatically. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
- return `<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>${retryText}</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
+ return `<div class="at"><div class="ah"><span class="warn">${retry&&retry.auto_retry?'Retry Pending':'Needs Your Attention'}</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>${retryText}</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
 }
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select an issue to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}

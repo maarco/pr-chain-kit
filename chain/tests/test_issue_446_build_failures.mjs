@@ -42,6 +42,7 @@ const details = [
   {n: 103, chain: {status: 'BUILD-FAILED', why: 'builder said: ruff check failed', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: false, on_main_change: false, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}}},
   {n: 104, chain: null, labels: ['chain/needs-person']},
   {n: 105, chain: {status: 'BUILD-FAILED', why: 'builder said: ruff check failed', updated: '2026-01-01T00:00:00', retry: null}},
+  {n: 106, chain: {status: 'BUILD-ERROR', why: 'builder said: NO-REPORT', updated: '2026-01-01T00:00:00', retry: {auto_retry: true, on_issue_edit: false, on_main_change: false, main_change_hours: null, retries_left: null, cooldown_seconds: 600}}},
 ].map(issue => ({state: 'OPEN', labels: [], ...issue}));
 const boxes = details.map(issue => issueAttn(issue));
 if (!boxes[0].includes('title or description changes') || !boxes[0].includes('2 retries remain') || !boxes[0].includes('pr-chain issue 101')) {
@@ -58,6 +59,12 @@ if (!boxes[3].includes('No failed build is recorded for this issue') || !boxes[3
 }
 if (!boxes[4].includes('automatic retry policy is unavailable') || !boxes[4].includes('pr-chain issue 105')) {
   throw new Error('failed build without a retry policy does not say the policy is unavailable');
+}
+if (!boxes[2].includes('>Needs Your Attention<')) {
+  throw new Error('manual-retry build lost its Needs Your Attention header');
+}
+if (!boxes[5].includes('>Retry Pending<') || boxes[5].includes('Needs Your Attention') || !boxes[5].includes('can retry this issue automatically')) {
+  throw new Error('auto-retry build is not labelled Retry Pending');
 }
 
 console.log('PASS: failed issue filter, search, and retry guidance');
