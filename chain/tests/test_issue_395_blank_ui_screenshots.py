@@ -504,6 +504,84 @@ def test_cached_pass_retries_untried_blank_when_another_blank_was_retried():
         assert verdict == "NO-VERDICT", f"previously retried blank screenshot was accepted as {verdict}"
 
 
+def _ui_review_with_retry_record(tmp_path, record, cached):
+    chain = load_chain(tmp_path)
+    chain.WORK = tmp_path / "work"
+    chain.DRY = False
+    chain.UI_STACK = Path("stack-script")
+    head = "h" * 40
+    review = chain.WORK / "prs" / "7" / "r1-ui"
+    visible = (Path(__file__).resolve().parents[2] / "docs/images/issue-73-spend-budget.png").read_bytes()
+    calls = []
+    if cached:
+        shots = review / "shots"
+        shots.mkdir(parents=True)
+        (review / "ui-verdict.md").write_text(f"PASS\nhead {head}\nSummary: rendered")
+        (shots / "screen.png").write_bytes(solid_png())
+        (shots / "screenshot-retries.json").write_bytes(record)
+    chain.pr_info = lambda _pr: {
+        "title": "UI change", "body": "", "author": {"login": "owner"},
+        "files": [{"path": "web/App.tsx"}], "closingIssuesReferences": [],
+    }
+    chain.fetch = lambda _info: "main"
+    chain.has_readonly_proof = lambda *_args: True
+    chain.retire_wt = lambda *_args: None
+    chain.make_wt = lambda path, _head: Path(path).mkdir(parents=True, exist_ok=True)
+    chain.drop_wt = lambda _path: None
+    chain.clean_stack = lambda *_args: None
+    chain.read_only_worktree_changed = lambda *_args: False
+    chain.term_shots = lambda *_args: "none"
+    chain.render = lambda *_args, **_kwargs: "brief"
+    chain.pr_body_guidance = lambda *_args: ""
+    chain.ui_focus = lambda *_args: "focus"
+    chain.sh = lambda *_args, **_kwargs: types.SimpleNamespace(
+        returncode=0, stdout="http://127.0.0.1:1\n", stderr=""
+    )
+    chain.ledger = lambda **_kwargs: None
+    chain.log = lambda _message: None
+    chain.write_readonly_proof = lambda *_args: None
+
+    def run_agent(_role, _model, _brief, _cwd, outdir, _pr):
+        calls.append(outdir)
+        out = Path(outdir) / "shots"
+        out.mkdir(parents=True, exist_ok=True)
+        if cached or len(calls) > 1:
+            (out / "screen.png").write_bytes(visible)
+        else:
+            (out / "screen.png").write_bytes(solid_png())
+            (out / "screenshot-retries.json").write_bytes(record)
+        (Path(outdir) / "ui-verdict.md").write_text(f"PASS\nhead {head}\nSummary: rendered")
+        return {}
+
+    chain.run_agent = run_agent
+    verdict, _path, _head = chain.ui_review(
+        7, 1, head, types.SimpleNamespace(ui_model="vision", no_post=True)
+    )
+    return chain, verdict, calls
+
+
+def test_malformed_shooter_retry_record_does_not_crash_ui_review():
+    bad_records = (b'{"retried": null}', b'{"retried": [["a"]]}', b'{"retried": ["\xff"]}')
+    for record in bad_records:
+        for cached in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                _chain, verdict, calls = _ui_review_with_retry_record(Path(directory), record, cached)
+            expected_runs = 1 if cached else 2
+            assert verdict == "PASS" and len(calls) == expected_runs, (
+                f"{record!r} cached={cached}: verdict {verdict}, {len(calls)} runs"
+            )
+
+
+def test_shooter_retry_record_keeps_only_string_names():
+    with tempfile.TemporaryDirectory() as directory:
+        tmp_path = Path(directory)
+        chain = load_chain(tmp_path)
+        shots = tmp_path / "shots"
+        shots.mkdir()
+        (shots / "screenshot-retries.json").write_bytes(b'{"retried": ["a", 3, null, ["b"]]}')
+        assert chain.retried_shots(shots) == {"a"}, chain.retried_shots(shots)
+
+
 if __name__ == "__main__":
     test_blank_review_screenshot_is_retried_once_then_returns_no_verdict()
     test_shooter_retry_record_stops_ui_review_after_persistent_blank()
@@ -517,4 +595,6 @@ if __name__ == "__main__":
     test_human_gate_does_not_publish_malformed_screenshots()
     test_human_gate_does_not_publish_bad_crc_screenshots()
     test_human_gate_does_not_publish_invalid_filter_screenshots()
+    test_malformed_shooter_retry_record_does_not_crash_ui_review()
+    test_shooter_retry_record_keeps_only_string_names()
     print("PASS issue #395 blank screenshot guards")
