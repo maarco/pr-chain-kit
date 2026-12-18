@@ -5586,10 +5586,11 @@ def _shared_batch_open_members(authority, batch):
         batch_member = str(number) in (batch.get("heads") or {})
         try:
             row = rows.get(number)
+            member_info = None
             if row is None:
                 if not batch_member:
                     raise RuntimeError("local batch state but no open PR row")
-                row = _shared_batch_latest_info(number)
+                member_info = _shared_batch_latest_info(number)
             resource = ResourceIdentity(REPO, ResourceKind.PR, number)
             snapshot = authority.read(resource)
             if snapshot is None:
@@ -5615,7 +5616,7 @@ def _shared_batch_open_members(authority, batch):
                 if batch_member:
                     left_batch = True
                 continue
-            info = _shared_batch_latest_info(number)
+            info = member_info if member_info is not None else _shared_batch_latest_info(number)
             state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
             branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
             if snapshot.record.owned_branch_ref != branch_ref:
