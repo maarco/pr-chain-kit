@@ -60,4 +60,11 @@ with tempfile.TemporaryDirectory() as tmp:
         broken = board.issue_chain(104)
     assert broken is not None and broken['status'] == 'BUILD-FAILED' and broken['retry'] is None, broken
 
+    # An unreadable build report (bad bytes) still yields the status and a real policy, not None.
+    (work / 'issues' / '104' / 'build-report.md').write_bytes(b'\xff\xfe not utf-8')
+    with patch.object(pc, 'build_history', return_value=history):
+        unreadable = board.issue_chain(104)
+    assert unreadable is not None and unreadable['status'] == 'BUILD-FAILED', unreadable
+    assert unreadable['retry'] is not None and unreadable['retry']['auto_retry'] is False, unreadable
+
 print('PASS: board API includes failed-build reasons and retry policy')
