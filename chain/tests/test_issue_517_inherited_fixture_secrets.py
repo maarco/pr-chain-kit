@@ -79,14 +79,15 @@ def main():
             repo, pem_edit, pem_swap, (), max_file_bytes=1 << 20)), \
             "worker commit accepted a new key body under an inherited PEM header"
 
-        # A header with no END line: code added below it is not a key, base64 lines added under it are.
+        # A header with no END line has no knowable body, so anything added below it stays rejected (fail closed):
+        # a key body can follow after a blank or comment line, which no line-shape rule can tell from code.
         bare = commit(repo, f"{header}\n", "bare header")
+        bare_key = commit(repo, f"{header}\n\nMIIEowIBAAKCAQEA\n", "bare key after a blank line")
         bare_edit = commit(repo, f"{header}\nOTHER = 1\n", "bare edit")
-        bare_key = commit(repo, f"{header}\nMIIEowIBAAKCAQEA\nq83vEjB0Wr7n\nOTHER = 1\n", "bare key")
-        assert not rejected(lambda: checkpoint._check_tree(repo, tree(bare), tree(bare_edit), **limits)), \
-            "checkpoint rejected code added below an inherited header with no END line"
-        assert rejected(lambda: checkpoint._check_tree(repo, tree(bare_edit), tree(bare_key), **limits)), \
-            "checkpoint accepted a key body added under an inherited header with no END line"
+        assert rejected(lambda: checkpoint._check_tree(repo, tree(bare), tree(bare_key), **limits)), \
+            "checkpoint accepted a key body after a blank line under an inherited header with no END line"
+        assert rejected(lambda: checkpoint._check_tree(repo, tree(bare), tree(bare_edit), **limits)), \
+            "an edit below a header with no END line must stay rejected"
 
         merge_repo = Path(tmp) / "merge"
         merge_repo.mkdir()
