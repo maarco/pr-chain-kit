@@ -284,6 +284,20 @@ class RefStore(Protocol):
     ) -> bool: ...
 
 
+def _kill_and_reap(proc: subprocess.Popen[str]) -> None:
+    """Kill git's process group, reap git, and close our pipe ends."""
+    # ponytail: a setsid() descendant outlives this kill; add a session or cgroup sweep if they pile up
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    # No communicate() after the kill: a descendant still holding the pipes would stall this call until it exits.
+    proc.wait()
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            stream.close()
+
+
 class GitPushRefStore:
     """Git object/ref store using remote atomic push and exact old-value leases.
 
@@ -324,6 +338,12 @@ class GitPushRefStore:
         # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection.
         env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
         env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+        # start_new_session drops the controlling tty, so a prompt would fail oddly: make "never prompt" explicit.
+        env.setdefault("GIT_TERMINAL_PROMPT", "0")
+        # BatchMode makes ssh fail instead of waiting on a passphrase or host-key question.
+        # ponytail: GIT_SSH_COMMAND outranks core.sshCommand, so a repo-configured core.sshCommand is bypassed here
+        if "GIT_SSH_COMMAND" not in env and "GIT_SSH" not in env:
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
         # Own process group, so a timeout also kills git's transport child (git-remote-https, ssh).
         proc = subprocess.Popen(
             command,
@@ -337,15 +357,14 @@ class GitPushRefStore:
         try:
             stdout, stderr = proc.communicate(input_text, timeout=GIT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as exc:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
+            _kill_and_reap(proc)
             message = f"git {' '.join(args[:3])} timed out after {GIT_TIMEOUT_SECONDS}s"
             if check:
                 raise RefStoreError(message) from exc
             return subprocess.CompletedProcess(command, GIT_TIMEOUT_RC, "", message)
+        except BaseException:
+            _kill_and_reap(proc)
+            raise
         result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
         if check and result.returncode:
             raise RefStoreError(
@@ -606,7 +625,14 @@ class GitPushRefStore:
 
         # Reconcile a dropped response, or establish that an expected-old check
         # failed. Never translate an unrelated server/permission error to false.
-        observed = {ref: self.read_ref(ref) for ref in normalized}
+        try:
+            observed = {ref: self.read_ref(ref) for ref in normalized}
+        except RefStoreError as exc:
+            if timed_out:
+                raise UnknownRefOutcome(
+                    f"push to {self.remote} timed out and the remote could not be re-read"
+                ) from exc
+            raise
         if all(observed[ref] == target for ref, (_, target) in normalized.items()):
             return True
         # A killed push may still land later, so after a timeout nothing short of

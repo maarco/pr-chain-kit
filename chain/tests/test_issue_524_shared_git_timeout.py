@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest import mock
 
@@ -95,6 +98,24 @@ class TimedOutOutcomeTest(unittest.TestCase):
                 self.assertRaises(shared_authority.UnknownRefOutcome):
             self.store.compare_and_swap({ref: (old, new)})
 
+    def test_timed_out_push_with_unreadable_remote_is_an_unknown_outcome(self) -> None:
+        ref = f"{shared_authority.CLAIM_REF_PREFIX}/pr-1"
+        timed_out = subprocess.CompletedProcess([], 124, "", "git push timed out after 60s")
+        with mock.patch.object(self.store, "_git", return_value=timed_out), \
+                mock.patch.object(self.store, "read_ref", side_effect=RefStoreError("ls-remote failed")), \
+                self.assertRaises(shared_authority.UnknownRefOutcome) as caught:
+            self.store.compare_and_swap({ref: ("a" * 40, "b" * 40)})
+        self.assertIsInstance(caught.exception.__cause__, RefStoreError)
+
+    def test_failed_push_with_unreadable_remote_keeps_the_refstore_error(self) -> None:
+        ref = f"{shared_authority.CLAIM_REF_PREFIX}/pr-1"
+        rejected = subprocess.CompletedProcess([], 1, "", "remote rejected")
+        with mock.patch.object(self.store, "_git", return_value=rejected), \
+                mock.patch.object(self.store, "read_ref", side_effect=RefStoreError("ls-remote failed")), \
+                self.assertRaises(RefStoreError) as caught:
+            self.store.compare_and_swap({ref: ("a" * 40, "b" * 40)})
+        self.assertNotIsInstance(caught.exception, shared_authority.UnknownRefOutcome)
+
     def test_timed_out_object_check_is_an_error_not_a_missing_object(self) -> None:
         timed_out = subprocess.CompletedProcess([], 124, "", "git cat-file timed out after 60s")
         with mock.patch.object(self.store, "_git", return_value=timed_out), \
@@ -120,6 +141,96 @@ class TimedOutOutcomeTest(unittest.TestCase):
             time.sleep(0.1)
         os.kill(child, 9)
         self.fail("the transport child outlived the timed-out git call")
+
+
+def _kill_quietly(pid: int) -> None:
+    with suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+
+
+class GitProcessTreeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        subprocess.run(["git", "init", "--quiet", str(self.root / "repo")], check=True)
+        self.store = GitPushRefStore(self.root / "repo")
+        self.fake_bin = self.root / "bin"
+        self.fake_bin.mkdir()
+        self.pidfile = self.root / "child.pid"
+        patch = mock.patch.dict(os.environ, {"PATH": f"{self.fake_bin}{os.pathsep}{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self._kill_recorded_pid)
+
+    def _write_fake_git(self, script: str) -> None:
+        fake_git = self.fake_bin / "git"
+        fake_git.write_text(f"#!/bin/sh\n{script}", encoding="utf-8")
+        fake_git.chmod(0o755)
+
+    def _kill_recorded_pid(self) -> None:
+        if self.pidfile.exists():
+            _kill_quietly(int(self.pidfile.read_text()))
+
+    def test_timeout_does_not_wait_for_a_descendant_that_holds_the_pipes(self) -> None:
+        # The grandchild leaves git's process group with setsid and keeps the stdout and stderr pipes open.
+        grandchild = f"{shlex.quote(sys.executable)} -c 'import os,time; os.setsid(); time.sleep(30)' &"
+        self._write_fake_git(f"{grandchild}\necho $! > {shlex.quote(str(self.pidfile))}\nwait\n")
+        started = time.monotonic()
+        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1):
+            result = self.store._git("push", "origin", check=False)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result.returncode, shared_authority.GIT_TIMEOUT_RC)
+        os.kill(int(self.pidfile.read_text()), 0)  # still alive, so it really did hold the pipes open
+
+    def test_interrupt_while_waiting_kills_git(self) -> None:
+        self._write_fake_git("exec sleep 30\n")
+        children: list[subprocess.Popen[str]] = []
+
+        def interrupted(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> None:
+            children.append(proc)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(subprocess.Popen, "communicate", interrupted), self.assertRaises(KeyboardInterrupt):
+            self.store._git("fetch", "origin")
+        self.addCleanup(_kill_quietly, children[0].pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(children[0].pid, 0)
+
+
+class GitEnvironmentTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        subprocess.run(["git", "init", "--quiet", str(root / "repo")], check=True)
+        self.store = GitPushRefStore(root / "repo")
+        # The fake git reports the three settings it was started with.
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        fake_git = fake_bin / "git"
+        fake_git.write_text(
+            '#!/bin/sh\nprintf "%s|%s|%s\\n" "$GIT_TERMINAL_PROMPT" "$GIT_SSH_COMMAND" "$GIT_SSH"\n',
+            encoding="utf-8",
+        )
+        fake_git.chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("GIT_TERMINAL_PROMPT", "GIT_SSH_COMMAND", "GIT_SSH"):
+            os.environ.pop(name, None)
+
+    def test_unattended_git_is_told_not_to_prompt_and_to_use_batch_ssh(self) -> None:
+        result = self.store._git("fetch", "origin")
+        self.assertEqual(result.stdout.strip(), "0|ssh -o BatchMode=yes|")
+
+    def test_caller_prompt_and_ssh_settings_are_kept(self) -> None:
+        for env, expected in (
+            ({"GIT_TERMINAL_PROMPT": "1", "GIT_SSH": "/opt/ssh-wrapper"}, "1||/opt/ssh-wrapper"),
+            ({"GIT_SSH_COMMAND": "ssh -i /keys/deploy"}, "0|ssh -i /keys/deploy|"),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertEqual(self.store._git("fetch", "origin").stdout.strip(), expected)
 
 
 if __name__ == "__main__":
