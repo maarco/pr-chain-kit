@@ -690,30 +690,6 @@ def _verify_final_pr_head(ctx, owner, expected_head=None):
     return info, head
 
 
-def _checkpoint_absorbed(repo, base, staged_tree, working_tree, head):
-    """Whether every saved staged and working change is already in a descendant head."""
-    prefix = [b"git", b"--literal-pathspecs", b"-C", os.fsencode(repo)]
-    ancestor = subprocess.run(prefix + [b"merge-base", b"--is-ancestor", os.fsencode(base), os.fsencode(head)],
-                              capture_output=True, check=False)
-    if ancestor.returncode:
-        return False
-    for tree in (staged_tree, working_tree):
-        changed = subprocess.run(
-            prefix + [b"diff", b"--no-ext-diff", b"--no-renames", b"--name-only", b"-z",
-                      os.fsencode(base), os.fsencode(tree), b"--"], capture_output=True, check=False,
-        )
-        if changed.returncode:
-            return False
-        for path in filter(None, changed.stdout.split(b"\0")):
-            match = subprocess.run(
-                prefix + [b"diff", b"--no-ext-diff", b"--quiet", os.fsencode(tree), os.fsencode(head), b"--", path],
-                capture_output=True, check=False,
-            )
-            if match.returncode:
-                return False
-    return True
-
-
 def _final_parked_checkpoint(ctx, owner):
     """Capture a portable final snapshot when the normal stage worker has exited."""
     try:
@@ -758,13 +734,8 @@ def _final_parked_checkpoint(ctx, owner):
             base = manifest["base_oid"]
             base_tree = _checkpoint_git(repo, "rev-parse", f"{base}^{{tree}}")
             dirty = manifest["staged_tree_oid"] != base_tree or manifest["working_tree_oid"] != base_tree
-            if dirty:
-                if base != head:
-                    if not _checkpoint_absorbed(repo, base, manifest["staged_tree_oid"],
-                                                manifest["working_tree_oid"], head):
-                        raise SharedStepError("prior dirty checkpoint belongs to another PR head")
-                else:
-                    restore_oid = previous.claim_snapshot.record.checkpoint_oid
+            if base == head and dirty:
+                restore_oid = previous.claim_snapshot.record.checkpoint_oid
             elif base != head:
                 ancestor = subprocess.run(
                     ["git", "-C", str(repo), "merge-base", "--is-ancestor", base, head],
@@ -1297,7 +1268,14 @@ def remote_resume_candidates(ctx):
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
     if not statuses:
-        statuses = {"AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY"}
+        statuses = {
+            "AWAIT-HUMAN",
+            "WAITING-CI",
+            "LAND-STOPPED",
+            "READY",
+            "BATCH-READY",
+            "RECOVERY-RETRY",
+        }
     if getattr(getattr(ctx.pc, "CFG", None), "land_mode", None) == "batch":
         statuses.discard("BATCH-READY")
     authority = _authority(ctx)
@@ -1748,6 +1726,25 @@ def _wake_satisfied(ctx, selected, snapshot):
         except (OSError, ValueError):
             return True, False
     status = state.get("status")
+    if (
+        status == "RECOVERY-RETRY"
+        and snapshot.record.resource.kind.value == "pr"
+    ):
+        if isinstance(selected, dict) and selected.get("requested") is True:
+            return True, True
+        saved_head = state.get("head")
+        if not isinstance(saved_head, str) or not saved_head:
+            return True, False
+        try:
+            info = ctx.pc.pr_info(selected["number"], fresh=True)
+            current_head = ctx.pc.branch_head(info)
+            return True, (
+                isinstance(current_head, str)
+                and bool(current_head)
+                and current_head != saved_head
+            )
+        except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed head
+            return True, False
     if status == "READY":
         return True, ctx.external_entry in ("resume", "land") or bool(
             selected.get("requested")
