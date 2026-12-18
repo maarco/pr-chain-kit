@@ -40,6 +40,10 @@ run = WORK / "prs" / "123" / "r1-review"
 run.mkdir(parents=True)
 (run / "brief.md").write_text("review prompt")
 
+# Linux stamps file times from a coarse clock that can lag time.time() by a timer tick, so a folder made right
+# after the run record can read a few milliseconds older than the run start (#520).
+started = json.loads((WORK / "active-runs" / "123.json").read_text())["started"]
+os.utime(run, (started - 0.005, started - 0.005))
 state = board.state()
 assert state["current"]["agent"]["dir"] == "r1-review", state
 assert state["current"]["agent"]["events"] == [], state["current"]["agent"]
