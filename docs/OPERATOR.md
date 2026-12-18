@@ -137,12 +137,13 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
-For a check named `python-suite`, fold runs only changed `test_*.py` scripts, one at a time; source-only
-changes defer the full suite to required CI after the merge is pushed. A nonzero result or timeout is rerun
-once by itself. A passing retry is recorded as `fold-flake` in the ledger and filed or appended to an existing
-issue for that file. A persistent timeout or failure names its test in the finding, so a different test or
-failure type does not count as the same finding on the next round. Required CI remains responsible for the
-full test suite.
+For a check named `python-suite`, source-only changes defer the full suite to required CI after the merge is
+pushed. With `{files}` in its `cmd`, fold runs only changed `test_*.py` scripts, one at a time. A nonzero result
+or timeout is rerun once by itself. A passing retry is recorded as `fold-flake` in the ledger and filed or
+appended to an existing issue for that file. A persistent timeout or failure names its test in the finding, so a
+different test or failure type does not count as the same finding on the next round. Without `{files}`, the `cmd`
+is a fixed command: it runs unchanged when a test file changed, and only the files it reports as
+`FAILED <file>.py exit <code>` are rerun once. Required CI remains responsible for the full test suite.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
@@ -414,7 +415,7 @@ is missing from this page or the README.
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
-| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` runs only changed `test_*.py` scripts; none = ruff + pytest |
+| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` with `{files}` runs only changed `test_*.py` scripts; none = ruff + pytest |
 | `[runner]` | `type` | `"local"` | stage execution location: `local`, `container` or `ssh` |
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
