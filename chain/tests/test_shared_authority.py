@@ -172,10 +172,10 @@ class SharedAuthorityTest(unittest.TestCase):
         with self.assertRaises(ClaimConflict):
             self.auth_b.takeover(self.issue, after_failure, "host-b", "run-b")
 
-    def test_default_gap_survives_a_github_pause_shorter_than_the_stale_window(self) -> None:
-        # Issue 510: a GitHub rate-limit pause is up to 15 minutes and pauses
-        # stack, so a one-heartbeat default gap restarted every stale clock
-        # before it ripened and no dead owner was ever taken over.
+    def test_default_gap_survives_a_github_pause_up_to_one_hourly_reset(self) -> None:
+        # Issue 510: GitHub blocks last up to 15 minutes each and stack, and a
+        # primary-limit block lasts until the hourly reset, so a one-heartbeat
+        # default gap restarted every stale clock before it ripened.
         self.auth_a.acquire(self.issue, "host-a", "run-a")
         clock = Clock()
         observer = SharedAuthority(
@@ -189,7 +189,7 @@ class SharedAuthorityTest(unittest.TestCase):
             observer_id="gap-default",
         )
         initial = observer.observe_staleness(self.issue)
-        clock.value = 12  # two heartbeats with no look, still inside the 15 s stale window
+        clock.value = 12  # more than two heartbeats with no look, inside the 15 s stale window
         continued = observer.observe_staleness(self.issue)
         self.assertEqual(continued.observation_token, initial.observation_token)
         self.assertEqual(continued.ready_at_monotonic, 15)
