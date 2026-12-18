@@ -490,6 +490,11 @@ def current_shared_operation_scope():
     return getattr(SHARED_OPERATION_CONTEXT, "scope", SHARED_OPERATION_SCOPE)
 
 
+def clear_shared_operation_scope():
+    """Forget this thread's scope so its next operation starts from the process default."""
+    vars(SHARED_OPERATION_CONTEXT).pop("scope", None)
+
+
 def shared_validate_runner():
     """Check this host can start a shared worker before taking new work."""
     from shared_worker import current_runner_supported
@@ -5473,6 +5478,9 @@ def shared_resume_all(a):
             result = "RECOVERY-RETRY"
         finally:
             slot.close()
+            if current_shared_owner() is not None:  # no owner: skip, the None path resets process-wide worker state
+                set_shared_owner(None)
+            clear_shared_operation_scope()
         return number, result
 
     candidates = sorted(by_number.items())

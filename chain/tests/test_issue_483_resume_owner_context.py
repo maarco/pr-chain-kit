@@ -124,6 +124,40 @@ class ResumeOwnerContext(unittest.TestCase):
             self.assertEqual(first.result(timeout=3), "WAITING-CI:441")
             self.assertEqual(second.result(timeout=3), "WAITING-CI:443")
 
+    def test_resume_pool_thread_starts_each_continuation_clean(self):
+        WORK.mkdir(parents=True, exist_ok=True)
+        BOARD_CONFIG.write_text(json.dumps({"threads": 1}), encoding="utf-8")  # one pool thread runs both, in order
+        candidates = [(441, {"status": "WAITING-CI"}), (443, {"status": "WAITING-CI"})]
+        entry = {}
+
+        def run(_globals, number, _args, **_kwargs):
+            entry[number] = (pc.current_shared_owner(), pc.current_shared_operation_scope())
+            pc.set_shared_owner(types.SimpleNamespace(generation=f"g{number}"))
+            pc.set_shared_operation_scope(f"WAITING-CI:{number}")
+            return "MERGED"
+
+        patches = [
+            patch.object(pc, "pr_state_files", return_value=[]),
+            patch.object(pc, "STOPFILE", TMP / "no-stop"),
+            patch.object(pc, "log"),
+            patch.object(pc.CFG, "land_mode", "pr"),
+            patch.object(pc.chain_engine.shared_steps, "init"),
+            patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=candidates),
+            patch.object(pc.chain_engine, "run", side_effect=run),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            pc.shared_resume_all(types.SimpleNamespace())
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        self.assertEqual(entry[441], (None, pc.SHARED_OPERATION_SCOPE))
+        self.assertEqual(
+            entry[443], (None, pc.SHARED_OPERATION_SCOPE),
+            "the second continuation on the pool thread inherited the first one's owner or scope",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
