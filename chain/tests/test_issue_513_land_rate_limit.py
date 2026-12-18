@@ -1,10 +1,9 @@
-#!/usr/bin/env python3
 """A GitHub rate limit while landing ends the run LIMITED, not LAND-STOPPED (#513).
 
 land_pr.py prints RESULT: LIMITED until=<epoch> and exits with github.EX_LIMITED when GitHub pauses the account.
 land() turned every non-zero exit into LAND-FAILED, so an approved, green pull request was parked as LAND-STOPPED
 and woke only on a new push. land() must raise github.Limited instead, so resume lands it after the block."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import atexit, importlib.machinery, importlib.util, os, pathlib, shutil, subprocess, sys, tempfile
 from unittest import mock
 
@@ -13,8 +12,8 @@ root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "chain"))
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="land-limited--prc")).resolve()
 atexit.register(shutil.rmtree, tmp, True)
-import github  # noqa: E402
-import shared_landing  # noqa: E402
+import github
+import shared_landing
 
 env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 os.environ.clear()
@@ -25,7 +24,7 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", 
 loader.exec_module(pc)
 
 head, until = "d" * 40, 1797594109
-out = "the merge bot did not merge within 4 min; merging directly\nRESULT: LIMITED until=%d\n" % until
+out = f"the merge bot did not merge within 4 min; merging directly\nRESULT: LIMITED until={until}\n"
 ledger = []
 pc.DRY = False
 pc.pr_info = lambda pr, **kw: {"author": {"login": "owner"}}
