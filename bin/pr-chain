@@ -289,6 +289,7 @@ DRY = False
 SHARED_OWNER = None               # installed only after the split workflow verifies its claim
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
+SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
 SHARED_OPERATION_SCOPE = "startup"
 SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
@@ -5330,19 +5331,31 @@ def resume_all(a):
     return shared_resume_all(a)
 
 
+def _local_needs_person_why(number):
+    """The why of PR `number`'s local NEEDS-PERSON ("" when it has none), or None when its local state is not NEEDS-PERSON."""
+    path = state_path(number)
+    try:
+        cur = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        return None
+    return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
+
+
 def shared_resume_all(a):
     """Resume local saves and remote-only parked PRs through the shared graph."""
     owned = tuple(status for status in RESUME_OWNED
                   if status != "BATCH-READY" or CFG.land_mode != "batch")
     by_number = {}
-    for state_path in pr_state_files():
+    for state_file in pr_state_files():
         try:
-            state = json.loads(state_path.read_text())
+            state = json.loads(state_file.read_text())
         except (OSError, ValueError):
+            continue
+        if not isinstance(state, dict):
             continue
         if state.get("status") in owned:
             try:
-                number = int(state_path.parent.name)
+                number = int(state_file.parent.name)
             except ValueError:
                 continue
             by_number[number] = state
@@ -5380,7 +5393,19 @@ def shared_resume_all(a):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
-            by_number[number] = state
+            if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch" and not DRY:
+                local_path = state_path(number)
+                if local_path.exists():
+                    try:
+                        local = json.loads(local_path.read_text())
+                    except (OSError, ValueError):
+                        local = None
+                    if not isinstance(local, dict):
+                        try:
+                            write_json_atomic(local_path, state, indent=1)
+                        except OSError as exc:
+                            log(f"#{number} malformed local resume cache could not be restored: {str(exc)[:160]}")
+            by_number[number] = {**by_number.get(number, {}), **state}
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     a.land = True
@@ -5388,10 +5413,25 @@ def shared_resume_all(a):
         if STOPFILE.exists():
             break
         try:
-            result = chain_engine.run(
-                globals(), number, a, entry="resume",
-                context={"resume_candidates": [(number, state)]},
-            )
+            resume_context = {"resume_candidates": [(number, state)]}
+            if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
+                info = pr_info(number)
+                if why := approval_withdrawn(info, state):
+                    note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
+                    # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
+                    result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
+                elif branch_head(info) != state.get("gate_head"):
+                    result = run_chain(number, a, entry="resume", context=resume_context)
+                else:
+                    # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
+                    # dispatch reads the local status, and NEEDS-PERSON would send this PR to a fresh review.
+                    if _local_needs_person_why(number) is not None:
+                        set_state(number, status="BATCH-READY", why="approval is back on the same head; resume lands it")
+                    result = run_chain(number, a, approved=state, entry="resume", context=resume_context)
+            else:
+                result = chain_engine.run(
+                    globals(), number, a, entry="resume", context=resume_context,
+                )
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
@@ -5469,18 +5509,10 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
     # A local state file is a cache. The checkpoint is authoritative for the approved
     # head; a newer local gate head cannot override it.
     gate_head = saved.get("gate_head")
-    if not gate_head or gate_head != info.get("headRefOid"):
-        raise RuntimeError(f"#{number} current head is not the checkpointed approved gate head")
-    if info.get("isDraft"):
-        raise RuntimeError(f"#{number} is still a draft pull request")
-    if (info.get("baseRefName") or CFG.branch) != CFG.branch:
-        raise RuntimeError(f"#{number} no longer targets {CFG.branch}")
+    if not gate_head:
+        raise RuntimeError(f"#{number} has no checkpointed approved gate head")
     if not is_our_author((info.get("author") or {}).get("login")):
         raise RuntimeError(f"#{number} is not owned by a configured chain author")
-    if (why := exclusion(number, info.get("headRefName") or "")):
-        raise RuntimeError(f"#{number} is excluded from batch landing: {why}")
-    if info.get("state") == "OPEN" and (why := approval_withdrawn(info, saved)):
-        raise RuntimeError(f"#{number} approval is no longer valid: {why}")
     # Rehydrate the local cache from a validated remote checkpoint when a new host
     # has no STATE.json. Existing local state is kept for its additional retry data.
     merged = {**saved, **local, "status": "BATCH-READY", "gate_head": gate_head}
@@ -5519,8 +5551,10 @@ def _shared_batch_discover_open(authority):
 
 def _shared_batch_open_members(authority, batch):
     """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest."""
+    global SHARED_BATCH_VERIFIED
     from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
+    SHARED_BATCH_VERIFIED = set()
     local_ready = batch_ready()
     open_rows = gh_client().prs(state="all", max_pages=10, max_age=0, limit=500)
     rows = {int(row["number"]): row for row in open_rows if type(row.get("number")) is int}
@@ -5531,57 +5565,90 @@ def _shared_batch_open_members(authority, batch):
         if (row.get("baseRefName") or CFG.branch) != CFG.branch:
             continue
         resource = ResourceIdentity(REPO, ResourceKind.PR, number)
-        snapshot = authority.read(resource)
-        if snapshot is None:
-            continue
-        record = snapshot.record
-        if record.pending_effect:
-            try:
+        try:
+            snapshot = authority.read(resource)
+            if snapshot is None:
+                continue
+            record = snapshot.record
+            if record.pending_effect:
                 from shared_publisher import reconcile_pending_publication
 
                 if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"]):
                     raise RuntimeError("pending shared effect is not confirmed")
                 snapshot = authority.read(resource)
-            except Exception as exc:
-                raise RuntimeError(f"#{number} has an unresolved shared publication: {str(exc)[:140]}") from exc
-            if snapshot is None:
-                raise RuntimeError(f"#{number} claim disappeared during publication reconciliation")
-            record = snapshot.record
+                if snapshot is None:
+                    raise RuntimeError("claim disappeared during publication reconciliation")
+                record = snapshot.record
+        except Exception as exc:  # noqa: BLE001 -- not a candidate this pass; a local or batch member is read again below
+            log(f"#{number} left out of the batch scan: {str(exc)[:140]}")
+            continue
         if (record.lifecycle == ClaimLifecycle.WAITING
                 and record.wake_condition == "status:BATCH-READY"):
             numbers.add(number)
 
     members = []
+    left_batch = False
+
+    def leave_out(number, batch_member, why):
+        """One member that fails validation or cannot be read is left out alone. Its local BATCH-READY goes, so the batch
+        body cannot plan or land it without a claim this pass holds. A batch member counts as left: an open batch closes."""
+        nonlocal left_batch
+        log(f"#{number} left out of this batch pass: {why}")
+        path = state_path(number) if number in local_ready else None
+        if path is not None and path.exists():
+            cached = json.loads(path.read_text())
+            if cached.get("status") == "BATCH-READY":
+                cached.pop("status")
+                cached["updated"] = now()
+                try:
+                    write_json_atomic(path, cached, indent=1)
+                except OSError as exc:
+                    log(f"#{number} stale local batch cache could not be reconciled: {str(exc)[:160]}")
+        left_batch = left_batch or batch_member
+
     for number in sorted(numbers):
-        row = rows.get(number)
-        if row is None:
-            if str(number) in (batch.get("heads") or {}):
-                row = _shared_batch_latest_info(number)
-            else:
-                continue
-        resource = ResourceIdentity(REPO, ResourceKind.PR, number)
-        snapshot = authority.read(resource)
-        if snapshot is None:
-            if number in local_ready or str(number) in (batch.get("heads") or {}):
-                raise RuntimeError(f"#{number} has local batch state but no shared claim")
-            continue
-        if snapshot.record.pending_effect:
-            raise RuntimeError(f"#{number} has an unresolved shared publication")
         batch_member = str(number) in (batch.get("heads") or {})
-        waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
-                         and snapshot.record.wake_condition == "status:BATCH-READY")
-        active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
-        if not waiting_ready and not (batch_member and active_recovery):
-            if batch_member:
-                raise RuntimeError(f"batch member #{number} is not parked at BATCH-READY or recoverable as active")
-            continue
-        info = _shared_batch_latest_info(number)
-        state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
-        branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
-        if snapshot.record.owned_branch_ref != branch_ref:
-            raise RuntimeError(f"#{number} current PR branch is not bound to its shared claim")
-        members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
-    if not members and (batch.get("pr") or batch.get("pending")):
+        try:
+            row = rows.get(number)
+            if row is None:
+                if not batch_member:
+                    raise RuntimeError("local batch state but no open PR row")
+                row = _shared_batch_latest_info(number)
+            resource = ResourceIdentity(REPO, ResourceKind.PR, number)
+            snapshot = authority.read(resource)
+            if snapshot is None:
+                raise RuntimeError("local batch state but no shared claim")
+            if snapshot.record.pending_effect:
+                raise RuntimeError("has an unresolved shared publication")
+            waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
+                             and snapshot.record.wake_condition == "status:BATCH-READY")
+            active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
+            if not waiting_ready and not (batch_member and active_recovery):
+                if number in local_ready:
+                    local_path = state_path(number)
+                    if local_path.exists():
+                        cached = json.loads(local_path.read_text())
+                        if cached.get("status") == "BATCH-READY":
+                            wake = snapshot.record.wake_condition or ""
+                            if snapshot.record.lifecycle == ClaimLifecycle.WAITING and wake.startswith("status:"):
+                                set_state(number, status=wake.removeprefix("status:"))
+                            else:
+                                cached.pop("status")
+                                cached["updated"] = now()
+                                write_json_atomic(local_path, cached, indent=1)
+                if batch_member:
+                    left_batch = True
+                continue
+            info = _shared_batch_latest_info(number)
+            state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
+            branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
+            if snapshot.record.owned_branch_ref != branch_ref:
+                raise RuntimeError("current PR branch is not bound to its shared claim")
+            members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
+            SHARED_BATCH_VERIFIED.add(number)
+        except Exception as exc:  # noqa: BLE001 -- one member's failure leaves only that member out; the others go on
+            leave_out(number, batch_member, " ".join(str(exc).split())[:160])
+    if not members and not left_batch and (batch.get("pr") or batch.get("pending")):
         raise RuntimeError("the stored batch has no currently verified member claims")
     return members
 
@@ -5758,11 +5825,14 @@ def _shared_batch_step(a):
 
 
 def batch_ready():
-    """PR number -> STATE of every PR that waits for a batch."""
+    """PR number -> STATE of every PR that waits for a batch. A STATE file that cannot be parsed is skipped, as resume skips it."""
     found = {}
     for sp in pr_state_files():
-        st = json.loads(sp.read_text())
-        if st.get("status") == "BATCH-READY":
+        try:
+            st = json.loads(sp.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(st, dict) and st.get("status") == "BATCH-READY":
             found[int(sp.parent.name)] = st
     return dict(sorted(found.items()))
 
@@ -6167,8 +6237,13 @@ def batch_landed(b, rows):
         head = b["heads"][str(n)]
         if n not in ready:
             continue
-        info = pr_info(n)
-        if info["state"] == "OPEN" and branch_head(info) != head:
+        try:
+            info = pr_info(n)
+            pushed = info["state"] == "OPEN" and branch_head(info) != head
+        except Exception as exc:  # noqa: BLE001 -- unread now: it stays BATCH-READY and a later lap ends it; the others still end
+            log(f"#{n} unreadable after batch #{b['pr']} landed; #{n} stays BATCH-READY: {str(exc)[:160]}")
+            continue
+        if pushed:
             log(f"#{n} was pushed to while batch #{b['pr']} landed; #{n} stays BATCH-READY")
             continue
         if sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, f"origin/{CFG.branch}").returncode:
@@ -6460,10 +6535,18 @@ def approval_withdrawn(info, st=None):
 def _batch_step_body(a):
     """One lap of batch landing. Returns resume's (pr, outcome) rows. Chains it starts (a new push, a PR that must take
     main, a red batch of one) run last, so a landing never waits behind an hour of agents."""
+    global SHARED_BATCH_VERIFIED
+    verified = SHARED_BATCH_VERIFIED
+    SHARED_BATCH_VERIFIED = None
+
+    def ready_batch_members():
+        ready = batch_ready()
+        return ready if verified is None else {number: state for number, state in ready.items() if number in verified}
+
     rows, chains = [], []
     try:
         b = json.loads(BATCH.read_text()) if BATCH.exists() else dict(pr=None, queue=[], held=[])
-        ready, live, skip, stacked, out = batch_ready(), {}, set(), set(), set()
+        ready, live, skip, stacked, out = ready_batch_members(), {}, set(), set(), set()
         merged_batch = bool(b.get("pr")) and pr_state(b["pr"]) == "MERGED"
         for n in list(ready):
             in_batch = str(n) in (b.get("heads") or {})
@@ -6510,11 +6593,11 @@ def _batch_step_body(a):
             for n in b["heads"]:  # a PR of the batch that stopped waiting (a manual run, closed) counts as changed
                 ready.setdefault(int(n), {})
             b, plan_now = batch_open_step(b, live, ready, rows, chains, stacked, skip)
-            ready = batch_ready()
+            ready = ready_batch_members()
         if plan_now:
             batch_plan(b, live, ready, skip, stacked, rows, chains)
         saved = json.loads(BATCH.read_text()) if BATCH.exists() else {}
-        waiting = batch_ready()
+        waiting = ready_batch_members()
         for f in saved.get("fix") or []:  # kept in batch.json until its chain starts, so no lap loses it
             n = f["pr"]
             if n in waiting and n not in skip and live.get(n) == f["head"] == waiting[n].get("gate_head"):
