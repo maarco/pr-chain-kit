@@ -39,7 +39,7 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=(), dry=False):
     def run_chain(number, _a, **kw):
         seen = json.loads(pc.state_path(number).read_text()).get("status")
         chain.append({"number": number, "approved": kw.get("approved"), "entry": kw.get("entry"), "status": seen,
-                      "unclaimed": bool((kw.get("context") or {}).get("batch_ready_unclaimed"))})
+                      "unapproved": bool((kw.get("context") or {}).get("batch_ready_unapproved"))})
         if number in raises:
             raise RuntimeError(f"#{number} broke while resuming")
         return "IDLE"
@@ -91,13 +91,13 @@ class ResumeLane(unittest.TestCase):
                 self.seed(self.work, 412, **GATE)
                 before = path.read_text()
                 out = resume_pass(self.work, {412: pr()}, remote=[], dry=dry)
-                self.assertEqual([(c["number"], c["approved"], c["unclaimed"]) for c in out["chain"]], [(412, None, True)])
+                self.assertEqual([(c["number"], c["approved"], c["unapproved"]) for c in out["chain"]], [(412, None, True)])
                 self.assertEqual(path.read_text(), before)
 
-    def test_a_shared_batch_ready_claim_is_not_marked_unclaimed(self):
+    def test_a_shared_batch_ready_claim_on_the_same_head_keeps_its_approval(self):
         saved = self.seed(self.work, 412, **GATE)
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
-        self.assertEqual([c["unclaimed"] for c in out["chain"]], [False])
+        self.assertEqual([c["unapproved"] for c in out["chain"]], [False])
 
     def test_stale_local_batch_ready_takes_the_status_the_shared_claim_holds(self):
         """The shared scan says AWAIT-HUMAN, the local file still says BATCH-READY: the dispatch reads the local file, so it
@@ -135,6 +135,14 @@ class ResumeLane(unittest.TestCase):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
         self.assertEqual([(c["number"], c["approved"]) for c in out["chain"]], [(412, None)])
+
+    def test_shared_claim_for_an_old_head_voids_a_newer_local_batch_ready(self):
+        """The shared claim approves an old head; the local file says BATCH-READY at the current head. The chain's dispatch
+        reads the local file, so it is told the saved approval does not hold (#497)."""
+        self.seed(self.work, 412, **GATE)
+        claim = {**GATE, "gate_head": OLD, "head": OLD}
+        out = resume_pass(self.work, {412: pr()}, remote=[(412, claim)])
+        self.assertEqual([(c["approved"], c["unapproved"]) for c in out["chain"]], [(None, True)])
 
     def test_moved_head_draft_waits_for_person_before_chain(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})

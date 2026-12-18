@@ -249,15 +249,15 @@ class SharedWakeResumeTest(unittest.TestCase):
     def test_resume_dispatch_starts_review_for_a_batch_ready_save_without_a_shared_claim(self):
         """#497: the resume pass marks a BATCH-READY save that no shared claim backs; the dispatch then starts a new
         review instead of routing to landing. Without the mark the same save keeps its route."""
-        for unclaimed, expected in ((True, "new_pr"), (False, "resume_land_try")):
-            with self.subTest(unclaimed=unclaimed):
+        for unapproved, expected in ((True, "new_pr"), (False, "resume_land_try")):
+            with self.subTest(unapproved=unapproved):
                 self.pc.STOPFILE = SimpleNamespace(exists=lambda: False)
                 self.ctx.pr = PR
                 self.ctx.info = None
                 self.ctx.why = ""
                 self.ctx.counts = {}
                 self.ctx.external_entry = "resume"
-                self.ctx.external_context = {"batch_ready_unclaimed": True} if unclaimed else {}
+                self.ctx.external_context = {"batch_ready_unapproved": True} if unapproved else {}
                 self.ctx.shared = SimpleNamespace(
                     verified=True,
                     owner=SimpleNamespace(kind="pr"),
