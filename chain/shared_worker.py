@@ -467,7 +467,9 @@ def _validate_worker_commit_history(
                 before = b"\0".join(
                     _run(["git", "-C", str(root), "cat-file", "blob", f"{parent}:{relative}"]).stdout
                     for parent in parents
-                    if _git(root, "cat-file", "-t", f"{parent}:{relative}", check=False) == "blob"
+                    if checkpoint._secret_matches(data)
+                    and _git(root, "cat-file", "-t", f"{parent}:{relative}", check=False) == "blob"
+                    and int(_git(root, "cat-file", "-s", f"{parent}:{relative}")) <= max_file_bytes
                 )
                 try:
                     checkpoint._check_content(relative, mode, data, max_file_bytes, before)

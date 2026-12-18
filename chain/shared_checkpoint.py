@@ -70,7 +70,11 @@ _PRIVATE_COMPONENTS = {
 }
 _PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
 _SECRET_PATTERNS = (
-    re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
+    # The whole block, so a key body swapped under an inherited header is a new match (#517).
+    re.compile(
+        rb"(?s)-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
+        rb"(?:.*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|.*)"
+    ),
     re.compile(rb"\bgh[pousr]_[A-Za-z0-9_]{30,}\b"),
     re.compile(rb"\bgithub_pat_[A-Za-z0-9_]{30,}\b"),
     re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
@@ -378,7 +382,12 @@ def _check_tree(
             )
         data = _git(repo, "cat-file", "blob", oid)
         old = base.get(path)
-        before = _git(repo, "cat-file", "blob", old[2]) if old and old[1] == "blob" else b""
+        before = b""
+        if (
+            old and old[1] == "blob" and _secret_matches(data)
+            and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
+        ):
+            before = _git(repo, "cat-file", "blob", old[2])
         _check_content(path, mode, data, max_file_bytes, before)
         total += size
         symlinks += mode == "120000"
