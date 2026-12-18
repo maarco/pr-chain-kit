@@ -447,5 +447,13 @@ class EgressModelRefusalTest(unittest.TestCase):
         )
 
 
+    def test_expired_or_revoked_oauth_token_counts_as_a_model_auth_failure(self) -> None:
+        # Without this, a cmd: stage on an egress profile hides the profile hint behind a generic failure.
+        for text in ("Error: OAuth token has expired", "access token revoked", "Invalid API key"):
+            with self.subTest(text=text):
+                self.assertTrue(self.pc._model_auth_failed(1, text))
+        self.assertFalse(self.pc._model_auth_failed(0, "OAuth token has expired"))
+        self.assertFalse(self.pc._model_auth_failed(1, "tests failed"))
+
 if __name__ == "__main__":
     unittest.main()

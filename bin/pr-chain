@@ -1953,6 +1953,12 @@ def _worker_git_root(path):
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
+def _model_auth_failed(rc, log_text):
+    """A failed model CLI whose output reads as a credential problem, including an expired or revoked OAuth token."""
+    return bool(rc and (re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|"
+                                  r"unauthorized|\b401\b)", log_text) or ESCALATION_AUTH_ERROR.search(log_text)))
+
+
 def _shared_agent_failure(role, model, pr, outdir, profile, message, *, auth=False, executable=False):
     text = str(message)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -2198,7 +2204,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             sandbox.sync_back(writable_paths={outdir: image_outputs}, overwrite=False)
         log_text = "\n".join((outdir / name).read_text(errors="replace")
                               for name in ("err.txt", "out.jsonl") if (outdir / name).exists())
-        auth_error = bool(rc and re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|unauthorized|\b401\b)", log_text))
+        auth_error = _model_auth_failed(rc, log_text)
         if auth_error:
             sandbox_error = (
                 "provider auth unavailable in the host worker; check the configured CLI sign-in"
