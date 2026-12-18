@@ -460,6 +460,7 @@ def test_cached_pass_retries_untried_blank_when_another_blank_was_retried():
         def run_agent(_role, _model, _brief, _cwd, outdir, _pr):
             calls.append(outdir)
             out = Path(outdir) / "shots"
+            out.mkdir(parents=True, exist_ok=True)
             (out / "still-untried.png").write_bytes(visible)
             (Path(outdir) / "ui-verdict.md").write_text(f"PASS\nhead {head}\nSummary: rendered")
             return {}
