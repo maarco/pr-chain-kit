@@ -1,0 +1,204 @@
+"""The steward's type-label pass is safe, visible, and bounded."""
+import importlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def chain_module(name):
+    chain = str(ROOT / "chain")
+    if chain not in sys.path:
+        sys.path.insert(0, chain)
+    return importlib.import_module(name)
+
+
+config = chain_module("config")
+
+
+def steward_module():
+    return chain_module("steward")
+
+
+def issue(number, title, labels=None, author="chain-bot"):
+    return {
+        "number": number,
+        "title": title,
+        "labels": [{"name": name} for name in labels or []],
+        "author": {"login": author},
+    }
+
+
+class FakeGitHub:
+    def __init__(self, issues=None, prs=None, labels=None):
+        self.issues = issues or []
+        self.prs = prs or []
+        self.labels = labels or {"bug", "enhancement", "documentation"}
+        self.calls = []
+        self.writes = []
+
+    def run(self, args, **_kwargs):
+        args = list(map(str, args))
+        self.calls.append(args)
+        if args[:2] == ["label", "list"]:
+            return self.completed([{"name": name} for name in sorted(self.labels)])
+        if args[:2] == ["issue", "list"]:
+            return self.completed(self.issues)
+        if args[:2] == ["pr", "list"]:
+            return self.completed(self.prs)
+        if args[1:2] == ["view"]:
+            kind, number = args[0], int(args[2])
+            row = next(row for row in self.rows(kind) if row["number"] == number)
+            return self.completed(row)
+        if args[1:2] == ["edit"]:
+            kind, number = args[0], int(args[2])
+            label = args[args.index("--add-label") + 1]
+            row = next(row for row in self.rows(kind) if row["number"] == number)
+            if label not in {entry["name"] for entry in row["labels"]}:
+                row["labels"].append({"name": label})
+            self.writes.append(("label", kind, number, label))
+            return self.completed(None)
+        if args[1:2] == ["comment"]:
+            self.writes.append(("comment", args[0], int(args[2])))
+            return self.completed(None)
+        raise AssertionError(f"unexpected gh command: {args}")
+
+    def rows(self, kind):
+        return self.issues if kind == "issue" else self.prs
+
+    @staticmethod
+    def completed(value):
+        return subprocess.CompletedProcess(["gh"], 0, json.dumps(value), "")
+
+
+class StewardLabelsTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.cfg = self.config()
+
+    def config(self, mode="report", write_cap=10):
+        cfg = config.Cfg()
+        cfg.load(
+            {
+                "repo": {"slug": "sample/repo"},
+                "accounts": {"authors": ["chain-bot"]},
+                "labels": {"blocked": ["status/blocked"]},
+                "steward": {
+                    "jobs": {"type_labels": mode},
+                    "max_writes_per_pass": write_cap,
+                },
+            },
+            env={},
+            near=ROOT,
+            fallback=ROOT,
+        )
+        return cfg
+
+    def run_pass(self, gh, *, mode="report", write_cap=10, claimed=(), dry_run=False, work=None):
+        rows = []
+        result = steward_module().run(
+            self.config(mode, write_cap),
+            work or self.work,
+            ledger=lambda **row: rows.append(row),
+            dry_run=dry_run,
+            runner=gh.run,
+            claim_reader=lambda kind, number: (kind, number) in claimed,
+        )
+        return result, rows
+
+    def test_cli_registers_the_steward_pass_and_dry_run_flag(self):
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "bin" / "pr-chain"), "steward", "--help"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--dry-run", result.stdout)
+
+    def test_prefix_map_classifies_fix_feat_scope_and_docs(self):
+        gh = FakeGitHub(
+            issues=[issue(1, "fix: correct the parser"), issue(2, "feat(ui): add a view"), issue(3, "docs: explain setup")]
+        )
+        _result, rows = self.run_pass(gh)
+        self.assertEqual(
+            {row["item"]: row["label"] for row in rows if row.get("status") == "report"},
+            {"issue#1": "bug", "issue#2": "enhancement", "issue#3": "documentation"},
+        )
+        self.assertEqual(gh.writes, [])
+
+    def test_item_with_any_type_label_is_left_untouched(self):
+        gh = FakeGitHub(issues=[issue(4, "fix: already classified", ["enhancement"])])
+        result, _rows = self.run_pass(gh, mode="act")
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(result["items"][0]["status"], "skip_type_label")
+
+    def test_missing_repository_label_is_left_untouched(self):
+        gh = FakeGitHub(issues=[issue(5, "feat: add search")], labels={"bug"})
+        result, _rows = self.run_pass(gh, mode="act")
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(result["items"][0]["status"], "skip_missing_label")
+
+    def test_live_shared_claim_and_hold_label_are_skipped(self):
+        gh = FakeGitHub(
+            issues=[issue(6, "fix: claimed"), issue(7, "fix: on hold", ["steward-hold"])]
+        )
+        result, _rows = self.run_pass(gh, mode="act", claimed={("issue", 6)})
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(
+            [item["status"] for item in result["items"]],
+            ["skip_shared_claim", "skip_hold_label"],
+        )
+
+    def test_write_cap_counts_label_and_comment_writes(self):
+        gh = FakeGitHub(issues=[issue(8, "fix: first"), issue(9, "feat: second")])
+        result, _rows = self.run_pass(gh, mode="act", write_cap=2)
+        self.assertEqual(len(gh.writes), 2)
+        self.assertEqual([write[0] for write in gh.writes], ["label", "comment"])
+        self.assertEqual(result["items"][0]["status"], "labeled")
+        self.assertEqual(result["items"][1]["status"], "skip_write_cap")
+
+    def test_report_mode_records_preview_without_mutating_github(self):
+        gh = FakeGitHub(issues=[issue(10, "docs: report only")])
+        before = json.dumps(gh.issues, sort_keys=True)
+        _result, rows = self.run_pass(gh, mode="report")
+        self.assertEqual(json.dumps(gh.issues, sort_keys=True), before)
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "report")
+
+    def test_dry_run_writes_no_github_or_local_state(self):
+        gh = FakeGitHub(issues=[issue(11, "feat: preview")])
+        work = self.root / "dry-work"
+        rows = []
+        steward_module().run(
+            self.config("act"),
+            work,
+            ledger=lambda **row: rows.append(row),
+            dry_run=True,
+            runner=gh.run,
+            claim_reader=lambda _kind, _number: False,
+        )
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(rows, [])
+        self.assertFalse(work.exists())
+
+    def test_refused_verb_never_reaches_github(self):
+        gh = FakeGitHub()
+        with self.assertRaisesRegex(ValueError, "refused GitHub verb"):
+            steward_module().run_gh("merge", ["pr", "merge", "12"], runner=gh.run)
+        self.assertEqual(gh.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
