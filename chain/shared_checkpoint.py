@@ -73,8 +73,8 @@ _SECRET_PATTERNS = (
     # The whole block, so a key body swapped under an inherited header is a new match (#517).
     re.compile(
         rb"(?s)-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
-        # No END line: the base64 lines right under the header are the body.
-        rb"(?:.*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]+(?=\r?\n|\Z))*)"
+        # No END line: the rest of the file, so any change below the header is a new match (fail closed).
+        rb"(?:.*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|.*)"
     ),
     re.compile(rb"\bgh[pousr]_[A-Za-z0-9_]{30,}\b"),
     re.compile(rb"\bgithub_pat_[A-Za-z0-9_]{30,}\b"),
