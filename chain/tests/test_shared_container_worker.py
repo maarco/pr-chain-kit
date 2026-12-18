@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -161,6 +162,23 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
                 self.assertEqual(killpg.call_count, 2)  # SIGTERM then SIGKILL still reach the Docker client
                 self.assertIn("stop", calls)
                 self.assertGreaterEqual(calls.count("rm"), 2)  # the retry sweep and the final sweep both run
+
+    def test_supervisor_catchall_reports_exception_type_once(self) -> None:
+        spec_path = Path(self.temp.name) / "spec.json"
+        spec = {"runtime": "docker", "runtime_env": {}, "container_name": "fixture", "parent_pid": os.getpid(),
+                "timeout": 1, "argv": ["docker", "run"], "sandbox_root": self.temp.name}
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        stderr = io.StringIO()
+
+        with patch("chain.shared_worker.os.getppid", return_value=os.getpid()), \
+             patch("chain.shared_worker.signal.signal"), \
+             patch("chain.shared_worker.sys.platform", "darwin"), \
+             patch("chain.shared_worker.sys.stderr", stderr), \
+             patch("chain.shared_worker.subprocess.Popen", side_effect=RuntimeError("private details")), \
+             patch("chain.shared_worker.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="fixture\n")):
+            self.assertEqual(_container_supervisor(spec_path), 125)
+
+        self.assertEqual(stderr.getvalue().splitlines(), ["container supervisor stopped on RuntimeError; exit 125"])
 
     def test_container_launch_and_cleanup_stay_on_resolved_socket(self) -> None:
         other_socket = Path(self.temp.name) / "other.sock"
