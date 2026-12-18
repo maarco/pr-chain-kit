@@ -91,7 +91,7 @@ def run(*, repo: Path, worktree_root: Path, work: Path, issue: int, brief: Path,
     try:
         templates = json.loads(command_file.read_text())
         if not isinstance(templates, dict):
-            raise ValueError("comparison command file must contain a JSON object")
+            raise TypeError("comparison command file must contain a JSON object")
         if isinstance(templates.get("commands"), dict) and "role_models" in templates:
             templates = templates["commands"]
     except (OSError, json.JSONDecodeError) as exc:
