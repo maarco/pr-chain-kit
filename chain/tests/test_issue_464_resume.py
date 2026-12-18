@@ -95,6 +95,26 @@ class ResumeLane(unittest.TestCase):
         self.assertEqual(out["chain"], [])
         self.assertEqual(out["results"], [(412, "RECOVERY-RETRY")])
 
+    def test_stale_local_batch_ready_takes_the_status_the_shared_claim_holds(self):
+        """The shared scan says AWAIT-HUMAN, the local file still says BATCH-READY: the dispatch reads the local file, so it
+        must hold the shared status before the resume runs (#497). Both land modes."""
+        for land_mode in ("pr", "batch"):
+            with self.subTest(land_mode=land_mode):
+                self.seed(self.work, 412, **GATE)
+                remote = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
+                out = resume_pass(self.work, {412: pr()}, remote=[(412, remote)], land_mode=land_mode)
+                self.assertEqual(out["chain"], [])
+                self.assertEqual([d["number"] for d in out["direct"]], [412])
+                saved = json.loads((self.work / "prs" / "412" / "STATE.json").read_text())
+                self.assertEqual(saved["status"], "AWAIT-HUMAN")
+
+    def test_stale_local_batch_ready_that_cannot_be_replaced_stops_the_pass(self):
+        self.seed(self.work, 412, **GATE)
+        remote = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
+        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")):
+            with self.assertRaises(RuntimeError):
+                resume_pass(self.work, {412: pr()}, remote=[(412, remote)])
+
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
