@@ -753,10 +753,12 @@ class SharedAuthority:
         )
         self._observer_id = str(observer_id or "default")
         self._observation_epoch = 0
+        # The default gap is the whole stale window: GitHub pauses stack past one
+        # heartbeat, and takeover still CASes the exact observed revision.
         self._max_observation_gap = float(
             max_observation_gap_seconds
             if max_observation_gap_seconds is not None
-            else heartbeat_interval_seconds
+            else heartbeat_interval_seconds * missed_heartbeat_count
         )
         if self._max_observation_gap <= 0:
             raise ValueError("maximum stale-observation gap must be positive")
@@ -891,7 +893,7 @@ class SharedAuthority:
             max_observation_gap_seconds=float(
                 shared.get(
                     "max_observation_gap_seconds",
-                    heartbeat_interval,
+                    heartbeat_interval * missed_count,
                 )
             ),
             observer_id=str(
