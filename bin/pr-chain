@@ -5317,7 +5317,8 @@ def shared_resume_all(a):
             continue
         if state != "OPEN":
             del by_number[number]
-            results.append((number, die(number, "MERGED" if state == "MERGED" else "CLOSED", f"PR is {state}")))
+            ended = "MERGED" if state == "MERGED" else "CLOSED"
+            results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -5390,7 +5391,7 @@ def shared_resume_all(a):
                 else:
                     # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
                     # dispatch reads the local status, and NEEDS-PERSON would send this PR to a fresh review.
-                    if _local_needs_person_why(number) is not None:
+                    if _local_needs_person_why(number) is not None and not DRY:  # a dry run writes nothing
                         set_state(number, status="BATCH-READY", why="approval is back on the same head; resume lands it")
                     result = run_chain(number, a, approved=state, entry="resume", context=resume_context)
             else:
