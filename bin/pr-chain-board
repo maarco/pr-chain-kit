@@ -71,7 +71,6 @@ MODELS_FILE = CONF.models_file  # the same file the chain reads
 CFG_FILE = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CONF.board_config or WORK / "board-config.json"))
 NO_BUILD = WORK / "NO-BUILD"
 CONFIG_PAGE = PC / "board" / "config.html"
-PROFILES_FILE = MODELS_FILE.with_name("profiles.json")
 COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a stage value cmd:<name> runs one
 PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 RATES_FILE = MODELS_FILE.with_name("rates.json")
@@ -105,7 +104,7 @@ _chain_mod.cache = None
 
 def read_commands():
     try:
-        data = config.shared_config.read_object(MODELS_FILE)["commands"] if config.SHARED_CONFIG is not None else json.loads(COMMANDS_FILE.read_text())
+        data = config.shared_config.read_object(MODELS_FILE)["commands"]
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -292,14 +291,11 @@ def provider_rate(provider_name, model):
 
 def read_role_models():
     models = config.shared_config.read_object(MODELS_FILE)
-    return models["role_models"] if config.SHARED_CONFIG is not None else models
+    return models["role_models"]
 
 
-def save_model_entry(section, key, value, legacy_path, legacy_data):
-    if config.SHARED_CONFIG is not None:
-        config.shared_config.update_model_entries(MODELS_FILE, section, {key: value})
-    else:
-        write_atomic(legacy_path, json.dumps(legacy_data, indent=2, sort_keys=True) + "\n")
+def save_model_entry(section, key, value):
+    config.shared_config.update_model_entries(MODELS_FILE, section, {key: value})
 
 
 def command_uses(name):
@@ -334,7 +330,7 @@ def validate_command(name, cmd):
 
 def read_profiles():
     try:
-        data = config.shared_config.read_object(MODELS_FILE)["profiles"] if config.SHARED_CONFIG is not None else json.loads(PROFILES_FILE.read_text())
+        data = config.shared_config.read_object(MODELS_FILE)["profiles"]
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -503,20 +499,7 @@ def backup_models():
 def write_models(m):
     """Write a full role->model map (empty values drop the role)."""
     backup_models()
-    if config.SHARED_CONFIG is not None:
-        config.shared_config.update_model_entries(MODELS_FILE, "role_models", m)
-        return
-    cur = {}
-    if MODELS_FILE.exists():
-        try:
-            cur = read_role_models()
-        except Exception:
-            cur = {}
-    cur.update({k: v for k, v in m.items() if v})
-    for k, v in m.items():
-        if not v:
-            cur.pop(k, None)
-    write_atomic(MODELS_FILE, json.dumps(cur, indent=2, sort_keys=True) + "\n")
+    config.shared_config.update_model_entries(MODELS_FILE, "role_models", m)
 
 
 def apply_config(body):
@@ -570,7 +553,7 @@ def _apply_config(body):
         hist = PROMPT_DIR / ".history"
         hist.mkdir(parents=True, exist_ok=True)
         (hist / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}").write_text(old)
-        write_atomic(f if config.SHARED_CONFIG is not None else PROMPT_DIR / name, text if text.endswith("\n") else text + "\n")  # the user's copy; the kit's stays as shipped
+        write_atomic(f, text if text.endswith("\n") else text + "\n")  # the user's copy; the kit's stays as shipped
         return True, f"prompt saved: {name} (old copy in prompts/.history)"
     if "save_command" in body:
         c = body["save_command"] if isinstance(body["save_command"], dict) else {}
@@ -581,7 +564,7 @@ def _apply_config(body):
         cmds = read_commands()
         existed = name in cmds
         cmds[name] = cmd
-        save_model_entry("commands", name, cmds.get(name), COMMANDS_FILE, cmds)
+        save_model_entry("commands", name, cmds.get(name))
         saved.append(f"command {'updated' if existed else 'added'}: {name}")
         return True, "; ".join(saved)
     if "delete_command" in body:
@@ -595,7 +578,7 @@ def _apply_config(body):
                 ([f"stages {', '.join(stages)}"] if stages else []) + ([f"profiles {', '.join(profs)}"] if profs else [])
                 + ([f"providers {', '.join(providers)}"] if providers else []))
         del cmds[name]
-        save_model_entry("commands", name, cmds.get(name), COMMANDS_FILE, cmds)
+        save_model_entry("commands", name, cmds.get(name))
         return True, f"command deleted: {name}"
     if "save_profile" in body:
         name = body["save_profile"]
@@ -607,7 +590,7 @@ def _apply_config(body):
         profiles = read_profiles()
         existed = name in profiles
         profiles[name] = {k: v for k, v in sorted(body["models"].items()) if v}
-        save_model_entry("profiles", name, profiles.get(name), PROFILES_FILE, profiles)
+        save_model_entry("profiles", name, profiles.get(name))
         saved.append(f"profile {'overwrote' if existed else 'saved'}: {name}")
     if "apply_profile" in body:
         name = body["apply_profile"]
@@ -622,7 +605,7 @@ def _apply_config(body):
         if not isinstance(name, str) or name not in profiles:
             return False, f"no such profile: {name!r}"
         del profiles[name]
-        save_model_entry("profiles", name, profiles.get(name), PROFILES_FILE, profiles)
+        save_model_entry("profiles", name, profiles.get(name))
         saved.append(f"profile deleted: {name}")
     if "models" in body and "save_profile" not in body:
         err = validate_models(body["models"])
@@ -682,8 +665,6 @@ action_lock = threading.Lock()
 
 
 def start_action(name, number=None):
-    if config.CFG_PATH is None and config.CONFIGURED and name in ('pick', 'run', 'land', 'build'):
-        raise ValueError('built-in actions require a standalone configuration file')
     action, argv = board_actions.command(CONF.board_actions, name, number, CHAIN, sys.executable)
     slot = (action['scope'], number)
     with action_lock:
@@ -852,19 +833,13 @@ def refresh_pick():
 
     def work():
         try:
-            if config.CFG_PATH is None and config.CONFIGURED:
-                # a host configured CFG: a child process would read the template/user file instead, so rank in-process
-                ch = _chain_mod()
-                rows = [dict(pr=int(r["number"]), size=int(r["size"]), state=r["mergeStateStatus"], ui=bool(r["ui"]),
-                             author=r["author"]["login"], owner=r["owner"] or "FREE") for r in ch.rank(ch.list_prs())]
-            else:
-                out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=120).stdout
-                rows = []
-                for ln in out.splitlines():
-                    m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
-                    if m:
-                        rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
-                                         author=m.group(5), owner=m.group(6).strip()))
+            out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=120).stdout
+            rows = []
+            for ln in out.splitlines():
+                m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
+                if m:
+                    rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
+                                     author=m.group(5), owner=m.group(6).strip()))
             pick_cache["rows"] = rows
         except (Exception, github.Limited):
             pass
@@ -1222,20 +1197,14 @@ def lane_info(n, led):
 
 def state(pick_pr=None):
     refresh_pick()
-    cur, since, live = None, 0.0, []
+    cur, since = None, 0.0
     shared_prs, shared_issues = {}, []
-    if config.SHARED_CONFIG is not None:
-        for run in sorted(shared_activity.live_runs(WORK), key=lambda run: run["started"]):
-            if run["kind"] == "pr":
-                shared_prs[run["number"]] = run
-            else:
-                shared_issues.append(run["number"])
-        live = [(run["started"], number) for number, run in shared_prs.items()]
-    else:
-        for c in (WORK / "claims").glob("*"):
-            pidf = c / "pid"
-            if c.name.isdigit() and pidf.exists() and alive(pidf.read_text().strip()):
-                live.append((pidf.stat().st_mtime, int(c.name)))
+    for run in sorted(shared_activity.live_runs(WORK), key=lambda run: run["started"]):
+        if run["kind"] == "pr":
+            shared_prs[run["number"]] = run
+        else:
+            shared_issues.append(run["number"])
+    live = [(run["started"], number) for number, run in shared_prs.items()]
     if live:
         since, cur = max(live)
         chosen = [x for x in live if x[1] == pick_pr]  # the board's PR toggle: show that chain's agent instead of the newest
@@ -1254,7 +1223,7 @@ def state(pick_pr=None):
             continue
         if repo == CONF.slug:
             processes.append(cmd)
-    chain_on = bool(live or shared_issues or (processes if config.SHARED_CONFIG is None else ()))
+    chain_on = bool(live or shared_issues)
     try:
         cwds = procs.proc_cwds(own_only=True)
     except RuntimeError:
@@ -1292,18 +1261,9 @@ def state(pick_pr=None):
     today = time.strftime("%Y-%m-%d")
     out["drift_today"] = sum(1 for r in led if r.get("stage") in ("drift", "addendum") and r.get("ts", "").startswith(today))
     out["live"] = out_live
-    nums, anonymous_build = [], False
-    if config.SHARED_CONFIG is not None:
-        nums = list(dict.fromkeys(reversed(shared_issues)))
-    elif subprocess.run(["/usr/bin/pgrep", "-f", r"bin/pr-chain (auto|issue)"], capture_output=True).returncode == 0:
-        anonymous_build = True
-        for bl in sorted((WORK / "logs").glob("run-build*.log")):
-            if time.time() - bl.stat().st_mtime < 3 * 3600:
-                hits = re.findall(r"#i(\d+) ", tail(bl, 4000))
-                if hits and int(hits[-1]) not in nums:
-                    nums.append(int(hits[-1]))
-    out["building"] = nums[0] if nums else (0 if anonymous_build else None)
-    if nums or anonymous_build:
+    nums = list(dict.fromkeys(reversed(shared_issues)))
+    out["building"] = nums[0] if nums else None
+    if nums:
         out["building_all"] = nums
     out["build_lanes"] = [dict(pr=n, label=f"issue #{n}", step="Fix", ui=False, done=[]) for n in nums]
     out["lanes"] = [lane_info(n, led) for _, n in sorted(live, reverse=True) if n != cur]  # the other running chains
@@ -2670,23 +2630,17 @@ def handle_updates_post(route: str, body: dict):
         answers = body.get("answers")
         if answers is not None and not isinstance(answers, dict):
             return 400, {"error": "answers must be a JSON object"}
-        raw_toml = body.get("raw_toml")
-        if raw_toml is not None and not isinstance(raw_toml, str):
-            return 400, {"error": "raw_toml must be a string"}
         if route == "/api/updates/preview":
             preview = MIGRATIONS_MODULE.preview_migration(
-                installed, target, release_dir, cfg_path, answers or {}, raw_toml=raw_toml
+                installed, target, release_dir, cfg_path, answers or {}
             )
             return 200, preview
-        if cfg_path is None:
-            return 400, {"error": "no writable pr-chain.toml path is configured"}
         try:
             applied = UPDATE_MODULE.migrate_and_request_upgrade(
                 UPDATE_ROOT,
                 target,
                 config_path=cfg_path,
                 answers=answers or {},
-                raw_toml=raw_toml,
                 requested_by="board-migration",
             )
         except (OSError, ValueError, RuntimeError) as exc:

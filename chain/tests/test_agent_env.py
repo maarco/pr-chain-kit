@@ -3,6 +3,7 @@
 from the original HOME. [agent] env_allowlist = [...]: the child gets only those names plus [agent] env and mise paths,
 the GH_/GITHUB_ strip still applies, and token-looking values are dropped whatever the name.
 [agent] home = "per-stage": every stage agent gets a fresh HOME under the work folder, created and removed by the kit."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, logging, os, pathlib, shutil, stat, sys, tempfile
 from unittest import mock
 
@@ -24,7 +25,10 @@ MISE = {"MISE_GLOBAL_CONFIG_FILE": "/srv/home/.config/mise/config.toml",
 
 
 def host(**agent):
-    config.configure({"repo": {"slug": "octo/widgets", "checkout": "/srv/w"}, "agent": agent}, tmp / "data")
+    settings = {"repo": {"slug": "octo/widgets", "checkout": "/srv/w"}, "agent": agent,
+                "paths": {"work": str(tmp / "data" / "work"), "worktree_root": str(tmp / "data" / "wt")}}
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.make(settings)
+    config.configure_standalone()
     return config.CFG
 
 
@@ -119,24 +123,32 @@ host()
 assert config.make_stage_home() is None, "unset: no per-stage home"
 assert config.stage_env(environ=PARENT)["HOME"] == "/srv/home"
 
-# 4. run_agent uses all of it: a stub agent prints its environment and HOME
+# 4. run_agent uses all of it: the shared-worker launch gets the stage env and HOME (a stub stands in for the launch)
 env_os = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_"))}
 os.environ.clear(); os.environ.update(env_os)
-os.environ.update(PR_CHAIN_CONFIG=str(root / "chain/tests/test-config.toml"), KIT_WORK=str(tmp / "work"),
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(tmp / "work"),
                   PR_CHAIN_WT_ROOT=str(tmp / "wt"), STRAY_SECRET="ghp_leak", LANG="C")
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
-dump = tmp / "dump.txt"
+seen = {}
 pc.runner = lambda m: ("stub", "stub")
-pc.agent_cmd = lambda model, prompt, brief=None: ["sh", "-c", f'echo "HOME=$HOME" > {dump}; env >> {dump}']
 pc.CFG.agent_env = {"FROM_CFG": "1"}
+
+
+def launch(role, model, brief, cwd, outdir, pr, home, profile, env, prompt, **options):
+    seen["env"] = dict(env)
+    return dict(rc=0, secs=0, turns=None, cost=None)
+
+
+pc._run_shared_agent = launch
 
 
 def run():
     d = tmp / "out"
     r = pc.run_agent("fix", None, tmp / "brief.md", tmp, d, 1)
     assert r["rc"] == 0, r
-    return dump.read_text()
+    env = seen["env"]
+    return f"HOME={env.get('HOME', '')}\n" + "".join(f"{k}={v}\n" for k, v in env.items())
 
 
 out = run()  # default: the stray token variable passes (unchanged behaviour), HOME is the parent's

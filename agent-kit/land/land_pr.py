@@ -41,15 +41,14 @@ if reviewed != head:
 
 shared_publisher = None
 expected_base = None
-if os.environ.get("PR_CHAIN_LANDING_OWNERS") or os.environ.get("PR_CHAIN_CONFIG", "").lower().endswith(".json"):
+if os.environ.get("PR_CHAIN_LANDING_OWNERS") or os.environ.get("PR_CHAIN_CONFIG"):
     import config
     import shared_landing
 
     config.configure_standalone()
-    if config.SHARED_CONFIG is not None:
-        expected_base = config.CFG.branch
-        shared_publisher = shared_landing.publisher_from_context(config, os.environ.get(shared_landing.CONTEXT, "{}"),
-                                                                REPO, int(number), head)
+    expected_base = config.CFG.branch
+    shared_publisher = shared_landing.publisher_from_context(config, os.environ.get(shared_landing.CONTEXT, "{}"),
+                                                            REPO, int(number), head)
 
 
 def gh(user, *args, check=True):
@@ -280,7 +279,9 @@ while True:
             sys.exit(f"STOP: UNSTABLE with required checks still pending: {waiting}")
         time.sleep(15)
         continue
-    if s["mergeStateStatus"] in ("BEHIND", "DIRTY") or time.time() > end:
+    if s["mergeStateStatus"] in ("BEHIND", "DIRTY"):  # the base moved: the same words as the first check, the land step reads them
+        sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
+    if time.time() > end:
         waiting = pending
         sys.exit(f"STOP: {s['mergeStateStatus']} {s['reviewDecision']}; not green: {waiting}")
     time.sleep(15)
@@ -295,6 +296,8 @@ while True:
     time.sleep(15)
 if s["state"] == "OPEN" and s["headRefOid"] == head:
     review_blocked = s.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
+    if s["mergeStateStatus"] in ("BEHIND", "DIRTY") and not s.get("isDraft") and not review_blocked:
+        sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")  # the base moved while the merge bot was given its turn
     if s.get("isDraft") or s["mergeStateStatus"] not in ("CLEAN", "UNSTABLE") or review_blocked:
         sys.exit(f"STOP: #{number} is no longer ready to merge ({s['mergeStateStatus']}, {s.get('reviewDecision')})")
     ci_runs = check_urls(s, require_green(s))

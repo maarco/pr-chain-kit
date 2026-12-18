@@ -1,4 +1,5 @@
 """Recorded provider prices calculate spend and unlisted models remain unknown."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -10,7 +11,7 @@ from datetime import date
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="provider-usage--prc"))
-os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config.toml"))
+os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 os.environ.setdefault("KIT_WORK", str(TMP / "work"))
 loader = importlib.machinery.SourceFileLoader("board77usage", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board77usage", loader))

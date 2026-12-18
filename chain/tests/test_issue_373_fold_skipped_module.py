@@ -1,4 +1,5 @@
 """A module-level pytest skip is not a red fold, while real failures remain red."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import json
 import os
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 kit = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="fold-skip-373--prc"))
@@ -53,8 +55,7 @@ subprocess.run(["git", "clone", "-q", str(up), str(train)], check=True, capture_
 gh = tmp / "bin" / "gh"
 gh.write_text("#!/bin/sh\ncat \"$GH_STUB\"\n")
 gh.chmod(0o755)
-config = tmp / "pr-chain.toml"
-config.write_text(f'''[repo]\nslug = "o/r"\ndefault_branch = "main"\ncheckout = "{train}"\nimport_guard = ""\n[agent]\nenv_deny_prefixes = ["MYAPP_"]\n''')
+settings = tomllib.loads(f'''[repo]\nslug = "o/r"\ndefault_branch = "main"\ncheckout = "{train}"\nimport_guard = ""\n[agent]\nenv_deny_prefixes = ["MYAPP_"]\n''')
 
 
 def fold(name):
@@ -67,7 +68,7 @@ def fold(name):
         **env,
         "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
         "GH_STUB": str(stub),
-        "PR_CHAIN_CONFIG": str(config),
+        "PR_CHAIN_CONFIG": fixture_config.make(settings),
         "KIT_TRAIN": str(train),
         "KIT_REPO": "o/r",
         "KIT_PYTHON": sys.executable,

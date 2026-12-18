@@ -1,5 +1,6 @@
 """At the agent-run cap an escalation agent decides: CONTINUE grants the PR more runs, ESCALATE parks it for a person.
 Stubs only: the agent is a function that writes decision.md; no gh, no network."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -11,7 +12,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="escalate--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)
 loader = importlib.machinery.SourceFileLoader("prchain_escalate", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

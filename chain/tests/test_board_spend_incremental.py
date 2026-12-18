@@ -1,5 +1,6 @@
 """The board's spend reader reads only ledger lines added since its last read, so a busy chain's growing ledger
 does not make every /api/prs request re-scan the whole history. Stubs only: no gh, no network."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -13,7 +14,7 @@ import time
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="spendinc--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)
 loader = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))

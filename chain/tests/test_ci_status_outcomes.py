@@ -1,4 +1,5 @@
 """Required check outcomes settle consistently across review, landing, and the standalone check helper."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 sys.path.insert(0, str(ROOT / "chain"))
 loader = importlib.machinery.SourceFileLoader("ci_status_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

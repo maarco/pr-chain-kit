@@ -1,4 +1,5 @@
 """A Ruff subprocess failure must not be reported as a clean check."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -13,7 +14,7 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="ruff-invocation-error-")).resolve()
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_PYTHON"] = sys.executable
 
 spec = importlib.util.spec_from_file_location("ruff_gate", ROOT / "chain/ruff_gate.py")

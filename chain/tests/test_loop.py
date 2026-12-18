@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """pr-chain-loop: a chain's output lands in its own run log, and `ended` reports only that run's RESULT.
 No agents, no gh: the chain is a stub script in a scratch folder."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, json, pathlib, shutil, tempfile
 import os as _os, pathlib as _pl, tempfile as _tf
 from unittest.mock import patch
-_os.environ.setdefault("PR_CHAIN_CONFIG", str(_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml"))
+_os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 _os.environ.setdefault("KIT_WORK", _tf.mkdtemp(prefix="kitwork--prc"))
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="loop--prc"))
@@ -60,8 +61,9 @@ with patch.object(loop.subprocess, "run", return_value=type("Result", (), {"stdo
 manual_home = tmp / "manual-home"
 manual_config = manual_home / ".config" / "pr-chain"
 manual_config.mkdir(parents=True)
-config_text = (_pl.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml").read_text()
-(manual_config / "pr-chain.toml").write_text(config_text.replace(me, "someone/else"))
+manual_settings = json.loads((_pl.Path(__file__).resolve().parent / "test-settings.json").read_text(encoding="utf-8"))
+manual_settings["repo"]["slug"] = "someone/else"
+shutil.copytree(_pl.Path(fixture_config.make(manual_settings)).parent, manual_config / "config")
 manual_script = tmp / "manual-kit" / "bin" / "pr-chain"
 manual_script.parent.mkdir(parents=True)
 manual_script.write_text(

@@ -2,15 +2,13 @@
 """pr-chain-loop: run pr-chain continuously, up to `threads` PRs at a time.
 
 Each lap: stop if the STOP file in the work folder exists -> `pr-chain resume` (lands PRs a person approved; only
-when no chain is out, this loop's or any other) -> fill free slots -> reap finished chains -> nap. The legacy TOML
-loop uses `pr-chain pick` and `pr-chain run <free PR> --land`, keeping its existing builder slot. The shared workflow
+when no chain is out, this loop's or any other) -> fill free slots -> reap finished chains -> nap. The shared workflow
 uses `pr-chain auto --land` for each free slot so its configured issue/PR priority decides the first and later slots.
 PRs parked at their current head (NEEDS-HUMAN, waiting at the human gate, merged) are skipped by the selected
 workflow until a person or a new push changes them. With NO-BUILD on, shared auto still selects eligible PRs while
 skipping issue building. An `auto` that ends with no work (empty, skipped, or shared `IDLE` RESULT) starts no new
 auto for IDLE seconds.
-No free PR and no free slot: nap IDLE (20) s, or 10 s while chains are out. A PR is tried at most twice per 6 hours
-(guards a retry loop). GitHub (#353): while the account is blocked nothing starts, not even `pick`, and the loop naps in
+No free PR and no free slot: nap IDLE (20) s, or 10 s while chains are out. GitHub (#353): while the account is blocked nothing starts, and the loop naps in
 60 s pieces until the block ends. A GitHub limit (exit 75 or LIMITED) is not a crash. A build, shared auto, or resume slot that ends
 with no RESULT line twice in a row waits 30 s, 60 s... (600 s at most); WORK/loop-slots.json records that for `pr-chain
 status`. The rate limit is read every 60 s (a free GET /rate_limit).
@@ -53,10 +51,8 @@ SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
 CHAIN = str(Path(__file__).resolve().with_name("pr-chain"))
 CFG = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CONF.board_config or WORK / "board-config.json"))
 STOP = WORK / "STOP"
-ROW = re.compile(r"^\s*(\d+)\s+\d+\s+\S+\s+\S+\s+\S+\s+FREE\s*$")
 IDLE = 20  # seconds between looks when nothing is free (was 10 min; 11-14)
 NOTED_PAUSE = 0  # the GitHub block end the loop last announced: each block is announced once (#353)
-tries = {}  # pr -> [timestamps]
 UPDATE_ROOT = None
 UPDATE_MODULE = None
 UPDATE_RELEASE = Path(__file__).resolve().parents[1]
@@ -83,11 +79,6 @@ def threads():
         return max(1, min(8, int(json.loads(CFG.read_text())["threads"])))
     except Exception:
         return 1
-
-
-def shared_mode():
-    """Whether the split workflow owns selection, rather than the legacy TOML picker."""
-    return getattr(config, "SHARED_CONFIG", None) is not None
 
 
 TAG = ("--repo", CONF.slug)  # every chain this loop starts names its repo, so loops for other repos on this host do not count it
@@ -121,25 +112,17 @@ def process_repo(pid):
                            if Path(arg.decode()).name == "pr-chain" and Path(arg.decode()).parent.name == "bin"), None)
             if script is None:
                 return None
-            root = (script if script.is_absolute() else cwd / script).resolve().parent.parent
-            local_config = root / "pr-chain.local.toml"
-            if local_config.exists():
-                path = local_config
-            else:
-                xdg = env.get(b"XDG_CONFIG_HOME")
-                home = env.get(b"HOME")
-                config_home = Path(xdg.decode()) if xdg else (Path(home.decode()) if home else Path.home()) / ".config"
-                if not config_home.is_absolute():
-                    config_home = cwd / config_home
-                user_config = config_home / "pr-chain" / "pr-chain.toml"
-                path = user_config if user_config.exists() else root / "pr-chain.toml"
-        if path.suffix == ".json":
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-            settings_path = (path.parent / manifest["files"]["settings"]).resolve()
-            data = json.loads(settings_path.read_text(encoding="utf-8"))
-        else:
-            import tomllib
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            xdg = env.get(b"XDG_CONFIG_HOME")
+            home = env.get(b"HOME")
+            config_home = Path(xdg.decode()) if xdg else (Path(home.decode()) if home else Path.home()) / ".config"
+            if not config_home.is_absolute():
+                config_home = cwd / config_home
+            path = config_home / "pr-chain" / "config" / "config.json"
+        if path.suffix.lower() == ".toml":
+            path = path.resolve().parent / "config/config.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        settings_path = (path.parent / manifest["files"]["settings"]).resolve()
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
         slug = data.get("repo", {}).get("slug")
         return slug if isinstance(slug, str) and slug else None
     except (OSError, ValueError, KeyError, TypeError, UnicodeError, AttributeError):
@@ -160,18 +143,6 @@ def chains_out():
                 continue
         count += 1
     return count
-
-
-def spawn(*args):
-    return subprocess.Popen([sys.executable, "-B", CHAIN, *args, *TAG], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-
-
-def follow(p, out):
-    for line in p.stdout:
-        out.append(line)
-        if not line.startswith(("  ", "   PR")) or "next target" in line:
-            print(line, end="", flush=True)
-    p.wait()
 
 
 def spawn_logged(log, *args):
@@ -280,6 +251,18 @@ def backoff_until(slot):
     return slot_health().get(slot, {}).get("next_start", 0)
 
 
+RESUME_SLOTS = ("resume", "resume2")  # #388: at most two resume children; the second starts only while the first is busy
+
+
+def resume_slot(running, last_resume, now, backoff_of):
+    """The resume slot a new `pr-chain resume` child may start in, or None. One start per 180 s. A second child runs only
+    while the first is still busy, so a resume stuck on one PR's fixer does not stop the rest (#388)."""
+    if now - last_resume <= 180:
+        return None
+    slot = next((s for s in RESUME_SLOTS if s not in running), None)  # lowest free slot; one on cooldown is not skipped past
+    return slot if slot and now >= backoff_of(slot) else None
+
+
 def limited(res, rc):
     """A GitHub block ended this child: exit 75 (github.EX_LIMITED), or a RESULT line that starts with LIMITED."""
     return rc == github.EX_LIMITED or (res or "").startswith("LIMITED")
@@ -293,7 +276,7 @@ def slot_ended(slot, p, log, pos):
         end = github.paused_until()
         say(f"#{slot} stopped by a GitHub rate limit" + (f" until {hms(end)}" if end else ""))
         return
-    if not (str(slot).startswith(("build", "auto")) or slot == "resume"):
+    if not str(slot).startswith(("build", "auto", "resume")):
         return
     health = slot_health()
     streak = 0 if res is not None else health.get(slot, {}).get("no_result_streak", 0) + 1
@@ -323,22 +306,6 @@ def poll_budget():
         github.rate_limit()
     except Exception as exc:  # noqa: BLE001 - the loop must outlive a failed budget read
         say(f"rate limit read failed: {github.scrub(str(exc))[:200]}")
-
-
-def pick_free():
-    if start_pause():  # `pick` is a gh read too: nothing starts during a GitHub block (#353)
-        return []
-    table = subprocess.run([sys.executable, "-B", CHAIN, "pick", *TAG], capture_output=True, text=True).stdout
-    now = time.time()
-    free = []
-    for line in table.splitlines():
-        m = ROW.match(line)
-        if not m:
-            continue
-        n = int(m.group(1))
-        tries[n] = [t for t in tries.get(n, []) if now - t < 6 * 3600]  # kept for the log only
-        free.append(n)  # pr-chain's own RESTING backoff and retry caps decide when a PR runs again (11-14)
-    return free
 
 
 def nap(secs):
@@ -435,66 +402,36 @@ def main():
             if STOP.exists():
                 break
             until = start_pause()
-            if until:  # GitHub's block is on: no resume, pick, run or auto start; 60 s naps keep the budget poll and STOP going
+            if until:  # GitHub's block is on: no resume, run or auto start; 60 s naps keep the budget poll and STOP going
                 nap(min(60, until - time.time()))
                 continue
             limit = threads()
-            # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: it has its own lock
-            # and lands each PR under that PR's claim. It used to wait for every chain to end, so approvals sat for hours (11-14).
-            if "resume" not in running and time.time() - last_resume > 180 and time.time() >= backoff_until("resume"):
-                log = WORK / "logs" / "resume.log"
+            # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: each child takes
+            # its own lock and lands each PR under that PR's claim, so a second child may start while one is stuck on a fixer
+            # (#388). It used to wait for every chain to end, so approvals sat for hours (11-14).
+            free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
+            if free_resume:
+                log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
                 launched = spawn_logged_current(log, "resume", allow_exec=not running)
                 if launched is not None:
                     p, pos = launched
-                    running["resume"] = [p, log, pos]
+                    running[free_resume] = [p, log, pos]
                     last_resume = time.time()
-            if shared_mode():
-                # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
-                # available slot so its configured ordering applies before any PR is started, including at threads=1.
-                # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
-                while (n_out := max(len(running), chains_out())) < limit and time.time() >= next_auto:
-                    slot = auto_slot(running)
-                    if slot is None or start_pause():
-                        break
-                    log = WORK / "logs" / f"run-{slot}.log"
-                    say(f"shared auto slot ({n_out + 1}/{limit}; output: {log})")
-                    launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)
-                    if launched is None:
-                        break
-                    p, pos = launched
-                    running[slot] = [p, log, pos]
-                    time.sleep(2)  # let the shared claim settle before another auto selection
-            else:
-                started = []
-                # Keep the legacy TOML loop's PR picker and its dedicated auto/build slot policy unchanged.
-                building = any(str(k).startswith("build") for k in running) or (WORK / "NO-BUILD").exists()
-                pr_limit = limit - 1 if limit > 1 and not building else limit
-                while (n_out := max(len(running), chains_out())) < pr_limit:
-                    free = [n for n in pick_free() if n not in running and n not in started]
-                    if not free:
-                        break
-                    target = free[0]
-                    tries[target].append(time.time())
-                    log = WORK / "logs" / f"run-{target}.log"
-                    say(f"next PR #{target} (chain {n_out + 1}/{limit}; output: {log})")
-                    launched = spawn_logged_current(log, "run", str(target), "--land", allow_exec=not running)
-                    if launched is None:
-                        break
-                    p, pos = launched
-                    running[target] = [p, log, pos]
-                    started.append(target)
-                    time.sleep(2)  # let the new chain take its claim before the next pick
-                # no free PR but a slot left: build an issue into a draft PR (one build at a time), unless building is switched off
-                builds = [k for k in running if str(k).startswith("build")]
-                slot = next((f"build{i}" for i in (1, 2, 3) if f"build{i}" not in running), None)  # at most 3 builds at once
-                if (max(len(running), chains_out()) < limit and slot and not (WORK / "NO-BUILD").exists() and time.time() >= next_auto
-                        and time.time() >= backoff_until(slot) and not start_pause()):
-                    log = WORK / "logs" / f"run-{slot}.log"  # one new build per lap, so two builds never pick the same issue at once
-                    say(f"auto slot: an urgent issue, else the next free PR, else a free issue ({len(builds) + 1}/3, output: {log})")
-                    launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)  # a built PR that passes goes on to CI and the merge, like any PR
-                    if launched is not None:
-                        p, pos = launched
-                        running[slot] = [p, log, pos]
+            # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
+            # available slot so its configured ordering applies before any PR is started, including at threads=1.
+            # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
+            while (n_out := max(len(running), chains_out())) < limit and time.time() >= next_auto:
+                slot = auto_slot(running)
+                if slot is None or start_pause():
+                    break
+                log = WORK / "logs" / f"run-{slot}.log"
+                say(f"auto slot ({n_out + 1}/{limit}; output: {log})")
+                launched = spawn_logged_current(log, "auto", "--land", allow_exec=not running)
+                if launched is None:
+                    break
+                p, pos = launched
+                running[slot] = [p, log, pos]
+                time.sleep(2)  # let the shared claim settle before another auto selection
             others = max(0, chains_out() - len(running))
             if others and others != last_others:
                 say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")

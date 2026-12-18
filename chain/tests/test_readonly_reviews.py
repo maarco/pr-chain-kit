@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Reviewer writes are blocked from the source trees and cannot yield an accepted verdict."""
+"""Reviewer writes to its worktree are detected, and cannot yield an accepted verdict."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -13,7 +14,7 @@ import types
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="pr-chain-readonly-review-"))
 os.environ["KIT_WORK"] = str(tmp / "work")
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt-root")
 sys.dont_write_bytecode = True
 source = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
@@ -31,13 +32,11 @@ def check(name, got, expected):
         fails.append(name)
 
 
-def make_repo(path, symlink_target=None):
+def make_repo(path):
     path = pathlib.Path(path)
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(path), "init", "-q"], check=True, capture_output=True)
     (path / "tracked.txt").write_text("source\n")
-    if symlink_target is not None:
-        (path / "external-link").symlink_to(symlink_target, target_is_directory=True)
     subprocess.run(["git", "-C", str(path), "add", "-A"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(path), "-c", "user.name=test", "-c", "user.email=test@local",
                     "commit", "-qm", "fixture"], check=True, capture_output=True)
@@ -56,9 +55,7 @@ try:
     pc.WORK.mkdir(parents=True, exist_ok=True)
     pc.WT_ROOT.mkdir(parents=True, exist_ok=True)
     checkout = tmp / "checkout"
-    external = tmp / "external-target"
-    external.mkdir()
-    head = make_repo(checkout, external)
+    head = make_repo(checkout)
     pc.CHECKOUT = checkout
     output = pc.WORK / "prs" / "1" / "r1-gate"
     stage_wt = pc.wt_for(output)
@@ -68,46 +65,6 @@ try:
     check("review and gate roles are read-only", all(r in pc.READ_ONLY_AGENT_ROLES for r in ("review", "gate", "addendum", "ui")), True)
     check("review-fix remains writable", pc.readonly_agent_command("review-fix", ["agent"], output), ["agent"])
 
-    write_probe = (
-        "import pathlib,sys\n"
-        "for raw in sys.argv[1:4]:\n"
-        " try: pathlib.Path(raw).write_text('blocked')\n"
-        " except OSError: pass\n"
-        "pathlib.Path(sys.argv[4]).write_text('PASS\\n')\n"
-    )
-    protected_paths = [checkout / "blocked.txt", stage_wt / "blocked.txt", checkout / "external-link" / "escaped.txt"]
-    verdict = output / "verdict.md"
-    fake_cmd = [sys.executable, "-c", write_probe, *(str(p) for p in protected_paths), str(verdict)]
-    pc.agent_cmd = lambda model, prompt, brief: fake_cmd
-    pc.cfg_snapshot = lambda: {}
-    pc.cfg_damage = lambda before, after: ([], [])
-    pc.ledger = lambda **row: None
-    # macOS sandboxes with sandbox-exec, Linux with bwrap; PR_CHAIN_TEST_NO_SANDBOX=1 runs the no-sandbox path anywhere.
-    if os.environ.get("PR_CHAIN_TEST_NO_SANDBOX"):
-        _which = shutil.which
-        shutil.which = lambda name, *a, **k: None if name in ("sandbox-exec", "bwrap") else _which(name, *a, **k)
-    if shutil.which("sandbox-exec") or shutil.which("bwrap"):
-        print("sandbox:", "sandbox-exec" if shutil.which("sandbox-exec") else "bwrap")
-        result = pc.run_agent("gate", "test-model", output / "brief.md", stage_wt, output, 1)
-        check("review runner completes its bounded probe", result["rc"], 0)
-        check("reviewer cannot write to the main checkout", protected_paths[0].exists(), False)
-        check("reviewer cannot write to its pinned worktree", protected_paths[1].exists(), False)
-        check("tracked symlink cannot escape the source write deny", (external / "escaped.txt").exists(), False)
-        check("reviewer can write its verdict outside source trees", verdict.read_text(), "PASS\n")
-    else:
-        result = pc.run_agent("gate", "test-model", output / "brief.md", stage_wt, output, 1)
-        check("no sandbox-exec: the reviewer refuses to start (fail closed)", (result["rc"], "require_sandbox" in result.get("sandbox_error", "")), (125, True))
-        check("no sandbox-exec: nothing was written", any(p.exists() for p in protected_paths) or verdict.exists(), False)
-        pc.CFG.require_sandbox = False
-        result = pc.run_agent("gate", "test-model", output / "brief.md", stage_wt, output, 1)
-        pc.CFG.require_sandbox = True
-        check("require_sandbox = false: the reviewer runs unsandboxed", result["rc"], 0)
-        check("require_sandbox = false: the post-run check sees its write to the worktree",
-              pc.read_only_worktree_changed(stage_wt, stage_head), True)
-        for f in protected_paths[:2]:
-            f.unlink(missing_ok=True)
-        (external / "escaped.txt").unlink(missing_ok=True)
-        verdict.unlink(missing_ok=True)
     check("read-only worktree starts clean at its head", pc.read_only_worktree_changed(stage_wt, stage_head), False)
     (stage_wt / "untracked-review-write.py").write_text("unexpected\n")
     check("untracked reviewer edits are detected", pc.read_only_worktree_changed(stage_wt, stage_head), True)

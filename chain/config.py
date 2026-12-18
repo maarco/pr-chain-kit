@@ -1,10 +1,10 @@
-"""One config file for everything project-specific: pr-chain.toml at the repo root (or $PR_CHAIN_CONFIG).
+"""Everything project-specific comes from one configuration folder: the config.json that $PR_CHAIN_CONFIG names
+(default ~/.config/pr-chain/config/config.json, written by `pr-chain init`). The kit's pr-chain.toml is only the stock
+settings a new folder starts from; it is never run.
 
 Importing this module reads nothing: CFG starts unconfigured, with every folder pointing at os.devnull. One call fills it.
   configure_standalone()      the bin/ scripts and `pr-chain init`: the file, then KIT_* / PR_CHAIN_* variables win over it
                               (a test or an operator can override one value without editing anything).
-  configure(settings, data_dir)  a host plugin: settings as a dict, every folder under data_dir; no
-                              environment variable and no file is read.
 Everything in the file is a default.
 
 Relative paths in the file resolve against the repo root; ~ expands. The neutral pr-chain.toml ships safe
@@ -12,11 +12,13 @@ defaults for new installations.
 """
 from __future__ import annotations
 
-import os
+import atexit
+import fcntl
 import json
 import ipaddress
 import logging
 import math
+import os
 import re
 import shutil
 import stat
@@ -24,10 +26,10 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import uuid
 from pathlib import Path
 
 import shared_config
-from atomic import write_json_atomic
 from dependencies import DEFAULT_DEP_AUTHORS, VALID_LAND_POLICIES
 from mise_env import keep_mise_home
 
@@ -45,16 +47,22 @@ def user_config_path() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain" / "pr-chain.toml"
 
 
+def user_manifest_path() -> Path:
+    """~/.config/pr-chain/config/config.json, where `pr-chain init` writes the configuration. Read at call time."""
+    return user_config_path().parent / "config" / "config.json"
+
+
 def state_home() -> Path:
     """The default folder for work + worktrees. Read at call time, not import."""
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "pr-chain"
 
 
 def _cfg_path() -> Path:
-    """PR_CHAIN_CONFIG, else <kit>/pr-chain.local.toml (a clone), else ~/.config/pr-chain/pr-chain.toml, else the template."""
+    """PR_CHAIN_CONFIG, else <kit>/pr-chain.local.toml (a clone), else ~/.config/pr-chain/config/config.json (what
+    `pr-chain init` writes), else an old ~/.config/pr-chain/pr-chain.toml (converted on first start), else the template."""
     if os.environ.get("PR_CHAIN_CONFIG"):
         return Path(os.environ["PR_CHAIN_CONFIG"])
-    for c in (ROOT / "pr-chain.local.toml", user_config_path()):
+    for c in (ROOT / "pr-chain.local.toml", user_manifest_path(), user_config_path()):
         if c.exists():
             return c
     return ROOT / "pr-chain.toml"
@@ -90,16 +98,16 @@ def parse_required_checks(
 def _sandbox_profiles(raw):
     """Validate the deliberately small, fail-closed profile format."""
     if not isinstance(raw, dict):
-        raise SystemExit("pr-chain.toml [agent].sandbox_profiles must be a table")
+        raise SystemExit("settings [agent].sandbox_profiles must be a table")
     profiles = {}
     fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend",
               "egress_allowlist"}
     for name, values in raw.items():
         if not isinstance(name, str) or not name or not isinstance(values, dict):
-            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} must be a named table")
+            raise SystemExit(f"settings sandbox profile {name!r} must be a named table")
         unknown = set(values) - fields
         if unknown:
-            raise SystemExit(f"pr-chain.toml sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
+            raise SystemExit(f"settings sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
         writable = values.get("writable", [])
         allowlist = values.get("env_allowlist")
         egress_allowlist = values.get("egress_allowlist")
@@ -171,6 +179,8 @@ class Cfg:
         standalone = folder is None
         repo = data.get("repo", {})
         acc = data.get("accounts", {})
+        if not isinstance(acc, dict):
+            raise SystemExit("settings [accounts] must be a table")
         paths = data.get("paths", {})
         labels = data.get("labels", {})
         chlog = data.get("changelog", {})
@@ -181,7 +191,7 @@ class Cfg:
         proj = data.get("project", {})
         notify = data.get("notify", {})
         if not isinstance(notify, dict):
-            raise SystemExit("pr-chain.toml [notify] must be a table")
+            raise SystemExit("settings [notify] must be a table")
         updates = data.get("updates", {})
         budgets = data.get("budgets", {})
         tools = data.get("tools", {})
@@ -202,7 +212,7 @@ class Cfg:
 
         self.slug = env.get("KIT_REPO") or repo.get("slug", "")
         if not isinstance(self.slug, str):
-            raise SystemExit("pr-chain.toml [repo] slug must be a string")
+            raise SystemExit("settings [repo] slug must be a string")
         self.owner, _, self.name = self.slug.partition("/")
         # unset, malformed or the template placeholder: not configured. Nothing crashes; callers check this flag.
         self.configured = bool(SLUG_RE.match(self.slug)) and self.slug != TEMPLATE_SLUG
@@ -222,7 +232,10 @@ class Cfg:
         if raw_checks:
             self.checks = parse_required_checks(raw_checks)
         else:
-            self.checks = tuple(acc.get("checks", []))
+            configured_checks = acc.get("checks", [])
+            if not isinstance(configured_checks, list) or any(not isinstance(check, str) for check in configured_checks):
+                raise SystemExit("settings accounts.checks must be an array of check names (strings)")
+            self.checks = tuple(configured_checks)
 
         if standalone:
             self.work_configured = _p(paths.get("work") or str(state_home() / "work"), near, fallback)  # what the file says, before any KIT_WORK override
@@ -237,7 +250,7 @@ class Cfg:
         self.board_config = _p(paths["board_config"], near, fallback) if paths.get("board_config") else ""
         allowed_hosts = board.get("allowed_hosts", [])
         if not isinstance(allowed_hosts, list) or any(not isinstance(host, str) or not host for host in allowed_hosts):
-            raise SystemExit("pr-chain.toml [board] allowed_hosts must be a list of nonempty host strings")
+            raise SystemExit("settings [board] allowed_hosts must be a list of nonempty host strings")
         self.board_allowed_hosts = tuple(host.lower() for host in allowed_hosts)
         self.lane_status_dir = _p(paths["lane_status_dir"], near, fallback) if paths.get("lane_status_dir") else None  # <dir>/*<pr>*/STATUS.md of other writers
         # models.json; commands.json and profiles.json are read from the same folder
@@ -251,7 +264,7 @@ class Cfg:
 
         self.ui_enabled = ui.get("enabled", True)
         if not isinstance(self.ui_enabled, bool):
-            raise SystemExit("pr-chain.toml [ui] enabled must be a boolean")
+            raise SystemExit("settings [ui] enabled must be a boolean")
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")
@@ -264,36 +277,36 @@ class Cfg:
         # [land]: "pr" lands each approved PR on its own; "batch" lands approved PRs together through one batch PR
         self.land_mode = land.get("mode", "pr")
         if self.land_mode not in ("pr", "batch"):
-            logging.getLogger(__name__).warning('pr-chain.toml [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
+            logging.getLogger(__name__).warning('settings [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
             self.land_mode = "pr"
         age = land.get("max_base_age_hours", 48)
         if type(age) not in (int, float) or not (math.isfinite(age) and age >= 0):
-            raise SystemExit(f"pr-chain.toml [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
+            raise SystemExit(f"settings [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
         self.max_base_age_hours = float(age)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
         # only a value from the file is checked: loading the defaults needs no git
         if land.get("batch_branch_prefix") and subprocess.run(
                 ["git", "check-ref-format", "--branch", f"{self.batch_branch_prefix}-x"], capture_output=True).returncode:
-            raise SystemExit(f"pr-chain.toml [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
+            raise SystemExit(f"settings [land] batch_branch_prefix = {self.batch_branch_prefix!r}: not a valid git branch prefix")
 
         self.gh = str(tools.get("gh") or "")  # [tools] gh: the gh binary; empty = the first gh on PATH
         deny_prefixes = agent.get("env_deny_prefixes", [])
         if not isinstance(deny_prefixes, list) or any(not isinstance(p, str) or not p for p in deny_prefixes):
-            raise SystemExit("pr-chain.toml [agent].env_deny_prefixes must be a list of nonempty strings")
+            raise SystemExit("settings [agent].env_deny_prefixes must be a list of nonempty strings")
         self.env_deny_prefixes = tuple(deny_prefixes)
         agent_env = agent.get("env", {})
         if not isinstance(agent_env, dict):
-            raise SystemExit("pr-chain.toml [agent].env must be a table")
+            raise SystemExit("settings [agent].env must be a table")
         self.agent_env = dict(agent_env)
         # [agent] env_allowlist: when set (even empty) a stage agent sees only these names plus [agent] env. None = off.
         allowlist = agent.get("env_allowlist")
         if allowlist is not None and (not isinstance(allowlist, list) or not all(isinstance(key, str) for key in allowlist)):
-            raise SystemExit("pr-chain.toml [agent].env_allowlist must be a list of names")
+            raise SystemExit("settings [agent].env_allowlist must be a list of names")
         self.env_allowlist = tuple(allowlist) if allowlist is not None else None
         self.agent_home = str(agent.get("home") or "")  # "per-stage": a fresh HOME for every stage agent; "" = the parent's
         controls = agent.get("supervised_controls", False)
         if not isinstance(controls, bool):
-            raise SystemExit("pr-chain.toml [agent].supervised_controls must be a boolean")
+            raise SystemExit("settings [agent].supervised_controls must be a boolean")
         self.supervised_controls = controls
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
@@ -301,7 +314,7 @@ class Cfg:
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
             if not isinstance(role, str) or not isinstance(name, str) or name not in self.sandbox_profiles:
-                raise SystemExit(f"pr-chain.toml [agent].stage_profiles.{role}: unknown sandbox profile {name!r}")
+                raise SystemExit(f"settings [agent].stage_profiles.{role}: unknown sandbox profile {name!r}")
 
         self.tripwire_file = _p(trip["settings_file"], near, fallback) if trip.get("settings_file") else None
 
@@ -322,15 +335,15 @@ class Cfg:
 
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):
-            raise SystemExit("pr-chain.toml [dependencies] must be a table")
+            raise SystemExit("settings [dependencies] must be a table")
         raw_dep_authors = deps.get("authors", list(DEFAULT_DEP_AUTHORS))
         if not isinstance(raw_dep_authors, list) or not all(isinstance(a, str) and a.strip() for a in raw_dep_authors):
-            raise SystemExit("pr-chain.toml [dependencies].authors must be a list of non-empty strings")
+            raise SystemExit("settings [dependencies].authors must be a list of non-empty strings")
         self.dep_authors = tuple(raw_dep_authors)
         dep_policy = deps.get("land_policy", "major_human")
         if dep_policy not in VALID_LAND_POLICIES:
             raise SystemExit(
-                f"pr-chain.toml [dependencies].land_policy = {dep_policy!r}: must be one of {', '.join(VALID_LAND_POLICIES)}"
+                f"settings [dependencies].land_policy = {dep_policy!r}: must be one of {', '.join(VALID_LAND_POLICIES)}"
             )
         self.dep_land_policy = dep_policy
         dep_paths_re = str(deps.get("human_paths_regex", "") or "")
@@ -338,11 +351,11 @@ class Cfg:
             try:
                 re.compile(dep_paths_re)
             except re.error as exc:
-                raise SystemExit(f"pr-chain.toml [dependencies].human_paths_regex is not a valid regex: {exc}") from None
+                raise SystemExit(f"settings [dependencies].human_paths_regex is not a valid regex: {exc}") from None
         self.dep_human_paths_re = dep_paths_re
 
 
-CFG = Cfg()                       # unconfigured: nothing is read until configure() or configure_standalone() runs
+CFG = Cfg()                       # unconfigured: nothing is read until configure_standalone() runs
 CONFIGURED = False                # set by either configure call
 CFG_PATH = None                   # the file configure_standalone() read; None for a host
 FLOW_FILE = CHAIN_DIR / "flow.json"
@@ -374,45 +387,157 @@ def _configure_manifest(path):
     return CFG
 
 
-def configure_standalone() -> Cfg:
-    """The bin/ scripts' entry: pr-chain.toml, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
-    path = _cfg_path()
-    if path.suffix.lower() == ".json":
-        return _configure_manifest(path.resolve())
-    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
-    CONFIGURED = True
-    CFG_PATH = path
-    if os.environ.get("PR_CHAIN_CONFIG") and not CFG_PATH.exists():
-        raise SystemExit(f"PR_CHAIN_CONFIG points at {CFG_PATH}, which does not exist")
-    data = tomllib.loads(CFG_PATH.read_text(encoding="utf-8")) if CFG_PATH.exists() else {}
-    CFG.load(data, env=dict(os.environ), near=CFG_PATH.parent, fallback=ROOT)
-    FLOW_FILE = Path(os.environ.get("PR_CHAIN_FLOW") or CHAIN_DIR / "flow.json")  # PR_CHAIN_FLOW: try a variant
-    # Prompt edits (board Save Prompt) go beside the config, so an installed kit keeps them across upgrades and a prompt
-    # nobody edited still updates with the kit. From a clone (config inside the kit) edits go to chain/prompts itself.
-    PROMPTS_USER = PROMPTS_BASE if ROOT in CFG_PATH.resolve().parents else CFG_PATH.resolve().parent / "prompts"
-    return CFG
-
-
-SEEDED = ".seeded.json"  # beside the seeded prompts: the kit prompt names already copied, so a deleted one stays deleted
-
-
-def seed_prompts(dest: Path) -> None:
-    """Copy each kit prompt into dest the first time that name is seen. An edited prompt is never overwritten and a
-    prompt the user deleted is never copied again; a prompt a later kit version adds is copied once. Safe to call every run."""
+def migrate_legacy_config(old: Path, destination: Path) -> Path:
+    """Convert legacy settings once, validating before publishing the new folder."""
+    old = old.expanduser().resolve()
+    destination = destination.expanduser().resolve()
     try:
-        cached = json.loads((dest / SEEDED).read_text())
-        done = set(cached) if isinstance(cached, list) and all(isinstance(name, str) for name in cached) else set()
-    except (OSError, ValueError):
-        done = set()
-    new = [f for f in sorted(PROMPTS_BASE.glob("*.md")) if f.name not in done]
-    if not new:
-        return
-    dest.mkdir(parents=True, exist_ok=True)
-    for f in new:
-        if not (dest / f.name).exists():
-            shutil.copyfile(f, dest / f.name)
-    write_json_atomic(dest / SEEDED, sorted(done | {f.name for f in new}))
+        settings = tomllib.loads(old.read_text(encoding="utf-8"))
+        paths = settings.setdefault("paths", {})
+        legacy_models_file = paths.pop("models_file", None)
+        source = (Path(os.environ["PR_CHAIN_MODELS_FILE"]) if os.environ.get("PR_CHAIN_MODELS_FILE")
+                  else _p(legacy_models_file or str(CHAIN_DIR / "models.json"), old.parent, ROOT))
+        # Relative paths used to resolve beside the TOML or in the kit.
+        for section, keys in (("repo", ("checkout", "python")),
+                              ("paths", ("lane_root", "lane_status_dir", "board_config")),
+                              ("ui", ("stack_script", "shoot_script", "term_shots_script", "playwright_browsers_path")),
+                              ("tripwire", ("settings_file",))):
+            for key in keys:
+                if settings.get(section, {}).get(key):
+                    path = _p(settings[section][key], old.parent, ROOT)
+                    # A virtual environment's interpreter is a symlink: resolving it would drop the environment.
+                    settings[section][key] = os.path.abspath(path) if key == "python" else str(path.resolve())
+        # Legacy batch-ready saves cannot land without shared claim records.
+        # Keep the old work untouched and create fresh siblings for the shared workflow.
+        old_work = Path(os.environ["KIT_WORK"]) if os.environ.get("KIT_WORK") else _p(
+            paths.get("work") or str(state_home() / "work"), old.parent, ROOT
+        )
+        work = destination.with_name(destination.name + "-work")
+        wt = destination.with_name(destination.name + "-wt")
+        if work.exists() or wt.exists():
+            suffix = uuid.uuid4().hex
+            work = work.with_name(f"{work.name}-{suffix}")
+            wt = wt.with_name(f"{wt.name}-{suffix}")
+        paths.update(work=str(work), worktree_root=str(wt))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            raise ValueError(f"shared config destination already exists: {destination}")
+        with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".legacy-config-") as scratch:
+            manifest = shared_config.create_manifest(Path(scratch) / "config", ROOT, settings)
+            target = manifest.parent / "models.json"
+            data = shared_config.read_object(target)
+            # v0.1.13 model_defaults uses these built-ins for missing/empty roles.
+            defaults = dict.fromkeys(("review", "fix", "build", "scout"), "haiku")
+            defaults.update(dict.fromkeys(("gate", "ui", "redesign", "escalate", "addendum"), "opus"))
+            roles = shared_config.read_object(source) if source.is_file() else {}
+            if unknown := roles.keys() - defaults.keys():
+                raise ValueError(f"models.role_models: unknown roles {', '.join(sorted(unknown))}")
+            data["role_models"] = {role: roles.get(role) or builtin for role, builtin in defaults.items()}
+            for key in ("commands", "profiles"):
+                file = source.with_name(key + ".json")
+                data[key] = shared_config.read_object(file) if file.is_file() else {}
+            for name, profile in data["profiles"].items():
+                if not isinstance(profile, dict) or profile.keys() - defaults.keys():
+                    raise ValueError(f"models.{name}: expected a mapping of known roles")
+                # The old board's write_models merged the profile into the current map.
+                data["profiles"][name] = {**data["role_models"],
+                                          **{role: value or defaults[role] for role, value in profile.items()}}
+            shared_config.write_json_atomic(target, data, indent=2, newline=True)
+            # Operator files the board reads beside the models: providers and the pricing override.
+            for extra in ("providers.json", "rates.json"):
+                if source.with_name(extra).is_file():
+                    shutil.copyfile(source.with_name(extra), manifest.parent / extra)
+            # Preserve prompt edits and the project guide, if present.
+            for prompt in (old.parent / "prompts").glob("*.md"):
+                target_prompt = manifest.parent / "prompts" / prompt.name
+                if target_prompt.is_file():
+                    shutil.copyfile(prompt, target_prompt)
+            guide = settings.get("project", {}).get("field_guide")
+            if guide:
+                source_guide = _p(guide, old.parent, ROOT)
+                if source_guide.is_file():
+                    shutil.copyfile(source_guide, manifest.parent / "prompts" / "project-field-guide.md")
+            sections, files, _, _ = shared_config.load_manifest(manifest)
+            shared_config.validate_workflow(sections["workflow"])
+            candidate = Cfg()
+            candidate.load(sections["settings"], env={}, near=manifest.parent, fallback=ROOT)
+            _load_flow(files["workflow"], candidate)
+            created = []
+            try:
+                for folder in (work, wt):
+                    folder.mkdir()
+                    created.append(folder)
+                # The operator's holds and stop switches live in the work folder: they must outlive the move.
+                for name in ("exclude.txt", "exclude-issues.txt", "NO-BUILD", "STOP", "board-config.json"):
+                    if old_work and (old_work / name).is_file():
+                        shutil.copy2(old_work / name, work / name)
+                # A pull request a person parked stays parked: that hold is read from this saved state, not from its label.
+                for saved in (old_work.glob("prs/*/STATE.json") if old_work else ()):
+                    try:
+                        state = json.loads(saved.read_text(encoding="utf-8"))
+                        held = {state.get(field) for field in ("operator_stopped", "status")}
+                    except (OSError, ValueError, TypeError, AttributeError):  # an unreadable save is not a hold
+                        continue
+                    if held & {True, "NEEDS-PERSON", "STUCK", "POLICY-HOLD"}:
+                        (work / "prs" / saved.parent.name).mkdir(parents=True)
+                        shutil.copy2(saved, work / "prs" / saved.parent.name / "STATE.json")
+                os.rename(manifest.parent, destination)
+            except BaseException:
+                for folder in reversed(created):
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise
+        return destination / "config.json"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise SystemExit(f"invalid legacy configuration: {exc}") from None
+
+
+def _legacy_probe(path: Path) -> bool:
+    # The old updater's compatibility check uses python -c SCRIPT <chain dir>.
+    # Its board activation check uses -c SCRIPT <release dir> with the stock TOML.
+    # Normal bin entry points have a script filename in argv[0].
+    if sys.argv[0] != "-c" or len(sys.argv) != 2:
+        return False
+    argument = Path(sys.argv[1]).resolve()
+    if argument == CHAIN_DIR:
+        if path != ROOT / "pr-chain.toml" and not (path.parent / "config" / "config.json").is_file():
+            destination = path.parent / "config"
+            if destination.exists():
+                raise SystemExit("invalid legacy configuration: config destination already exists")
+            if not os.access(path.parent, os.W_OK | os.X_OK):
+                raise SystemExit("invalid legacy configuration: directory containing pr-chain.toml is not writable")
+        return True
+    return argument == ROOT and path == ROOT / "pr-chain.toml"
+
+
+def configure_standalone() -> Cfg:
+    """Load the configuration folder, converting an old install on first use."""
+    path = _cfg_path().expanduser().resolve()
+    if path.suffix.lower() == ".json":
+        return _configure_manifest(path)
+    if path.suffix.lower() != ".toml":
+        raise SystemExit("pr-chain: no configuration yet. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
+    destination = path.parent / "config"
+    manifest = destination / "config.json"
+    if _legacy_probe(path):
+        if manifest.is_file() and path != ROOT / "pr-chain.toml":
+            return _configure_manifest(manifest)
+        scratch = tempfile.TemporaryDirectory(prefix="pr-chain-legacy-probe-")
+        atexit.register(scratch.cleanup)
+        return _configure_manifest(migrate_legacy_config(path, Path(scratch.name) / "config"))
+    converted = False
+    if not manifest.is_file():
+        if not path.is_file() or path == ROOT / "pr-chain.toml":
+            raise SystemExit("pr-chain: no configuration yet. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
+        with (path.parent / ".config-migration.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not manifest.is_file():
+                migrate_legacy_config(path, destination)
+                converted = True
+    service_start = Path(sys.argv[0]).name in {"pr-chain-loop", "pr-chain-board"}
+    if converted or service_start or sys.stderr.isatty():
+        print(f"pr-chain: configuration now lives at {manifest}; the pr-chain.toml is no longer read.",
+              file=sys.stderr, flush=True)
+    return _configure_manifest(manifest)
 
 
 def ensure_standalone() -> Cfg:
@@ -422,9 +547,7 @@ def ensure_standalone() -> Cfg:
 
 
 def _updates_table():
-    if SHARED_CONFIG is not None:
-        return shared_config.read_object(SHARED_PATHS["settings"]).get("updates", {})
-    return tomllib.loads(CFG_PATH.read_text(encoding="utf-8")).get("updates", {})
+    return shared_config.read_object(SHARED_PATHS["settings"]).get("updates", {})
 
 
 def updates_enabled() -> bool:
@@ -455,41 +578,25 @@ def updates_check_interval_seconds() -> int:
     return default
 
 
-def configure(settings: dict, data_dir) -> Cfg:
-    """The host plugin's entry: settings as a dict, every folder under data_dir. Reads no environment
-    variable and no file, so two installs on one host never share settings or folders."""
-    global CFG_PATH, FLOW_FILE, PROMPTS_USER, CONFIGURED, SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS
-    SHARED_CONFIG, SHARED_PATHS, SHARED_PROMPTS = None, {}, {}
-    CONFIGURED = True
-    data = Path(data_dir)
-    CFG.load(dict(settings or {}), env={}, near=data, fallback=data, folder=data)
-    CFG_PATH = None
-    FLOW_FILE = CHAIN_DIR / "flow.json"
-    PROMPTS_USER = data / "prompts"
-    seed_prompts(PROMPTS_USER)
-    return CFG
-
-
 def prompt_file(name: str) -> Path:
     """The prompt the chain uses: the user's edited copy when there is one, else the kit's."""
-    if SHARED_CONFIG is not None:
-        return SHARED_PROMPTS[name]
-    mine = PROMPTS_USER / name
-    return mine if mine.is_file() else PROMPTS_BASE / name
+    return SHARED_PROMPTS[name]
 
 
 def prompt_names() -> list:
-    if SHARED_CONFIG is not None:
-        return sorted(SHARED_PROMPTS)
-    return sorted({f.name for d in (PROMPTS_BASE, PROMPTS_USER) if d.is_dir() for f in d.glob("*.md") if f.is_file()})
+    return sorted(SHARED_PROMPTS)
 
 
 def load_flow() -> dict:
-    """flow.json with pr-chain.toml [limits] applied on top (the flow itself always comes from the kit)."""
-    flow = json.loads(FLOW_FILE.read_text())
-    for k, v in CFG.limits.items():
+    """flow.json with settings [limits] applied on top (the flow itself always comes from the kit)."""
+    return _load_flow(FLOW_FILE, CFG)
+
+
+def _load_flow(path, cfg):
+    flow = json.loads(path.read_text())
+    for k, v in cfg.limits.items():
         if k not in flow["limits"]:
-            raise SystemExit(f"pr-chain.toml [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
+            raise SystemExit(f"settings [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v
     agent_limit(flow["limits"]["agent_timeout_minutes"]["value"], "agent_timeout_minutes")
     agent_limit(flow["limits"]["daily_token_cap"]["value"], "daily_token_cap")
@@ -519,10 +626,7 @@ def agent_timeout(flow_timeout, override):
 
 
 def kit_env_defaults():
-    """os.environ.setdefault calls so the vendored agent-kit kit.py picks the toml up unchanged. Does nothing under a host
-    (configure() was called): a host's settings never go into the process environment."""
-    if CONFIGURED and CFG_PATH is None:
-        return
+    """os.environ.setdefault calls so the vendored agent-kit kit.py picks the toml up unchanged."""
     for k, v in (("KIT_REPO", CFG.slug), ("KIT_CHECKOUT", str(CFG.checkout)),
                  ("KIT_PYTHON", str(CFG.python)), ("KIT_MERGER", CFG.merger),
                  ("KIT_CHECKS", "json:" + json.dumps(CFG.checks)),

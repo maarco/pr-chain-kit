@@ -1,4 +1,5 @@
 """A stage switch rejects provider commands whose local version probe fails."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -11,7 +12,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="provider-exit--prc"))
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["PR_CHAIN_MODELS_FILE"] = str(TMP / "models.json")
 os.environ["KIT_WORK"] = str(TMP / "work")
 loader = importlib.machinery.SourceFileLoader("board77exit", str(ROOT / "bin/pr-chain-board"))

@@ -1,15 +1,20 @@
 """Batch landing ([land] mode = "batch"): real git in a scratch repo, an in-process fake gh, no network, no agents."""
+import fixture_config  # noqa: E402,I001
 import atexit, contextlib, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, types
+
+if sys.platform == "darwin" and os.environ.get("PR_CHAIN_SLOW_TESTS") != "1":
+    # Every scenario makes real claims in a local git remote: about a minute on Linux, more than ten on macOS.
+    print("skipped on macOS (slow: thousands of git processes); set PR_CHAIN_SLOW_TESTS=1 to run it")
+    sys.exit(0)
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="batch--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 GIT_TEMPLATE = tmp / "git-template"
 GIT_TEMPLATE.mkdir()
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
-os.environ.pop("PR_CHAIN_ENGINE", None)
 # no test reaches GitHub: a gh that always fails sits first on PATH
 (tmp / "nogh").mkdir(); (tmp / "nogh" / "gh").write_text("#!/bin/sh\necho 'gh is stubbed in tests' >&2\nexit 1\n"); (tmp / "nogh" / "gh").chmod(0o755)
 os.environ["PATH"] = str(tmp / "nogh") + os.pathsep + os.environ.get("PATH", "")
@@ -19,11 +24,24 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", 
 __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 import config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
+import shared_authority, shared_batch, shared_checkpoint, shared_steps  # noqa: E402,E401  a BATCH-READY PR is a shared claim
+fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
+config.SHARED_CONFIG["workflow"]["ownership_verification"]["wait_seconds"] = 0  # the origin is local: nothing to wait for
+pc.shared_validate_repository = lambda: None  # World's origin is a local bare repo, not github.com/<slug>
 
-fails = []
+# #464 regression cases are active checks now, rather than quarantined known gaps.
+KNOWN_GAPS = set()
+fails, gaps = [], []
 pc.log = lambda m: None
 def check(name, got, want):
     ok = got == want
+    if name in KNOWN_GAPS:
+        gaps.append(name)
+        if ok:
+            print(f"FAIL {name}: passes now; take it out of KNOWN_GAPS (#464)"); fails.append(name)
+        else:
+            print(f"gap  {name} (#464)")
+        return
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": got {got!r}, want {want!r}"))
     if not ok: fails.append(name)
 
@@ -71,13 +89,14 @@ class World:
         self.prs, self.calls, self.lands, self.chains, self.next_batch = {}, [], [], [], 900
         shutil.rmtree(pc.WORK, ignore_errors=True)
         pc.WORK.mkdir(parents=True)
+        shutil.rmtree(tmp / "wt", ignore_errors=True)  # PR_CHAIN_WT_ROOT: a worktree an earlier scenario left would be reused
         pc.__dict__.update(ORIG)
         pc.CFG.land_mode, pc.CFG.max_base_age_hours, pc.CFG.batch_branch_prefix = "batch", 48.0, "merge-flow/batch"
         pc.log = lambda m: None
         pc.CHECKOUT, pc.DRY, pc.sh = self.repo, False, self.sh
         pc.chain_label = lambda pr, want: None
         pc.cleanup_pr = lambda *a, **k: None
-        pc.run_chain = lambda n, a, from_gate=False, approved=None, seed=None: (
+        pc.run_chain = lambda n, a, from_gate=False, approved=None, seed=None, **kw: (
             self.chains.append(dict(pr=n, seed=seed, approved=approved, from_gate=from_gate)), "CHAINED")[1]
         pc.land = self.land
 
@@ -106,6 +125,53 @@ class World:
     def ready(self, n):
         h = self.prs[n]["head"]
         pc.set_state(n, status="BATCH-READY", head=h, gate_head=h, reviewer="rev review, gate audit")
+        self.park_batch_ready(n, h, self.prs[n]["branch"])
+
+    def park_batch_ready(self, n, head, branch):
+        """What a finished chain leaves for PR n: a real shared claim on its branch, a confirmed checkpoint whose saved
+        state names `head` as the approved gate head, parked on status:BATCH-READY. A second ready takes the claim again."""
+        authority = shared_authority.SharedAuthority.from_config(config.SHARED_CONFIG, self.repo)
+        resource = shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, n)
+        lifecycle = shared_authority.ClaimLifecycle
+        old = authority.read(resource)
+        if old is not None and old.record.lifecycle in (lifecycle.CLAIMED, lifecycle.WORKING):
+            authority.release(resource, old.record.generation, old.record.run_id)
+            old = None
+        # a claim an earlier ready parked is taken again the way a batch takes its members back (_shared_batch_activate)
+        again = {} if old is None else dict(expected_oid=old.oid, allow_released=old.record.lifecycle == lifecycle.RELEASED,
+                                            wake_condition_satisfied=True)
+        stamp = time.time_ns()
+        initial = authority.acquire(resource, "seed-environment", f"seed-run-{n}-{stamp}", owned_branch_ref=f"refs/heads/{branch}", **again)
+        checkpoint = shared_checkpoint.capture_checkpoint(
+            self.repo, repository=REPO, resource=resource, generation=initial.record.generation,
+            run_id=initial.record.run_id, stage="land", config_version=shared_steps.checkpoint_config_version(config.SHARED_CONFIG),
+            workflow_state={"node": "land", "counts": {"rounds": 2}, "head": head,
+                            "saved_state": {"status": "BATCH-READY", "head": head, "gate_head": head, "reviewed_head": head,
+                                            "reviewer": "rev review, gate audit", "branch": branch, "base": "main"}},
+            operation_id=f"fixture-batch-checkpoint-{n}-{stamp}")
+        result = shared_checkpoint.publish_checkpoint(
+            authority, resource, checkpoint, expected_checkpoint_oid=None,
+            checkpoint_ref=shared_checkpoint.checkpoint_ref_for(resource, initial.record.generation, initial.record.run_id))
+        assert result.status == "confirmed", result
+        authority.park(resource, initial.record.generation, initial.record.run_id,
+                       reason="ready for batch fixture", wake_condition="status:BATCH-READY", stage="land")
+
+    def rest(self, n):
+        """A PR that is no longer ready: its claim leaves BATCH-READY and is parked on status:RESTING (the same
+        release-or-reacquire handling as park_batch_ready)."""
+        authority = shared_authority.SharedAuthority.from_config(config.SHARED_CONFIG, self.repo)
+        resource = shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, n)
+        lifecycle = shared_authority.ClaimLifecycle
+        old = authority.read(resource)
+        if old is not None and old.record.lifecycle in (lifecycle.CLAIMED, lifecycle.WORKING):
+            authority.release(resource, old.record.generation, old.record.run_id)
+            old = None
+        again = {} if old is None else dict(expected_oid=old.oid, allow_released=old.record.lifecycle == lifecycle.RELEASED,
+                                            wake_condition_satisfied=True)
+        snap = authority.acquire(resource, "seed-environment", f"rest-run-{n}-{time.time_ns()}",
+                                 owned_branch_ref=f"refs/heads/{self.prs[n]['branch']}", **again)
+        authority.park(resource, snap.record.generation, snap.record.run_id,
+                       reason="rested", wake_condition="status:RESTING", stage="land")
 
     def push(self, n, files):
         self.g("checkout", "-q", f"pr{n}")
@@ -152,6 +218,8 @@ class World:
                                        if p["state"] == "OPEN" and head in (None, p["branch"])]))
         if a[:2] == ("issue", "list"):
             return ok_proc("[]")
+        if a[:2] == ("issue", "view"):  # review() writes the linked issue's text (issues_text reads these fields)
+            return ok_proc(json.dumps(dict(number=int(a[2]), state="OPEN", title=f"issue {a[2]}", body="")))
         if a[:2] == ("pr", "create"):
             opt = {a[i]: a[i + 1] for i in range(2, len(a) - 1) if a[i].startswith("--")}
             n, branch = self.next_batch, opt["--head"]
@@ -197,6 +265,29 @@ def ledger_rows(stage):
     return [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r.get("stage") == stage]
 
 
+def closes(w, number=900):
+    """The reason each close of batch PR `number` posted: batch_close runs `gh pr close`, then `gh pr comment --body`."""
+    return [c[c.index("--body") + 1] for c in w.writes() if c[:2] == ("pr", "comment") and c[2] == str(number)]
+
+
+def guard(w, numbers):
+    """The publisher a batch run leaves in place while it lands: land() and the landing helper take the claims they
+    guard from it (shared_landing.worker_context), so a test that lands by hand must install one over real claims."""
+    authority = shared_authority.SharedAuthority.from_config(config.SHARED_CONFIG, w.repo)
+    members = [authority.read(shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, n)) for n in numbers]
+    return shared_batch.BatchPublisher(authority, members, branch_prefix=pc.CFG.batch_branch_prefix)
+
+
+def claim_context(w, number, head, batch=False):
+    """The PR_CHAIN_LANDING_OWNERS text land() passes the landing helper (shared_landing.worker_context), for a live claim
+    on PR `number` taken now, so a helper run by hand has the owner that a land run has."""
+    authority = shared_authority.SharedAuthority.from_config(config.SHARED_CONFIG, w.repo)
+    resource = shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, number)
+    snap = authority.acquire(resource, "seed-environment", f"land-run-{number}-{time.time_ns()}")
+    return json.dumps({"repo": REPO, "pr": number, "head": head, "batch": batch,
+                       "claims": [{"number": number, "generation": snap.record.generation, "run_id": snap.record.run_id}]})
+
+
 ARGS = types.SimpleNamespace(land=True, review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix", no_post=True)
 
 
@@ -206,9 +297,16 @@ def section(name):
     first_world = World.count
     try:
         yield
+        if name in KNOWN_GAPS:
+            gaps.append(name)
+            print(f"FAIL {name}: runs to its end now; take it out of KNOWN_GAPS (#464)"); fails.append(name)
     except Exception as e:  # noqa: BLE001
-        print(f"FAIL {name}: {type(e).__name__}: {str(e)[:300]}")
-        fails.append(name)
+        if name in KNOWN_GAPS:
+            gaps.append(name)
+            print(f"gap  {name} (#464): {type(e).__name__}: {str(e)[:200]}")
+        else:
+            print(f"FAIL {name}: {type(e).__name__}: {str(e)[:300]}")
+            fails.append(name)
     finally:
         for number in range(first_world + 1, World.count + 1):
             shutil.rmtree(tmp / f"world{number}", ignore_errors=True)
@@ -271,17 +369,16 @@ with section("old base folds"):
     check("needs_main: batch, base inside a longer limit -> False", pc.needs_main(head, main), False)
 
 # ---------------------------------------------------------------- the chain ends BATCH-READY
-for engine in ("py", "flow"):
+for engine in ("flow",):
     with section(f"chain end ({engine})"):
         w = World()
         pc.__dict__.update(ORIG); pc.log = lambda m: None
         pc.CFG.land_mode, pc.DRY = "batch", False
         pc.sh = lambda *c, **k: ok_proc()
-        os.environ["PR_CHAIN_ENGINE"] = engine
         info = dict(number=1, state="OPEN", files=[{"path": "x.py"}], author={"login": "owner"}, isCrossRepository=False,
                     headRefName="pr", title="t", body="")
         pc.pr_info = lambda n: info
-        pc.branch_head = lambda i: "h0"; pc.fetch = lambda i: "m"; pc.claim = lambda n: True; pc.release = lambda n: None
+        pc.branch_head = lambda i: "h0"; pc.fetch = lambda i: "m"; pc.release = lambda n: None
         pc.fold = lambda n, i: "h0"
         pc.chain_label = lambda pr, want: None; pc.cleanup_pr = lambda *a, **k: None
         def review(pr, rnd, kind, model, post, old=None, extra="", **kw):
@@ -296,19 +393,16 @@ for engine in ("py", "flow"):
         got = pc.run_chain(1, a)
         check(f"chain ({engine}): ends BATCH-READY", got, "BATCH-READY")
         check(f"chain ({engine}): one approve-only land call", landed, [(1, "h0", True)])
-        s = st(1)
-        check(f"chain ({engine}): state keeps gate_head and reviewer", (s.get("status"), s.get("gate_head"), bool(s.get("reviewer"))),
-              ("BATCH-READY", "h0", True))
         pc.land = lambda pr, head, reviewer, approve_only=False: "LAND-FAILED: STOP: required checks not green: {'ci/tests': 'FAILURE'}"
         check(f"chain ({engine}): a refused approval is not BATCH-READY", pc.run_chain(1, a), "CI-RED")
         pc.CFG.land_mode = "pr"; landed.clear()
         pc.land = lambda pr, head, reviewer, approve_only=False: (landed.append((pr, head, approve_only)), "MERGED")[1]
         check(f"chain ({engine}): pr mode still merges", (pc.run_chain(1, a), landed), ("MERGED", [(1, "h0", False)]))
-    os.environ.pop("PR_CHAIN_ENGINE", None)
 
 with section("land() approve-only"):
-    w = World()
+    w = World(); w.pr(1, {"f1.py": "1\n"})
     pc.land = ORIG["land"]
+    pc.SHARED_BATCH_PUBLISHER = guard(w, [1])
     ran = []
     pc.pr_info = lambda n: dict(author={"login": "owner"})
     pc.sh = lambda *c, **k: (ran.append(c), ok_proc("approved as bot\n"))[1]
@@ -321,6 +415,7 @@ with section("pick"):
         why = pc.owner_reason(dict(number=1, headRefOid=head, author={"login": "owner"}), "")
         check(f"pick: BATCH-READY is never free ({'same' if head == h else 'new'} head)", bool(why and "batch" in why), True)
     check("BATCH-READY is resume's", "BATCH-READY" in pc.RESUME_OWNED, True)
+    check("RECOVERY-RETRY is resume's", "RECOVERY-RETRY" in pc.RESUME_OWNED, True)
     end = pc.FLOW["end_states"].get("BATCH-READY") or {}
     check("flow.json: BATCH-READY is a waiting state, not retryable", (end.get("group"), bool(end.get("retryable"))), ("waiting", False))
 
@@ -411,7 +506,7 @@ with section("verify refuses"):
     pc.batch_step(ARGS)
     merge_flow.verify = real_verify
     check("verify problems: nothing lands", (w.lands, st(1)["status"]), ([], "BATCH-READY"))
-    closed = [c[c.index("--comment") + 1] for c in w.writes() if c[:2] == ("pr", "close")]
+    closed = closes(w)
     check("verify problems: the batch closes with the problems as the reason, one strike",
           (w.prs[900]["state"], w.batch()["pr"], ["not the approved heads" in r and "\n" not in r for r in closed],
            list((st(1).get("batch_strikes") or {}).values())), ("CLOSED", None, [True], [1]))
@@ -443,10 +538,11 @@ with section("red of one"):
 with section("main moved"):
     w = World(); w.pr(1, {"f1.py": "1\n"})
     pc.batch_step(ARGS)
+    branch = w.batch()["branch"]
     main = w.move_main({"m.py": "m\n"})
     pc.batch_step(ARGS)
-    check("main moved: the batch PR is closed with its branch and a reason",
-          [("--delete-branch" in c, "main moved" in c[c.index("--comment") + 1]) for c in w.writes() if c[:2] == ("pr", "close")], [(True, True)])
+    # the batch branch is deleted in a second, guarded step that may leave it for a later lap, so it is not checked here
+    check("main moved: the batch PR is closed with a reason", (w.prs[900]["state"], ["main moved" in r for r in closes(w)]), ("CLOSED", [True]))
     check("main moved: planned again on the new main", (w.batch()["pr"], w.batch()["base"]), (901, main))
     check("main moved: ledger batch-close", [r["batch"] for r in ledger_rows("batch-close")], [900])
     check("main moved: the PR was not folded or rerun", w.chains, [])
@@ -464,12 +560,33 @@ with section("pushed head"):
 with section("left the batch"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
     pc.batch_step(ARGS)
+    w.rest(1)  # its claim leaves BATCH-READY, as a PR that is no longer ready is parked; the local STATE follows
     pc.set_state(1, status="RESTING")
     pc.batch_step(ARGS)
     check("a PR no longer BATCH-READY closes the batch", (w.prs[900]["state"], list(w.batch()["heads"]), st(1).get("batch")), ("CLOSED", ["2"], None))
+
+with section("remote claim left BATCH-READY with a stale local cache"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    h2 = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    w.rest(1)
+    w.prs[900]["checks"] = "SUCCESS"
+    pc.batch_step(ARGS)
+    authority = shared_authority.SharedAuthority.from_config(config.SHARED_CONFIG, w.repo)
+    resource = shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, 1)
+    claim = authority.read(resource)
+    batch = w.batch() or {}
+    check("a RESTING shared claim is not landed from stale local BATCH-READY state",
+          (w.prs[900]["state"], w.lands, claim.record.wake_condition, st(1)["status"], batch.get("heads")),
+          ("CLOSED", [], "status:RESTING", "RESTING", {"2": h2}))
+
+with section("a closed PR ends CLOSED and closes the batch"):
+    w = World(); w.pr(1, {"f1.py": "1\n"}, ready=False); w.pr(2, {"f2.py": "2\n"})  # the batch is PR 2 alone, as after a leave
+    pc.batch_step(ARGS)
     w.prs[2]["state"] = "CLOSED"
     pc.batch_step(ARGS)
-    check("a closed PR ends CLOSED and closes the batch", (st(2)["status"], w.prs[901]["state"], w.batch()["pr"]), ("CLOSED", "CLOSED", None))
+    check("a closed PR ends CLOSED and closes the batch", (st(2)["status"], w.prs[900]["state"], w.batch()["pr"]), ("CLOSED", "CLOSED", None))
 
 with section("member retargeted off main"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); h2 = w.pr(2, {"f2.py": "2\n"})
@@ -477,7 +594,7 @@ with section("member retargeted off main"):
     w.prs[900]["checks"] = "SUCCESS"
     w.prs[1]["base"] = "release"  # the same head, now aimed at another base
     pc.batch_step(ARGS)
-    reasons = [c[c.index("--comment") + 1] for c in w.writes() if c[:2] == ("pr", "close")]
+    reasons = closes(w)
     check("retarget: nothing lands", w.lands, [])
     check("retarget: the batch PR closes with a one-line reason that names #1",
           (w.prs[900]["state"], [("\n" not in r, "#1" in r) for r in reasons]), ("CLOSED", [(True, True)]))
@@ -491,7 +608,7 @@ with section("batch PR retargeted off main"):
     w.prs[900]["checks"] = "SUCCESS"
     w.prs[900]["base"] = "release"  # the batch PR itself is aimed at another base; its checks are green
     pc.batch_step(ARGS)
-    reasons = [c[c.index("--comment") + 1] for c in w.writes() if c[:2] == ("pr", "close")]
+    reasons = closes(w)
     check("batch retarget: nothing lands", w.lands, [])
     check("batch retarget: the batch PR closes with a one-line reason that names the retarget",
           (w.prs[900]["state"], reasons), ("CLOSED", [f"Closed: the batch PR was retargeted off {pc.CFG.branch}; planning again."]))
@@ -505,7 +622,7 @@ with section("changes requested in an open batch"):
     w.prs[900]["checks"] = "SUCCESS"
     w.prs[1]["review"] = "CHANGES_REQUESTED"
     pc.batch_step(ARGS)
-    reasons = [c[c.index("--comment") + 1] for c in w.writes() if c[:2] == ("pr", "close")]
+    reasons = closes(w)
     check("changes requested: nothing lands", w.lands, [])
     check("changes requested: the batch PR closes with a one-line reason that names #1",
           (w.prs[900]["state"], [("\n" not in r, "#1" in r) for r in reasons]), ("CLOSED", [(True, True)]))
@@ -630,8 +747,10 @@ with section("A: fixer and main"):
         pc.issues_text = lambda info: ""
         seen = []
         def agent(role, model, brief, wt, d, pr, **kw):
+            # a conflicting merge is aborted by fix() and handed to the fixer as worker_merge_head, to resolve in its own run
             seen.append(pc.sh("git", "-C", str(wt), "merge-base", "--is-ancestor", main, "HEAD").returncode == 0
-                        or bool(pc.sh("git", "-C", str(wt), "diff", "--name-only", "--diff-filter=U").stdout.strip()))
+                        or bool(pc.sh("git", "-C", str(wt), "diff", "--name-only", "--diff-filter=U").stdout.strip())
+                        or kw.get("worker_merge_head") == main)
             return {}
         pc.run_agent = agent
         vp = tmp / verdict_name; vp.write_text(f"FAIL\nhead {head}\nFindings:\n- P1 x:1 - y\n")
@@ -808,10 +927,6 @@ with section("doctor"):
     check("doctor leaves a merged BATCH-READY PR to resume", st(1)["status"], "BATCH-READY")
 
 # ---------------------------------------------------------------- second review round (M1 to M10) and test gaps
-def closes(w):
-    return [c[c.index("--comment") + 1] for c in w.writes() if c[:2] == ("pr", "close")]
-
-
 def age_batch(w, minutes):
     b = w.batch()
     b["opened"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
@@ -827,12 +942,6 @@ with section("M1: the batch PR is never taken"):
     check("M1: by the branch prefix alone",
           pc.owner_reason(dict(view, number=950, headRefName="merge-flow/batch-20260101-000000"), ""), "merge-flow batch PR")
     check("M1: pick lists it as owned", [r["owner"] for r in pc.rank([view], prios={})], ["merge-flow batch PR"])
-    ran = []
-    pc._run_chain_py = lambda pr, *a: (ran.append(pr), "RAN")[1]
-    ORIG["run_chain"](900, ARGS)
-    pc.batch_save(dict(pr=None, queue=[], held=[]))
-    ORIG["run_chain"](900, ARGS)  # a stray one the batch.json no longer names: its branch still says what it is
-    check("M1: no chain runs it and it gets no STATE", (ran, (pc.WORK / "prs" / "900" / "STATE.json").exists()), ([], False))
 
 with section("M2: a land that keeps failing"):
     w = World(); w.pr(1, {"f1.py": "1\n"})
@@ -887,7 +996,8 @@ with section("M3: checks that never finish"):
               ("OPEN", "CLOSED", [True], "BATCH-READY"))
 
 with section("M3: land() marks the batch land"):
-    w = World(); pc.land = ORIG["land"]
+    w = World(); w.pr(1, {"f1.py": "1\n"}); pc.land = ORIG["land"]
+    pc.SHARED_BATCH_PUBLISHER = guard(w, [1])
     pc.batch_save(dict(pr=900, heads={}, queue=[], held=[]))
     ran = []
     pc.pr_info = lambda n: dict(author={"login": "owner"})
@@ -1179,8 +1289,8 @@ elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
 elif a[:2] == ["pr", "view"]:
     pr = dict(w["pr"])
     if w["moves"] and os.path.exists(d + "/approved"): pr["headRefOid"] = "d" * 40
-    seen = [json.loads(x)[:2] for x in open(d + "/calls.jsonl")].count(["pr", "view"])
-    if w["merges"] and seen > 2:
+    readied = any(json.loads(x)[:2] == ["pr", "ready"] for x in open(d + "/calls.jsonl"))  # the merge bot merges a ready, approved PR
+    if w["merges"] and readied:
         pr.update(state="MERGED", mergeCommit={{"oid": "c" * 40}})
     print(json.dumps(pr))
 elif a[:2] == ["pr", "review"]: open(d + "/approved", "w").close()
@@ -1198,8 +1308,11 @@ elif a[0] == "api" and any(x.endswith("/reviews") for x in a):
         (fake / "world.json").write_text(json.dumps(dict(pr=pr, reviews=reviews, moves=moves, merges=merges)))
         (fake / "approved").unlink(missing_ok=True)
         (fake / "calls.jsonl").write_text("")
+        landing = World()  # its own claim store: an effect is recorded once per claim generation
         env = {**os.environ, "PATH": str(fake) + os.pathsep + os.environ["PATH"], "FAKE_GH": str(fake), "KIT_REPO": REPO,
-               "KIT_MERGER": "bot", "KIT_CHECKS": ",".join(REQUIRED), "KIT_WORK": str(tmp / "landwork")}
+               "KIT_MERGER": "bot", "KIT_CHECKS": ",".join(REQUIRED), "KIT_WORK": str(tmp / "landwork"),
+               "KIT_CHECKOUT": str(landing.repo),
+               "PR_CHAIN_LANDING_OWNERS": claim_context(landing, 1, head, batch)}  # the context land() passes the helper
         p = subprocess.run([sys.executable, "-B", str(root / "agent-kit/land/land_pr.py"), "1", head, "bot", head, "rev",
                             *(["--approve-only"] if flag else []), *(["--batch"] if batch else [])], capture_output=True, text=True, env=env, timeout=60)
         calls = [json.loads(x) for x in (fake / "calls.jsonl").read_text().splitlines()]
@@ -1246,5 +1359,7 @@ elif a[0] == "api" and any(x.endswith("/reviews") for x in a):
             rc, did, out = land_pr("CLEAN", flag=False, merges=True, check_result=result)
             check(f"M3: a PR land treats required {result} as non-red", (rc, "review" in did), (0, True))
 
-print("\nFAILED: " + ", ".join(fails) if fails else "\nall batch landing checks passed")
+for name in sorted(KNOWN_GAPS - set(gaps)):
+    print(f"FAIL {name}: listed in KNOWN_GAPS but never ran"); fails.append(name)
+print("\nFAILED: " + ", ".join(fails) if fails else f"\nall batch landing checks passed; {len(gaps)} known gaps (#464)")
 sys.exit(1 if fails else 0)

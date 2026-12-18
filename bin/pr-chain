@@ -65,6 +65,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import urlencode
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
@@ -74,13 +75,9 @@ import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
-import agent_mailbox  # noqa: E402
-import agent_registry  # noqa: E402
-import agent_scope  # noqa: E402
 import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
-import recovery  # noqa: E402  opted-in stage agent recovery
 import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
@@ -101,8 +98,9 @@ if not _hosted:
 sys.path.insert(0, str(ROOT / "agent-kit"))
 import kit  # noqa: E402
 kit.configure(CFG)
-CHECKS = kit.CHECKS  # the flow engine and handwritten path share the configured required checks
+CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
+import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
 class IssueBudgetStop(Exception):
@@ -244,8 +242,6 @@ def issue_budget_check(pr, role):
             die(pr, "NEEDS-PERSON", detail)
             raise IssueBudgetStop(detail)
 
-CHAIN = ROOT / "chain"                          # the engine folder: flow.json, prompts/, models.json, ...
-PROMPTS = config.PROMPTS_BASE  # read prompts through config.prompt_file(): a user-edited copy wins
 WORK = kit.WORK
 # Every chain worktree lives in one folder, so disk use is in one place.
 WT_ROOT = CFG.worktree_root
@@ -292,16 +288,35 @@ DRY = False
 SHARED_OWNER = None               # installed only after the split workflow verifies its claim
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
+SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
 SHARED_OPERATION_SCOPE = "startup"
 SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
 SHARED_ACTIVE_LOCK = threading.RLock()
 SHARED_ACTIVE_WORKER = (None, None)
 MARK = "<!-- pr-chain:"                     # every comment the chain posts starts with this, so it is never read as human feedback
-SHOTS_BRANCH = "pr-chain-shots"             # orphan branch that only holds screenshots for human-gate comments
-SHOTS_REPO = WORK / "shots-repo"
+EVENT_MARK = "<!-- pr-chain-event:"          # shared_visibility ends each status comment of the shared workflow with this
+
+
+def chain_wrote(body):
+    """True for text the chain or one of its agents posted: never a person's feedback (#484)."""
+    if MARK in body or "<!-- agent-note -->" in body:
+        return True
+    event_status = (
+        r"(?:confirmed checkpoint for (?:issue|pr) #\d+|"
+        r"verified shared ownership for (?:issue|pr) #\d+|"
+        r"worker heartbeat \d+ on (?:issue|pr) #\d+|"
+        r"starting .+ at \S+|"
+        r"shared run ended with [A-Z0-9-]+: .+)\n\n"
+        r"Environment `[^`\n]+` · run `[^`\n]+`(?: · checkpoint `[^`\n]+`)?\n\n"
+        + re.escape(EVENT_MARK)
+        + r"[0-9a-f]{64} -->"
+    )
+    return re.fullmatch(event_status, body, re.DOTALL) is not None
+
+
 HUMAN_LABEL = CFG.human_label
-FLOW = chain_engine.load_flow()  # split graph is opt-in through the manifest; legacy runs still load flow.json
+FLOW = chain_engine.load_flow()  # the shared graph from the configuration's workflow
 LIM = {k: math.inf if v["value"] == -1 else v["value"] for k, v in FLOW["limits"].items()}  # only -1 = no limit; test_flow.py keeps them in sync
 CAPS = {k: math.inf if v < 0 else v for k, v in FLOW["agent_calls"].items()}  # tool calls per stage, told to the agent in its brief
 _timeout_minutes = LIM["agent_timeout_minutes"]
@@ -395,12 +410,12 @@ github.set_spawn(_spawn)
 def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
     env = stage_tmp_env(cwd, env)
     argv = list(map(str, cmd))
-    if config.SHARED_CONFIG is not None and argv and argv[0] == "gh" and _shared_gh_write(argv[1:]):
+    if argv and argv[0] == "gh" and _shared_gh_write(argv[1:]):
         p = _shared_publish_gh(argv, env=env, cwd=cwd, timeout=timeout)
         if p.returncode:
             raise RuntimeError(f"shared GitHub publication is unresolved: {(p.stderr or p.stdout)[-240:]}")
         return p
-    if config.SHARED_CONFIG is not None and _git_push(argv):
+    if _git_push(argv):
         p = _shared_git_push(argv, env=env, cwd=cwd, timeout=timeout)
         if check and p.returncode:
             raise RuntimeError(f"shared branch publication refused: {(p.stderr or p.stdout)[-240:]}")
@@ -451,11 +466,6 @@ def set_shared_operation_scope(scope):
     SHARED_OPERATION_SCOPE = str(scope or "workflow")[:160]
 
 
-def set_shared_batch_publisher(publisher):
-    global SHARED_BATCH_PUBLISHER
-    SHARED_BATCH_PUBLISHER = publisher
-
-
 def shared_validate_runner():
     """Check this host can start a shared worker before taking new work."""
     from shared_worker import current_runner_supported
@@ -473,7 +483,7 @@ def shared_validate_repository():
 
     if not CFG.slug:
         raise RuntimeError("shared mode requires a configured repository slug")
-    shared_github = (config.SHARED_CONFIG or {}).get("github", {})
+    shared_github = config.SHARED_CONFIG.get("github", {})
     allowed_hosts = shared_github.get("allowed_hosts", ["github.com"])
     if not isinstance(allowed_hosts, (list, tuple)) or not allowed_hosts:
         raise RuntimeError("shared GitHub allowed_hosts must name at least one trusted host")
@@ -1124,7 +1134,10 @@ def die(pr, status, why):
     if status == "LAND-STOPPED" and not DRY:  # ready+approved+green = the merge bot merges it: a refused merge goes back to draft
         sh("gh", "pr", "ready", str(pr), "-R", REPO, "--undo")  # (#549 merged by itself after its merge was refused, 11-14)
     if status in ("MERGED", "CLOSED") and not DRY:  # a resolved PR must not keep the approval label
-        sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        try:  # shared resume has no owner, so this write is refused there; it must not abort the pass (#426)
+            sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL)
+        except (Exception, github.Limited) as e:  # noqa: BLE001 - a label must never change how a chain ended
+            log(f"#{pr} label failed: {str(e)[:120]}")
     try:  # this chain is over: its worktrees and code indexes go now (a merged or closed PR also loses the dirty ones), so the disk does not fill
         cleanup_pr(pr, force=status in ("MERGED", "CLOSED"))
     except Exception as e:  # noqa: BLE001 - tidying up must never change how a chain ended
@@ -1526,12 +1539,8 @@ def focus(rows):
 
 
 def cmd_pick(a):
-    if config.SHARED_CONFIG is not None:
-        rows = chain_engine.shared_steps.preview_prs(chain_engine.Live(globals()))
-        cmd_pick.focus = []
-    else:
-        rows = rank(list_prs())
-        cmd_pick.focus = focus(rows) if LIM["prs_at_once"] != math.inf else []
+    rows = chain_engine.shared_steps.preview_prs(chain_engine.Live(globals()))
+    cmd_pick.focus = []
     print(f"{'PR':>5} {'size':>6} {'state':8} {'ui':2} {'author':12} owner/free")
     for r in rows:
         if r["owner"] and not a.all:
@@ -1549,39 +1558,8 @@ def issue_jumps_queue(pr_prio, issue_prio):
     return issue_prio <= 1 and issue_prio < pr_prio
 
 
-def claim(pr):
-    if config.SHARED_CONFIG is not None:
-        return False  # split runs use Git ref authority, never the host-local claim directory
-    CLAIMS.mkdir(parents=True, exist_ok=True)
-    import fcntl
-    locks = WORK / "claim-locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / str(pr), "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        d = CLAIMS / str(pr)
-        if d.exists():
-            if (d / "control-hold.json").exists():
-                return False  # a dead supervisor does not prove its controlled scope is empty
-            pid = (d / "pid").read_text().strip() if (d / "pid").exists() else ""
-            if pid_alive(pid):
-                return False
-            shutil.rmtree(d)
-        d.mkdir()
-        (d / "pid").write_text(str(os.getpid()))
-        return True
-
-
 def release(pr):
-    if config.SHARED_CONFIG is not None:
-        return  # a shared generation is finalized through SharedAuthority
-    import fcntl
-    locks = WORK / "claim-locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / str(pr), "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        d = CLAIMS / str(pr)
-        if d.exists() and not (d / "control-hold.json").exists():
-            shutil.rmtree(d, ignore_errors=True)
+    return  # a shared generation is finalized through SharedAuthority
 
 
 # ---------------------------------------------------------------- agents
@@ -1598,8 +1576,7 @@ def model_defaults():
     if MODELS_FILE.exists():
         try:
             cfg = json.loads(MODELS_FILE.read_text())
-            if config.SHARED_CONFIG is not None:
-                cfg = cfg["role_models"]
+            cfg = cfg["role_models"]
         except Exception as e:
             raise SystemExit(f"pr-chain: bad {MODELS_FILE}: {e}")
         unknown = set(cfg) - set(MODEL_ROLES)
@@ -1620,7 +1597,7 @@ def model_defaults():
 
 # --- named commands (board /config, 2026-11-13): a stage value "cmd:<name>" runs commands.json[<name>] verbatim,
 # with <brief.md> replaced by the brief path. Profiles in profiles.json map the six stages to these names.
-COMMANDS_FILE = MODELS_FILE if config.SHARED_CONFIG is not None else MODELS_FILE.with_name("commands.json")
+COMMANDS_FILE = MODELS_FILE
 PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 BRIEF_SLOT = "<brief.md>"
 
@@ -1664,8 +1641,7 @@ class Cmd(str):
 def read_commands():
     try:
         data = json.loads(COMMANDS_FILE.read_text())
-        if config.SHARED_CONFIG is not None:
-            data = data["commands"]
+        data = data["commands"]
     except FileNotFoundError:
         return {}
     except Exception as e:
@@ -1851,26 +1827,6 @@ class AgentRunLimit(Exception):
     """An agent launch would exceed the PR-wide run limit."""
 
 
-def preserve_control_ref(pr, cwd, outdir, run_id):
-    """Keep a stopped stage's detached commit reachable even if its worktree is later removed."""
-    try:
-        wt = wt_for(outdir)
-        if Path(cwd).resolve() != wt.resolve():
-            return ""
-        if not (wt / ".git").exists():
-            return "; could not preserve the stage commit as a Git ref"
-        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--verify", "HEAD"],
-                              capture_output=True, text=True, timeout=30, check=False)
-        if head.returncode:
-            return "; could not preserve the stage commit as a Git ref"
-        ref = f"refs/pr-chain/agent-stops/{pr}/{run_id}"
-        saved = subprocess.run(["git", "-C", str(wt), "update-ref", ref, head.stdout.strip()],
-                               capture_output=True, text=True, timeout=30, check=False)
-        return f"; saved commit ref {ref}" if saved.returncode == 0 else "; could not preserve the stage commit as a Git ref"
-    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-        return "; could not preserve the stage commit as a Git ref"
-
-
 class AgentStopped(BaseException):
     """A verified operator stop; preserve the active worktree."""
 
@@ -1940,35 +1896,6 @@ def _quota_output(outdir):
     text = "\n".join((outdir / name).read_text(errors="replace") for name in ("err.txt", "out.jsonl")
                       if (outdir / name).exists())
     return bool(QUOTA_ERROR.search(text))
-
-
-_STAGE_RUNNER = None
-_STAGE_RUNNER_KIND = None
-
-
-def stage_runner():
-    """Build the explicitly configured stage runner once; the default stays on the controller."""
-    global _STAGE_RUNNER, _STAGE_RUNNER_KIND
-    cfg = config.CFG.runner
-    kind = str(cfg.get("type", "local"))
-    if kind in ("", "local"):
-        return None
-    if _STAGE_RUNNER is not None:
-        if kind != _STAGE_RUNNER_KIND:
-            raise RuntimeError("runner configuration changed while the chain was running")
-        return _STAGE_RUNNER
-    if kind == "ssh":
-        _STAGE_RUNNER = runners.SSHRunner(cfg.get("hosts", []), cfg.get("per_host_limit", 1))
-    elif kind == "container":
-        template = runners.RunnerTemplate(str(cfg.get("image", "")), str(cfg.get("size", "default")),
-                                          tuple(cfg.get("tools", [])), str(cfg.get("network", "default")))
-        if not template.image:
-            raise ValueError("[runner] image is required when type = 'container'")
-        _STAGE_RUNNER = runners.ContainerRunner(template, str(cfg.get("runtime", "docker")))
-    else:
-        raise ValueError(f"unknown [runner] type {kind!r}; expected local, ssh, or container")
-    _STAGE_RUNNER_KIND = kind
-    return _STAGE_RUNNER
 
 
 def _shared_model_credentials(env, profile):
@@ -2133,7 +2060,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             worker_network = container_template.network
         else:
             worker_network = network
-        checkpoint = ((config.SHARED_CONFIG or {}).get("workflow", {})
+        checkpoint = (config.SHARED_CONFIG.get("workflow", {})
                       .get("parallel_services", {}).get("checkpoint", {}))
         sandbox = isolated_command(
             cmd, workspace, env, writable_paths=(outdir,), read_only_paths=read_only_paths,
@@ -2322,24 +2249,9 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
                                                   profile=profile),
                         fresh=True)
     prompt = f"Read {brief} and follow it exactly."
-    supervised = bool(getattr(CFG, "supervised_controls", False)) and type(pr) is int and not DRY
-    if config.SHARED_CONFIG is not None and not DRY:
+    if not DRY:
         return _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, prompt,
                                  worker_read_only_paths=worker_read_only_paths, worker_merge_head=worker_merge_head)
-    if supervised:
-        run_id = uuid.uuid4().hex
-        mailbox = agent_mailbox.AgentMailbox(outdir / "control", run_id)
-        helper = " ".join(shlex.quote(str(part)) for part in (sys.executable, ROOT / "chain/agent_control_cli.py",
-                                                                 "--root", outdir / "control", "--run", run_id))
-        guidance = (f"\nOperator controls: between work steps run `{helper} poll`. A non-null JSON request has an id and action. "
-                    f"For message: run `{helper} ack <id>`, follow the message, then `{helper} complete <id>`. "
-                    f"For save: acknowledge, preserve your work without bypassing sandbox restrictions, write a short handoff "
-                    f"to {outdir / 'control-handoff.md'}, then run `{helper} complete <id>` and wait for the supervisor to stop you. "
-                    f"If unable, run `{helper} fail <id> --detail <reason>`. A stop request is handled by the supervisor.\n")
-        # Named command templates receive the brief path instead of the prompt argument.
-        brief.write_text(brief.read_text() + guidance)
-        prompt += guidance
-    before = cfg_snapshot()
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
     if read_only or profile is not None:
@@ -2355,182 +2267,11 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
             return result
         if read_only:
             env["GIT_OPTIONAL_LOCKS"] = "0"
-    t0 = time.time()
     via = f" via command {model.name}" if getattr(model, "name", None) else ""
     log(f"#{pr} {role} agent start: {kind}:{name}{via} cwd={cwd}" + (" sandbox=read-only" if read_only else ""))
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
-    recovery_lock = None
-    runner_error = None
-    try:
-        record = None
-        action = "launch"
-        try:
-            selected_runner = stage_runner()
-            egress_allowlist = profile.get("egress_allowlist") if profile else None
-            if egress_allowlist is not None and not isinstance(selected_runner, runners.ContainerRunner):
-                raise RuntimeError("sandbox profile egress_allowlist requires [runner].type = 'container'")
-        except Exception as e:
-            runner_error = str(e)
-            with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
-                err.write(f"runner failed: {runner_error}\n")
-            rc = 125
-        else:
-            if supervised and selected_runner is not None:
-                # supervised controls live only in the local systemd scope: fail the start, never run uncontained
-                message = "supervised controls need the local runner; agent not started"
-                with open(outdir / "out.jsonl", "w"), open(outdir / "err.txt", "w") as err:
-                    err.write(message + "\n")
-                rc = 125
-                runner_error = message
-            elif supervised:
-                with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-                    scope = agent_scope.AgentScope()
-                    handoff = outdir / "control-handoff.md"
-                    def valid_handoff():
-                        return (not handoff.is_symlink() and handoff.is_file() and handoff.stat().st_size <= 16000
-                                and bool(handoff.read_text().strip()))
-                    saved_ref = [""]
-                    def preserve_before_confirm():
-                        saved_ref[0] = preserve_control_ref(pr, cwd, outdir, run_id)
-                        if "could not preserve" in saved_ref[0]:
-                            raise RuntimeError(saved_ref[0])
-                    result = controlled_agent.run_registered(scope, mailbox, agent_registry.AgentRegistry(WORK), pr, cmd,
-                                                             cwd=cwd, env=env, stdout=out, stderr=err, timeout=AGENT_TIMEOUT,
-                                                             validate_save=valid_handoff, before_confirm=preserve_before_confirm)
-                    rc = result['rc']
-                    audit_error = ""
-                    try:
-                        for request in mailbox.records():
-                            ledger(pr=pr, stage="agent-control-result", actor="board", action=request['action'],
-                                   request=request['id'], status=request['status'])
-                        if result['reason'] == 'stopped':
-                            ledger(pr=pr, stage="agent-control", action="stop", status="verified-stopped")
-                    except (OSError, agent_mailbox.MailboxError) as exc:
-                        audit_error = f"; control audit could not be written: {exc}"
-                    if result['reason'] == 'stopped':
-                        raise AgentStopped(f"operator stopped the agent; worktree {cwd} and stage {outdir} preserved" + saved_ref[0] + audit_error)
-                    if audit_error:
-                        log(audit_error)
-            elif CFG.recover_runs and selected_runner is None:
-                recovery_lock, owner_waited = recovery.acquire_stage_lock(outdir, AGENT_TIMEOUT)
-                action, record = recovery.prepare(outdir, cmd, cwd, CHECKOUT, owner_waited=owner_waited)
-                if action == "complete":
-                    log(f"#{pr} {role} reused the completed agent result from the recovered stage")
-                    rc = record.get("rc", 1)
-                elif action == "attach":
-                    log(f"#{pr} {role} reattached to agent session {record['agent_session']['pid']} in the recorded environment")
-                    recovery.wait_for_agent(record)
-                    rc = recovery.recorded_rc(outdir, record)
-                    if rc is None:
-                        rc = 1  # no verified exit status: do not claim success
-                else:
-                    if record["recreated"]:
-                        log(f"#{pr} {role} agent environment was unavailable; recreated it from the recorded runner template")
-                    with open(outdir / "out.jsonl", "a" if record["recreated"] else "w") as out, open(outdir / "err.txt", "a" if record["recreated"] else "w") as err:
-                        worker = [sys.executable, "-B", str(ROOT / "chain/recovery_worker.py"), str(outdir),
-                                  record["attempt_id"], str(recovery_lock.fileno()), *cmd]
-                        proc = subprocess.Popen(worker, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                                start_new_session=True, pass_fds=(recovery_lock.fileno(),))
-                        recovery.started(outdir, record, proc.pid)
-                        try:
-                            proc.wait(timeout=AGENT_TIMEOUT)
-                            rc = recovery.recorded_rc(outdir, record)
-                            if rc is None:
-                                # The supervisor may have died while its agent still runs in this session.
-                                procs.kill_group(proc.pid, signal.SIGTERM)
-                                procs.kill_group(proc.pid, signal.SIGKILL)
-                                rc = proc.returncode or 1  # a missing or invalid outcome cannot prove success
-                        except subprocess.TimeoutExpired:
-                            procs.kill_group(proc.pid, signal.SIGTERM)
-                            try:
-                                proc.wait(timeout=2)
-                            except subprocess.TimeoutExpired:
-                                pass
-                            procs.kill_group(proc.pid, signal.SIGKILL)
-                            proc.wait()
-                            rc = 124
-                if record is not None and rc == 0 and recovery.result_event_failed(outdir, record.get("output_start", 0)):
-                    rc = 1
-                if record is not None and action != "complete":
-                    recovery.finished(outdir, record, rc)
-            else:
-                with open(outdir / "out.jsonl", "w") as out, open(outdir / "err.txt", "w") as err:
-                    try:
-                        if selected_runner is None:
-                            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                                    stderr=err, start_new_session=True)
-                            try:
-                                proc.wait(timeout=AGENT_TIMEOUT)
-                                rc = proc.returncode
-                            except subprocess.TimeoutExpired:
-                                procs.kill_group(proc.pid, signal.SIGTERM)
-                                try:
-                                    proc.wait(timeout=2)
-                                except subprocess.TimeoutExpired:
-                                    pass
-                                procs.kill_group(proc.pid, signal.SIGKILL)
-                                proc.wait()
-                                rc = 124
-                        else:
-                            env["PR_CHAIN_RUNNER_BRIEF"] = str(Path(brief).resolve())
-                            env["PR_CHAIN_RUNNER_OUTPUT_DIR"] = str(Path(outdir).resolve())
-                            run_options = ({"egress_allowlist": egress_allowlist,
-                                            "workspace_read_only": (role in READ_ONLY_AGENT_ROLES
-                                                                    or profile.get("permission_mode") == "read-only")}
-                                           if egress_allowlist is not None else {})
-                            rc = selected_runner.run(cmd, cwd, env, AGENT_TIMEOUT, stdout=out, stderr=err,
-                                                     **run_options)
-                    except subprocess.TimeoutExpired:
-                        rc = 124
-                    except Exception as e:
-                        runner_error = str(e)
-                        err.write(f"runner failed: {runner_error}\n")
-                        rc = 125
-        turns = cost = tokens = None
-        try:
-            with (outdir / "out.jsonl").open("rb") as output:
-                output.seek(record.get("output_start", 0) if record is not None else 0)
-                lines = output.read().decode("utf-8", errors="replace").splitlines()
-            for line in reversed(lines):
-                if '"type":"result"' in line.replace(" ", ""):
-                    j = json.loads(line)
-                    turns, cost = j.get("num_turns"), j.get("total_cost_usd")
-                    tokens = result_tokens(j)
-                    break
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
-        provider_name, _provider = provider_for_model(model)
-        if tokens is None:
-            tokens = agent_tokens(outdir, kind)
-        res = {"rc": rc, "secs": int(time.time() - t0), "turns": turns, "cost": cost, "tokens": tokens,
-               "provider": provider_name, "sandbox_profile": profile["name"] if profile else None}
-        compute_fields = {}
-        if CFG.compute_enabled:
-            try:
-                price_table = json.loads((ROOT / "chain" / "compute-rates.json").read_text())
-            except (OSError, ValueError):
-                price_table = {}
-            compute_fields = compute.estimate(CFG.compute_instance_type, res["secs"], CFG.compute_storage_gb, price_table)
-            compute_fields.update(instance_type=CFG.compute_instance_type or "unknown", storage_gb=CFG.compute_storage_gb,
-                                  compute_unknown=compute_fields["compute_usd"] is None)
-        if runner_error:
-            res["runner_error"] = runner_error
-        ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir),
-               **res, **compute_fields)
-        return res
-    finally:
-        if recovery_lock is not None:
-            recovery_lock.close()
-        damage, changed = cfg_damage(before, cfg_snapshot())
-        if changed:  # a live app session or a person saved a setting meanwhile: on the record, not a stop
-            ledger(stage="config-changed", pr=pr, role=role, paths=changed[:12])
-        if damage:
-            ledger(stage="TRIPWIRE", pr=pr, role=role, why=f"{TRIPWIRE_CFG} damaged during an agent run", paths=damage[:12])
-            STOPFILE.write_text("config.json damaged during an agent run (" + ", ".join(damage[:6])
-                                + "); check it against the work folder's backup/ copy before anything else\n")
-            raise SystemExit(f"TRIPWIRE: {TRIPWIRE_CFG} damaged (" + ", ".join(damage[:6]) + "); chain stopped, STOP file written")
 
 
 def result_tokens(result):
@@ -2641,11 +2382,17 @@ def needs_main(head, main):
 
 def pr_info(pr, *, fresh=False):
     """One PR as the chain reads it: the PR and its head's files over conditional REST (files read once per head), plus
-    closing issues and the review decision, which only GraphQL has, read fresh (#353)."""
+    closing issues and the review decision, which only GraphQL has (#353). An open PR takes those from the one open-PR
+    query every process shares, at most 15 s old and never a stale copy while GraphQL is blocked: approval checks
+    decide on reviewDecision. Only a PR that query does not cover is asked for alone (#499: one `gh pr view` per parked
+    PR in every idle selection spent the account's GraphQL budget)."""
     c = gh_client()
     info = c.pr(pr, max_age=0) if fresh else c.pr(pr)
     info["files"] = c.files(pr, info["headRefOid"])
-    info.update(gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision"))
+    links = c.pr_links(max_age=15, allow_stale=False).get(pr) if info.get("state") == "OPEN" else None
+    if links is None:
+        links = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision")
+    info.update(closingIssuesReferences=links["closingIssuesReferences"], reviewDecision=links["reviewDecision"])
     return info
 
 
@@ -2677,13 +2424,13 @@ def pr_state(pr):
 
 def make_wt(path, ref, branch=None):
     if path.exists():
-        if config.SHARED_CONFIG is not None and SHARED_OWNER is not None:
+        if SHARED_OWNER is not None:
             _set_shared_active_worker(Path(path).resolve(), None)
         return
     mode = ["-b", branch] if branch else ["--detach"]
     sh("git", "-C", str(CHECKOUT), "worktree", "prune")  # a folder deleted by hand stays registered and blocks the add
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
-    if config.SHARED_CONFIG is not None and SHARED_OWNER is not None:
+    if SHARED_OWNER is not None:
         _set_shared_active_worker(Path(path).resolve(), None)
     install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
@@ -3393,11 +3140,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if not take and not contains_main(head, main):
             state = f"{base_ref} was not merged in: the branch merges cleanly with it. Do not merge it."
         if take:
-            shared_worker = config.SHARED_CONFIG is not None
-            m = sh("git", "-C", str(wt), "merge", "--no-edit", main if shared_worker else base_ref)
+            m = sh("git", "-C", str(wt), "merge", "--no-edit", main)
             if m.returncode:
                 # rerere can stage the resolution while leaving MERGE_HEAD in place.
-                if shared_worker and sh(
+                if sh(
                     "git", "-C", str(wt), "rev-parse", "--verify", "-q", "MERGE_HEAD",
                 ).stdout.strip() == main:
                     sh("git", "-C", str(wt), "merge", "--abort", check=True)
@@ -3854,13 +3600,6 @@ def gate_findings(pr):
     return items
 
 
-def ci_runs_open(head):
-    """True when GitHub has a workflow run for this commit that is queued or running (CI is coming; nothing for a fixer).
-    Unreadable counts as open: never send a fixer on a guess (replay #1244 11-17: CI queued 40+ min on GitHub's side)."""
-    r = sh("gh", "run", "list", "-R", REPO, "--commit", head, "--json", "status", "--jq", '[.[] | select(.status != "completed")] | length')
-    return r.returncode != 0 or r.stdout.strip() not in ("0",)
-
-
 def ci_pending(pr, head):
     """One look: True while a required check at this head has not finished and none has failed."""
     info = pr_checks(pr)
@@ -3927,12 +3666,14 @@ def land(pr, head, reviewer, approve_only=False):
         log(f"[dry] would {'approve' if approve_only else 'land'} #{pr} at {head[:8]}: approver {approver}, merger {kit.MERGER}")
         return "DRY"
     helper_options = {}
-    if config.SHARED_CONFIG is not None:
-        from shared_landing import CONTEXT, worker_context
-        helper_options["env"] = {**os.environ, CONTEXT: worker_context(current_shared_owner(), SHARED_BATCH_PUBLISHER, REPO, pr, head)}
+    from shared_landing import CONTEXT, worker_context
+    helper_options["env"] = {**os.environ, CONTEXT: worker_context(current_shared_owner(), SHARED_BATCH_PUBLISHER, REPO, pr, head)}
     p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "land_pr.py"), str(pr), head, approver, head, reviewer,
            *(["--approve-only"] if approve_only else []), *(["--batch"] if batch_pr_reason(pr) else []), timeout=1500, **helper_options)
     ledger(pr=pr, stage="approve" if approve_only else "land", rc=p.returncode, tail=(p.stdout + p.stderr)[-400:])
+    limited = re.search(r"^RESULT: LIMITED until=(\d+)$", p.stdout, re.MULTILINE)
+    if p.returncode == github.EX_LIMITED and limited:  # GitHub paused us: end LIMITED and land after the block (#513)
+        raise github.Limited("land", int(limited.group(1)))
     if p.returncode:
         return "LAND-FAILED: " + (p.stdout + p.stderr)[-200:]
     if approve_only:
@@ -4170,524 +3911,18 @@ def landing_conflict(pr, a, tag, approved):
 
 
 def run_chain(pr, a, from_gate=False, approved=None, seed=None, *, entry=None, context=None):
-    """One PR's chain. PR_CHAIN_ENGINE=flow runs it as flow.json dictates (chain_engine); the default stays the hand-written
-    loop below until the engine is proven on a real PR, then the loop is deleted (ENGINE.md, Proof before the switch)."""
+    """One PR's chain, run as flow.json dictates (chain_engine)."""
     global ESCALATE_MODEL
     global REDESIGN_MODEL
     ESCALATE_MODEL = getattr(a, "escalate_model", None)
     REDESIGN_MODEL = getattr(a, "redesign_model", None) or REDESIGN_MODEL
-    for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit, on both paths
+    for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit
         if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
-    if config.SHARED_CONFIG is not None:
-        return chain_engine.run(
-            globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed,
-            entry=entry or ("land" if from_gate else "run"), context=context or {"requested_pr": pr},
-        )
-    why = batch_pr_reason(pr)
-    if not why:
-        try:
-            why = batch_pr_reason(pr, pr_info(pr).get("headRefName", ""))
-        except Exception:  # noqa: BLE001 - unreadable: the run's own lookup reports it
-            pass
-    if why:  # no claim, no STATE: nothing of this PR is the chain's
-        log(f"#{pr} {why}: the chain leaves it to resume")
-        return "BATCH-PR"
-    try:
-        if os.environ.get("PR_CHAIN_ENGINE", "py") == "flow":
-            return chain_engine.run(globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed)
-        return _run_chain_py(pr, a, from_gate, approved, seed)
-    except IssueBudgetStop:
-        return "NEEDS-PERSON"
-    except AgentRunLimit as exc:
-        return die(pr, "NEEDS-PERSON", str(exc))
-    except github.Limited as lim:  # GitHub said stop: end this run uncounted (TRANSIENT_WHY), then stop the process
-        die(pr, "FETCH-FAILED", str(lim))
-        raise
-    except AgentStopped as exc:
-        set_state(pr, status="STOPPED", operator_stopped=True, why=str(exc))
-        ledger(pr=pr, stage="end", status="STOPPED", why=str(exc))
-        release(pr)
-        return "STOPPED"
-    except (controlled_agent.CleanupUnverified, controlled_agent.RegistrationUnverified) as exc:
-        why = f"agent control needs verified cleanup: {str(exc)[:200]}"
-        set_state(pr, status="NEEDS-PERSON", why=why)
-        ledger(pr=pr, stage="agent-control-hold", why=why)
-        return "NEEDS-PERSON"  # the durable hold and claim remain for recovery
-
-
-def _run_chain_py(pr, a, from_gate=False, approved=None, seed=None):
-    """approved: the STATE of a PR whose screenshots a person approved (skip straight to CI and land).
-    seed: a verdict file (human feedback) that stands in for round 1's review, so the fixer takes it first."""
-    if STOPFILE.exists():
-        return die(pr, "STOPPED", f"STOP file present: {STOPFILE.read_text().strip()[:100]}")
-    if not claim(pr):  # another live chain owns it: touch nothing (die() would release its claim and overwrite its state)
-        log(f"#{pr} CLAIMED: another chain holds this PR; leaving it alone")
-        ledger(pr=pr, stage="claimed-skip")
-        return "CLAIMED"
-    prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}  # how the last run ended
-    if not DRY:
-        set_state(pr, status="running", started=now(), why="", last_verdict="", ci_wait="", ci_settled=False, operator_stopped=False)
-        chain_label(pr, None)  # the parked state clears while a chain runs; die() labels it again if it parks
-    info = pr_info(pr)
-    if info["state"] != "OPEN":
-        return die(pr, "CLOSED", f"PR is {info['state']}")
-    if not is_our_author((info.get("author") or {}).get("login")):
-        return die(pr, "NOT-OURS", "outside contributor PR: the chain only works on PRs opened by our own accounts")
-    ui = any(UI_RE.search(f["path"]) for f in info["files"])
-    dep = classify_dependency_pr(info)
-    if dep.is_dep and not DRY:
-        set_state(pr, dep_bump=dep.bump, dep_reason=dep.human_reason)
-    first_head = branch_head(info)
-    st0 = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
-    rested = st0.get("rest_total") or 0
-    if not DRY and prev.get("chain_label") == NEEDS_PERSON_LABEL:
-        # owner_reason hands this PR out only after a person removed chain/needs-person (or a retry cap's head moved): start over
-        fresh = dict(retries={}, rest_total=0, rests={}, redesigns=0, stuck_lifts=0, stuck_head="") if prev.get("status") == "NEEDS-PERSON" else dict(retries={})
-        set_state(pr, **fresh)
-        st0 = dict(st0, **fresh)
-        rested = st0.get("rest_total") or 0
-        ledger(pr=pr, stage="needs-person-released", head=first_head)
-    elif not DRY and prev.get("status") == "STUCK" and (prev.get("stuck_head") or prev.get("head")) not in (None, "", first_head):
-        fetch(info)  # a STUCK from before 11-16 has no stuck_head: its last head stands in
-        if not main_only_move(prev.get("stuck_head") or prev["head"], first_head):  # a real push, not only a merge of main: what STUCK waited for
-            lifts = (prev.get("stuck_lifts") or 0) + 1
-            if lifts > LIM["stuck_lifts_max"]:
-                set_state(pr, head=first_head)
-                return die(pr, "NEEDS-PERSON", f"a new push lifted STUCK {lifts - 1} times and it came back each time; "
-                           f"remove the {NEEDS_PERSON_LABEL} label to let the chain try again")
-            set_state(pr, rest_total=0, rests={}, redesigns=0, stuck_lifts=lifts, stuck_head="")
-            st0, rested = dict(st0, rest_total=0, rests={}, redesigns=0), 0
-            log(f"#{pr} new push {first_head[:8]} lifts STUCK ({lifts} of {LIM['stuck_lifts_max']})")
-            ledger(pr=pr, stage="stuck-lifted", head=first_head, n=lifts)
-    if approved is None and not from_gate and seed is None and not DRY and (ui or dep.needs_human) and st0.get("gate_head") and st0.get("gate_at"):
-        approved = standing_approval(pr, info, st0, first_head)
-    failed_review_at_head = prev.get("reviewed_head") == first_head and prev.get("last_verdict") == "FAIL"
-    if rested >= REST_STOP and failed_review_at_head and not approved and not from_gate and metadata_only_findings(finding_history(pr)):
-        return die(pr, "NEEDS-PERSON", "repeated PR-metadata-only findings cannot be solved by code redesign; "
-                   "update the PR description or linked issue manually and remove chain/needs-person")
-    if rested >= REST_STOP and failed_review_at_head and not approved and not from_gate and (st0.get("redesigns") or 0) < REDESIGN_TRIES:  # `land` runs no review loop: no redesign, no STUCK (#1055, 11-16)
-        # whack-a-mole that the class note did not end: one strong agent redesigns the whole class before the PR is called STUCK
-        tries = (st0.get("redesigns") or 0) + 1
-        set_state(pr, redesigns=tries)
-        hv = WORK / "prs" / str(pr) / f"rd{tries}-history.md"
-        hv.write_text(f"FAIL\nhead {first_head}\nFindings:\n" + "\n".join(finding_history(pr, 25)) + "\n")
-        log(f"#{pr} rested {rested} times: redesign {tries} of {REDESIGN_TRIES} ({REDESIGN_MODEL})")
-        new_head, note = fix(pr, f"rd{tries}", resolve_cmd(REDESIGN_MODEL) if not DRY else REDESIGN_MODEL, hv, first_head, None,
-                             prompt="redesign.md")
-        ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
-        if new_head == "FETCH-FAILED":  # the head is not in the clone: the redesign never ran; retried at that head (#62)
-            set_state(pr, head=first_head)
-            return die(pr, "FETCH-FAILED", note)
-        if new_head and new_head != "DISPUTE":
-            set_state(pr, rest_total=0, rests={}, head=new_head)
-            rested, first_head = 0, new_head
-        else:
-            rested = REST_STOP  # the redesign could not land: STUCK below
-    if rested >= REST_STOP and failed_review_at_head and not approved and not from_gate:
-        hist = finding_history(pr)
-        if not st0.get("stuck_issue") and hist and not DRY:
-            c = sh("gh", "issue", "create", "-R", REPO, "--label", "bug", "--title", f"Design needed: #{pr} keeps failing review in the same area"[:120],
-                   "--body", scrub(f"#{pr} came back {rested} times. Each fix closed one case and the next review found another, so the "
-                                   "approach itself needs a decision (for example an allowlist instead of blocking cases one by one).\n\n"
-                                   "Findings so far:\n" + "\n".join(hist)))
-            m = re.search(r"/issues/(\d+)", c.stdout)
-            if m:
-                set_state(pr, stuck_issue=int(m.group(1)))
-        if not DRY:  # parked at this head (owner_reason); a real new push lifts it at the top of the next run
-            set_state(pr, stuck_head=first_head, head=first_head)
-            iss = json.loads(state_path(pr).read_text()).get("stuck_issue")
-            sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", scrub(
-                f"{MARK}stuck head={first_head} -->\nThe chain stopped on this PR: it came back {rested} times with new findings in "
-                "the same area" + (f", so the approach needs a decision (#{iss})" if iss else "") + ". A new push that is more than a "
-                f"merge of main starts the chain again. After {LIM['stuck_lifts_max']} such restarts it waits for a person."))
-        return die(pr, "STUCK", f"rested {rested} times with new findings in the same area; design issue filed; a new push restarts it")
-    if seed is None and not from_gate and not approved and st0.get("ui_seed"):
-        if st0.get("head") == first_head and Path(st0["ui_seed"]).exists():
-            seed = Path(st0["ui_seed"])  # a failed final screenshot round: its findings go to the fixer first
-        set_state(pr, ui_seed="")
-    prev_key, extra, audits, rnd, ui_fails, drifts = None, "", 0, 0, 0, 0
-    if prev.get("status") == "WAITING-CI" and prev.get("ci_wait") == "review" and prev.get("ci_wait_round") and not from_gate and not approved:
-        rnd, prev_key = prev["ci_wait_round"] - 1, prev.get("ci_wait_key")  # parked for CI before its review: its round goes on
-    carried, covered = False, False  # carried: the earlier-PASS shortcut was used this run; covered: it passed
-    hist = finding_history(pr) if rested >= 2 else []
-    class_note = ""
-    if hist:  # whack-a-mole guard: every review in this run sees every earlier finding as one class
-        class_note = (f"This PR has come back {rested} times; each fix closed one case and the next review found another. Earlier findings:\n"
-                 + "\n".join(hist) + "\nTreat them as ONE class of defect. FAIL unless the design closes the whole class; when you fix, "
-                 "close the class (prefer allowing only known-safe cases over blocking dangerous ones one at a time).")
-    vp, ui_vp, summary_vp = None, None, None
-    need_ui = ui and not a.vision_ok  # a UI PR gets the vision review; --vision-ok says a person already did it
-    ready = from_gate or bool(approved)  # `land` skips the Haiku review and goes straight to the audit; an approval skips all review
-    if approved:
-        head, need_ui = approved["gate_head"], False
-    while not ready:
-        rnd += 1
-        if rnd > a.max_rounds:
-            return die(pr, "RESTING", f"round cap: no audited PASS after {a.max_rounds} rounds; the last fix is pushed and not reviewed yet; "
-                       f"nothing to do by hand, the loop runs this PR again once its head is {LIM['head_min_age_minutes']:g} min old")
-        if STOPFILE.exists():
-            return die(pr, "STOPPED", "STOP file")
-        fixed_in = red_bad = None
-        if seed is not None:  # a person asked for changes: the fixer takes their comments before any new review
-            verdict, vp, head = "FAIL", seed, branch_head(pr_info(pr))
-            seed, src = None, ("human feedback" if re.search(r"(?m)^- P[0-9] human-feedback:0\b", vp.read_text())
-                               else "review replaced by a person's comments")
-            log(f"#{pr} human feedback goes to the fixer first ({vp.name})")
-        elif isinstance(folded := fold_or_red(pr), FoldResource):
-            return die(pr, "NEEDS-PERSON", "merge checks stopped by host filesystem exhaustion; free space or quota "
-                       "and retry: " + str(folded)[-250:])
-        elif isinstance(folded, FoldRed):  # main merges in but tests fail: the fixer first, no reviewer
-            head = branch_head(pr_info(pr))
-            vp = WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
-            base_ref = base_remote_ref()
-            vp.write_text(f"FAIL\nhead {head}\nFindings:\n- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
-                          f"merge {base_ref}, reproduce, fix; say BLOCKED when {CFG.branch} alone fails the same way\n"
-                          + "\n".join("    " + ln for ln in str(folded).splitlines()[-40:]) + "\n")
-            verdict, src = "FAIL", "review replaced by red tests in the fold"
-        elif folded is None:  # conflict: the fixer resolves it
-            vp = WORK / "prs" / str(pr) / f"r{rnd}-conflict.md"
-            base_ref = base_remote_ref()
-            vp.write_text(f"FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with {CFG.branch} - "
-                          f"`git merge {base_ref}` stops with conflicts; resolve them, keep both sides' intent\n")
-            verdict, head, src = "FAIL", branch_head(pr_info(pr)), "review replaced by a merge conflict"
-        elif (bad := ci_red(pr, branch_head(pr_info(pr)))) and (hold := unfixable_dod_checks(bad, info, dep)):
-            head = branch_head(pr_info(pr))
-            ledger(pr=pr, stage="gates-hold", head=head, why=hold[:160])
-            return die(pr, "NEEDS-PERSON", hold)
-        elif bad and (foreign := foreign_platform_ci_failures(
-                [check for check in bad if (check.get("name") or check.get("context")) in CHECKS])):
-            head = branch_head(pr_info(pr))
-            if foreign_ci_hold(pr, head, bad, foreign):
-                ledger(pr=pr, stage="ci-platform-hold", head=head, jobs=foreign)
-                return die(pr, "NEEDS-PERSON", "required CI failed only on a platform this chain host does not run: "
-                           + ", ".join(foreign))
-            verdict, vp, src = "FAIL", ci_findings(pr, rnd, head, bad, foreign), "review replaced by red CI"
-            red_bad = bad
-        elif bad and not main_flake_rerun(pr, branch_head(pr_info(pr)), bad):
-            # red tests go to the fixer before any model reviews the head (a test main also fails is rerun once instead)
-            head = branch_head(pr_info(pr))
-            verdict, vp, src = "FAIL", ci_findings(pr, rnd, head, bad), "review replaced by red CI"
-            red_bad = bad
-        elif (gbad := gate_findings(pr)):  # the merge gate first: a PR that cannot merge gets no review yet
-            head = branch_head(pr_info(pr))
-            if hold := unfixable_gate_reason(gbad, info, dep):
-                ledger(pr=pr, stage="gates-hold", round=rnd, head=head, items=gbad)
-                return die(pr, "NEEDS-PERSON", hold)
-            vp = WORK / "prs" / str(pr) / f"r{rnd}-gates.md"
-            vp.write_text(f"FAIL\nhead {head}\nFindings:\n" + "".join(
-                f"- P1 gates:0 - {g} - the merge gate (scripts/pr_gates_dod.py, check dod/ready-for-review) reports it. Fix the PR: "
-                "a feature needs a docs/specs file from docs/specs/TEMPLATE.md, a fix needs a Fix brief section (docs/specs/FIX_BRIEF.md), "
-                "PR body problems go in new-pr-body.md. A false positive (an id that is not a finding): say so with evidence, end BLOCKED\n"
-                for g in gbad))
-            verdict, src = "FAIL", "review replaced by the merge gates"
-            ledger(pr=pr, stage="gates", round=rnd, head=head, items=gbad)
-        elif not DRY and ci_pending(pr, branch_head(pr_info(pr))):
-            # flow.json ci_pending_wait: no agent judges a head while its required checks still run; the slot is freed
-            h = branch_head(pr_info(pr))  # ci_wait_at: when this head started waiting; resume rechecks it without launching an agent
-            set_state(pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (st0.get("ci_wait_at") or {}).get(h) or time.time()},
-                      ci_wait_round=rnd, ci_wait_key=prev_key)  # the next run goes on from this round
-            return die(pr, "WAITING-CI", "required checks still running; the review starts once none is pending")
-        elif not carried and not DRY and not extra and (old := carried_pass(pr, branch_head(pr_info(pr)))):
-            # an earlier run audited `old` as PASS and only main moved since: the merge-only addendum covers the new head
-            # (cover_moved_head falls back to the full audit by itself when the addendum does not pass)
-            if old == branch_head(pr_info(pr)):  # this very head was audited as PASS in an earlier run: nothing to review again
-                verdict, vp, head, src, carried, covered = "PASS", None, old, f"earlier audit of this head {old[:8]} stands", True, True
-            else:
-                g, gp, h, how = cover_moved_head(pr, a, old, f"{rnd}c", first_head)
-                verdict, vp, head, src = ("BEHIND" if g == "CONFLICT" else g), gp, h, f"earlier audit of {old[:8]} carried by {how}"
-                carried, covered = g not in ("BEHIND", "CONFLICT"), g == "PASS"
-        elif not carried and not DRY and not extra and (rold := carried_pass(pr, branch_head(pr_info(pr)), review=True)):
-            # an earlier run's review passed `rold`, no gate ran on it, only main moved since: no second review, the gate audits it
-            head = branch_head(pr_info(pr))
-            verdict, vp, src, carried, covered = "PASS", None, f"earlier review PASS of {rold[:8]} stands", True, False
-        else:
-            verdict, vp, head = review(pr, rnd, "review", a.review_model, not a.no_post,
-                                       extra=(class_note + "\n\n" + extra).strip(), fix_too=True)
-            src = f"{a.review_model} review"
-            fixed_in = WORK / "prs" / str(pr) / f"r{rnd}-review"  # the reviewer fixed its own FAIL there (review-fix)
-            covered = False  # a full review ran: its PASS gets the normal audit
-        log(f"#{pr} round {rnd} {src}: {verdict} at {head[:8] if head else '?'}")
-        if DRY:
-            log("[dry] stopping after the review launch line; no fixer, audit or land in a dry run")
-            release(pr)
-            return "DRY"
-        if verdict == "FETCH-FAILED":  # no review ran at this head, so it is not marked reviewed; retried at it (#62)
-            set_state(pr, head=head)
-            return die(pr, "FETCH-FAILED", f"the remote fetch of {head[:8]} failed before its review; see the ledger")
-        set_state(pr, round=rnd, head=head, last_verdict=verdict, reviewed_head=head)
-        if verdict == "BEHIND":  # main moved between the fold and the review: no reviewer ran, so fold again
-            drifts += 1
-            ledger(pr=pr, stage="drift", where=f"review {rnd}", head=head)
-            if drifts > DRIFT_TRIES:
-                return die(pr, "MAIN-MOVING", f"main moved {drifts} times before a review could start; rerun the chain")
-            rnd -= 1
-            continue
-        if verdict is None:
-            return die(pr, "NO-VERDICT", "reviewer wrote no PASS/FAIL line; see " + str(WORK / "prs" / str(pr)))
-        if verdict == "PASS":
-            file_followups(pr, vp)
-            # Haiku says ready. Only now does the Opus audit run (once per ready claim, at most --max-audits per PR).
-            if not a.no_gate and not covered:  # covered: the addendum (or its fallback audit) already judged this head
-                if audits >= a.max_audits:
-                    return die(pr, "RESTING", f"the audit failed {audits} times")
-                audits += 1
-                g, gp, ghead = audit_current(pr, a, f"{rnd}a{audits}", first_head)
-                log(f"#{pr} audit {audits} ({a.gate_model}): {g}")
-                ledger(pr=pr, stage="audit", n=audits, verdict=g, head=ghead, model=a.gate_model)
-                if g == "FETCH-FAILED":  # the head is not in the clone: no audit ran; retried at that head (#62)
-                    set_state(pr, head=ghead)
-                    return die(pr, "FETCH-FAILED", f"the remote fetch of {ghead[:8]} failed before the audit")
-                if g == "PASS":
-                    head = ghead
-                    summary_vp = gp
-                elif g == "FAIL":
-                    vp, verdict, head, fixed_in = gp, "FAIL", ghead, None  # the audit's findings go to the next fixer
-                elif g == "CONFLICT":  # main moved and now conflicts: no audit ran; the loop top hands it to the fixer
-                    audits -= 1
-                    continue
-                elif g == "BEHIND":
-                    return die(pr, "MAIN-MOVING", f"main moved {DRIFT_TRIES} times before the audit could start; rerun the chain")
-                else:
-                    return die(pr, "NO-VERDICT", f"audit wrote no PASS/FAIL line; see {gp}")
-            if verdict == "PASS":
-                if not need_ui:
-                    ready = True
-                    break
-                # UI PR: a vision model runs ui-slop-review on screenshots and assumes the UI is wrong
-                uv, uvp, uhead = ui_review(pr, rnd, head, a)
-                log(f"#{pr} UI review ({a.ui_model}): {uv} at {uhead[:8] if uhead else '?'}")
-                ledger(pr=pr, stage="ui-review", n=rnd, verdict=uv, head=uhead, model=a.ui_model)
-                # A UI FAIL loops inside this step: fixer takes the UI findings, the UI review runs again on the new
-                # head. The code review and audit do not rerun per lap; one audit covers the final head after UI PASS.
-                audited = head
-                while uv == "FAIL":
-                    ui_fails += 1
-                    if ui_fails > a.max_ui:
-                        return die(pr, "RESTING", f"the UI review failed {ui_fails} times; see {uvp}")
-                    if STOPFILE.exists():
-                        return die(pr, "STOPPED", "STOP file")
-                    tag = f"{rnd}u{ui_fails}"  # no same-files stop here: UI laps often name one file; --max-ui caps them
-                    new_head, note = fix(pr, tag, a.fix_model, uvp, uhead or head, None)
-                    log(f"#{pr} UI fix {ui_fails}: {new_head or 'none'} ({note})")
-                    ledger(pr=pr, stage="ui-fix", n=ui_fails, head=new_head, note=note[:160])
-                    if new_head == "FETCH-FAILED":  # the fixer never ran at a head the clone lacks; retried at that head (#62)
-                        set_state(pr, head=uhead or head)
-                        return die(pr, "FETCH-FAILED", note)
-                    if new_head is None or new_head == "DISPUTE":
-                        return die(pr, "RESTING", "UI fixer " + ("disputed the UI findings; see " + str(uvp)
-                                                                     if new_head else "produced nothing usable: " + note))
-                    head = new_head
-                    set_state(pr, head=head, last_verdict="UI-FIXED")
-                    uv, uvp, uhead = ui_review(pr, tag, head, a)
-                    log(f"#{pr} UI review after fix {ui_fails} ({a.ui_model}): {uv} at {uhead[:8] if uhead else '?'}")
-                    ledger(pr=pr, stage="ui-review", n=tag, verdict=uv, head=uhead, model=a.ui_model)
-                if uv == "FETCH-FAILED":  # no UI review ran at a head the clone lacks; retried at that head (#62)
-                    set_state(pr, head=uhead or head)
-                    return die(pr, "FETCH-FAILED", f"the remote fetch of {(uhead or head)[:8]} failed before the UI review")
-                if uv != "PASS":
-                    # No NOT-SHOWN here since 11-16: a reviewer that cannot get THE shot FAILs with a fix agents can
-                    # make (a proof or a tmux spec that shows it), and a NOT-SHOWN file parses as no verdict (retried).
-                    return die(pr, "UI-NO-VERDICT" if uv != "STACK-DOWN" else "STACK-DOWN",
-                               f"UI review gave {uv}; see {uvp}")
-                file_followups(pr, uvp)
-                head, ui_vp = uhead or head, uvp
-                if head == audited or a.no_gate:
-                    need_ui, ready = False, True
-                    break
-                # the UI fixes moved the head past the audited one: one audit of the final head
-                # (not counted against --max-audits: it follows a UI PASS; --max-rounds and --max-ui bound it)
-                g, gp, ghead = audit_current(pr, a, f"{rnd}a{audits}u{ui_fails}", first_head)
-                log(f"#{pr} audit after the UI fixes ({a.gate_model}): {g}")
-                ledger(pr=pr, stage="audit", n=f"{audits}u{ui_fails}", verdict=g, head=ghead, model=a.gate_model, after="ui-fix")
-                if g == "FETCH-FAILED":  # the head is not in the clone: no audit after the UI fixes ran; retried at that head (#62)
-                    set_state(pr, head=ghead)
-                    return die(pr, "FETCH-FAILED", f"the remote fetch of {ghead[:8]} failed before the audit after the UI fixes")
-                if g == "PASS":
-                    need_ui = ghead != head  # main was folded in under the audit: the landing step reshoots that head
-                    head, ready = ghead, True
-                    break
-                if g != "FAIL":
-                    return die(pr, "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
-                               f"audit after the UI fixes gave {g}; see {gp}")
-                vp, verdict, head, fixed_in = gp, "FAIL", ghead, None  # a UI fix broke code: findings go to the fixer, then a full lap
-        key = finding_key(vp.read_text())
-        if key == prev_key:
-            pushed, _ = push_ready_review_fix(pr, rnd, a.fix_model, vp, head, fixed_in)
-            why = ("the same findings came back two rounds in a row; pushed ready review-fix " + pushed[:8]
-                   if pushed else "the same findings came back two rounds in a row")
-            return die(pr, "RESTING", why)
-        prev_key = key
-        if fixed_in:
-            new_head, note = fix(pr, rnd, a.fix_model, vp, head, None, done_in=fixed_in)
-            if new_head is None and not (note or "").startswith("fixer said BLOCKED"):
-                log(f"#{pr} round {rnd} review-fix gave nothing usable ({note}); the plain fixer takes it")
-                new_head, note = fix(pr, rnd, a.fix_model, vp, head, None)
-        else:
-            new_head, note = fix(pr, rnd, a.fix_model, vp, head, None)
-        if new_head == "FETCH-FAILED":  # the fixer never ran at a head the clone lacks; retried at that head (#62)
-            set_state(pr, head=head)
-            return die(pr, "FETCH-FAILED", note)
-        log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
-        if new_head == "DISPUTE":
-            if src == "human feedback":
-                dismiss_human_feedback(pr, vp)
-                return die(pr, "AWAIT-HUMAN", "fixer disputed the feedback; screenshots still await review")
-            if src.startswith("review replaced"):
-                if src == "review replaced by red CI" and main_flake_rerun(pr, head, red_bad):
-                    prev_key, extra, rnd = None, "", rnd - 1
-                    continue
-                decision, reason = judge_dispute(pr, vp, note)
-                if decision != "CONTINUE":
-                    return die(pr, "NEEDS-PERSON", f"a fixer disputed synthetic findings; escalation agent: {reason}; see {vp}")
-                log(f"#{pr} round {rnd} the escalation agent upheld the fixer's dispute ({reason}); the next round checks again")
-            extra = "A previous fixer disputed the earlier findings with this evidence; judge it on the merits:\n" + note
-            continue
-        extra = ""
-        if new_head is None and src == "review replaced by red CI" and "BLOCKED" in (note or "") and ci_rerun(pr, head, red_bad):
-            prev_key, extra, rnd = None, "", rnd - 1  # a flaky red test: one rerun of the failed jobs per head, not a round
-            continue
-        if new_head is None and (note or "").startswith("fixer said BLOCKED POLICY"):
-            return die(pr, "POLICY-HOLD", note)  # the only fix breaks a project rule, or the PR declares its own hold
-        if (new_head is None and (note or "").startswith("fixer said BLOCKED")
-                and vp and vp.exists() and metadata_only_findings(vp.read_text())):
-            return die(pr, "NEEDS-PERSON", f"PR-metadata-only findings cannot be fixed by a credential-less fixer: {note}")
-        if new_head is None and (note or "").startswith("fixer said BLOCKED") and not src.startswith("review replaced"):
-            # The fixer says a model's finding cannot be fixed here (#1012: an OS limit main shares). The next reviewer weighs
-            # that evidence under review.md rule 5; the same findings again end it below as NEEDS-HUMAN.
-            rep = (fixed_in or WORK / "prs" / str(pr) / f"r{rnd}-fix") / "fix-report.md"  # review-fix reports in its review dir
-            extra = ("A previous fixer could not fix the earlier findings at this same head and gave the evidence below. "
-                     "Weigh it with rule 5's Follow-up test; a finding that still fits FAIL stays FAIL:\n"
-                     + (rep.read_text()[-3000:] if rep.exists() else note))
-            continue
-        if new_head is None:
-            return die(pr, "RESTING", f"fixer produced nothing usable: {note}")
-        if src == "review replaced by red CI" and foreign and new_head != head:
-            set_state(pr, foreign_ci_fix={"head": new_head, "jobs": foreign})
-    # Ready (Haiku PASS + Opus audit PASS + UI PASS at this head, unless skipped by flags). Then, as often as main moves
-    # (up to DRIFT_TRIES): fold main in, cover the moved head (merge-only addendum, or the full audit), CI, land.
-    if from_gate and not a.no_gate and not approved:  # `land`: no audit ran in this process yet
-        if fold(pr, pr_info(pr)) is None:
-            status, why = landing_conflict(pr, a, "land-audit", None)
-            if status:
-                return die(pr, status, why)
-        g, gp, head = audit_current(pr, a, "land", first_head)
-        ledger(pr=pr, stage="audit", n="land", verdict=g, head=head, model=a.gate_model)
-        if g == "FETCH-FAILED":  # the head is not in the clone: no landing audit ran; retried at that head (#62)
-            set_state(pr, head=head)
-            return die(pr, "FETCH-FAILED", f"the remote fetch of {head[:8]} failed before the landing audit")
-        if g != "PASS":
-            return die(pr, "RESTING" if g == "FAIL" else "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
-                       f"audit verdict {g}; see {gp}")
-    reviewer = f"{a.review_model} review, {a.gate_model} audit" + (f", {a.ui_model} UI review" if ui_vp else "")
-    tries = 0
-    while True:
-        tries += 1
-        if STOPFILE.exists():
-            return die(pr, "STOPPED", "STOP file")
-        if not DRY:
-            if fold(pr, pr_info(pr)) is None:
-                status, why = landing_conflict(pr, a, f"land{tries}", approved)
-                if status:
-                    return die(pr, status, why)
-            cur = branch_head(pr_info(pr))
-            if cur != head:  # the head moved after the audit (main folded in, or a push): the audit does not cover it
-                g, gp, covered, how = cover_moved_head(pr, a, head, f"land{tries}", first_head)
-                if g == "FETCH-FAILED":  # the moved head is not in the clone: retried at that head (#62)
-                    set_state(pr, head=cur)
-                    return die(pr, "FETCH-FAILED", f"the remote fetch of {cur[:8]} failed before the addendum")
-                if g in ("BEHIND", "CONFLICT") and tries < DRIFT_TRIES:
-                    continue  # main moved again before the reviewer could start: fold again; `head` stays the audited one
-                if g == "PASS":
-                    shot_head, head = head, covered
-                elif g == "FAIL" and approved:
-                    # The approved path has no review loop to hand the audit's findings to a fixer, so it rested and
-                    # replayed the same FAIL at the same head forever (#1214; #1055 rested 3x on a stale count).
-                    st = json.loads(state_path(pr).read_text())
-                    nfix = (st.get("land_fixes") or {}).get(cur, 0)
-                    if nfix >= LAND_FIX_CAP:  # a whack-a-mole audit at one head rests instead of burning fixers
-                        set_state(pr, head=cur)
-                        return die(pr, "RESTING", f"{how} of the moved head failed after {nfix} landing fixes at {cur[:8]}; see {gp}")
-                    set_state(pr, land_fixes={cur: nfix + 1}, head=cur)
-                    new_head, note = fix(pr, f"land{tries}", a.fix_model, gp, cur, None)
-                    log(f"#{pr} landing fix {nfix + 1} of {LAND_FIX_CAP}: {new_head or 'none'} ({note})")
-                    ledger(pr=pr, stage="land-fix", n=nfix + 1, head=new_head, note=(note or "")[:160])
-                    if new_head == "FETCH-FAILED":  # the landing fixer never ran at a head the clone lacks; retried at that head (#62)
-                        set_state(pr, head=cur)
-                        return die(pr, "FETCH-FAILED", note)
-                    if new_head is None or new_head == "DISPUTE":
-                        return die(pr, "RESTING", f"{how} of the moved head: FAIL; the landing fixer "
-                                   + (f"disputed the findings; see {gp}" if new_head else f"produced nothing usable: {note}"))
-                    if new_head != cur and not main_only_move(cur, new_head):  # code pushed: the approval stands for no head but its own; STATE.head stays at the
-                        # audited head, so `pick` sees the pushed head as new and free and the next run reviews it from the top
-                        if not DRY:  # the push is a fresh attempt on a PR that had converged: earlier rests must not start the redesign before it is reviewed
-                            set_state(pr, rest_total=0, rests={})
-                        return die(pr, "RESTING", f"the landing fixer pushed code ({cur[:8]} -> {new_head[:8]}): "
-                                   "the approval does not stand for the new head; the next run reviews it from the top")
-                    if new_head != cur:  # #1101 11-16 20:46: the head was behind main when the fixer started, so its push was only a merge of main: not code, the approval stands
-                        log(f"#{pr} the landing fixer's push only merged main ({cur[:8]} -> {new_head[:8]}): the approval stands")
-                    retire_head_verdicts(pr, cur)  # a text-only fix: the FAIL just fixed must not be replayed at this head
-                    continue  # the approval keeps standing: cover the same head again, the audit runs anew
-                else:
-                    if not DRY:  # rest and retry counters key on the head the PR has now: with the run's start head `pick` saw a "new head" every lap (#1055, 11-16: six rests in ten minutes)
-                        set_state(pr, head=cur)
-                    return die(pr, "RESTING" if g == "FAIL" else "MAIN-MOVING" if g in ("BEHIND", "CONFLICT") else "NO-VERDICT",
-                               f"{how} of the moved head: {g}; see {gp}")
-                if how == "addendum" and "addendum" not in reviewer:
-                    reviewer += f", {a.addendum_model} merge-only addendum"
-                if ui and ui_vp and not approved and not a.vision_ok:
-                    # The screenshots belong to an older head. They still hold when the head moved only by merging main and
-                    # main brought in no UI file (#1057, 11-14: UI PASS, then a reshoot of the same screen at a main-only
-                    # merge gave FAIL). Anything else, or a diff git cannot compute: shoot the new head.
-                    need_ui = how != "addendum" or not ui_unchanged(shot_head, head)
-                    if not need_ui:
-                        log(f"#{pr} UI verdict of {shot_head[:8]} carries to {head[:8]}: main brought in no UI file")
-                        ledger(pr=pr, stage="ui-carried", old=shot_head, head=head)
-            if need_ui:  # `land` path, or the head moved: UI review at the final head
-                uv, uvp, uhead = ui_review(pr, "final", head, a)
-                ledger(pr=pr, stage="ui-review", n="final", verdict=uv, head=uhead, model=a.ui_model)
-                if uv == "FETCH-FAILED":  # no final UI review ran at a head the clone lacks; retried at that head (#62)
-                    set_state(pr, head=uhead or head)
-                    return die(pr, "FETCH-FAILED", f"the remote fetch of {(uhead or head)[:8]} failed before the final UI review")
-                if uv != "PASS":
-                    if uv == "FAIL":  # the next run's fixer takes these UI findings before any review (#1012, 11-13)
-                        set_state(pr, ui_seed=str(uvp), head=uhead or head)
-                    return die(pr, "RESTING" if uv == "FAIL" else "UI-NO-VERDICT", f"UI review {uv}; see {uvp}")
-                file_followups(pr, uvp)
-                head, ui_vp, need_ui = uhead or head, uvp, False
-        set_state(pr, status="READY", head=head, why="")
-        if dep.needs_human and not approved and not a.no_human:
-            return dependency_human_gate(pr, head, dep, summary_vp or vp, a)
-        if ui and not a.vision_ok and not approved and not a.no_human:
-            return human_gate(pr, head, ui_vp, a)  # screenshots on the PR; a person approves or comments
-        if not a.land:
-            return die(pr, "READY", f"review PASS + audit PASS at {head[:8]}; rerun with --land to approve and merge")
-        if not DRY and ci_pending(pr, head):  # watching CI is no work for a slot: resume lands it once CI finishes
-            set_state(pr, gate_head=head, reviewer=reviewer,
-                      ci_wait_at={head: (st0.get("ci_wait_at") or {}).get(head) or time.time()})
-            return die(pr, "WAITING-CI", f"required checks still running at {head[:8]}; the slot is free, resume lands it after CI")
-        ci = wait_ci(pr, head)
-        log(f"#{pr} CI: {ci}")
-        if ci.startswith("RED") and (bad := ci_red(pr, head)) and main_flake_rerun(pr, head, bad):
-            ci = wait_ci(pr, head)  # a test main also fails, rerun once and green now
-            log(f"#{pr} CI after the rerun: {ci}")
-        if ci == "HEAD-MOVED" and tries < DRIFT_TRIES:
-            ledger(pr=pr, stage="drift", where="ci", head=head)
-            continue
-        if ci != "GREEN":
-            return die(pr, "CI-" + ci.split()[0], f"required checks: {ci}")
-        batch = CFG.land_mode == "batch"  # approve only; `resume` lands it with others (batch_step)
-        r = land(pr, head, reviewer, approve_only=True) if batch else land(pr, head, reviewer)
-        if r == "APPROVED":
-            set_state(pr, gate_head=head, reviewer=reviewer)
-            return die(pr, "BATCH-READY", f"approved at {head[:8]}; waits for a merge-flow batch")
-        if r.startswith("LAND-FAILED") and re.search(r"is (BEHIND|DIRTY)|not up to date with the base branch", r) and tries < DRIFT_TRIES:
-            log(f"#{pr} main moved while CI ran (try {tries} of {DRIFT_TRIES}): folding main in again")
-            ledger(pr=pr, stage="drift", where="land", head=head)
-            continue
-        if r.startswith("LAND-FAILED") and "not green" in r and "FAILURE" in r:  # a red check: the fixer's job, not a person's
-            return die(pr, "CI-RED", r[:200])
-        return die(pr, "MERGED" if r == "MERGED" else "LAND-STOPPED", r)
+    return chain_engine.run(
+        globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed,
+        entry=entry or ("land" if from_gate else "run"), context=context or {"requested_pr": pr},
+    )
 
 
 # ---------------------------------------------------------------- intake: issue -> PR, scout -> issues
@@ -4775,6 +4010,88 @@ def excluded_issues():
 
 # A launch failure is temporary; leave enough time for an operator to repair the agent setup.
 BUILD_ERROR_COOLDOWN = 15 * 60
+ISSUE_RECONSIDER_CAP = 2
+LEGACY_RECONSIDER_WINDOW = 24 * 3600
+
+
+def issue_fingerprint(issue):
+    """Ignore comments, labels and timestamps when comparing the reported problem."""
+    if not isinstance(issue, dict) or not isinstance(issue.get("title"), str) or not isinstance(issue.get("body"), str):
+        return None
+    return hashlib.sha256(json.dumps([issue["title"], issue["body"]], ensure_ascii=False).encode()).hexdigest()
+
+
+def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue_updated_at=None):
+    """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
+    why = str(st.get("why", "")).casefold()
+    unreproduced = why.startswith("builder said: blocked cannot reproduce")
+    incomplete_ci = why.startswith("main ci incomplete:")
+    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
+            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+            or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))
+            or type(st.get("reconsiderations", 0)) is not int
+            or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
+        return False
+    try:
+        ended = time.mktime(time.strptime(st["updated"], "%Y-%m-%dT%H:%M:%S"))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    text_changed = bool(fingerprint and st.get("issue_fingerprint") and fingerprint != st["issue_fingerprint"])
+    legacy_text_changed = False
+    if unreproduced and not st.get("issue_fingerprint") and isinstance(issue_updated_at, str):
+        try:
+            issue_updated = calendar.timegm(time.strptime(issue_updated_at, "%Y-%m-%dT%H:%M:%SZ"))
+            legacy_text_changed = issue_updated > ended
+        except (ValueError, OverflowError):
+            pass
+    recent = bool(st.get("issue_fingerprint")) or 0 <= at - ended <= LEGACY_RECONSIDER_WINDOW
+    changed = ((unreproduced and base != st["base"] and base_relevant and recent)
+               or text_changed or legacy_text_changed)
+    return changed and at >= ended + BUILD_ERROR_COOLDOWN
+
+
+def issue_retry_evidence(n, st, issue_updated_at=None):
+    """Read current provider evidence only for the narrow class eligible for reconsideration."""
+    if (st.get("status") != "BUILD-FAILED"
+            or not str(st.get("why", "")).casefold().startswith(
+                ("builder said: blocked cannot reproduce", "main ci incomplete:"))
+            or type(st.get("reconsiderations", 0)) is not int
+            or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
+        return False
+    try:
+        ref = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin", f"refs/heads/{CFG.branch}", check=True).stdout.split()
+        if len(ref) != 2 or ref[1] != f"refs/heads/{CFG.branch}":
+            return False
+        base_candidate = issue_retry_allowed(st, ref[0], None, time.time(), base_relevant=True)
+        fingerprint, base_relevant = None, False
+        legacy_unreproduced = (
+            str(st.get("why", "")).casefold().startswith("builder said: blocked cannot reproduce")
+            and not st.get("issue_fingerprint")
+        )
+        if st.get("issue_fingerprint") or base_candidate:
+            issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body,updatedAt")
+            fingerprint = issue_fingerprint(issue)
+            if base_candidate and isinstance(issue, dict):
+                base_relevant = bool(main_red_infra_reason(issue.get("body"), ref[0]))
+            if isinstance(issue, dict):
+                issue_updated_at = issue.get("updatedAt")
+        elif legacy_unreproduced and not isinstance(issue_updated_at, str):
+            issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "updatedAt")
+            if isinstance(issue, dict):
+                issue_updated_at = issue.get("updatedAt")
+        return issue_retry_allowed(
+            st, ref[0], fingerprint, time.time(), base_relevant=base_relevant,
+            issue_updated_at=issue_updated_at,
+        )
+    except (RuntimeError, OSError, ValueError, TypeError):
+        return False
+
+
+def local_issue_reconsiderable(n):
+    try:
+        return issue_retry_evidence(n, json.loads((WORK / "issues" / str(n) / "STATE.json").read_text()))
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def build_history():
@@ -4835,7 +4152,7 @@ def agent_used_tool(outdir):
     return bool(re.search(r'"(?:tool_use|tool_call|function_call|command_execution)"', output))
 
 
-def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True):
+def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True, issue_updated_at=None):
     claim_dir = CLAIMS / f"i{n}"
     if claim_dir.exists() and pid_alive((claim_dir / "pid").read_text().strip() if (claim_dir / "pid").exists() else ""):
         return "claimed by a live chain"
@@ -4851,7 +4168,8 @@ def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True
                     return "related PR state is unavailable"
             except Exception:  # noqa: BLE001 -- unknown PR state must not start duplicate work
                 return "related PR state is unavailable"
-        if skip_failed and st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED"):
+        if (skip_failed and st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED")
+                and not issue_retry_evidence(n, st, issue_updated_at=issue_updated_at)):
             return "chain already tried it: " + st.get("why", "")[:60]
         if respect_cooldown and st.get("status") == "BUILD-ERROR" and st.get("retry_at", 0) > time.time():
             return "builder launch cooldown"
@@ -4872,7 +4190,7 @@ def issue_owner_reason(i, taken, ps_text, history=None):
         return "assigned to " + i["assignees"][0]["login"]
     if n in taken:
         return taken[n]
-    if reason := local_issue_work(n, history):
+    if reason := local_issue_work(n, history, issue_updated_at=i.get("updatedAt")):
         return reason
     if re.search(rf"(lane|issue)-{n}\b", ps_text):
         return "running agent process mentions it"
@@ -4917,20 +4235,15 @@ def pick_issue(a=None):
     return free[0]["number"] if free else None
 
 
-def focus_full(focus):
-    """True while every prs_at_once slot holds a focus PR in flight. With room left, auto may build an issue; the old rule
-    (any focus PR in flight blocks the build) dates from prs_at_once = 1 and starved the builder at 12 (#248)."""
-    return len(focus or ()) >= LIM["prs_at_once"]
-
-
-def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
+def preflight_issue(n, a, directory, main, *, model_role="review"):
     """Review whether an issue still needs a build before invoking the builder."""
     import issue_preflight
 
-    if config.SHARED_CONFIG is not None and "issue-preflight.md" not in config.SHARED_PROMPTS:
+    if "issue-preflight.md" not in config.SHARED_PROMPTS:
         raise issue_preflight.InvalidDecision("shared prompt configuration is missing issue-preflight")
     preflight = directory / "preflight"
     preflight.mkdir(parents=True, exist_ok=True)
+    worktree = wt_for(preflight)  # the read-only sandbox checks exactly this path, so the review runs there (#422)
     issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state,updatedAt,comments")
     if (not isinstance(issue, dict) or issue.get("number") != n
             or issue.get("state") != "OPEN" or not isinstance(issue.get("updatedAt"), str)
@@ -4971,7 +4284,18 @@ def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
 
     def run_review():
         model = getattr(a, f"{model_role}_model")
-        result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
+        active = shared_active_worker()  # make_wt/drop_wt move the shared pointer off the build worktree
+        if worktree.exists():
+            drop_wt(worktree, force=True)  # a crashed review's leftover may hold an older main
+        if worktree.exists():  # make_wt would reuse it as is, and the review would read stale code
+            raise issue_preflight.InvalidDecision(
+                f"leftover pre-build review worktree {worktree} could not be removed; the next attempt retries")
+        try:
+            make_wt(worktree, main)
+            result = run_agent("review", model, brief, worktree, preflight, f"i{n}")
+        finally:
+            _set_shared_active_worker(*active)  # first, so a failing drop cannot leave the pointer cleared
+            drop_wt(worktree, force=True)
         if STOPFILE.exists() or NO_BUILD.exists():
             raise issue_preflight.InvalidDecision("issue building stopped during pre-build review")
         return result
@@ -4983,20 +4307,19 @@ def preflight_issue(n, a, directory, worktree, main, *, model_role="review"):
     )
 
 
-def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None):
+def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     """One fresh builder turns an issue into commits in its own worktree; this script checks, pushes and opens the DRAFT PR."""
     portable = restore_state if isinstance(restore_state, dict) else {}
     portable_issue = portable.get("issue") if isinstance(portable.get("issue"), dict) else {}
     saved_state = portable.get("saved_state") if isinstance(portable.get("saved_state"), dict) else {}
     restored_path = Path(restore_worktree).resolve() if restore_worktree else None
-    if shared:
-        owner = current_shared_owner()
-        if owner is None or owner.kind != "issue" or owner.number != n:
-            raise RuntimeError("shared issue build has no matching verified issue owner")
-        if owner.supervisor is not None:
-            owner.supervisor.assert_owned()
-        if restored_path is not None and not restored_path.is_relative_to(Path(WT_ROOT).resolve()):
-            raise RuntimeError("restored issue worktree is outside the configured worktree root")
+    owner = current_shared_owner()
+    if owner is None or owner.kind != "issue" or owner.number != n:
+        raise RuntimeError("shared issue build has no matching verified issue owner")
+    if owner.supervisor is not None:
+        owner.supervisor.assert_owned()
+    if restored_path is not None and not restored_path.is_relative_to(Path(WT_ROOT).resolve()):
+        raise RuntimeError("restored issue worktree is outside the configured worktree root")
     if STOPFILE.exists():
         return "STOPPED"
     if NO_BUILD.exists():
@@ -5006,10 +4329,8 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
                  if is_our_author((p.get("author") or {}).get("login")))
     if opened >= LIM["max_open_prs"]:
         return f"skipped: {opened} chain PRs are open (cap {LIM['max_open_prs']:g}, flow.json max_open_prs); building waits"
-    if not shared and not claim(f"i{n}"):
-        return "CLAIMED"
     d = issue_dir(n)
-    info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state")
+    info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state,updatedAt")
     if info["state"] != "OPEN":
         return issue_end(n, "CLOSED", f"issue is {info['state']}")
     ledger_existed = LEDGER.exists()
@@ -5018,20 +4339,30 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", CFG.branch, check=True)
     remote_main = sh("git", "-C", str(CHECKOUT), "rev-parse", f"origin/{CFG.branch}", check=True).stdout.strip()
     main = str(portable_issue.get("base") or saved_state.get("base") or remote_main)
-    if shared and restored_path is not None and sh(
+    if restored_path is not None and sh(
         "git", "-C", str(CHECKOUT), "cat-file", "-e", f"{main}^{{commit}}"
     ).returncode:
         main = remote_main
+    sp = d / "STATE.json"
+    previous = json.loads(sp.read_text()) if sp.exists() else {}
+    fingerprint = issue_fingerprint(info)
+    retries = previous.get("reconsiderations", 0)
+    infra_reason = (main_red_infra_reason(info.get("body"), main)
+                    if not DRY and restored_path is None and main == remote_main else None)
+    if issue_retry_allowed(
+        previous, main, fingerprint, time.time(), base_relevant=bool(infra_reason),
+        issue_updated_at=info.get("updatedAt"),
+    ):
+        retries += 1
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
     branch = f"fix/issue-{n}-{slug}"
-    if shared:
-        bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
-        if not bound_ref or not bound_ref.startswith("refs/heads/"):
-            return issue_end(n, "BUILD-FAILED", "shared issue claim has no owned branch")
-        branch = bound_ref.removeprefix("refs/heads/")
-        saved_branch = portable_issue.get("branch") or saved_state.get("branch")
-        if saved_branch and saved_branch != branch:
-            return issue_end(n, "BUILD-FAILED", "checkpoint branch does not match the branch bound to the current claim")
+    bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
+    if not bound_ref or not bound_ref.startswith("refs/heads/"):
+        return issue_end(n, "BUILD-FAILED", "shared issue claim has no owned branch")
+    branch = bound_ref.removeprefix("refs/heads/")
+    saved_branch = portable_issue.get("branch") or saved_state.get("branch")
+    if saved_branch and saved_branch != branch:
+        return issue_end(n, "BUILD-FAILED", "checkpoint branch does not match the branch bound to the current claim")
     wt = wt_for(d)
     if DRY:
         log(f"[dry] would build issue #{n} on {branch} from {main[:8]} with {a.build_model}")
@@ -5039,8 +4370,11 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         release(f"i{n}")
         return "DRY"
     remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin", branch).stdout.strip()
-    if remote_branch and not (shared and (restored_path is not None or portable_issue.get("branch"))):
+    if remote_branch and not (restored_path is not None or portable_issue.get("branch")):
         return issue_end(n, "BUILD-FAILED", f"branch {branch} already exists on origin")
+    if infra_reason:
+        return issue_end(n, "BUILD-FAILED", infra_reason, base=main, issue_fingerprint=fingerprint,
+                         reconsiderations=retries)
     if restored_path is not None:
         wt = restored_path
         if not wt.is_dir() or not (wt / ".git").exists():
@@ -5055,7 +4389,12 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         d = issue_dir(n)
         wt = wt_for(d)
     if restored_path is None:
-        sh("git", "-C", str(CHECKOUT), "branch", "-D", branch)  # a stale local branch from an earlier try, never pushed
+        if retries:
+            issue_set(n, reconsiderations=retries)
+            if sh("git", "-C", str(CHECKOUT), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
+                return issue_end(n, "BUILD-FAILED", f"local branch {branch} already exists")
+        else:
+            sh("git", "-C", str(CHECKOUT), "branch", "-D", branch)  # existing first-build behavior
         if remote_branch:
             sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/pr-chain/resume/{n}", check=True)
             make_wt(wt, f"refs/pr-chain/resume/{n}")
@@ -5074,14 +4413,14 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip() != main
         or bool(sh("git", "-C", str(wt), "status", "--porcelain", check=True).stdout.strip())
     )
-    preflight_settings = ((config.SHARED_CONFIG or {}).get("workflow", {}).get("nodes", {})
+    preflight_settings = (config.SHARED_CONFIG.get("workflow", {}).get("nodes", {})
                           .get("shared_build", {}).get("settings", {}).get("preflight", {}))
     if not restored_work and preflight_settings.get("enabled", True):
         try:
             if preflight_settings:
-                outcome = preflight_issue(n, a, d, wt, main, model_role=preflight_settings.get("model_role", "review"))
+                outcome = preflight_issue(n, a, d, main, model_role=preflight_settings.get("model_role", "review"))
             else:
-                outcome = preflight_issue(n, a, d, wt, main)
+                outcome = preflight_issue(n, a, d, main)
         except Exception as exc:  # noqa: BLE001 -- review failures must remain retryable
             drop_wt(wt)
             return issue_end(n, "BUILD-ERROR", f"pre-build review failed: {str(exc)[:160]}",
@@ -5092,13 +4431,12 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
                 return issue_end(n, "CLOSED", "issue resolved during pre-build review")
             if isinstance(outcome, dict) and type(outcome.get("wait_pr")) is int:
                 reason = f"pre-build review found related PR #{outcome['wait_pr']}"
-                if shared:
-                    issue_set(n, status="WAITING-PR", why=reason, related_pr=outcome["wait_pr"])
-                    return outcome
-                return issue_end(n, "WAITING-PR", reason, related_pr=outcome["wait_pr"])
+                issue_set(n, status="WAITING-PR", why=reason, related_pr=outcome["wait_pr"])
+                return outcome
             return issue_end(n, "BUILD-ERROR", "pre-build review deferred the issue: " + outcome,
                              retry_at=time.time() + BUILD_ERROR_COOLDOWN)
-    issue_set(n, status="building", branch=branch, base=main)
+    issue_set(n, status="building", branch=branch, base=main, issue_fingerprint=fingerprint,
+              reconsiderations=retries)
     (d / "issue.md").write_text(f"# #{n}: {info['title']}\n\n{info['body'] or ''}\n")
     brief = d / "brief.md"
     brief_text = render("build.md", ISSUE=n, DIR=d, WT=wt, BRANCH=branch, MAIN=main, SCRATCH_HOME=SCRATCH_HOME, PY=PY,
@@ -5114,7 +4452,7 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         if guidance:
             brief_text += "\n\n## Effort tags\n\n" + "\n".join(f"- {line}" for line in guidance) + "\n"
     brief.write_text(brief_text)
-    if shared and SHARED_OWNER.supervisor is not None:
+    if SHARED_OWNER.supervisor is not None:
         SHARED_OWNER.supervisor.assert_owned()
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
@@ -5154,22 +4492,20 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
                 return issue_end(n, "BUILD-FAILED", "ruff failed on lines the build added after auto-fix: " + "; ".join(bad)[:160])
             changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{main}..{head}").stdout.split()
             flagged = redfirst_flags(wt, main, head)
-        if shared:
-            existing = shared_existing_issue_pr(n)
-            if existing:
-                return {"pr": existing["number"], "branch": existing["headRefName"],
-                        "head": existing["headRefOid"], "joined_existing": True}
+        existing = shared_existing_issue_pr(n)
+        if existing:
+            return {"pr": existing["number"], "branch": existing["headRefName"],
+                    "head": existing["headRefOid"], "joined_existing": True}
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{branch}", timeout=300)
         if p.returncode:
             return issue_end(n, "BUILD-FAILED", "push refused: " + p.stderr[-160:])
         title = sh("git", "-C", str(wt), "log", "-1", "--format=%s", head).stdout.strip()
         body = d / "pr-body.md"
         body.write_text(f"Fixes #{n}\n\n{scrub(text)}\n")
-        if shared:
-            existing = shared_existing_issue_pr(n)
-            if existing:
-                return {"pr": existing["number"], "branch": existing["headRefName"],
-                        "head": existing["headRefOid"], "joined_existing": True}
+        existing = shared_existing_issue_pr(n)
+        if existing:
+            return {"pr": existing["number"], "branch": existing["headRefName"],
+                    "head": existing["headRefOid"], "joined_existing": True}
         c = sh("gh", "pr", "create", "-R", REPO, "--draft", "--base", CFG.branch, "--head", branch,
                "--title", title, "--body-file", str(body))
         m = re.search(r"/pull/(\d+)", c.stdout)
@@ -5178,15 +4514,9 @@ def build_issue(n, a, *, shared=False, restore_worktree=None, restore_state=None
         pr = int(m.group(1))
         ledger(issue=n, stage="build", pr=pr, head=head, commits=len(commits), redfirst_flags=flagged, **res)
         issue_end(n, "PR-OPENED", f"draft PR #{pr} at {head[:8]}", pr=pr)
-        if shared:
-            return {"pr": pr, "branch": branch, "head": head}
+        return {"pr": pr, "branch": branch, "head": head}
     finally:
         drop_wt(wt)
-    log(f"issue #{n} -> PR #{pr}; starting the chain on it")
-    try:
-        return f"PR #{pr}: " + run_chain(pr, a)
-    except RuntimeError as e:
-        return f"PR #{pr}: " + die(pr, "ERROR", str(e)[:200])
 
 
 def read_shared_issue_pr(issue, number):
@@ -5384,12 +4714,14 @@ def scout(a):
     d.mkdir(parents=True)
     wt = wt_for(d)
     make_wt(wt, main)
-    allissues = gh_client().issues(state="all", max_pages=4, limit=400)
-    (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
-    brief = d / "brief.md"
-    brief.write_text(render("scout.md", MAXISSUES=max_issues, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
-                            CALLS_SOFT=CAPS["scout"] - 8, SCRATCH_HOME=SCRATCH_HOME, PY=PY, SRC=src_path(wt)))
-    try:
+    try:  # from here on any failure still drops the worktree (#435)
+        # ponytail: pull requests share these pages and are dropped after the read, so 400 issues can take far more
+        # than 4 pages; 30 pages (3000 numbers) covers a repo where 6 of every 7 numbers are PRs. Raise it if outgrown.
+        allissues = gh_client().issues(state="all", max_pages=30, limit=400)
+        (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
+        brief = d / "brief.md"
+        brief.write_text(render("scout.md", MAXISSUES=max_issues, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
+                                CALLS_SOFT=CAPS["scout"] - 8, SCRATCH_HOME=SCRATCH_HOME, PY=PY, SRC=src_path(wt)))
         run_agent("scout", a.scout_model, brief, wt, d, "scout")
     finally:
         drop_wt(wt)
@@ -5602,7 +4934,7 @@ def ui_review(pr, rnd, head, a):
         return None, vp, head
     if verdict in ("PASS", "FAIL"):
         write_readonly_proof(d, head)
-        if verdict == "PASS" and config.SHARED_CONFIG is not None:
+        if verdict == "PASS":
             from shared_approval import seal_evidence
             seal_evidence(vp, head)
     ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=verdict, model=a.ui_model, **res)
@@ -5615,35 +4947,8 @@ def ui_review(pr, rnd, head, a):
 
 def push_shots(pr, head, shots):
     """Copy the screenshots to the orphan screenshots branch so PR comments can show them. Returns (commit, rel_dir)."""
-    if config.SHARED_CONFIG is not None:
-        from shared_approval import publish_screenshots
-        return publish_screenshots(current_shared_owner(), pr, head, shots)
-    rel = f"pr-{pr}/{head[:12]}"
-    R = ["git", "-C", str(SHOTS_REPO)]
-    if not (SHOTS_REPO / ".git").exists():
-        SHOTS_REPO.mkdir(parents=True, exist_ok=True)
-        url = sh("git", "-C", str(CHECKOUT), "remote", "get-url", "origin", check=True).stdout.strip()
-        sh("git", "init", "-q", str(SHOTS_REPO), check=True)
-        sh(*R, "remote", "add", "origin", url, check=True)
-    for attempt in range(2):
-        if sh(*R, "fetch", "-q", "origin", SHOTS_BRANCH).returncode == 0:
-            sh(*R, "checkout", "-q", "-f", "-B", SHOTS_BRANCH, "FETCH_HEAD", check=True)
-        else:
-            sh(*R, "symbolic-ref", "HEAD", f"refs/heads/{SHOTS_BRANCH}", check=True)
-        dst = SHOTS_REPO / rel
-        dst.mkdir(parents=True, exist_ok=True)
-        for f in list(shots.glob("*.png")) + list(shots.glob("overflow.json")):
-            shutil.copy2(f, dst / f.name)
-        sh(*R, "add", rel, check=True)
-        if sh(*R, "status", "--porcelain", rel).stdout.strip():
-            sh(*R, "commit", "-q", "-m", f"chore(shots): screenshots for #{pr} at {head[:12]}", "--", rel, check=True)
-        p = sh(*R, "push", "-q", "origin", f"HEAD:refs/heads/{SHOTS_BRANCH}")
-        if p.returncode == 0:
-            return sh(*R, "rev-parse", "HEAD", check=True).stdout.strip(), rel
-        if attempt == 0:  # someone pushed another PR's shots first: merge theirs in (no rebase), try once more
-            sh(*R, "fetch", "-q", "origin", SHOTS_BRANCH)
-            sh(*R, "merge", "-q", "--no-edit", "FETCH_HEAD")
-    raise RuntimeError("could not push the screenshots branch: " + p.stderr[-200:])
+    from shared_approval import publish_screenshots
+    return publish_screenshots(current_shared_owner(), pr, head, shots)
 
 
 def human_gate(pr, head, ui_vp, a):
@@ -5786,14 +5091,14 @@ def human_signal(pr, st):
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and not chain_wrote(c["body"]):
             notes.append((c["created_at"], c["body"]))
     for r in gh_events(f"repos/{REPO}/pulls/{pr}/reviews"):
-        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and MARK not in r["body"] and "<!-- agent-note -->" not in r["body"] \
+        if r["user"]["login"] in TRUSTED and (r.get("submitted_at") or "") > since and r.get("body") and not chain_wrote(r["body"]) \
                 and r.get("state") in ("COMMENTED", "CHANGES_REQUESTED"):
             notes.append((r["submitted_at"], r["body"]))
     for c in gh_events(f"repos/{REPO}/pulls/{pr}/comments"):  # inline review comments
-        if c["user"]["login"] in TRUSTED and c["created_at"] > since and MARK not in c["body"] and "<!-- agent-note -->" not in c["body"]:
+        if c["user"]["login"] in TRUSTED and c["created_at"] > since and not chain_wrote(c["body"]):
             notes.append((c["created_at"], f"{c.get('path', '')}:{c.get('line') or ''} {c['body']}"))
     # A comment that itself says approved is no change request (#1057, 11-14: a hub agent posted "UI GATE ...: APPROVED."
     # from a trusted account after the label, and the chain would have sent that to a fixer as feedback).
@@ -5847,7 +5152,7 @@ def approval_is_current(pr):
         return True
 
 
-RESUME_OWNED = ("AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY")  # `resume` (every loop lap) takes these up again
+RESUME_OWNED = ("AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY", "RECOVERY-RETRY")  # `resume` (every loop lap) takes these up again
 
 
 def status_before_run(n, started):
@@ -5982,157 +5287,17 @@ def doctor():
 def resume_all(a):
     """Look at every PR waiting on a person: approved -> finish it; commented -> the fixer takes the comments; else leave it.
     A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub."""
-    if config.SHARED_CONFIG is not None:
-        return shared_resume_all(a)
-    results, later = [], []
-    batch = CFG.land_mode == "batch"
-    owned = tuple(s for s in RESUME_OWNED if s != "BATCH-READY" or not batch)  # batch mode: batch_step takes those
-    for sp in pr_state_files():
-        st = json.loads(sp.read_text())
-        if st.get("status") not in owned:
-            continue
-        pr = int(sp.parent.name)
-        if STOPFILE.exists():
-            break
-        try:
-            if why := exclusion(pr, ""):
-                log(f"#{pr} {why}")
-                continue
-            info = pr_info(pr)
-            if why := exclusion(pr, info.get("headRefName") or ""):
-                log(f"#{pr} {why}")
-                continue
-            if info["state"] != "OPEN":
-                results.append((pr, die(pr, "MERGED" if info["state"] == "MERGED" else "CLOSED", f"PR is {info['state']}")))
-                continue
-            if not is_our_author((info.get("author") or {}).get("login")):
-                results.append((pr, die(pr, "NOT-OURS", "outside contributor PR: the chain only works on PRs opened by our own accounts")))
-                continue
-            if st["status"] == "READY":  # passed review and audit but was run without --land (#1039, 11-14): land it now
-                log(f"#{pr} READY without a land step; landing (audit at the current head, CI, merge)")
-                results.append((pr, run_chain(pr, a, from_gate=True)))
-                continue
-            if st["status"] == "BATCH-READY":  # rolled back to mode "pr": land it on its own
-                same = branch_head(info) == st.get("gate_head")
-                # the same order as batch_step: a new push reruns the chain; otherwise a withdrawn approval needs a person
-                if (same or held_label(info)) and (why := approval_withdrawn(info, st)):
-                    results.append((pr, die(pr, "NEEDS-PERSON", f"approval withdrawn after BATCH-READY: {why}; a person decides")))
-                    continue
-                log(f"#{pr} BATCH-READY in mode pr; {'landing' if same else 'head moved, running the chain again'}")
-                results.append((pr, run_chain(pr, a, approved=st if same else None)))
-                continue
-            if st["status"] == "WAITING-CI":
-                cur = branch_head(info)
-                if st.get("ci_wait") == "review":  # parked before its review (flow.json ci_pending_wait): no gate to land on
-                    if st.get("ci_settled"):
-                        continue  # already handed to the loop's threads; pick runs it
-                    if st.get("head") != cur or not (st.get("ci_wait_at") or {}).get(cur):
-                        # A new head or older state needs a timer and cannot inherit another head's warning.
-                        started = time.time()
-                        set_state(pr, head=cur, ci_wait_at={cur: started}, ci_wait_long=False,
-                                  why="required checks still running; the review starts once none is pending")
-                        st.update(head=cur, ci_wait_at={cur: started}, ci_wait_long=False)
-                    waited = time.time() - ((st.get("ci_wait_at") or {}).get(cur) or time.time())
-                    try:
-                        pending = ci_pending(pr, cur)
-                    except Exception:
-                        # A status read failure is not evidence that required CI failed. Keep this parked for resume to retry.
-                        set_state(pr, why="required CI status is unreadable; resume retries the read")
-                        if waited > LIM["ci_wait_max_minutes"] * 60 and not st.get("ci_wait_long"):
-                            set_state(pr, ci_wait_long=True)
-                        continue
-                    if not pending:
-                        # 11-17: resume ran each settled PR inline, one at a time, while 51 PRs waited and 3 threads sat idle
-                        set_state(pr, ci_settled=True)
-                        log(f"#{pr} CI settled before the review; the next free chain thread runs it")
-                        results.append((pr, "CI settled: free for the next thread"))
-                    elif waited > LIM["ci_wait_max_minutes"] * 60:
-                        why = "required checks are still missing or pending; inspect CI; the chain retries when they settle"
-                        if st.get("why") != why or not st.get("ci_wait_long"):
-                            set_state(pr, why=why, ci_wait_long=True)
-                            log(f"#{pr} {why}")
-                    continue
-                if cur != st.get("gate_head"):
-                    fetch(info)
-                    if st.get("gate_head") and main_only_move(st["gate_head"], cur):  # the reviews (and any approval) stand
-                        log(f"#{pr} head moved while it waited for CI only by merging main; landing (an addendum covers the new head)")
-                        results.append((pr, run_chain(pr, a, approved=st)))
-                        continue
-                    log(f"#{pr} head moved while it waited for CI; running the chain again from the top")
-                    results.append((pr, run_chain(pr, a)))
-                else:
-                    if info.get("mergeStateStatus") == "DIRTY":
-                        log(f"#{pr} conflicts with its base while waiting for CI; landing folds the base in")
-                        results.append((pr, run_chain(pr, a, approved=st)))
-                        continue
-                    try:
-                        pending = ci_pending(pr, st["gate_head"])
-                    except Exception:
-                        # Keep the landing hold when GitHub cannot report required-check status.
-                        set_state(pr, why="required CI status is unreadable; resume retries the read")
-                        continue
-                    if not pending:
-                        log(f"#{pr} CI finished; landing")
-                        results.append((pr, run_chain(pr, a, approved=st)))
-                    else:
-                        waited = time.time() - ((st.get("ci_wait_at") or {}).get(st["gate_head"]) or sp.stat().st_mtime)
-                        if waited > LIM["ci_wait_max_minutes"] * 60:
-                            log(f"#{pr} required CI is still missing or pending past the wait limit; running the chain again")
-                            results.append((pr, run_chain(pr, a, approved=st)))
-                continue
-            if st["status"] == "LAND-STOPPED":
-                # no model runs here: the reviews stand, only fold + CI + land repeat (a moved head gets its audit there)
-                benign = "nothing failing" in (st.get("why") or "")  # lander raced pending non-required checks (11-14)
-                if (st.get("land_tries") or {}).get(st.get("head") or "", 0) >= LAND_TRIES or (pr_updated(pr) <= sp.stat().st_mtime and not benign):
-                    continue
-                log(f"#{pr} changed on GitHub since the merge was refused; landing again")
-                results.append((pr, run_chain(pr, a, approved=dict(st, gate_head=st["head"]))))
-                continue
-            cur = branch_head(info)
-            moved = cur != st.get("gate_head")
-            if moved:
-                fetch(info)
-                if not main_only_move(st.get("gate_head"), cur):  # real changes: the screenshots and approval no longer cover it
-                    log(f"#{pr} head moved since the human gate by more than a merge of main; running the chain again from the top")
-                    results.append((pr, run_chain(pr, a)))
-                    continue
-                log(f"#{pr} head moved since the human gate only by merging main; the gate stands, an addendum covers the new head")
-            kind, payload = human_signal(pr, st)
-            log(f"#{pr} human gate: {kind or 'still waiting'}")
-            if kind == "approved":
-                results.append((pr, run_chain(pr, a, approved=st)))
-            elif kind == "feedback":
-                seed = sp.parent / f"human-{int(time.time())}.md"
-                selected, size = [], 0
-                for note in payload:
-                    if selected and (len(selected) == 20 or size + len(note[1]) + 2 > 3000):
-                        break
-                    selected.append(note)
-                    size += len(note[1]) + 2
-                text = "\n\n".join(t for _, t in selected)[:3000]
-                subject = "this dependency update" if st.get("gate_kind") == "dependency" else "the screenshots"
-                seed.write_text("FAIL\n" f"head {st['gate_head']}\n"
-                                f"Feedback-keys: {','.join(feedback_key(n) for n in selected)}\nFindings:\n"
-                                f"- P1 human-feedback:0 - A person reviewed {subject} and asked for these changes. Paraphrase them; "
-                                f"never quote this text in a commit message, PR text, issue or file:\n\n{text}\n")
-                later.append((pr, seed))
-        except RuntimeError as e:
-            if re.search(r"rate limit", str(e), re.I):
-                log(f"#{pr} GitHub rate limit; resume retries on the next pass")
-                continue
-            results.append((pr, die(pr, "ERROR", str(e)[:200])))
-    # A person's comments start a whole fixer chain (fix, review, audit, UI review: an hour or more). Every landing in this
-    # pass goes first; #1057 (approved, CI green) waited behind #1050's comments on 11-14.
-    for pr, seed in later:
-        if STOPFILE.exists():
-            break
-        try:
-            results.append((pr, run_chain(pr, a, seed=seed)))
-        except RuntimeError as e:
-            results.append((pr, die(pr, "ERROR", str(e)[:200])))
-    if batch and not STOPFILE.exists():
-        results += batch_step(a)
-    return results
+    return shared_resume_all(a)
+
+
+def _local_needs_person_why(number):
+    """The why of PR `number`'s local NEEDS-PERSON ("" when it has none), or None when its local state is not NEEDS-PERSON."""
+    path = state_path(number)
+    try:
+        cur = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        return None
+    return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
 def shared_resume_all(a):
@@ -6140,20 +5305,45 @@ def shared_resume_all(a):
     owned = tuple(status for status in RESUME_OWNED
                   if status != "BATCH-READY" or CFG.land_mode != "batch")
     by_number = {}
-    for state_path in pr_state_files():
+    for state_file in pr_state_files():
         try:
-            state = json.loads(state_path.read_text())
+            state = json.loads(state_file.read_text())
         except (OSError, ValueError):
+            continue
+        if not isinstance(state, dict):
             continue
         if state.get("status") in owned:
             try:
-                number = int(state_path.parent.name)
+                number = int(state_file.parent.name)
             except ValueError:
                 continue
             by_number[number] = state
+    # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
+    # An unreadable PR stays in the list; the shared run decides what to do with it.
+    results = []
+    for number in list(by_number):
+        if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
+            log(f"#{number} resume skipped: {why}")
+            del by_number[number]
+            continue
+        try:
+            info = pr_info(number)
+            state = info["state"]
+        except Exception:  # noqa: BLE001 -- transport, timeout or shape errors leave the PR to the shared run
+            continue
+        if why := exclusion(number, info.get("headRefName") or ""):
+            log(f"#{number} resume skipped: {why}")
+            del by_number[number]
+            continue
+        if state != "OPEN":
+            del by_number[number]
+            ended = "MERGED" if state == "MERGED" else "CLOSED"
+            results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
+    claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
+    dry_stale = set()  # a dry run writes nothing, so a stale local BATCH-READY it cannot replace is not resumed
     try:
         from types import SimpleNamespace
 
@@ -6165,19 +5355,69 @@ def shared_resume_all(a):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
-            by_number[number] = state
+            if state.get("status") == "BATCH-READY":
+                claimed_ready.add(number)
+            else:
+                # The chain's dispatch reads the local file. A BATCH-READY left there while the shared claim holds another
+                # status would route to landing, so the shared state replaces it; a failed write stops this pass (#497).
+                try:
+                    stale = json.loads(state_path(number).read_text()).get("status") == "BATCH-READY"
+                except (OSError, ValueError, AttributeError):
+                    stale = False
+                if stale and DRY:
+                    dry_stale.add(number)
+                elif stale:
+                    log(f"#{number} local BATCH-READY replaced by the shared claim's {state.get('status')}")
+                    write_json_atomic(state_path(number), state, indent=1)
+            if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch" and not DRY:
+                local_path = state_path(number)
+                if local_path.exists():
+                    try:
+                        local = json.loads(local_path.read_text())
+                    except (OSError, ValueError):
+                        local = None
+                    if not isinstance(local, dict):
+                        try:
+                            write_json_atomic(local_path, state, indent=1)
+                        except OSError as exc:
+                            log(f"#{number} malformed local resume cache could not be restored: {str(exc)[:160]}")
+            by_number[number] = {**by_number.get(number, {}), **state}
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
-    results = []
     a.land = True
     for number, state in sorted(by_number.items()):
         if STOPFILE.exists():
             break
         try:
-            result = chain_engine.run(
-                globals(), number, a, entry="resume",
-                context={"resume_candidates": [(number, state)]},
-            )
+            resume_context = {"resume_candidates": [(number, state)]}
+            if number in dry_stale:
+                log(f"#{number} dry run: the local BATCH-READY file differs from the shared claim; not resumed")
+                result = "IDLE"
+            elif state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
+                info = pr_info(number)
+                if why := approval_withdrawn(info, state):
+                    note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
+                    # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
+                    # A dry run records nothing: die() writes the local state.
+                    seen = DRY or _local_needs_person_why(number) == note
+                    result = "NEEDS-PERSON" if seen else die(number, "NEEDS-PERSON", note)
+                elif number not in claimed_ready or branch_head(info) != state.get("gate_head"):
+                    # No shared claim backs this save, or the claim approved another head. The local file may still say
+                    # BATCH-READY at this head and the dispatch reads it, so the dispatch is told the saved approval does
+                    # not hold and starts a new review. Nothing is rewritten here: another process may be writing (#497).
+                    if number not in claimed_ready:
+                        log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
+                    result = run_chain(number, a, entry="resume", context={**resume_context, "batch_ready_unapproved": True})
+                else:
+                    # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
+                    # dispatch reads the local status, and NEEDS-PERSON would send this PR to a fresh review.
+                    if _local_needs_person_why(number) is not None and not DRY:  # a dry run writes nothing
+                        set_state(number, status="BATCH-READY", why="approval is back on the same head; resume lands it")
+                    result = run_chain(number, a, approved=state, entry="resume", context=resume_context)
+            else:
+                result = chain_engine.run(
+                    globals(), number, a, entry="resume", context=resume_context,
+                )
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
@@ -6255,23 +5495,15 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
     # A local state file is a cache. The checkpoint is authoritative for the approved
     # head; a newer local gate head cannot override it.
     gate_head = saved.get("gate_head")
-    if not gate_head or gate_head != info.get("headRefOid"):
-        raise RuntimeError(f"#{number} current head is not the checkpointed approved gate head")
-    if info.get("isDraft"):
-        raise RuntimeError(f"#{number} is still a draft pull request")
-    if (info.get("baseRefName") or CFG.branch) != CFG.branch:
-        raise RuntimeError(f"#{number} no longer targets {CFG.branch}")
+    if not gate_head:
+        raise RuntimeError(f"#{number} has no checkpointed approved gate head")
     if not is_our_author((info.get("author") or {}).get("login")):
         raise RuntimeError(f"#{number} is not owned by a configured chain author")
-    if (why := exclusion(number, info.get("headRefName") or "")):
-        raise RuntimeError(f"#{number} is excluded from batch landing: {why}")
-    if info.get("state") == "OPEN" and (why := approval_withdrawn(info, saved)):
-        raise RuntimeError(f"#{number} approval is no longer valid: {why}")
     # Rehydrate the local cache from a validated remote checkpoint when a new host
     # has no STATE.json. Existing local state is kept for its additional retry data.
     merged = {**saved, **local, "status": "BATCH-READY", "gate_head": gate_head}
-    if not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head:
-        set_state(number, **merged)
+    if not DRY and (not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head):
+        set_state(number, **merged)  # a dry run writes nothing
     return merged
 
 
@@ -6305,8 +5537,10 @@ def _shared_batch_discover_open(authority):
 
 def _shared_batch_open_members(authority, batch):
     """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest."""
+    global SHARED_BATCH_VERIFIED
     from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
+    SHARED_BATCH_VERIFIED = set()
     local_ready = batch_ready()
     open_rows = gh_client().prs(state="all", max_pages=10, max_age=0, limit=500)
     rows = {int(row["number"]): row for row in open_rows if type(row.get("number")) is int}
@@ -6317,57 +5551,90 @@ def _shared_batch_open_members(authority, batch):
         if (row.get("baseRefName") or CFG.branch) != CFG.branch:
             continue
         resource = ResourceIdentity(REPO, ResourceKind.PR, number)
-        snapshot = authority.read(resource)
-        if snapshot is None:
-            continue
-        record = snapshot.record
-        if record.pending_effect:
-            try:
+        try:
+            snapshot = authority.read(resource)
+            if snapshot is None:
+                continue
+            record = snapshot.record
+            if record.pending_effect:
                 from shared_publisher import reconcile_pending_publication
 
                 if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"]):
                     raise RuntimeError("pending shared effect is not confirmed")
                 snapshot = authority.read(resource)
-            except Exception as exc:
-                raise RuntimeError(f"#{number} has an unresolved shared publication: {str(exc)[:140]}") from exc
-            if snapshot is None:
-                raise RuntimeError(f"#{number} claim disappeared during publication reconciliation")
-            record = snapshot.record
+                if snapshot is None:
+                    raise RuntimeError("claim disappeared during publication reconciliation")
+                record = snapshot.record
+        except Exception as exc:  # noqa: BLE001 -- not a candidate this pass; a local or batch member is read again below
+            log(f"#{number} left out of the batch scan: {str(exc)[:140]}")
+            continue
         if (record.lifecycle == ClaimLifecycle.WAITING
                 and record.wake_condition == "status:BATCH-READY"):
             numbers.add(number)
 
     members = []
+    left_batch = False
+
+    def leave_out(number, batch_member, why):
+        """One member that fails validation or cannot be read is left out alone. Its local BATCH-READY goes, so the batch
+        body cannot plan or land it without a claim this pass holds. A batch member counts as left: an open batch closes."""
+        nonlocal left_batch
+        log(f"#{number} left out of this batch pass: {why}")
+        path = state_path(number) if number in local_ready else None
+        if path is not None and path.exists():
+            cached = json.loads(path.read_text())
+            if cached.get("status") == "BATCH-READY":
+                cached.pop("status")
+                cached["updated"] = now()
+                try:
+                    write_json_atomic(path, cached, indent=1)
+                except OSError as exc:
+                    log(f"#{number} stale local batch cache could not be reconciled: {str(exc)[:160]}")
+        left_batch = left_batch or batch_member
+
     for number in sorted(numbers):
-        row = rows.get(number)
-        if row is None:
-            if str(number) in (batch.get("heads") or {}):
-                row = _shared_batch_latest_info(number)
-            else:
-                continue
-        resource = ResourceIdentity(REPO, ResourceKind.PR, number)
-        snapshot = authority.read(resource)
-        if snapshot is None:
-            if number in local_ready or str(number) in (batch.get("heads") or {}):
-                raise RuntimeError(f"#{number} has local batch state but no shared claim")
-            continue
-        if snapshot.record.pending_effect:
-            raise RuntimeError(f"#{number} has an unresolved shared publication")
         batch_member = str(number) in (batch.get("heads") or {})
-        waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
-                         and snapshot.record.wake_condition == "status:BATCH-READY")
-        active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
-        if not waiting_ready and not (batch_member and active_recovery):
-            if batch_member:
-                raise RuntimeError(f"batch member #{number} is not parked at BATCH-READY or recoverable as active")
-            continue
-        info = _shared_batch_latest_info(number)
-        state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
-        branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
-        if snapshot.record.owned_branch_ref != branch_ref:
-            raise RuntimeError(f"#{number} current PR branch is not bound to its shared claim")
-        members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
-    if not members and (batch.get("pr") or batch.get("pending")):
+        try:
+            row = rows.get(number)
+            if row is None:
+                if not batch_member:
+                    raise RuntimeError("local batch state but no open PR row")
+                row = _shared_batch_latest_info(number)
+            resource = ResourceIdentity(REPO, ResourceKind.PR, number)
+            snapshot = authority.read(resource)
+            if snapshot is None:
+                raise RuntimeError("local batch state but no shared claim")
+            if snapshot.record.pending_effect:
+                raise RuntimeError("has an unresolved shared publication")
+            waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
+                             and snapshot.record.wake_condition == "status:BATCH-READY")
+            active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
+            if not waiting_ready and not (batch_member and active_recovery):
+                if number in local_ready:
+                    local_path = state_path(number)
+                    if local_path.exists():
+                        cached = json.loads(local_path.read_text())
+                        if cached.get("status") == "BATCH-READY":
+                            wake = snapshot.record.wake_condition or ""
+                            if snapshot.record.lifecycle == ClaimLifecycle.WAITING and wake.startswith("status:"):
+                                set_state(number, status=wake.removeprefix("status:"))
+                            else:
+                                cached.pop("status")
+                                cached["updated"] = now()
+                                write_json_atomic(local_path, cached, indent=1)
+                if batch_member:
+                    left_batch = True
+                continue
+            info = _shared_batch_latest_info(number)
+            state = _shared_batch_gate_state(authority, resource, snapshot, number, info)
+            branch_ref = f"refs/heads/{info.get('headRefName') or ''}"
+            if snapshot.record.owned_branch_ref != branch_ref:
+                raise RuntimeError("current PR branch is not bound to its shared claim")
+            members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
+            SHARED_BATCH_VERIFIED.add(number)
+        except Exception as exc:  # noqa: BLE001 -- one member's failure leaves only that member out; the others go on
+            leave_out(number, batch_member, " ".join(str(exc).split())[:160])
+    if not members and not left_batch and (batch.get("pr") or batch.get("pending")):
         raise RuntimeError("the stored batch has no currently verified member claims")
     return members
 
@@ -6544,11 +5811,14 @@ def _shared_batch_step(a):
 
 
 def batch_ready():
-    """PR number -> STATE of every PR that waits for a batch."""
+    """PR number -> STATE of every PR that waits for a batch. A STATE file that cannot be parsed is skipped, as resume skips it."""
     found = {}
     for sp in pr_state_files():
-        st = json.loads(sp.read_text())
-        if st.get("status") == "BATCH-READY":
+        try:
+            st = json.loads(sp.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(st, dict) and st.get("status") == "BATCH-READY":
             found[int(sp.parent.name)] = st
     return dict(sorted(found.items()))
 
@@ -6652,7 +5922,7 @@ def batch_recover(b):
     """A lap died between saving the intent and saving the opened batch. Adopt the open PR of that branch when it holds
     the planned commit, close it otherwise; with none, drop the intent. Returns the state; still pending = try again."""
     found = gh_json("pr", "list", "-R", REPO, "--head", b["branch"], "--state",
-                    "all" if config.SHARED_CONFIG is not None else "open",
+                    "all",
                     "--json", "number,url,state,headRefOid")
     mine = next((p for p in found if p["headRefOid"] == b["commit"]), None)
     if DRY:
@@ -6669,12 +5939,9 @@ def batch_recover(b):
             continue
         if not batch_close(dict(b, pr=p["number"]), "Closed: it does not hold the planned commit; planning again."):
             return b
-    if config.SHARED_CONFIG is not None:
-        _shared_batch_delete_branch(
-            b["branch"], _shared_batch_operation_id("delete-recovered", b["branch"], b["commit"])
-        )
-    else:
-        sh("git", "-C", str(CHECKOUT), "push", "-q", "origin", f":refs/heads/{b['branch']}")  # may be gone or never pushed
+    _shared_batch_delete_branch(
+        b["branch"], _shared_batch_operation_id("delete-recovered", b["branch"], b["commit"])
+    )
     after = dict(pr=None, queue=b.get("requeue") or [], held=b.get("held") or [], **keep)
     batch_save(after)
     return after
@@ -6696,35 +5963,27 @@ def batch_close(b, why):
     if DRY:
         log(f"[dry] would close batch #{b['pr']}: {why}")
         return True
-    if config.SHARED_CONFIG is not None:
-        try:
-            # The PR close is a reconciled state change. Its branch deletion is a
-            # separate exact-OID batch ref update below.
-            sh("gh", "pr", "close", str(b["pr"]), "-R", REPO, check=True)
-            sh("gh", "pr", "comment", str(b["pr"]), "-R", REPO, "--body", why)
-        except RuntimeError as exc:
-            if pr_state(b["pr"]) != "CLOSED":
-                log(f"batch #{b['pr']} could not be closed or its comment is unresolved: {str(exc)[:160]}")
-                return False
-        try:
-            _shared_batch_delete_branch(
-                b["branch"], _shared_batch_operation_id("delete", b["pr"], b["branch"], why)
-            )
-        except RuntimeError as exc:
-            log(f"batch #{b['pr']} is closed; its branch remains for safe reconciliation: {str(exc)[:160]}")
+    try:
+        # The PR close is a reconciled state change. Its branch deletion is a
+        # separate exact-OID batch ref update below.
+        sh("gh", "pr", "close", str(b["pr"]), "-R", REPO, check=True)
+        sh("gh", "pr", "comment", str(b["pr"]), "-R", REPO, "--body", why)
+    except RuntimeError as exc:
+        if pr_state(b["pr"]) != "CLOSED":
+            log(f"batch #{b['pr']} could not be closed or its comment is unresolved: {str(exc)[:160]}")
             return False
-        p = None
-    else:
-        p = sh("gh", "pr", "close", str(b["pr"]), "-R", REPO, "--delete-branch", "--comment", why)
-    if p is not None and p.returncode and pr_state(b["pr"]) != "CLOSED":
-        log(f"batch #{b['pr']} could not be closed: {(p.stderr or p.stdout)[-160:]}")
-        return False
+    try:
+        _shared_batch_delete_branch(
+            b["branch"], _shared_batch_operation_id("delete", b["pr"], b["branch"], why)
+        )
+    except RuntimeError as exc:
+        log(f"batch #{b['pr']} is closed; its branch remains for safe reconciliation: {str(exc)[:160]}")
     log(f"batch #{b['pr']} closed: {why}")
     ledger(stage="batch-close", batch=b["pr"], prs=sorted(int(n) for n in b["heads"]), why=why)
     return True
 
 
-def batch_runner_diagnosis(bad, rollup):
+def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
     """Find a failed ci/tests aggregate whose only failed work is a job cancelled before runner assignment."""
     if DRY or sorted(str(name).casefold() for name in bad) != ["ci/tests"]:
         return None
@@ -6752,7 +6011,7 @@ def batch_runner_diagnosis(bad, rollup):
         if not page_jobs or len(page_jobs) < 100:
             break
         page += 1
-    if total is not None and len(jobs) < total:
+    if (require_complete and (total is None or len(jobs) != total)) or (total is not None and len(jobs) < total):
         return None
     unavailable, underlying = [], []
     aggregate_failed = False
@@ -6790,6 +6049,47 @@ def batch_runner_diagnosis(bad, rollup):
                f"https://github.com/{REPO}/actions/runs/{run_id}")
     return {"run_id": run_id, "run_attempt": run.get("run_attempt"), "run_status": run.get("status"),
             "run_url": url, "jobs": unavailable, "underlying": underlying}
+
+
+def main_red_infra_reason(body, base):
+    """Recognize an incomplete generated report only when CI passed on the current base."""
+    marker = re.search(r"(?m)^<!-- main-red:([0-9a-f]{40}) -->\s*$", body or "")
+    link = re.search(rf"(?m)^Workflow run: (https://github\.com/{re.escape(REPO)}/actions/runs/([1-9][0-9]*))\s*$",
+                     body or "", re.IGNORECASE)
+    # Only recognize the generated report. Added reproduction details must reach review.
+    generated = (r"<!-- main-red:([0-9a-f]{40}) -->\n{1,2}## Main branch CI failure\n\n"
+                 r"Workflow run: https://github\.com/[^\s]+\n\nFailed jobs:\n- ci/tests\n"
+                 r"(?:\nPull request: \[#\d+\]\(https://github\.com/[^\s)]+\)\n)?"
+                 r"\nTry reverting the merge with:\n\n`git revert -m 1 \1`\s*")
+    if (not marker or not link or not re.fullmatch(generated, body or "")
+            or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))):
+        return None
+    try:
+        run = gh_json("api", f"repos/{REPO}/actions/runs/{link[2]}")
+        if (not isinstance(run, dict) or run.get("head_sha") != marker[1]
+                or run.get("head_branch") != CFG.branch or run.get("status") != "completed"
+                or run.get("conclusion") != "failure" or type(run.get("workflow_id")) is not int):
+            return None
+        query = urlencode({"branch": CFG.branch, "event": "push", "head_sha": base, "per_page": 10})
+        latest = gh_json("api", f"repos/{REPO}/actions/workflows/{run['workflow_id']}/runs?{query}")
+        rows = latest.get("workflow_runs") if isinstance(latest, dict) else None
+        current = rows[0] if isinstance(rows, list) and rows else None
+        if (not isinstance(current, dict) or current.get("head_sha") != base
+                or current.get("head_branch") != CFG.branch or current.get("event") != "push"
+                or current.get("status") != "completed" or current.get("conclusion") != "success"
+                or type(current.get("id")) is not int):
+            return None
+        diagnosis = batch_runner_diagnosis(
+            ["ci/tests"], [{"name": "ci/tests", "conclusion": "FAILURE", "detailsUrl": link[1]}],
+            require_complete=True,
+        )
+        if (not diagnosis or diagnosis.get("run_status") != "completed"
+                or any(job["conclusion"] not in ("success", "skipped") for job in diagnosis["underlying"])):
+            return None
+        return (f"main CI incomplete: {batch_runner_reason(diagnosis)}; current base {base[:8]} passed "
+                f"https://github.com/{REPO}/actions/runs/{current['id']}")
+    except (RuntimeError, OSError, ValueError, TypeError):
+        return None
 
 
 def batch_runner_reason(diagnosis):
@@ -6923,8 +6223,13 @@ def batch_landed(b, rows):
         head = b["heads"][str(n)]
         if n not in ready:
             continue
-        info = pr_info(n)
-        if info["state"] == "OPEN" and branch_head(info) != head:
+        try:
+            info = pr_info(n)
+            pushed = info["state"] == "OPEN" and branch_head(info) != head
+        except Exception as exc:  # noqa: BLE001 -- unread now: it stays BATCH-READY and a later lap ends it; the others still end
+            log(f"#{n} unreadable after batch #{b['pr']} landed; #{n} stays BATCH-READY: {str(exc)[:160]}")
+            continue
+        if pushed:
             log(f"#{n} was pushed to while batch #{b['pr']} landed; #{n} stays BATCH-READY")
             continue
         if sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, f"origin/{CFG.branch}").returncode:
@@ -6934,12 +6239,9 @@ def batch_landed(b, rows):
             continue  # batch_clear below clears its batch field
         rows.append((n, die(n, "MERGED", f"landed in merge-flow batch #{b['pr']}")))
     # a merged batch branch stays on GitHub (it is not deleted on merge): drop it; errors ignored
-    if config.SHARED_CONFIG is not None:
-        _shared_batch_delete_branch(
-            b["branch"], _shared_batch_operation_id("delete-landed", b["pr"], b["branch"], b["commit"])
-        )
-    else:
-        sh("git", "-C", str(CHECKOUT), "push", "-q", "origin", f":refs/heads/{b['branch']}")
+    _shared_batch_delete_branch(
+        b["branch"], _shared_batch_operation_id("delete-landed", b["pr"], b["branch"], b["commit"])
+    )
     batch_clear(b)
 
 
@@ -7007,12 +6309,9 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
                 batch_save(b)
             ledger(stage="batch-close", batch=num, prs=sorted(int(n) for n in b["heads"]), why=f"found {view['state']}")
             # closed by hand, so batch_close did not drop the branch: drop it here too; errors ignored
-            if config.SHARED_CONFIG is not None:
-                _shared_batch_delete_branch(
-                    b["branch"], _shared_batch_operation_id("delete-closed", num, b["branch"], b.get("commit", ""))
-                )
-            else:
-                sh("git", "-C", str(CHECKOUT), "push", "-q", "origin", f":refs/heads/{b['branch']}")
+            _shared_batch_delete_branch(
+                b["branch"], _shared_batch_operation_id("delete-closed", num, b["branch"], b.get("commit", ""))
+            )
             return batch_settle_red(b, rows), ours
         return dict(b, pr=None), ours
     if view.get("isDraft"):  # a person holds it: no ready, no merge, no close, no second batch
@@ -7096,7 +6395,7 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         if r == "MERGED" and pr_state(num) == "MERGED":
             batch_landed(b, rows)
             return b, False
-        if r.startswith("LAND-FAILED") and re.search(r"is (BEHIND|DIRTY)|not up to date with the base branch", r):
+        if r.startswith("LAND-FAILED") and chain_steps.LAND_DRIFT.search(r):
             batch_end(b, f"Closed: {CFG.branch} moved while the batch landed; planning again.", rows)
             return b, False
         tries += 1
@@ -7177,21 +6476,16 @@ def batch_plan(b, live, ready, skip, stacked, rows, chains):
                       heads={str(n): sha for n, sha in sorted(landed.items())},
                       opened=time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp), queue=queue, held=held, requeue=requeue, **keep)
         batch_save(intent)  # on disk before GitHub hears of it: a lap that dies here finds its PR again (batch_recover)
-        if config.SHARED_CONFIG is not None:
-            _shared_batch_update_branch(
-                branch,
-                commit,
-                _shared_batch_operation_id("create-branch", REPO, branch, main, commit, sorted(landed.items())),
-            )
-        else:
-            merge_flow.git(CHECKOUT, "push", "-q", "--no-follow-tags", "origin", f"{commit}:refs/heads/{branch}")
+        _shared_batch_update_branch(
+            branch,
+            commit,
+            _shared_batch_operation_id("create-branch", REPO, branch, main, commit, sorted(landed.items())),
+        )
         try:
             url = merge_flow._gh("pr", "create", "--repo", REPO, "--base", CFG.branch, "--head", branch,
                                  "--title", title, "--body", body).strip()
             num = int(re.search(r"/pull/(\d+)", url).group(1))
         except Exception as e:
-            if config.SHARED_CONFIG is None:
-                sh("git", "-C", str(CHECKOUT), "push", "-q", "origin", f":refs/heads/{branch}")  # no PR: no stray branch
             # A shared PR create may have reached GitHub even if its receipt was
             # lost. Keep the branch and durable intent so the next controller can
             # reconcile by the publisher marker before making another create.
@@ -7227,10 +6521,18 @@ def approval_withdrawn(info, st=None):
 def _batch_step_body(a):
     """One lap of batch landing. Returns resume's (pr, outcome) rows. Chains it starts (a new push, a PR that must take
     main, a red batch of one) run last, so a landing never waits behind an hour of agents."""
+    global SHARED_BATCH_VERIFIED
+    verified = SHARED_BATCH_VERIFIED
+    SHARED_BATCH_VERIFIED = None
+
+    def ready_batch_members():
+        ready = batch_ready()
+        return ready if verified is None else {number: state for number, state in ready.items() if number in verified}
+
     rows, chains = [], []
     try:
         b = json.loads(BATCH.read_text()) if BATCH.exists() else dict(pr=None, queue=[], held=[])
-        ready, live, skip, stacked, out = batch_ready(), {}, set(), set(), set()
+        ready, live, skip, stacked, out = ready_batch_members(), {}, set(), set(), set()
         merged_batch = bool(b.get("pr")) and pr_state(b["pr"]) == "MERGED"
         for n in list(ready):
             in_batch = str(n) in (b.get("heads") or {})
@@ -7277,11 +6579,11 @@ def _batch_step_body(a):
             for n in b["heads"]:  # a PR of the batch that stopped waiting (a manual run, closed) counts as changed
                 ready.setdefault(int(n), {})
             b, plan_now = batch_open_step(b, live, ready, rows, chains, stacked, skip)
-            ready = batch_ready()
+            ready = ready_batch_members()
         if plan_now:
             batch_plan(b, live, ready, skip, stacked, rows, chains)
         saved = json.loads(BATCH.read_text()) if BATCH.exists() else {}
-        waiting = batch_ready()
+        waiting = ready_batch_members()
         for f in saved.get("fix") or []:  # kept in batch.json until its chain starts, so no lap loses it
             n = f["pr"]
             if n in waiting and n not in skip and live.get(n) == f["head"] == waiting[n].get("gate_head"):
@@ -7292,8 +6594,7 @@ def _batch_step_body(a):
         log(f"batch step failed: {str(e)[:300]}")
         if not DRY:
             batch_plan_row(prs=[], error=str(e)[:300], why=f"batch step failed: {str(e)[:300]}")
-    if config.SHARED_CONFIG is not None:
-        _shared_batch_finish_claims()
+    _shared_batch_finish_claims()
     for n, seed in chains:
         if STOPFILE.exists():
             break
@@ -7303,21 +6604,18 @@ def _batch_step_body(a):
         if seed:
             batch_forget_fix(n)
         try:
-            if config.SHARED_CONFIG is not None:
-                rows.append((n, run_chain(n, a, seed=seed, entry="resume") if seed
-                             else run_chain(n, a, entry="resume")))
-            else:
-                rows.append((n, run_chain(n, a, seed=seed) if seed else run_chain(n, a)))
+            rows.append((n, run_chain(n, a, seed=seed, entry="resume") if seed
+                         else run_chain(n, a, entry="resume")))
         except RuntimeError as e:
             rows.append((n, die(n, "ERROR", str(e)[:200])))
     return rows
 
 
 def batch_step(a):
-    """Use group ownership in split mode and the established local batch path otherwise."""
-    if config.SHARED_CONFIG is not None:
-        return _shared_batch_step(a)
-    return _batch_step_body(a)
+    """Use group ownership. One resume child at a time: another
+    child that finds it held skips it (its own PRs still land) rather than waiting out a batch fixer (#388)."""
+    body = _shared_batch_step
+    return with_lock(lambda: body(a), key="batch-step", if_held=[])
 
 
 def resume_note():
@@ -7327,10 +6625,24 @@ def resume_note():
     return f"no PR moved; still waiting on a person: {', '.join(f'#{p}' for p in waiting)}" if waiting else "nobody is waiting on a person"
 
 
-def with_lock(fn, key="ops"):
+_RAISE = object()  # with_lock's default: a lock another live process holds is an error for the caller
+
+
+def command_lock_key(a):
+    """The lock one command holds for its run. A resume child takes its own key, so the loop can run more than one: a child
+    skips the PRs another child holds (#388). Chains take their PR's key; auto takes one key per process; the rest share ops."""
+    if a.cmd in ("run", "land"):
+        return a.pr
+    if a.cmd == "resume":
+        return f"resume-{os.getpid()}"
+    return f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
+
+
+def with_lock(fn, key="ops", if_held=_RAISE):
     """One chain per key: locks/<pr> for a single PR, locks/ops for commands that
-    touch several PRs (auto, issue, scout, resume). Chains on different PRs may
-    run in parallel; the per-PR claim still keeps two agents off one PR."""
+    touch several PRs (auto, issue, scout). Chains on different PRs may
+    run in parallel; the per-PR claim still keeps two agents off one PR.
+    if_held: returned at once when another live process holds the key (#388), instead of exiting."""
     # a pre-threads crash may have left the old global chain.lock behind
     if LOCK.exists():
         pid = (LOCK / "pid").read_text().strip() if (LOCK / "pid").exists() else ""
@@ -7343,6 +6655,8 @@ def with_lock(fn, key="ops"):
     except FileExistsError:
         pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
         if pid_alive(pid):
+            if if_held is not _RAISE:
+                return if_held
             scope = "another chain" if key != "ops" else "a multi-PR command"
             raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
         shutil.rmtree(lk)
@@ -7389,8 +6703,53 @@ def loop_slot_lines():
             for name, s in sorted(slots.items()) if isinstance(s, dict) and s.get("no_result_streak")]
 
 
+def stranded_checkpoint_lines():
+    lines = []
+    for kind, folder in (("issue", WORK / "issues"), ("PR", WORK / "prs")):
+        for path in folder.glob("*/STATE.json"):
+            name = path.parent.name
+            if not name.isascii() or not name.isdigit():
+                continue
+            try:
+                state = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(state, dict):
+                continue
+            why = state.get("why")
+            if isinstance(why, str) and "checkpoint configuration version does not match" in why:
+                lines.append(f"stranded checkpoint: {kind} #{int(name)}: {why[:160]}")
+    return sorted(lines)
+
+
+def cmd_adopt_checkpoint(a):
+    if a.number < 1:
+        raise SystemExit("pr-chain adopt-checkpoint: resource number must be positive")
+    if config.SHARED_CONFIG is None:
+        raise SystemExit("pr-chain adopt-checkpoint: shared recovery configuration is not loaded")
+    folder = "issues" if a.kind == "issue" else "prs"
+    path = WORK / folder / str(a.number) / "STATE.json"
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"pr-chain adopt-checkpoint: no readable saved state for {a.kind} #{a.number}") from exc
+    if not isinstance(state, dict):
+        raise SystemExit(f"pr-chain adopt-checkpoint: saved state for {a.kind} #{a.number} is invalid")
+    why = state.get("why")
+    if not isinstance(why, str) or "checkpoint configuration version does not match" not in why:
+        raise SystemExit(f"pr-chain adopt-checkpoint: {a.kind} #{a.number} has no recorded checkpoint configuration mismatch")
+    config_version = chain_engine.shared_steps.checkpoint_config_version(config.SHARED_CONFIG)
+    message = "checkpoint adoption requested under current recovery configuration; resume to verify and restore"
+    fields = {"checkpoint_adopted_config_version": config_version, "why": message}
+    if a.kind == "issue":
+        issue_set(a.number, **fields)
+    else:
+        set_state(a.number, **fields)
+    print(f"adoption recorded for {a.kind} #{a.number}; resume to verify and restore the checkpoint")
+
+
 def cmd_status(_a):
-    for line in github_lines() + loop_slot_lines():
+    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
         print(line)
     for p in pr_state_files():
         s = json.loads(p.read_text())
@@ -7450,6 +6809,9 @@ def main():
         if name in ("auto", "resume"):
             s.add_argument("--count", type=int, default=1, help="how many PRs to take, one after another")
     sub.add_parser("status")
+    adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")
+    adopt.add_argument("kind", choices=("issue", "pr"))
+    adopt.add_argument("number", type=int)
     rp = sub.add_parser("report", help="read-only: end states, review rounds, minutes, rests, reverts and fix follow-ups")
     rp.add_argument("--json", action="store_true", help="machine-readable output")
     rp.add_argument("--since", type=nonnegative_days, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
@@ -7501,6 +6863,8 @@ def main():
         cmd_pick(a)
     elif a.cmd == "status":
         cmd_status(a)
+    elif a.cmd == "adopt-checkpoint":
+        cmd_adopt_checkpoint(a)
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
         raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))
@@ -7533,88 +6897,38 @@ def main():
 
         def go():
             try:
-                if config.SHARED_CONFIG is not None:
-                    if a.cmd in ("run", "land"):
-                        return run_chain(a.pr, a, from_gate=(a.cmd == "land"))
-                    if a.cmd == "issue":
-                        return chain_engine.run(
-                            globals(), a.pr, a, entry="issue",
-                            context={"requested_issue": a.pr},
-                        )
-                    if a.cmd == "scout":
-                        return chain_engine.run(globals(), None, a, entry="scout")
-                    if a.cmd == "resume":
-                        return resume_all(a) or resume_note()
-                    if a.cmd == "auto":
-                        results = []
-                        for lap in range(max(1, a.count)):
-                            if STOPFILE.exists():
-                                break
-                            result = chain_engine.run(globals(), None, a, entry="auto")
-                            results.append((f"auto {lap + 1}", result))
-                            if DRY or result in {
-                                "DRY", "IDLE", "CLAIMED", "RECOVERY-RETRY", "ERROR", "STOPPED",
-                                "NEEDS-PERSON", "POLICY-HOLD",
-                            }:
-                                break
-                        return results or "no free PR, issue, or scout work"
                 if a.cmd in ("run", "land"):
                     return run_chain(a.pr, a, from_gate=(a.cmd == "land"))
                 if a.cmd == "issue":
-                    return build_issue(a.pr, a)
+                    return chain_engine.run(
+                        globals(), a.pr, a, entry="issue",
+                        context={"requested_issue": a.pr},
+                    )
                 if a.cmd == "scout":
-                    return scout(a)
+                    return chain_engine.run(globals(), None, a, entry="scout")
                 if a.cmd == "resume":
-                    a.land = True  # an approved PR goes on to CI and the merge
-                    doctor()  # every loop lap runs resume: the doctor rides along without a loop restart
                     return resume_all(a) or resume_note()
+                if a.cmd == "auto":
+                    results = []
+                    for lap in range(max(1, a.count)):
+                        if STOPFILE.exists():
+                            break
+                        result = chain_engine.run(globals(), None, a, entry="auto")
+                        results.append((f"auto {lap + 1}", result))
+                        if DRY or result in {
+                            "DRY", "IDLE", "CLAIMED", "RECOVERY-RETRY", "ERROR", "STOPPED",
+                            "NEEDS-PERSON", "POLICY-HOLD",
+                        }:
+                            break
+                    return results or "no free PR, issue, or scout work"
             except RuntimeError as e:
-                if config.SHARED_CONFIG is not None:
-                    log(f"shared command stopped safely: {str(e)[:200]}")
-                    return "RECOVERY-RETRY"
-                return die(getattr(a, "pr", None), "ERROR", str(e)[:200])
-            results = []
-            for _ in range(a.count):  # auto: a free PR first, else a free issue, else scout for new issues
-                if STOPFILE.exists():
-                    break
-                pr = cmd_pick(argparse.Namespace(all=False))
-                try:
-                    if pr is not None and not NO_BUILD.exists() and cmd_pick.prio > 1:
-                        n = pick_issue(a)  # a free p0/p1 issue goes before a lower-priority PR (2026-11-15)
-                        if n is not None and issue_jumps_queue(cmd_pick.prio, pick_issue.prio):
-                            log(f"issue #{n} (p{pick_issue.prio}) goes before PR #{pr} ({'p' + str(cmd_pick.prio) if cmd_pick.prio < 9 else 'no priority'})")
-                            results.append((f"issue {n}", build_issue(n, a)))
-                            continue
-                    if pr is not None:
-                        results.append((pr, run_chain(pr, a)))
-                    else:
-                        if focus_full(cmd_pick.focus):  # every focus slot is taken: nothing else starts, no build (#248)
-                            results.append(("focus", "skipped: " + ", ".join(f"#{k}" for k in cmd_pick.focus) + " in flight"))
-                            break
-                        if NO_BUILD.exists():
-                            results.append(("issue building", "BLOCKED: issue building is off (NO-BUILD); toggle on the board /config page"))
-                            break
-                        n = pick_issue(a)
-                        if n is not None:
-                            results.append((f"issue {n}", build_issue(n, a)))
-                        else:
-                            last = WORK / "scout-last"  # at most one scout per 6 h: the loop calls auto every free lap
-                            if last.exists() and time.time() - last.stat().st_mtime < 6 * 3600:
-                                results.append(("scout", "skipped: scouted less than 6 h ago"))
-                            else:
-                                last.write_text(now())
-                                results.append(("scout", scout(a)))
-                            break  # new issues are filed; the next `auto` picks them up
-                except RuntimeError as e:  # one PR's trouble must not stop the batch
-                    results.append((pr, die(pr, "ERROR", str(e)[:200])))
-                if DRY:
-                    break
-            return results or "no free PR"
+                log(f"command stopped safely: {str(e)[:200]}")
+                return "RECOVERY-RETRY"
         # one chain per PR; commands that touch several PRs share the ops lock
         # resume lands approved PRs one by one under their own per-PR locks; it must not wait for an issue build (auto holds
         # "ops" for its whole run: #813 could not land at 03:2x on 11-14)
         # auto: one lock per build process (up to 3 builds run at once; each claims its issue as i<N>, so two never build the same one)
-        key = a.pr if a.cmd in ("run", "land") else "resume" if a.cmd == "resume" else f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
+        key = command_lock_key(a)
         def go_or_pause():
             try:
                 return go()

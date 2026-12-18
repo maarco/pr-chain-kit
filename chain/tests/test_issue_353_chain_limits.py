@@ -1,6 +1,7 @@
 """#353: bin/pr-chain reads GitHub through chain/github.py. Its hot reads come from conditional REST answers in the shapes
 the chain always read, and a rate-limit block stops a pr-chain process with `RESULT: LIMITED until=<epoch>` and exit 75
 without starting gh."""
+import fixture_config  # noqa: E402,I001
 import hashlib
 import importlib
 import importlib.machinery
@@ -12,10 +13,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STATE = tempfile.mkdtemp(prefix="gh353-chain-state-")
-os.environ.update(PR_CHAIN_CONFIG=str(ROOT / "chain/tests/test-config.toml"), PR_CHAIN_STATE_DIR=STATE,
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), PR_CHAIN_STATE_DIR=STATE,
                   KIT_WORK=tempfile.mkdtemp(prefix="gh353-chain-work-"), GH_TOKEN="ghp_" + "C" * 36)
 os.environ.pop("PR_CHAIN_DRY", None)
 sys.path.insert(0, str(ROOT / "chain"))
@@ -116,7 +118,24 @@ assert pc.kit.check_results(info["statusCheckRollup"]).get("ci/standards-check")
 for r in github.RESOURCES:
     github.Guard("chainbot").trip(r, "secondary", time.time() + 300, "test")
 n = len(calls)
-assert pc.sh("gh", "pr", "comment", "7", "--body", "x").returncode == github.EX_LIMITED
+assert pc.sh("gh", "pr", "view", "7", "-R", REPO, "--json", "state").returncode == github.EX_LIMITED  # a read: rate-limit guard
+try:  # a write goes to the shared publisher first: with no verified owner it is refused and gh is not started
+    pc.sh("gh", "pr", "comment", "7", "--body", "x")
+    raise AssertionError("a GitHub write ran with no verified shared resource")
+except RuntimeError as exc:
+    assert "no verified shared resource owns this GitHub write" in str(exc), exc
+owner = types.SimpleNamespace(kind="pr", supervisor=None, generation=1, run_id="run-353", publisher=object(),
+                              resource=types.SimpleNamespace(repository=REPO),
+                              authority=types.SimpleNamespace(verify=lambda *_: True))
+prev_owner = pc.SHARED_OWNER
+pc.SHARED_OWNER = owner  # a verified owner: the write reaches the rate-limit guard, which stops it before gh starts
+try:
+    pc.sh("gh", "pr", "comment", "7", "-R", REPO, "--body", "x")
+    raise AssertionError("a GitHub write ran under a block with a verified owner")
+except github.Limited as lim:  # Limited is not an Exception, so the publisher's handler lets it reach the caller
+    assert pc.TRANSIENT_WHY.search(str(lim)), "a limit would count as a retry"
+finally:
+    pc.SHARED_OWNER = prev_owner
 try:
     pc.gh_json("pr", "view", "7", "-R", REPO, "--json", "state")
     raise AssertionError("no Limited")

@@ -472,6 +472,13 @@ def test_window_body_round_trips_the_landed_heads() -> None:
     assert parse_window_body("no marker here") is None
 
 
+def test_land_rejects_null_window_body(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(cli, "_gh", lambda *_args: json.dumps({"body": None, "state": "OPEN"}))
+
+    assert cli.land_window(Path("."), "origin", "o/r", "main", 42, ()) == 1
+    assert capsys.readouterr().out == "#42 is not an open merge-flow window\n"
+
+
 
 @pytest.mark.parametrize(
     "body",
@@ -1044,6 +1051,19 @@ def test_main_rejects_duplicate_prs_option(tmp_path: Path, monkeypatch: pytest.M
         cli.main(["--prs", "1,1"])
     assert stop.value.code != 0
     assert "duplicate PR numbers: #1" in str(stop.value)
+
+
+@pytest.mark.parametrize("value", ["1,,2", ",1", "1,", "", "1,foo", "1,0", "1,-2"])
+def test_main_rejects_malformed_prs_option(value, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--prs", value])
+
+    error = capsys.readouterr().err
+    assert stop.value.code == 2
+    assert "usage:" in error
+    assert "error: --prs" in error
+    assert "Traceback" not in error
 
 
 if __name__ == "__main__":  # CI runs every test file as a script

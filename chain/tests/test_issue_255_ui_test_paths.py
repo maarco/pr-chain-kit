@@ -6,9 +6,10 @@ import subprocess
 import sys
 import tempfile
 
+import fixture_config
+
 root = pathlib.Path(__file__).resolve().parents[2]
 src = root / "bin/pr-chain"
-cfg = root / "chain/tests/test-config.toml"
 paths = {
     "packages/web/frontend/src/plugins/tagged-text.test.ts": False,
     "packages/web/frontend/src/components/Foo.spec.tsx": False,
@@ -24,12 +25,12 @@ probe = ("import importlib.machinery as m, importlib.util as u, json, sys; "
          f"l = m.SourceFileLoader('p', {str(src)!r}); p = u.module_from_spec(u.spec_from_loader('p', l)); l.exec_module(p); "
          "print(json.dumps({q: bool(p.UI_RE.search(q)) for q in json.loads(sys.argv[1])}))")
 with tempfile.TemporaryDirectory(prefix="i255--prc") as tmp:
-    env = {**os.environ, "PR_CHAIN_CONFIG": str(cfg), "KIT_WORK": f"{tmp}/work", "PR_CHAIN_WT_ROOT": f"{tmp}/wt"}
+    env = {**os.environ, "PR_CHAIN_CONFIG": fixture_config.path(), "KIT_WORK": f"{tmp}/work", "PR_CHAIN_WT_ROOT": f"{tmp}/wt"}
     r = subprocess.run([sys.executable, "-B", "-c", probe, json.dumps(list(paths))], check=False, env=env,
                        capture_output=True, text=True)
 if r.returncode:
     print(r.stdout, r.stderr)
-    sys.exit("FAIL: bin/pr-chain did not load with chain/tests/test-config.toml")
+    sys.exit("FAIL: bin/pr-chain did not load with the test configuration (fixture_config.path())")
 got = json.loads(r.stdout.strip().splitlines()[-1])
 fails = [q for q, want in paths.items() if got[q] != want]
 for q, want in paths.items():

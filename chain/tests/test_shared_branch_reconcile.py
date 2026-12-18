@@ -1,6 +1,7 @@
 """Issue-branch reconciliation uses exact GitHub and Git ref identities, without network access."""
 
 from __future__ import annotations
+import fixture_config  # noqa: E402,I001
 
 import os
 import subprocess
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "chain" / "tests" / "test-config.toml"
+CONFIG = Path(fixture_config.path())
 REPO = "fixture/example"
 ISSUE = 34
 BRANCH = "fix/issue-34-recovery"

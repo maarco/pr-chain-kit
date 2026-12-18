@@ -12,8 +12,9 @@ KIT = HERE / "kit" if (HERE / "kit" / "bin").is_dir() else HERE.parent  # instal
 SCRIPTS = {"board": "pr-chain-board", "loop": "pr-chain-loop", "janitor": "worktree-janitor"}
 USAGE = """usage: pr-chain <command> [args]
 
-  init [--force] [--dry-run] [--shared DIR]  configure pr-chain and check setup requirements
-  validate-config FILE [--github-fields]   validate a shared configuration; optionally check its GitHub issue fields
+  init [--dry-run] [DIR]   write the configuration (default ~/.config/pr-chain/config) and check setup requirements
+  migrate-config OLD.toml NEW_DIR   one-time: turn an old pr-chain.toml into a configuration folder
+  validate-config FILE [--github-fields]   validate a configuration; optionally check its GitHub issue fields
   pick                 read-only: which PR would run next
   run <pr> [--land] [--dry-run]   walk one PR through the chain
   board [port]         the read-only board (default http://127.0.0.1:8790)
@@ -121,19 +122,17 @@ def init(args):
     config = sys.modules["config"]
     USER_CFG = user_config_path()
     dry_run = "--dry-run" in args
-    force = "--force" in args
-    shared = None
-    if "--shared" in args:
-        index = args.index("--shared") + 1
-        if index >= len(args) or args[index].startswith("-"):
-            sys.exit("--shared requires a new destination directory")
-        shared = Path(args[index]).expanduser().resolve()
-        if shared.exists():
-            sys.exit(f"shared config destination already exists: {shared}")
-    if shared is None and USER_CFG.exists() and not force and not dry_run:
-        sys.exit(f"{USER_CFG} already exists; edit it, or rerun with --force to replace it")
-    if shared is None and USER_CFG.exists() and not force and dry_run:
-        print(f"dry run: {USER_CFG} already exists; a real run needs --force to replace it")
+    if "--force" in args:
+        sys.exit("--force replaced a pr-chain.toml, which pr-chain no longer writes (#458); pass a new folder instead")
+    # one kind of configuration (#458): a folder holding config.json. `--shared DIR` is the old spelling of `DIR`.
+    rest = [arg for arg in args if arg not in ("--dry-run", "--shared")]
+    if len(rest) > 1 or (rest and rest[0].startswith("-")) or ("--shared" in args and not rest):
+        sys.exit("usage: pr-chain init [--dry-run] [DIR]")
+    shared = (Path(rest[0]).expanduser() if rest else config.user_manifest_path().parent).resolve()
+    if shared.exists() and not dry_run:
+        sys.exit(f"{shared} already exists; edit the files in it, or pass a new folder: pr-chain init DIR")
+    if shared.exists() and dry_run:
+        print(f"dry run: {shared} already exists; a real run needs a new folder")
     print("pr-chain needs two GitHub accounts: one opens PRs, the other approves and merges them.")
     while True:
         slug = ask("GitHub repo (owner/name)")
@@ -168,14 +167,13 @@ def init(args):
         assert a in text, a
         text = text.replace(a, b, 1)
     if dry_run:
-        print(f"dry run: would write shared config in {shared}" if shared else
-              "dry run: would write pr-chain.toml, models.json, commands.json, and profiles.json")
-        print("dry run: would check Python 3.11+, git, GitHub CLI login, an agent CLI, and the local checkout")
+        print(f"dry run: would write the configuration in {shared}")
+        print("dry run: would check Python 3.14+, git, GitHub CLI login, an agent CLI, and the local checkout")
 
     missing = []
     # Keep this check for source installs that bypass the package's Python-version guard.
-    if sys.version_info < (3, 11):  # noqa: UP036
-        missing.append("Python 3.11+ (install Python 3.11 or newer)")
+    if sys.version_info < (3, 14):  # noqa: UP036
+        missing.append("Python 3.14+ (install Python 3.14 or newer)")
     if not shutil.which("git"):
         missing.append("git (install Git)")
     gh = shutil.which("gh")
@@ -196,22 +194,26 @@ def init(args):
     if missing:
         print("resolve the missing requirements and rerun pr-chain init")
         sys.exit(1)
-    if not dry_run and shared is not None:
+    if not dry_run:
         import tomllib
         settings = tomllib.loads(text)
         settings.get("paths", {}).pop("models_file", None)
         manifest = shared_config_module().create_manifest(shared, KIT, settings)
         print(f"wrote {manifest}")
-        print(f"select it with export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
-        return
-    if not dry_run:
-        USER_CFG.parent.mkdir(parents=True, exist_ok=True)
-        for f in ("models.json", "commands.json", "profiles.json"):  # editable copies the board writes; they survive upgrades
-            if not (USER_CFG.parent / f).exists():
-                shutil.copy(KIT / "chain" / f, USER_CFG.parent / f)
-        USER_CFG.write_text(text)
-        print(f"wrote {USER_CFG} (and models.json, commands.json, profiles.json beside it)")
-        print("next: pr-chain pick")
+        if manifest != config.user_manifest_path().resolve():
+            print(f"select it with export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
+        print("next: pr-chain validate-config " + shlex.quote(str(manifest)))
+
+
+def migrate_config(args):
+    """One-time move from a pr-chain.toml to a configuration folder (#458). The old file is left as it is."""
+    if len(args) != 2:
+        sys.exit("usage: pr-chain migrate-config OLD.toml NEW_DIR")
+    sys.path.insert(0, str(KIT / "chain"))
+    import config
+    manifest = config.migrate_legacy_config(Path(args[0]), Path(args[1]))
+    print(f"wrote {manifest}")
+    print(f"then: export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
 
 
 def main():
@@ -222,6 +224,8 @@ def main():
         return
     if cmd == "init":
         return init(args[1:])
+    if cmd == "migrate-config":
+        return migrate_config(args[1:])
     if cmd == "validate-config":
         if len(args) not in (2, 3) or (len(args) == 3 and args[2] != "--github-fields"):
             sys.exit("usage: pr-chain validate-config FILE [--github-fields]")
@@ -248,9 +252,21 @@ def main():
         print(KIT)
         return
     if cmd == "updates":
-        from . import updates
         action = args[1] if len(args) > 1 else "status"
-        if action == "install" and len(args) == 3:
+        usage = "usage: pr-chain updates [status|check|upgrade|cancel|enable|disable|install <directory>]"
+        if action == "install":
+            if len(args) != 3:
+                sys.exit(usage)
+        elif action == "status":
+            if len(args) not in (1, 2):
+                sys.exit(usage)
+        elif action in ("check", "upgrade", "cancel", "enable", "disable"):
+            if len(args) != 2:
+                sys.exit(usage)
+        else:
+            sys.exit(usage)
+        from . import updates
+        if action == "install":
             version = updates.install(Path(args[2]), KIT, HERE)
             print(f"managed installation ready at {Path(args[2]).expanduser().absolute()} ({version}); add its bin directory to PATH")
             return
@@ -286,7 +302,7 @@ def main():
         elif action == "status":
             result = updates.status(root, config_path=cfg_path)
         else:
-            sys.exit("usage: pr-chain updates [status|check|upgrade|cancel|enable|disable|install <directory>]")
+            sys.exit(usage)
         available = result.get("available_version") or ("none" if result.get("status") == "no-release" else "unknown")
         extra = ""
         if result.get("breaking"):

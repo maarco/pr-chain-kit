@@ -1,4 +1,5 @@
 """Quota-only provider fallback uses fake agent outcomes and records the selected provider."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -13,8 +14,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="fallback--prc"))
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
-os.environ["PR_CHAIN_MODELS_FILE"] = str(TMP / "models.json")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(TMP / "work")
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain77", str(ROOT / "bin/pr-chain"))
@@ -24,10 +24,12 @@ pc.PROVIDERS_FILE.write_text(json.dumps({
     "primary": {"command": "cmd:primary", "fallbacks": ["backup"]},
     "backup": {"command": "cmd:backup", "fallbacks": []},
 }))
-pc.COMMANDS_FILE.write_text(json.dumps({
+models = json.loads(pc.COMMANDS_FILE.read_text())  # the commands are the "commands" section of models.json
+models["commands"] = {
     "primary": "fake-primary <brief.md>",
     "backup": "fake-backup <brief.md>",
-}))
+}
+pc.COMMANDS_FILE.write_text(json.dumps(models))
 home = TMP / "stage-home"
 home.mkdir()
 pc.config.make_stage_home = lambda: home

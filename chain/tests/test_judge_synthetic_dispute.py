@@ -1,6 +1,7 @@
 """A fixer that disputes the chain's own findings (red fold, red CI) goes to the escalation agent, not straight to a person:
 CONTINUE runs the next round with the fixer's evidence, ESCALATE parks the PR with the agent's reason.
 Stubs only: the agent is a function that writes decision.md; no gh, no network."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -12,7 +13,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="dispute--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)
 loader = importlib.machinery.SourceFileLoader("prchain_dispute", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -68,10 +69,8 @@ check("an agent that cannot run leaves it to a person", pc.judge_dispute(262, vp
 pc.run_agent = agent("MAYBE\n")
 check("an unclear answer leaves it to a person", pc.judge_dispute(262, vp, note)[0], "ESCALATE")
 
-# Both engines route the dispute through the judge instead of parking it outright.
-src = (ROOT / "bin/pr-chain").read_text()
+# The flow engine routes the dispute through the judge instead of parking it outright.
 steps = (ROOT / "chain/chain_steps.py").read_text()
-check("the hand-written loop asks the judge", "decision, reason = judge_dispute(pr, vp, note)" in src, True)
 check("the flow engine asks the judge", "pc.judge_dispute(pr, ctx.vp, note)" in steps, True)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall synthetic-dispute checks passed")

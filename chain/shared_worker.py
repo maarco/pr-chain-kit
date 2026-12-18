@@ -462,8 +462,17 @@ def _validate_worker_commit_history(
                 if size > max_file_bytes:
                     raise WorkerIsolationError(f"worker committed a file over {max_file_bytes} bytes: {relative}")
                 data = _run(["git", "-C", str(root), "cat-file", "blob", oid]).stdout
+                # Secret-like strings already in a parent's copy are not the worker's (#517).
+                # Keep parent blobs separate so matches cannot span their boundary.
+                before = b"\0".join(
+                    _run(["git", "-C", str(root), "cat-file", "blob", f"{parent}:{relative}"]).stdout
+                    for parent in parents
+                    if checkpoint._secret_matches(data)
+                    and _git(root, "cat-file", "-t", f"{parent}:{relative}", check=False) == "blob"
+                    and int(_git(root, "cat-file", "-s", f"{parent}:{relative}")) <= max_file_bytes
+                )
                 try:
-                    checkpoint._check_content(relative, mode, data, max_file_bytes)
+                    checkpoint._check_content(relative, mode, data, max_file_bytes, before)
                 except Exception as exc:
                     raise WorkerIsolationError(f"worker committed unsafe content at {relative}") from exc
             touched.add(relative)
@@ -1000,8 +1009,12 @@ class IsolatedCommand:
         }
         # Substitute only once. A copied location can itself share a prefix
         # with an original path, especially under macOS temporary directories.
+        # A path ends at anything that cannot continue a file name, so trailing
+        # prose punctuation (`,` `.` backtick `)`) still rewrites (#437), while
+        # issue-433 never matches inside issue-4330, issue-433-x or issue-433.old1.
         sources = "|".join(re.escape(path) for path in sorted(replacements, key=len, reverse=True))
-        return re.sub(r"(?:" + sources + r")(?=$|[/\\\s:'\"<>])",
+        name_char = r"[\w+@%=~-]"
+        return re.sub(r"(?:" + sources + r")(?!" + name_char + r"|\." + name_char + r")",
                       lambda match: replacements[match.group()], str(value))
 
     def sync_back(self, *, workspace_paths: Iterable[str | os.PathLike[str]] = (),

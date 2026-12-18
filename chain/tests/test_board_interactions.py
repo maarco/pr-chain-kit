@@ -1,4 +1,5 @@
 """Board actions are explicit argv commands; activity reports actual event times."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -16,7 +17,7 @@ from datetime import UTC, datetime
 root = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     base = pathlib.Path(tmp)
-    os.environ.update(PR_CHAIN_CONFIG=str(root / 'chain/tests/test-config.toml'), KIT_WORK=str(base / 'work'),
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(base / 'work'),
                       PR_CHAIN_WT_ROOT=str(base / 'wt'))
     loader = importlib.machinery.SourceFileLoader('board_interactions', str(root / 'bin/pr-chain-board'))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

@@ -1,4 +1,4 @@
-"""Regression tests for review-loop churn fixes across both py and flow engines.
+"""Regression tests for review-loop churn fixes on the flow engine.
 
 Covers:
 1. finding_key(): distinct defects in the same file, ignoring P3 notes when blocking findings exist,
@@ -9,6 +9,7 @@ Covers:
 5. Direct-script CI logs in ci_findings(), failed_test_ids(), and main_flake_rerun().
 6. post_verdict(): allowing verdict flips (FAIL <-> PASS) at the same head while suppressing duplicates.
 """
+import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -25,7 +26,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="churn-fixes--"))
 atexit.register(shutil.rmtree, TMP, True)
 
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_PYTHON"] = sys.executable
 os.environ["KIT_WORK"] = str(TMP / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "wt")
@@ -45,6 +46,7 @@ def load_pc(tag):
     loader = importlib.machinery.SourceFileLoader(mod_name, str(ROOT / "bin/pr-chain"))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(mod_name, loader))
     loader.exec_module(mod)
+    fixture_config.start_at_pr_steps()
     work = TMP / f"work-{tag}"
     work.mkdir(parents=True, exist_ok=True)
     mod.WORK = work
@@ -253,15 +255,7 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
         max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False,
         land=True, max_ui=3, review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix",
     )
-    prev_engine = os.environ.get("PR_CHAIN_ENGINE")
-    os.environ["PR_CHAIN_ENGINE"] = engine
-    try:
-        status = pc.run_chain(pr, args)
-    finally:
-        if prev_engine is None:
-            os.environ.pop("PR_CHAIN_ENGINE", None)
-        else:
-            os.environ["PR_CHAIN_ENGINE"] = prev_engine
+    status = pc.run_chain(pr, args)
     st = json.loads(pc.state_path(pr).read_text()) if pc.state_path(pr).exists() else {}
     return status, st, fix_calls, rerun_calls, review_extras, pc
 
@@ -269,7 +263,7 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
 # ---------------------------------------------------------------- 2. same_findings preserves ready review-fix
 SAME_BUG = "- P1 chain/recovery.py:210 - malformed completed record crashes recovery - corrupt json - pytest failed"
 
-for eng in ("py", "flow"):
+for eng in ("flow",):
     status, st, fcalls, _rc, _ex, pc_run = run_engine_scenario(
         eng, "same_findings_push_ready",
         reviews=[("review", "FAIL", SAME_BUG), ("review", "FAIL", SAME_BUG)],
@@ -348,7 +342,7 @@ check("fold: outer timeout defaults to 900s when no merge_checks configured",
 CI_TESTS = [{"name": "ci/tests", "detailsUrl": "https://github.com/o/r/actions/runs/10/job/20"}]
 CODEQL = [{"name": "CodeQL", "detailsUrl": "https://github.com/o/r/runs/987"}]
 
-for eng in ("py", "flow"):
+for eng in ("flow",):
     status, _st, fcalls, rcalls, _ex, _pc = run_engine_scenario(
         eng, "dispute_ci_rerun_green",
         reviews=[("review", "PASS", "none"), ("gate", "PASS", "none")],

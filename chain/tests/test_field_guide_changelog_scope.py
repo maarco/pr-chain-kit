@@ -1,4 +1,5 @@
 """The field guide judges changelog edits by the PR's net diff."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
@@ -15,7 +16,7 @@ assert "attribution rule stays per commit" in text, \
     "commit-message attribution must remain a per-commit check"
 
 root = Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = tempfile.mkdtemp(prefix="field-guide-render-")
 loader = importlib.machinery.SourceFileLoader("prchain", str(root / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader))

@@ -11,6 +11,8 @@ import sys
 import tempfile
 import types
 
+import fixture_config
+
 kit = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="mergechecks--prc"))
 atexit.register(shutil.rmtree, tmp, True)
@@ -39,40 +41,30 @@ subprocess.run(["git", "clone", "-q", str(up), str(train)], check=True, capture_
 gh = tmp / "bin" / "gh"
 gh.write_text("#!/bin/sh\ncat \"$GH_STUB\"\n"); gh.chmod(0o755)
 log = tmp / "ran.txt"
-(tmp / "pr-chain.toml").write_text(f"""
-[repo]
-slug = "o/r"
-default_branch = "main"
-checkout = "{train}"
-import_guard = ""
-[changelog]
-forbidden = ["CHANGELOG.md"]
-fragment_dir = ""
-[[merge_checks]]
-name = "rs-lint"
-match = ["*.rs"]
-cmd = ["sh", "-c", "echo \\"$@\\" >> {log}; ! grep -l BAD \\"$@\\"", "x", "{{files}}"]
-[[merge_checks]]
-name = "md-never"
-match = ["docs/*.md"]
-cmd = ["false"]
-""")
+settings = json.loads(pathlib.Path(fixture_config.__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
+settings["repo"].update(slug="o/r", default_branch="main", checkout=str(train), import_guard="")
+settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
+rs_lint = {"name": "rs-lint", "match": ["*.rs"],
+           "cmd": ["sh", "-c", f'echo "$@" >> {log}; ! grep -l BAD "$@"', "x", "{files}"]}
+md_never = {"name": "md-never", "match": ["docs/*.md"], "cmd": ["false"]}
+settings["merge_checks"] = [rs_lint, md_never]
+config_json = fixture_config.make(settings)
 
-def fold(name):
+def fold(name, config):
     stub = tmp / f"{name}.json"
     stub.write_text(json.dumps(dict(headRefName=name, headRefOid=heads[name], state="OPEN", baseRefName="main", closingIssuesReferences=[])))
     subprocess.run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=train, env=env, capture_output=True)
-    e = {**env, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "GH_STUB": str(stub), "PR_CHAIN_CONFIG": str(tmp / "pr-chain.toml"),
+    e = {**env, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "GH_STUB": str(stub), "PR_CHAIN_CONFIG": config,
          "KIT_TRAIN": str(train), "KIT_REPO": "o/r", "KIT_PYTHON": sys.executable}
     return subprocess.run([sys.executable, "-B", str(kit / "agent-kit/land/fold.py"), "1"], env=e, capture_output=True, text=True)
 
-r = fold("good")
+r = fold("good", config_json)
 check("a passing configured check: fold exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
 check("the summary names the configured checks", "checks rs-lint, md-never" in r.stdout, r.stdout[-300:])
 check("the check got only the matching changed file", log.exists() and log.read_text().split() == ["src/lib.rs"], log.read_text() if log.exists() else "not run")
 check("a check with no matching file does not run", "md-never:" not in r.stdout, r.stdout[-300:])
 check("no Python default when checks are configured", "ruff" not in r.stdout and "pytest" not in r.stdout, r.stdout[-300:])
-r = fold("bad")
+r = fold("bad", config_json)
 check("a failing configured check stops the fold with exit 3", r.returncode == 3, f"rc={r.returncode} " + r.stdout[-300:] + r.stderr[-300:])
 check("the failure names the check", "rs-lint: " in r.stdout, r.stdout[-300:])
 
@@ -86,10 +78,8 @@ early.write_text("echo early-out; echo early-warning >&2; echo after-warning\n")
 late.write_text("exit 23\n")
 loop = (f'for t in "{early}" "{late}"; do sh "$t" || '
         '{ rc=$?; echo "FAILED $t exit $rc"; exit $rc; }; done')
-with (tmp / "pr-chain.toml").open("a") as config_file:
-    config_file.write('\n[[merge_checks]]\nname = "python-suite"\nmatch = ["*.rs"]\n'
-                      + 'cmd = ' + json.dumps(["sh", "-c", loop]) + '\n')
-r = fold("good")
+settings["merge_checks"] = [rs_lint, md_never, {"name": "python-suite", "match": ["*.rs"], "cmd": ["sh", "-c", loop]}]
+r = fold("good", fixture_config.make(settings))
 work = tmp / "work"
 (work / "prs" / "1").mkdir(parents=True)
 class FoldRed(Exception):

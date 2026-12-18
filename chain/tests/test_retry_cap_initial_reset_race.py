@@ -1,4 +1,5 @@
 """Resetting retries during the initial cap write must stay released."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -13,7 +14,7 @@ def test_reset_during_initial_cap_write_does_not_reapply_label():
     root = pathlib.Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
-        os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+        os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
         os.environ["KIT_WORK"] = tmp
         loader = importlib.machinery.SourceFileLoader("gap_chain", str(root / "bin/pr-chain"))
         pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

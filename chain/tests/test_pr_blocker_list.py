@@ -1,9 +1,13 @@
 """The list exposes the recorded stop and the head it belongs to."""
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
 
+import fixture_config
+
 root = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("blocker_board", str(root / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(board)

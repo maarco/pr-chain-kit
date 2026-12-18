@@ -2,19 +2,20 @@
 import http.client
 import importlib.machinery
 import importlib.util
+import json
 import os
-import tempfile
 import threading
 from pathlib import Path
 
+import fixture_config  # noqa: E402,I001
+
 ROOT = Path(__file__).resolve().parents[2]
-with tempfile.TemporaryDirectory() as tmp:
-    config_file = Path(tmp) / "pr-chain.toml"
-    config_file.write_text('[board]\nallowed_hosts = ["board.example:8443"]\n')
-    os.environ["PR_CHAIN_CONFIG"] = str(config_file)
-    loader = importlib.machinery.SourceFileLoader("board_193", str(ROOT / "bin/pr-chain-board"))
-    board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(board)
+settings = json.loads(Path(fixture_config.__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
+settings["board"] = {"allowed_hosts": ["board.example:8443"]}
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.make(settings)
+loader = importlib.machinery.SourceFileLoader("board_193", str(ROOT / "bin/pr-chain-board"))
+board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(board)
 
 board.start_loop = lambda: (True, "started")
 server = board.BoardHTTPServer(("127.0.0.1", 0), board.H)

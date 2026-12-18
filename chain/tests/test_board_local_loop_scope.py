@@ -1,6 +1,8 @@
 """A loop in another repository must not hide or block this repository's loop."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
+import os
 import subprocess
 import tempfile
 import time
@@ -9,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("board_local_loop", str(ROOT / "bin/pr-chain-board"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 board = importlib.util.module_from_spec(spec)

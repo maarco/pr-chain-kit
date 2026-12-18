@@ -1,6 +1,7 @@
 """The Board reads verified local runs, including across launcher processes."""
 import importlib.machinery
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -8,7 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import fixture_config
+
 ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("board_shared_activity", str(ROOT / "bin/pr-chain-board"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 board = importlib.util.module_from_spec(spec)

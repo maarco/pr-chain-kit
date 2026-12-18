@@ -48,7 +48,16 @@ class TestManifest(unittest.TestCase):
         env = patch.dict(os.environ, {"PR_CHAIN_CONFIG": str(self.manifest)}, clear=True)
         env.start()
         self.addCleanup(env.stop)
-        self.addCleanup(config.configure, {}, self.dir / "reset")
+        # configure_standalone() sets these module globals and fills CFG in place: put back what was there before this test.
+        state = {name: getattr(config, name) for name in ("SHARED_CONFIG", "SHARED_PATHS", "SHARED_PROMPTS", "CFG_PATH",
+                                                          "FLOW_FILE", "PROMPTS_USER", "CONFIGURED")}
+        self.addCleanup(self._restore_config, state, dict(vars(config.CFG)))
+
+    def _restore_config(self, state, cfg_fields):
+        for name, value in state.items():
+            setattr(config, name, value)
+        vars(config.CFG).clear()
+        vars(config.CFG).update(cfg_fields)
 
     def write(self, name, value):
         (self.dir / (name + ".json")).write_text(json.dumps(value))

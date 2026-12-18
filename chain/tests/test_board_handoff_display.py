@@ -1,4 +1,5 @@
 """Board PR and Issue detail views must show who applied chain/needs-person or stopped an issue, what changed, and why."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
@@ -29,7 +30,7 @@ def main():
             },
         }), encoding="utf-8")
 
-        os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+        os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
         os.environ["KIT_WORK"] = str(work)
         loader = importlib.machinery.SourceFileLoader("board_handoff_test", str(root / "bin/pr-chain-board"))
         bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board_handoff_test", loader))

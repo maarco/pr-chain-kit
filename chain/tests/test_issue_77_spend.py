@@ -1,11 +1,12 @@
 """Unknown spend remains visibly unknown in all board spend totals."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import os
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-os.environ.setdefault("PR_CHAIN_CONFIG", str(ROOT / "chain/tests/test-config.toml"))
+os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
 os.environ.setdefault("KIT_WORK", "/tmp/provider-spend-test")
 loader = importlib.machinery.SourceFileLoader("board77spend", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board77spend", loader))

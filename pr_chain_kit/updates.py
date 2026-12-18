@@ -133,9 +133,8 @@ def root_for(package_dir: Path) -> Path | None:
 
 
 def set_enabled(enabled: bool) -> None:
-    """Set the user-owned config toggle with a text-preserving update."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain"
-    path = Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "pr-chain.toml").expanduser()
+    """Set updates.enabled in the configuration folder's settings.json."""
+    path = default_config_path()
     if path.suffix.lower() == ".json":
         from .cli import shared_config_module
         loader = shared_config_module()
@@ -147,72 +146,7 @@ def set_enabled(enabled: bool) -> None:
             settings.setdefault("updates", {})["enabled"] = enabled
             loader.write_json_atomic(target, settings, indent=2, newline=True)
         return
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as out:
-            out.write("[updates]\nenabled = " + str(enabled).lower() + "\n")
-        return
-    original = path.read_text(encoding="utf-8")
-    table = re.search(r"(?m)^[ \t]*\[\s*(?:updates|\"updates\"|'updates')\s*\][ \t\r]*(?:#.*)?$", original)
-    inline = re.search(
-        r"(?m)^([ \t]*(?:updates|\"updates\"|'updates')[ \t]*=[ \t]*\{)([^\n]*)(\}[ \t]*(?:#.*)?$)", original
-    )
-    dotted = re.search(
-        r"(?m)^([ \t]*(?:updates|\"updates\"|'updates')[ \t]*\.[ \t]*(?:enabled|\"enabled\"|'enabled')[ \t]*=[ \t]*)"
-        r"([^#\r\n]*?)([ \t]*(?:#.*)?$)", original,
-    )
-    value = f"enabled = {str(enabled).lower()}"
-    if table:
-        start = table.end()
-        next_table = re.search(r"(?m)^[ \t]*\[\[?[^\]\n]+\]\]?[ \t\r]*(?:#.*)?$", original[start:])
-        end = start + next_table.start() if next_table else len(original)
-        block = original[start:end]
-        if re.search(r"(?m)^[ \t]*(?:enabled|\"enabled\"|'enabled')[ \t]*=.*$", block):
-            block = re.sub(
-                r"(?m)^([ \t]*)(?:enabled|\"enabled\"|'enabled')[ \t]*=.*$",
-                r"\g<1>enabled = " + str(enabled).lower(), block, count=1,
-            )
-        else:
-            block = "\n" + value + block
-        updated = original[:start] + block + original[end:]
-    elif inline:
-        contents = inline.group(2)
-        key = re.compile(
-            r"""(^\s*|,\s*)(?:enabled|\"enabled\"|'enabled')(\s*=\s*)"""
-            r"""(?:true|false|\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*')(?=\s*(?:,|$))"""
-        )
-        if key.search(contents):
-            contents = key.sub(
-                lambda match: match.group(1) + "enabled" + match.group(2) + str(enabled).lower(),
-                contents, count=1,
-            )
-        elif not contents.strip():
-            contents = " enabled = " + str(enabled).lower() + " "
-        else:
-            contents = contents.rstrip() + ", enabled = " + str(enabled).lower() + " "
-        updated = original[:inline.start(2)] + contents + original[inline.end(2):]
-    elif dotted:
-        updated = original[:dotted.start(2)] + str(enabled).lower() + dotted.group(3) + original[dotted.end():]
-    else:
-        updated = original.rstrip() + "\n\n[updates]\n" + value + "\n"
-    # Parse both texts, then write only if [updates] enabled is the one change (type-strict: 1 is not true). Any other
-    # change, such as a table this editor misread, fails closed and leaves the file as it was.
-    import tomllib
-    try:
-        before, after = tomllib.loads(original), tomllib.loads(updated)
-    except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"cannot safely set [updates] enabled in {path}; edit that setting by hand: {exc}") from exc
-    settings = before.get("updates", {})
-    if not isinstance(settings, dict):
-        raise ValueError(f"cannot set [updates] enabled in {path}: updates must be a TOML table")
-    expected = {**before, "updates": {**settings, "enabled": enabled}}
-    if json.dumps(after, sort_keys=True, default=str) != json.dumps(expected, sort_keys=True, default=str):
-        raise ValueError(f"cannot safely set [updates] enabled in {path} without changing other settings; edit that setting by hand")
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(updated, encoding="utf-8")
-    os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
-    os.replace(tmp, path)
+    raise SystemExit("pr-chain: updates are switched in a configuration folder. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
 
 
 def _status_path(root: Path) -> Path:
@@ -291,7 +225,17 @@ def _process_identity(pid: int) -> str | None:
 
 def default_config_path() -> Path:
     config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain"
-    return Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "pr-chain.toml").expanduser()
+    configured = os.environ.get("PR_CHAIN_CONFIG")
+    path = Path(configured or config_dir / "config" / "config.json").expanduser()
+    if not configured and not path.exists():
+        legacy = config_dir / "pr-chain.toml"
+        if legacy.exists():
+            path = legacy
+    if path.suffix.lower() == ".toml":
+        manifest = path.resolve().parent / "config/config.json"
+        if manifest.is_file():
+            return manifest
+    return path
 
 
 def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chains: int, draining: bool = False) -> None:
@@ -432,6 +376,13 @@ from http.server import ThreadingHTTPServer
 import socketserver
 from threading import Thread
 sys.path.insert(0, sys.argv[1] + '/chain')
+import os, pathlib, tempfile, tomllib
+if not os.environ.get('PR_CHAIN_CONFIG'):
+ # No configuration on this machine yet: check the release against a throwaway folder built from its own stock settings.
+ import shared_config
+ scratch = tempfile.TemporaryDirectory()
+ stock = tomllib.loads(pathlib.Path(sys.argv[1], 'pr-chain.toml').read_text(encoding='utf-8'))
+ os.environ['PR_CHAIN_CONFIG'] = str(shared_config.create_manifest(pathlib.Path(scratch.name, 'config'), pathlib.Path(sys.argv[1]), stock))
 loader=importlib.machinery.SourceFileLoader('pr_chain_board_probe', sys.argv[1] + '/bin/pr-chain-board')
 spec=importlib.util.spec_from_loader(loader.name, loader); board=importlib.util.module_from_spec(spec); loader.exec_module(board)
 class ProbeServer(ThreadingHTTPServer):
@@ -448,9 +399,12 @@ try:
    assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
 finally: server.shutdown(); server.server_close()
 """
-    subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], check=True, timeout=15,
-                   capture_output=True, env={**os.environ, "PR_CHAIN_CONFIG": str(release / "pr-chain.toml"),
-                                            "PYTHONDONTWRITEBYTECODE": "1"})
+    live = default_config_path()  # the release must load the configuration this machine runs, when there is one
+    probe_config = str(live) if live.suffix.lower() == ".json" and live.is_file() else ""
+    probe = subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], timeout=15, capture_output=True,
+                           text=True, env={**os.environ, "PR_CHAIN_CONFIG": probe_config, "PYTHONDONTWRITEBYTECODE": "1"})
+    if probe.returncode:
+        raise RuntimeError("release check failed: " + (probe.stderr.strip().splitlines() or ["no output"])[-1][:300])
 
 
 def install(root: Path, source: Path, package_dir: Path) -> str:

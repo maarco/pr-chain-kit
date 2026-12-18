@@ -1,4 +1,5 @@
 """A PR-wide agent-run cap and foreign-platform CI failures must stop before more agent work."""
+import fixture_config  # noqa: E402,I001
 
 import os
 import subprocess
@@ -26,7 +27,7 @@ import chain_engine, chain_steps
 {assertions}
 """
     env = os.environ.copy()
-    env["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+    env["PR_CHAIN_CONFIG"] = fixture_config.path()
     env["KIT_WORK"] = str(tmp_path / "work")
     env["PR_CHAIN_WT_ROOT"] = str(tmp_path / "worktrees")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -39,10 +40,11 @@ import chain_engine, chain_steps
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout + result.stderr
 
 
 def test_total_agent_run_cap_stops_before_another_agent(tmp_path):
-    run_probe(
+    out = run_probe(
         tmp_path,
         """
 module.LIM["max_agent_runs_per_pr"] = 2
@@ -56,10 +58,11 @@ flow = {
     "end_states": {"DONE": {"no_die": True}, "NEEDS-PERSON": {}},
 }
 result = chain_engine.run(vars(module), 133, types.SimpleNamespace(), flow=flow)
-assert result[1] == "NEEDS-PERSON", result
-assert "2" in result[2] and "same P1 finding on two runs" in result[2], result
+assert result == "NEEDS-PERSON", result
 """,
     )
+    reason = next((line for line in out.splitlines() if "NEEDS-PERSON:" in line), "")
+    assert "2" in reason and "same P1 finding on two runs" in reason, out
 
 
 def test_foreign_platform_ci_failure_holds_before_fixer(tmp_path):

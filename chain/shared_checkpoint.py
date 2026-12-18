@@ -70,7 +70,12 @@ _PRIVATE_COMPONENTS = {
 }
 _PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
 _SECRET_PATTERNS = (
-    re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
+    # The whole block, so a key body swapped under an inherited header is a new match (#517).
+    re.compile(
+        rb"(?s)-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
+        # No END line: the rest of the file, so any change below the header is a new match (fail closed).
+        rb"(?:.*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|.*)"
+    ),
     re.compile(rb"\bgh[pousr]_[A-Za-z0-9_]{30,}\b"),
     re.compile(rb"\bgithub_pat_[A-Za-z0-9_]{30,}\b"),
     re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
@@ -263,7 +268,13 @@ def _check_symlink(path: str, target: bytes) -> None:
         raise CheckpointPolicyError(f"symlink escapes the worktree: {path}")
 
 
-def _check_content(path: str, mode: str, data: bytes, max_file_bytes: int) -> None:
+def _secret_matches(data: bytes) -> set[bytes]:
+    return {match.group(0) for pattern in _SECRET_PATTERNS for match in pattern.finditer(data)}
+
+
+def _check_content(
+    path: str, mode: str, data: bytes, max_file_bytes: int, before: bytes = b""
+) -> None:
     if len(data) > max_file_bytes:
         raise CheckpointPolicyError(
             f"checkpoint file exceeds {max_file_bytes} bytes: {path}"
@@ -273,7 +284,9 @@ def _check_content(path: str, mode: str, data: bytes, max_file_bytes: int) -> No
         return
     if mode not in {"100644", "100755"}:
         raise CheckpointPolicyError(f"unsupported Git file mode {mode} at {path}")
-    if any(pattern.search(data) for pattern in _SECRET_PATTERNS):
+    # Only secret-like strings the previous version lacked count: a test fixture's
+    # fake key already in the base is not a leak (#517).
+    if _secret_matches(data) - _secret_matches(before):
         raise CheckpointPolicyError(
             f"secret-like content blocks checkpoint capture: {path}"
         )
@@ -369,7 +382,14 @@ def _check_tree(
                 f"checkpoint file exceeds {max_file_bytes} bytes: {path}"
             )
         data = _git(repo, "cat-file", "blob", oid)
-        _check_content(path, mode, data, max_file_bytes)
+        old = base.get(path)
+        before = b""
+        if (
+            old and old[1] == "blob" and _secret_matches(data)
+            and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
+        ):
+            before = _git(repo, "cat-file", "blob", old[2])
+        _check_content(path, mode, data, max_file_bytes, before)
         total += size
         symlinks += mode == "120000"
     if count_total is not None:

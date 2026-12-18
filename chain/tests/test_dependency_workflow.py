@@ -3,6 +3,7 @@
 Pure local stubs only: no gh, no network, no real git push.
 """
 from __future__ import annotations
+import fixture_config  # noqa: E402,I001
 
 import importlib.machinery
 import importlib.util
@@ -47,7 +48,7 @@ def _load_pr_gates_dod():
 
 
 def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
-    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config.toml"))
+    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or fixture_config.path())
     os.environ["KIT_WORK"] = str(work_root / "work")
     os.environ["PR_CHAIN_WT_ROOT"] = str(work_root / "wt")
     cfg_mod = _load_config_module()
@@ -64,7 +65,7 @@ def _load_pr_chain(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None
 
 
 def _load_board(work_root: pathlib.Path, cfg_path: pathlib.Path | None = None):
-    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or (ROOT / "chain/tests/test-config.toml"))
+    os.environ["PR_CHAIN_CONFIG"] = str(cfg_path or fixture_config.path())
     os.environ["KIT_WORK"] = str(work_root / "work")
     cfg_mod = _load_config_module()
     cfg_mod.CONFIGURED = False
@@ -396,8 +397,8 @@ def test_config_dependencies_section() -> None:
 def _run_engine_scenarios(engine: str) -> None:
     tmp = pathlib.Path(tempfile.mkdtemp(prefix=f"dep-chain-{engine}--"))
     try:
-        os.environ["PR_CHAIN_ENGINE"] = engine
         pc = _load_pr_chain(tmp)
+        fixture_config.start_at_pr_steps()
         pc.OUR_AUTHORS = {"owner", "app/dependabot", "dependabot[bot]"}
         pc.CFG.dep_authors = ("dependabot[bot]", "app/dependabot", "renovate[bot]")
         pc.CFG.dep_land_policy = "major_human"
@@ -552,13 +553,11 @@ def _run_engine_scenarios(engine: str) -> None:
         assert got == "NEEDS-PERSON", (engine, "metadata-only rest_stop must NEEDS-PERSON", got)
         assert not redesign_called, (engine, "redesign must not run on metadata-only history", redesign_called)
     finally:
-        os.environ.pop("PR_CHAIN_ENGINE", None)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_chain_dependency_and_metadata_flows_both_engines() -> None:
-    for engine in ("py", "flow"):
-        _run_engine_scenarios(engine)
+    _run_engine_scenarios("flow")
 
 
 def test_dependency_human_gate_comment_and_state() -> None:

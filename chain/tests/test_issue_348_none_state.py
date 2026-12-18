@@ -2,6 +2,7 @@
 set_state(None) returns {} and writes nothing, state_path(None) makes no folder, `status` lists only PR-number folders,
 and the board's BATCH-READY scan skips a folder whose name is a Unicode digit that int() rejects. No gh and no git: sh()
 is stubbed; each scenario gets its own work folder."""
+import fixture_config  # noqa: E402,I001
 import atexit
 import contextlib
 import importlib.machinery
@@ -18,7 +19,7 @@ import types
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue348--prc"))
 atexit.register(shutil.rmtree, tmp, True)
 root = pathlib.Path(__file__).resolve().parents[2]
-os.environ["PR_CHAIN_CONFIG"] = str(root / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 sys.dont_write_bytecode = True
@@ -101,6 +102,46 @@ def scenario_status_stray_folder():
     check("status lists PR 12 and nothing for the stray folder", [ln[:5] for ln in buf.getvalue().splitlines() if ln.startswith('#')], ["#  12"])
 
 
+def scenario_status_names_stranded_issue():
+    fresh_work("status-stranded-issue")
+    write_state(pc.WORK / "issues" / "82", {
+        "why": "cannot resume issue #82: checkpoint configuration version does not match"
+    })
+    write_state(pc.WORK / "prs" / "419", {
+        "why": "cannot resume parked PR #419: checkpoint configuration version does not match"
+    })
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pc.cmd_status(None)
+    output = buf.getvalue()
+    check("status names stranded issue 82 and PR 419",
+          "stranded checkpoint: issue #82" in output and "stranded checkpoint: PR #419" in output, True)
+
+
+def scenario_adopt_checkpoint_records_current_configuration():
+    work = fresh_work("adopt-checkpoint")
+    write_state(work / "issues" / "82", {"why": "checkpoint configuration version does not match"})
+    write_state(work / "prs" / "419", {"why": "checkpoint configuration version does not match"})
+    previous_config = pc.config.SHARED_CONFIG
+    previous_version = pc.chain_engine.shared_steps.checkpoint_config_version
+    pc.config.SHARED_CONFIG = {}
+    pc.chain_engine.shared_steps.checkpoint_config_version = lambda _manifest: "current-version"
+    try:
+        pc.cmd_adopt_checkpoint(types.SimpleNamespace(kind="issue", number=82))
+        pc.cmd_adopt_checkpoint(types.SimpleNamespace(kind="pr", number=419))
+    finally:
+        pc.config.SHARED_CONFIG = previous_config
+        pc.chain_engine.shared_steps.checkpoint_config_version = previous_version
+    issue = json.loads((work / "issues" / "82" / "STATE.json").read_text())
+    pr = json.loads((work / "prs" / "419" / "STATE.json").read_text())
+    check("adoption records the current configuration for issue and PR",
+          issue.get("checkpoint_adopted_config_version") == "current-version"
+          and pr.get("checkpoint_adopted_config_version") == "current-version", True)
+    check("adoption clears the stranded mismatch reason",
+          "checkpoint configuration version does not match" not in issue.get("why", "")
+          and "checkpoint configuration version does not match" not in pr.get("why", ""), True)
+
+
 def scenario_board_batch_ready():
     work = fresh_work("board")
     write_state(work / "prs" / "12", {"status": "BATCH-READY", "head": "abc123def"})
@@ -119,6 +160,8 @@ def scenario_doctor_issue_folder():
 
 for name, fn in [("die with no PR", scenario_die_none), ("set_state with no PR", scenario_set_state_none),
                  ("state_path with no PR", scenario_state_path_none), ("status with a stray folder", scenario_status_stray_folder),
+                 ("status names stranded issue", scenario_status_names_stranded_issue),
+                 ("adopt checkpoint for issue and PR", scenario_adopt_checkpoint_records_current_configuration),
                  ("board BATCH-READY scan", scenario_board_batch_ready), ("doctor issue folder", scenario_doctor_issue_folder)]:
     scenario(name, fn)
 

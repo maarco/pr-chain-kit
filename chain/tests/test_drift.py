@@ -1,9 +1,10 @@
 """Drift checks for bin/pr-chain. Git part runs on a scratch repo; chain part runs on stubs (no gh, no agents)."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, os, pathlib, shutil, subprocess, sys, tempfile, types
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="drift--prc"))
 atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 src = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
@@ -62,16 +63,16 @@ check("carried: a later FAIL voids the PASS -> None", pc.carried_pass(900, merge
 check("carried: a PR with no verdicts -> None", pc.carried_pass(901, merged), None)
 
 # ---- A2b. a stored FAIL is replayed only while no prompt or field-guide file is newer than it (#1055, 11-16)
-pd = tmp / "prompts"; pd.mkdir(); real_prompts = (pc.config.PROMPTS_BASE, pc.config.PROMPTS_USER)
-pc.config.PROMPTS_BASE = pc.config.PROMPTS_USER = pd
-real_guide, pc.CFG.field_guide = pc.CFG.field_guide, None  # only the scratch prompts count: no real file mtime leaks in
+pd = tmp / "prompts"; pd.mkdir(); real_prompts = pc.config.SHARED_PROMPTS
+pc.config.SHARED_PROMPTS = {"field-guide": pd / "field-guide.md"}  # the chain reads the folder's prompts: only the scratch one counts
+real_guide, pc.CFG.field_guide = pc.CFG.field_guide, None  # no real file mtime leaks in
 (pd / "field-guide.md").write_text("g\n"); os.utime(pd / "field-guide.md", (_t.time() - 100,) * 2)
 v_old, v_new = tmp / "v-old.md", tmp / "v-new.md"
 for f, age in ((v_old, 200), (v_new, 50)):
     f.write_text("FAIL\nhead x\n"); os.utime(f, (_t.time() - age,) * 2)
 check("stale FAIL (older than the guide) is judged again", pc.judged_by_current_rules(v_old), False)
 check("FAIL written after the last prompt edit is replayed", pc.judged_by_current_rules(v_new), True)
-pc.config.PROMPTS_BASE, pc.config.PROMPTS_USER = real_prompts
+pc.config.SHARED_PROMPTS = real_prompts
 pc.CFG.field_guide = real_guide
 
 # ---- A3. file_followups: one issue per distinct item, priority label from the P level, never filed twice
@@ -195,6 +196,8 @@ pc.subprocess.Popen = real_popen
 check("run_janitor: a test work dir launches nothing and leaves no stamp", (launched, (pc.WORK / "janitor.last").exists()), ([], False))
 
 # ---- B-E. run_chain with stubs
+# the chain's graph is chain/flow.json (start stop_check); the configured workflow starts at shared_intake_stop, which needs a GitHub origin and the shared authority
+real_workflow = pc.config.SHARED_CONFIG["workflow"]; pc.config.SHARED_CONFIG["workflow"] = _json.loads((pathlib.Path(__file__).resolve().parents[1] / "flow.json").read_text())
 def scenario(name, review_script, land_script, ci_script=None, main_only=True, want=None, want_kinds=None, approved=None, fold_script=None, carried=None):
     st = dict(head="h0", n=0, kinds=[], folds=0, lands=0, behind=False)
     info = dict(number=1, state="OPEN", files=[{"path": "a.py"}], author={"login": "owner"}, isCrossRepository=False, headRefName="pr", title="t", body="")
@@ -269,6 +272,7 @@ scenario("N carried, main moves under the addendum -> fold and carry again", [("
          carried="hold", want="MERGED", want_kinds=["addendum:BEHIND", "addendum@h1<-hold"])
 scenario("P this head was already audited -> no review, no audit, no addendum", [], ["MERGED"], carried="h0", want="MERGED", want_kinds=[])
 scenario("O carried, no verdict from addendum or audit -> NO-VERDICT", [("addendum", None), ("gate", None)], [], carried="hold", want="NO-VERDICT")
+pc.config.SHARED_CONFIG["workflow"] = real_workflow
 # ---- exclude.txt: "branch:<prefix> <reason>" skips every PR on such a branch (a person lands them by hand)
 pc.EXCLUDE.parent.mkdir(parents=True, exist_ok=True)
 pc.EXCLUDE.write_text("55 held\nbranch:feat/port- landed by hand\n")

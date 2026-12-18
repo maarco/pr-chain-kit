@@ -1,10 +1,11 @@
 """Issue #30: the board's Wiki page shows batch landing. GET /api/config carries land_mode from the loaded [land] config;
 GET /wiki carries the Batch Land step, its rules, the header's landing mode and the Loop Lap order. Stubs only: no gh, no network."""
+import fixture_config  # noqa: E402,I001
 import importlib.machinery, importlib.util, json, os, pathlib, re, shutil, sys, tempfile, threading, time, urllib.request
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="wikibatch--"))
-os.environ["PR_CHAIN_CONFIG"] = str(ROOT / "chain/tests/test-config.toml")  # no [land] table, so the mode is the default "pr"
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()  # no [land] table, so the mode is the default "pr"
 os.environ["KIT_WORK"] = str(WORK)  # set before the import: the board reads its paths then, so nothing real is touched
 l = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin/pr-chain-board"))
 bd = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", l)); l.exec_module(bd)
@@ -41,7 +42,7 @@ def check(name, ok):
 st, ctype, body = get("/api/config")
 assert st == 200 and ctype.startswith("application/json"), (st, ctype)
 cfg = json.loads(body)
-check('/api/config has land_mode "pr" (test-config.toml has no [land])', cfg.get("land_mode") == "pr")
+check('/api/config has land_mode "pr" (the fixture config has no [land])', cfg.get("land_mode") == "pr")
 saved = bd.CONF.land_mode  # the value follows the loaded config at request time, not a constant: flip it, read it, restore it
 bd.CONF.land_mode = "batch"
 check('/api/config land_mode follows the loaded config ("batch")', json.loads(get("/api/config")[2]).get("land_mode") == "batch")

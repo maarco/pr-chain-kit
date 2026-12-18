@@ -1,15 +1,17 @@
 """UI-step loop checks for bin/pr-chain, on stubs (no gh, no agents, no git)."""
+import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, os, pathlib, shutil, sys, tempfile, types
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="uiloop--prc"))
 atexit.register(shutil.rmtree, tmp, True)
-os.environ["PR_CHAIN_CONFIG"] = str(pathlib.Path(__file__).resolve().parents[2] / "chain/tests/test-config.toml")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(tmp / "wt")
 src = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
 loader = importlib.machinery.SourceFileLoader("prchain", str(src))
 sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
+fixture_config.start_at_pr_steps()
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
 _real_sh = pc.sh  # git stays real; no gh call may reach GitHub (die() edits labels on PR 1 otherwise)
 pc.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="") if c[:1] == ("gh",) else _real_sh(*c, **k)
@@ -73,9 +75,10 @@ ns = tmp / "ns.md"; ns.write_text("NOT-SHOWN\nhead h0\n")
 st = scenario("G UI NOT-SHOWN is no verdict: no human gate", R, [pc.parse_verdict(ns)], [], "UI-NO-VERDICT", ["review@h0", "gate@h0", "ui@h0"])
 check("G no human gate", st.get("gate"), None)
 # [ui] enabled = false really turns UI review off (it was read and then ignored, 11-23)
-import subprocess
-off = tmp / "ui-off.toml"
-off.write_text(pathlib.Path(os.environ["PR_CHAIN_CONFIG"]).read_text().replace("[ui]\nenabled = true", "[ui]\nenabled = false"))
+import json, subprocess
+settings = json.loads(pathlib.Path(os.environ["PR_CHAIN_CONFIG"]).with_name("settings.json").read_text(encoding="utf-8"))
+settings["ui"]["enabled"] = False
+off = fixture_config.make(settings)
 probe = (f"import importlib.machinery as m, importlib.util as u; l = m.SourceFileLoader('p', {str(src)!r}); "
          "p = u.module_from_spec(u.spec_from_loader('p', l)); l.exec_module(p); "
          "print(bool(p.UI_RE.search('packages/web/frontend/src/App.tsx')))")

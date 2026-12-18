@@ -1,10 +1,12 @@
 """A merge check timeout is reported as a failed check."""
+import fixture_config  # noqa: I001
 
 import json
 import os
 import pathlib
 import subprocess
 import sys
+import tomllib
 
 
 def test_merge_check_timeout(tmp_path):
@@ -41,8 +43,7 @@ def test_merge_check_timeout(tmp_path):
     stub = tmp_path / "pr.json"
     stub.write_text(json.dumps({"headRefName": "issue-379", "headRefOid": head, "state": "OPEN",
                                 "baseRefName": "main", "closingIssuesReferences": []}))
-    config = tmp_path / "pr-chain.toml"
-    config.write_text(f'''
+    settings = tomllib.loads(f'''
 [repo]
 slug = "o/r"
 default_branch = "main"
@@ -60,7 +61,7 @@ timeout = 1
     result = subprocess.run(
         [sys.executable, "-B", str(kit / "agent-kit/land/fold.py"), "379"],
         env={**env, "PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_STUB": str(stub),
-             "PR_CHAIN_CONFIG": str(config), "KIT_TRAIN": str(train), "KIT_REPO": "o/r",
+             "PR_CHAIN_CONFIG": fixture_config.make(settings), "KIT_TRAIN": str(train), "KIT_REPO": "o/r",
              "KIT_PYTHON": sys.executable}, capture_output=True, text=True, check=False,
     )
     assert result.returncode == 3, result.stdout + result.stderr

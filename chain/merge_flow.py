@@ -301,7 +301,9 @@ def _linked_issues(repo: str, heads: dict[int, str]) -> list[int]:
     return sorted(issues - set(heads))
 
 
-def parse_window_body(body: str) -> tuple[str, dict[int, str]] | None:
+def parse_window_body(body: str | None) -> tuple[str, dict[int, str]] | None:
+    if body is None:
+        return None
     start = body.find(_MARKER)
     if start < 0:
         return None
@@ -482,15 +484,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prs", help="comma-separated PR numbers in ready order; default: every ready PR")
     parser.add_argument(
         "--checks", default="",
-        help='required check names, comma separated or json:["tests (linux, 3.11)"]. Default: every check',
+        help='required check names, comma separated or json:["tests (linux, 3.14)"]. Default: every check',
     )
     parser.add_argument("--json", type=Path, help="also write the plan here")
     parser.add_argument("--open", action="store_true", help="push the window commit and open its PR")
     parser.add_argument("--land", type=_pr_number, metavar="PR", help="verify a window PR, then approve and merge it")
     args = parser.parse_args(argv)
     listed_prs: list[int] | None = None
-    if args.prs:
-        listed_prs = [int(n) for n in args.prs.split(",")]
+    if args.prs is not None:
+        try:
+            listed_prs = [_pr_number(n) for n in args.prs.split(",")]
+        except (argparse.ArgumentTypeError, ValueError):
+            parser.error("--prs must be a comma-separated list of positive PR numbers")
         try:
             _reject_duplicate_prs(listed_prs)
         except ValueError as exc:

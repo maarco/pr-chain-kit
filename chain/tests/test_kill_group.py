@@ -56,7 +56,8 @@ finally:
 src = (root / "bin/pr-chain").read_text()
 check("bin/pr-chain has no bare os.killpg", src.count("os.killpg("), 0)
 tree = ast.parse(src)
-run_agent = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_agent")
+# the agent timeout path is in _run_shared_agent now; the local launcher's two paths went with local mode
+run_agent = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_shared_agent")
 timeouts = []
 for node in ast.walk(run_agent):
     if not (isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Attribute)
@@ -69,7 +70,7 @@ for node in ast.walk(run_agent):
     if signals:
         timeouts.append(signals)
 check("both bin/pr-chain timeout paths use procs.kill_group", timeouts,
-      [["SIGKILL", "SIGTERM"], ["SIGKILL", "SIGTERM"]])
+      [["SIGKILL", "SIGTERM"]])
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall kill_group checks passed")
 sys.exit(1 if fails else 0)
