@@ -80,4 +80,26 @@ assert real_finish(fctx, "LAND-STOPPED", {}) == "RECOVERY-RETRY"
 assert fowner.stopped and fctx.shared.owner is None, "finish must deactivate the owner"
 assert getattr(fctx, "limited", None) is lim, "the run must still stop LIMITED after finish"
 
+# A step that ends the run itself (the human gate) also goes through finish; a pause inside that finish must still
+# stop the run LIMITED.
+def gate(ctx, args):
+    ctx.ended = "AWAIT-HUMAN"
+    return "ended"
+
+
+def paused_finish(ctx, status, end):
+    ctx.limited = lim
+    return "RECOVERY-RETRY"
+
+
+chain_steps.STEPS["gate_513"] = gate
+shared_steps.finish = paused_finish
+gctx = SimpleNamespace(pc=pc, pr=7, a=None, limits={}, counts={}, why="", ended=None, node=None,
+                       shared=SimpleNamespace(owner=None))
+try:
+    chain_engine._run_nodes(gctx, None, "gate", {"gate": {"do": "gate_513", "next": {}}}, ends, activity)
+    raise AssertionError("a pause inside the gate's finish must still stop the run LIMITED")
+except github.Limited as got:
+    assert got is lim, got
+
 print("test_issue_513_limited_finishes: ok")
