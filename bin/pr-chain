@@ -4502,7 +4502,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         SHARED_OWNER.supervisor.assert_owned()
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
-    text = rep.read_text().strip() if rep.exists() else ""
+    text = rep.read_text(errors="replace").strip() if rep.exists() else ""  # agent-written: never crash the build on bad bytes
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
     try:
         if status != "BUILT":
