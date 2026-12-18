@@ -95,7 +95,7 @@ def parse_required_checks(
     return tuple(filter(None, checks))
 
 
-def _sandbox_profiles(raw):
+def _sandbox_profiles(raw, *, runner_type=None):
     """Validate the deliberately small, fail-closed profile format."""
     if not isinstance(raw, dict):
         raise SystemExit("settings [agent].sandbox_profiles must be a table")
@@ -147,12 +147,22 @@ def _sandbox_profiles(raw):
                         )
                 if host not in normalized_hosts:
                     normalized_hosts.append(host)
+            if runner_type is not None and runner_type != "container":
+                raise SystemExit(
+                    f"sandbox profile {name!r} egress_allowlist needs [runner].type = \"container\"; "
+                    "set [runner].type to \"container\" or remove egress_allowlist from this profile"
+                )
         network = values.get("network", True)
         home = values.get("home", "inherit")
         permission = values.get("permission_mode", "read-only")
         backend = values.get("backend", "auto")
         if type(network) is not bool:
             raise SystemExit(f"sandbox profile {name!r} network must be true or false")
+        if network is False and egress_allowlist:
+            raise SystemExit(
+                f"sandbox profile {name!r} sets network = false with a non-empty egress_allowlist; "
+                "remove network = false (the allowlist already limits egress) or set egress_allowlist = [] to deny everything"
+            )
         if home not in ("inherit", "per-stage"):
             raise SystemExit(f"sandbox profile {name!r} home must be inherit or per-stage")
         if permission not in ("read-only", "read-write"):
@@ -310,7 +320,8 @@ class Cfg:
         self.supervised_controls = controls
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
-        self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))
+        self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}),
+                                                  runner_type=self.runner.get("type", "local"))
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
             if not isinstance(role, str) or not isinstance(name, str) or name not in self.sandbox_profiles:
