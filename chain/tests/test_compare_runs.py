@@ -54,6 +54,23 @@ try:
     raise AssertionError("NaN spend limit accepted")
 except ValueError as exc:
     assert "finite" in str(exc)
+with tempfile.TemporaryDirectory(prefix="compare-runs-invalid-command-file-") as temp:
+    root = pathlib.Path(temp)
+    brief = root / "issue.md"
+    brief.write_text("Implement the sample issue.\n")
+    command_file = root / "commands.json"
+    wtroot, work = root / "worktrees", root / "work"
+    for invalid_root in ("[]", "null", "42", '"commands"'):
+        command_file.write_text(invalid_root)
+        try:
+            compare_runs.run(repo=pathlib.Path("."), worktree_root=wtroot, work=work, issue=501,
+                             brief=brief, commands=["one-low", "two-high"], spend_limit=1.0,
+                             command_file=command_file)
+            raise AssertionError("non-object command file accepted")
+        except TypeError as exc:
+            assert "command file must contain a JSON object" in str(exc)
+        assert not wtroot.exists()
+        assert not work.exists()
 kit_root = pathlib.Path(__file__).resolve().parents[2]
 for command_file in (kit_root / "chain/commands.json",):
     definitions = json.loads(command_file.read_text())
