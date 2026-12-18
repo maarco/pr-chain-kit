@@ -42,8 +42,8 @@ with tempfile.TemporaryDirectory() as tmp:
     fingerprinted = board.issue_chain(101)
     legacy = board.issue_chain(102)
     ruff = board.issue_chain(103)
-    assert fingerprinted['retry']['on_issue_edit'] and fingerprinted['retry']['retries_left'] == 2, fingerprinted
-    assert legacy['retry']['on_issue_edit'] and legacy['retry']['on_main_change'] and legacy['retry']['main_change_hours'] == 24, legacy
+    assert fingerprinted['retry']['on_issue_edit'] and fingerprinted['retry']['retries_left'] == 2 and fingerprinted['retry']['edit_scope'] == 'text', fingerprinted
+    assert legacy['retry']['on_issue_edit'] and legacy['retry']['on_main_change'] and legacy['retry']['main_change_hours'] == 24 and legacy['retry']['edit_scope'] == 'any_update', legacy
     assert not ruff['retry']['on_issue_edit'] and not ruff['retry']['on_main_change'], ruff
     row = board.issue_row({'number': 103, 'title': 'Ruff failure', 'state': 'OPEN', 'labels': [], 'assignees': []})
     assert row['chain'] == 'BUILD-FAILED' and row['chain_why'] == states[103]['why'], row

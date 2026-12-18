@@ -4018,8 +4018,8 @@ def issue_retry_policy(st, at=None, *, issue=None):
     incomplete_ci = why.startswith("main ci incomplete:")
     count = st.get("reconsiderations", 0)
     retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
-    policy = {"auto_retry": False, "on_issue_edit": False, "on_main_change": False, "main_change_hours": None,
-              "retries_left": retries_left, "cooldown_seconds": 0}
+    policy = {"auto_retry": False, "on_issue_edit": False, "edit_scope": None, "on_main_change": False,
+              "main_change_hours": None, "retries_left": retries_left, "cooldown_seconds": 0}
     if issue is not None and why == "builder said: no-report":
         retry_at = None
         if st.get("status") == "BUILD-FAILED":
@@ -4046,6 +4046,8 @@ def issue_retry_policy(st, at=None, *, issue=None):
     recent = has_fingerprint or 0 <= age <= LEGACY_RECONSIDER_WINDOW
     # Unreproduced builds without a saved fingerprint still wake on a later GitHub issue update (issue_updated_at).
     policy["on_issue_edit"] = has_fingerprint or unreproduced
+    if policy["on_issue_edit"]:  # "text": title/body changed (needs the saved fingerprint); "any_update": any GitHub issue update
+        policy["edit_scope"] = "text" if has_fingerprint else "any_update"
     policy["on_main_change"] = unreproduced and recent
     if policy["on_main_change"] and not has_fingerprint:
         policy["main_change_hours"] = 24

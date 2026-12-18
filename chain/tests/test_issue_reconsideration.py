@@ -131,10 +131,14 @@ class Reconsideration(unittest.TestCase):
         unedited = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at))
         edited = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at + 3600))
         self.assertTrue(pc.issue_retry_policy(st, later)["on_issue_edit"])
+        self.assertEqual(pc.issue_retry_policy(st, later)["edit_scope"], "any_update")
+        fingerprinted = dict(st, issue_fingerprint="stored")
+        self.assertEqual(pc.issue_retry_policy(fingerprinted, later)["edit_scope"], "text")
         self.assertFalse(pc.issue_retry_allowed(st, "a" * 40, None, later, issue_updated_at=unedited))
         self.assertTrue(pc.issue_retry_allowed(st, "a" * 40, None, later, issue_updated_at=edited))
         capped = dict(st, reconsiderations=pc.ISSUE_RECONSIDER_CAP)
         self.assertFalse(pc.issue_retry_policy(capped, later)["on_issue_edit"])
+        self.assertIsNone(pc.issue_retry_policy(capped, later)["edit_scope"])
         self.assertFalse(pc.issue_retry_allowed(capped, "a" * 40, None, later, issue_updated_at=edited))
 
     def test_unreadable_build_report_does_not_abort_idle_pick(self):

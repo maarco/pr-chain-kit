@@ -37,8 +37,8 @@ if (statusSearch.length !== 3) throw new Error(`build status search returned ${s
 const attentionSource = page.slice(page.indexOf('function issueAttn(d)'), page.indexOf('function detHtml()'));
 const issueAttn = new Function('esc', 'since', `${attentionSource}; return issueAttn;`)(value => String(value), value => String(value));
 const details = [
-  {n: 101, chain: {status: 'BUILD-FAILED', why: 'builder said: BLOCKED cannot reproduce', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}}},
-  {n: 102, chain: {status: 'BUILD-FAILED', why: 'builder said: BLOCKED cannot reproduce', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: 24, retries_left: 2, cooldown_seconds: 0}}},
+  {n: 101, chain: {status: 'BUILD-FAILED', why: 'builder said: BLOCKED cannot reproduce', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: true, edit_scope: 'text', on_main_change: true, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}}},
+  {n: 102, chain: {status: 'BUILD-FAILED', why: 'builder said: BLOCKED cannot reproduce', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: true, edit_scope: 'any_update', on_main_change: true, main_change_hours: 24, retries_left: 2, cooldown_seconds: 0}}},
   {n: 103, chain: {status: 'BUILD-FAILED', why: 'builder said: ruff check failed', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: false, on_main_change: false, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}}},
   {n: 104, chain: null, labels: ['chain/needs-person']},
   {n: 105, chain: {status: 'BUILD-FAILED', why: 'builder said: ruff check failed', updated: '2026-01-01T00:00:00', retry: null}},
@@ -48,7 +48,7 @@ const boxes = details.map(issue => issueAttn(issue));
 if (!boxes[0].includes('title or description changes') || !boxes[0].includes('2 retries remain') || !boxes[0].includes('pr-chain issue 101')) {
   throw new Error('fingerprinted cannot-reproduce issue does not explain its edit retry and manual command');
 }
-if (!boxes[1].includes('title or description changes') || !boxes[1].includes('2 retries remain') || !boxes[1].includes('main branch change can also trigger a retry within 24 hours') || !boxes[1].includes('pr-chain issue 102')) {
+if (!boxes[1].includes('when the GitHub issue is updated (a comment, label or edit)') || boxes[1].includes('title or description') || !boxes[1].includes('2 retries remain') || !boxes[1].includes('main branch change can also trigger a retry within 24 hours') || !boxes[1].includes('pr-chain issue 102')) {
   throw new Error('legacy cannot-reproduce issue does not explain its issue-edit and main-change retry triggers and manual command');
 }
 if (!boxes[2].includes('will not retry this issue automatically') || !boxes[2].includes('pr-chain issue 103')) {

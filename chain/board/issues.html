@@ -182,7 +182,8 @@ function issueAttn(d){
   const count=retry.retries_left,remaining=`${count} ${count===1?'retry remains':'retries remain'}`;
   const cooldown=retry.cooldown_seconds>0?` after the ${Math.ceil(retry.cooldown_seconds/60)} minute cooldown`:'';
   if(retry.on_issue_edit){
-   retryText=`The issue builder can retry this issue when its title or description changes${cooldown}; ${remaining}.`;
+   const edited=retry.edit_scope==='any_update'?'the GitHub issue is updated (a comment, label or edit)':'its title or description changes';
+   retryText=`The issue builder can retry this issue when ${edited}${cooldown}; ${remaining}.`;
    if(retry.on_main_change)retryText+=` A relevant main branch change can also trigger a retry${retry.main_change_hours?` within ${retry.main_change_hours} hours`:''}.`;
   }else retryText=`An issue edit will not trigger a retry. A relevant main branch change${retry.main_change_hours?` within ${retry.main_change_hours} hours after this failure`:''} can trigger reconsideration${cooldown}; ${remaining}.`;
   retryText+=` To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
