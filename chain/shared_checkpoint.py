@@ -553,6 +553,8 @@ def fetch_checkpoint(
         ],
         check=False,
         capture_output=True,
+        # Abort a stalled HTTP transfer instead of waiting on a dead connection (#524).
+        env={"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30", **os.environ},
     )
     if fetched.returncode:
         detail = fetched.stderr.decode("utf-8", errors="replace").strip()

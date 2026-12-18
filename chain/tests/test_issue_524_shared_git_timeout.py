@@ -62,5 +62,18 @@ class GitHangTest(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 1)
 
 
+class OtherRemoteGitCallsTest(unittest.TestCase):
+    def test_merge_flow_and_checkpoint_fetch_abort_stalled_transfers(self) -> None:
+        sys.path.insert(0, str(ROOT / "chain"))  # merge_flow imports the chain's github module by bare name
+        from chain import merge_flow, shared_checkpoint
+
+        self.assertEqual(merge_flow._ENV["GIT_HTTP_LOW_SPEED_LIMIT"], "1000")
+        self.assertEqual(merge_flow._ENV["GIT_HTTP_LOW_SPEED_TIME"], "30")
+        # The checkpoint fetch is the one remote call in fetch_checkpoint that bypasses _git.
+        source = Path(shared_checkpoint.__file__).read_text()
+        fetch = source[source.index("def fetch_checkpoint("):source.index("checkpoint fetch failed")]
+        self.assertIn('"GIT_HTTP_LOW_SPEED_LIMIT": "1000"', fetch)
+
+
 if __name__ == "__main__":
     unittest.main()
