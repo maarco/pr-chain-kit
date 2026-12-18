@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-invalid-command-file-") as
                              brief=brief, commands=["one-low", "two-high"], spend_limit=1.0,
                              command_file=command_file)
             raise AssertionError("non-object command file accepted")
-        except ValueError as exc:
+        except TypeError as exc:
             assert "command file must contain a JSON object" in str(exc)
         assert not wtroot.exists()
         assert not work.exists()
