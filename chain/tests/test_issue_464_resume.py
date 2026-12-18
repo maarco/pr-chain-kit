@@ -38,7 +38,8 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=(), dry=False):
 
     def run_chain(number, _a, **kw):
         seen = json.loads(pc.state_path(number).read_text()).get("status")
-        chain.append({"number": number, "approved": kw.get("approved"), "entry": kw.get("entry"), "status": seen})
+        chain.append({"number": number, "approved": kw.get("approved"), "entry": kw.get("entry"), "status": seen,
+                      "unclaimed": bool((kw.get("context") or {}).get("batch_ready_unclaimed"))})
         if number in raises:
             raise RuntimeError(f"#{number} broke while resuming")
         return "IDLE"
@@ -82,18 +83,21 @@ class ResumeLane(unittest.TestCase):
 
     def test_local_save_without_a_shared_claim_resumes_without_its_approval(self):
         """A BATCH-READY save that exists only on this host (carried from an older release, or left by a lost claim) is
-        not proof of approval: the chain runs again from review."""
-        self.seed(self.work, 412, **GATE)
-        out = resume_pass(self.work, {412: pr()}, remote=[])
-        # The chain's dispatch reads the local status: a BATCH-READY left in place would still route to landing (#497).
-        self.assertEqual([(c["number"], c["approved"], c["status"]) for c in out["chain"]], [(412, None, None)])
+        not proof of approval. The chain runs without it and its dispatch is told so (#497); no file is rewritten, in a
+        dry run or a live one, so nothing another process wrote meanwhile can be lost."""
+        path = self.work / "prs" / "412" / "STATE.json"
+        for dry in (False, True):
+            with self.subTest(dry=dry):
+                self.seed(self.work, 412, **GATE)
+                before = path.read_text()
+                out = resume_pass(self.work, {412: pr()}, remote=[], dry=dry)
+                self.assertEqual([(c["number"], c["approved"], c["unclaimed"]) for c in out["chain"]], [(412, None, True)])
+                self.assertEqual(path.read_text(), before)
 
-    def test_local_save_without_a_shared_claim_does_not_run_when_its_state_cannot_be_cleared(self):
-        self.seed(self.work, 412, **GATE)
-        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")):
-            out = resume_pass(self.work, {412: pr()}, remote=[])
-        self.assertEqual(out["chain"], [])
-        self.assertEqual(out["results"], [(412, "RECOVERY-RETRY")])
+    def test_a_shared_batch_ready_claim_is_not_marked_unclaimed(self):
+        saved = self.seed(self.work, 412, **GATE)
+        out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
+        self.assertEqual([c["unclaimed"] for c in out["chain"]], [False])
 
     def test_stale_local_batch_ready_takes_the_status_the_shared_claim_holds(self):
         """The shared scan says AWAIT-HUMAN, the local file still says BATCH-READY: the dispatch reads the local file, so it
@@ -115,39 +119,17 @@ class ResumeLane(unittest.TestCase):
                 self.assertRaises(RuntimeError):
             resume_pass(self.work, {412: pr()}, remote=[(412, remote)])
 
-    def test_dry_run_neither_rewrites_nor_resumes_a_local_batch_ready_without_a_ready_claim(self):
-        """A dry run writes nothing, so it cannot reconcile the local file: the pull request is not handed to the chain."""
+    def test_dry_run_neither_rewrites_nor_resumes_a_stale_local_batch_ready(self):
+        """A dry run writes nothing, so it cannot replace the stale local file: the pull request is not handed on."""
         path = self.work / "prs" / "412" / "STATE.json"
-        cases = {"no shared claim": [], "shared claim at another status": [(412, {"status": "AWAIT-HUMAN", "head": HEAD})]}
         for land_mode in ("pr", "batch"):
-            for name, remote in cases.items():
-                if land_mode == "batch" and not remote:
-                    continue  # batch mode leaves a local BATCH-READY to the batch step
-                with self.subTest(land_mode=land_mode, case=name):
-                    self.seed(self.work, 412, **GATE)
-                    before = path.read_text()
-                    out = resume_pass(self.work, {412: pr()}, remote=remote, land_mode=land_mode, dry=True)
-                    self.assertEqual((out["chain"], out["direct"]), ([], []))
-                    self.assertEqual(path.read_text(), before)
-
-    def test_local_save_that_changed_during_the_pass_is_not_cleared(self):
-        """Another process moved the pull request on between the scan and the clean-up: its newer status stays."""
-        path = self.work / "prs" / "412" / "STATE.json"
-        self.seed(self.work, 412, **GATE)
-
-        class Rows(dict):
-            reads = 0
-
-            def __getitem__(self, number):
-                Rows.reads += 1
-                if Rows.reads == 2:  # the dispatch loop's read, after the scan
-                    path.write_text(json.dumps({**GATE, "status": "AWAIT-HUMAN"}))
-                return super().__getitem__(number)
-
-        out = resume_pass(self.work, Rows({412: pr()}), remote=[])
-        self.assertEqual(out["chain"], [])
-        self.assertEqual(json.loads(path.read_text())["status"], "AWAIT-HUMAN")
-        self.assertEqual(out["results"], [(412, "RECOVERY-RETRY")])
+            with self.subTest(land_mode=land_mode):
+                self.seed(self.work, 412, **GATE)
+                before = path.read_text()
+                remote = [(412, {"status": "AWAIT-HUMAN", "head": HEAD})]
+                out = resume_pass(self.work, {412: pr()}, remote=remote, land_mode=land_mode, dry=True)
+                self.assertEqual((out["chain"], out["direct"]), ([], []))
+                self.assertEqual(path.read_text(), before)
 
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
