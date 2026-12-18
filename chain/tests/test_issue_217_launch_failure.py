@@ -1,5 +1,6 @@
 """Launch failures remain retryable and repeated failures are visible to operators."""
 import fixture_config  # noqa: E402,I001
+import atexit
 import importlib.machinery
 import importlib.util
 import json
@@ -56,6 +57,7 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     # issue-217 in its command line. This test must not depend on what else runs on the host (#529).
     neighbour = subprocess.Popen(["sh", "-c", "sleep 120", "issue-217-neighbour"],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(neighbour.kill)  # a failed assertion below must not leave it running for later tests
     issue = {"number": 217, "title": "broken launch", "body": "", "state": "OPEN",
              "labels": [{"name": "bug"}], "assignees": []}
     pc.gh_json = lambda *args: ([] if args[:2] == ("pr", "list") else
