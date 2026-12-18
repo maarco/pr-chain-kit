@@ -1,0 +1,15 @@
+{
+  "default": "human",
+  "agent_screenshot_approval": {
+    "enabled": false,
+    "model": null,
+    "uncertain": "human",
+    "bind_to_exact_head": true,
+    "scope": "ui_screenshot_only",
+    "dependency_human_requires_person": true,
+    "require_head_bound_evidence": true,
+    "moved_head": "human",
+    "failed": "human",
+    "record_decision_as": "agent_screenshot_verdict"
+  }
+}
