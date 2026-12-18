@@ -188,7 +188,22 @@ class ResumeLane(unittest.TestCase):
                     if local:
                         self.seed(self.work, 412, **local)
                     remote = [(412, dict(claim))] if claim else []
+                    before = path.read_text() if path.exists() else None
                     self.assertEqual(dispatch_routes(self.work, {412: row}, remote, land_mode, dry), expected)
+                    if dry:  # a dry run writes nothing, a withdrawn approval included
+                        self.assertEqual(path.read_text() if path.exists() else None, before)
+
+    def test_batch_gate_state_writes_no_local_cache_in_a_dry_run(self):
+        path = self.work / "prs" / "412" / "STATE.json"
+        saved = {"saved_state": {"gate_head": HEAD, "head": HEAD}}
+        for dry in (True, False):
+            with self.subTest(dry=dry), \
+                    patch.multiple(pc, WORK=self.work, DRY=dry, _shared_batch_manifest=lambda *_a: saved,
+                                   is_our_author=lambda _login: True):
+                path.unlink(missing_ok=True)
+                state = pc._shared_batch_gate_state(None, None, None, 412, {"author": {"login": "author"}})
+                self.assertEqual((state["status"], state["gate_head"]), ("BATCH-READY", HEAD))
+                self.assertEqual(path.exists(), not dry)
 
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
