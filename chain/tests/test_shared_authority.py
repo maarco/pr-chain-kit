@@ -172,6 +172,37 @@ class SharedAuthorityTest(unittest.TestCase):
         with self.assertRaises(ClaimConflict):
             self.auth_b.takeover(self.issue, after_failure, "host-b", "run-b")
 
+    def test_default_gap_survives_a_github_pause_shorter_than_the_stale_window(self) -> None:
+        # Issue 510: a GitHub rate-limit pause is up to 15 minutes and pauses
+        # stack, so a one-heartbeat default gap restarted every stale clock
+        # before it ripened and no dead owner was ever taken over.
+        self.auth_a.acquire(self.issue, "host-a", "run-a")
+        clock = Clock()
+        observer = SharedAuthority(
+            GitPushRefStore(self.clone_b),
+            heartbeat_interval_seconds=5,
+            missed_heartbeat_count=3,
+            verify_delay_seconds=0,
+            monotonic=clock,
+            utc_ms_clock=lambda: 1700000000123,
+            sleeper=lambda _: None,
+            observer_id="gap-default",
+        )
+        initial = observer.observe_staleness(self.issue)
+        clock.value = 12  # two heartbeats with no look, still inside the 15 s stale window
+        continued = observer.observe_staleness(self.issue)
+        self.assertEqual(continued.observation_token, initial.observation_token)
+        self.assertEqual(continued.ready_at_monotonic, 15)
+        clock.value = 15
+        ready = observer.observe_staleness(self.issue)
+        self.assertEqual(observer.takeover(self.issue, ready, "host-b", "run-b").record.run_id, "run-b")
+
+        built = SharedAuthority.from_config(
+            {"shared_authority": {"heartbeat_interval_seconds": 5, "missed_heartbeat_count": 3}},
+            self.clone_b,
+        )
+        self.assertEqual(built._max_observation_gap, 15)
+
     def test_observer_lock_accepts_the_existing_maximum_path_name(self) -> None:
         self.auth_a.acquire(self.issue, "host-a", "issue-run")
         directory = self.root / "観測"
