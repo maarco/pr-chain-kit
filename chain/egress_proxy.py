@@ -80,6 +80,100 @@ def authorize_destination(host: str, port: int, allowlist, *, resolver=socket.ge
     return addresses
 
 
+TLS_RECORD_LIMIT = 16384  # largest TLS plaintext record (RFC 8446 section 5.1)
+CLIENT_HELLO_TIMEOUT = 10  # seconds a client has to send its first TLS record after the 200
+
+
+class _Cursor:
+    """Bounds-checked reader for the ClientHello walk; a short read raises ValueError."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.pos = 0
+
+    def take(self, size: int) -> bytes:
+        end = self.pos + size
+        if end > len(self.data):
+            raise ValueError("truncated TLS record")
+        chunk = self.data[self.pos:end]
+        self.pos = end
+        return chunk
+
+    def uint(self, size: int) -> int:
+        return int.from_bytes(self.take(size), "big")
+
+    def vector(self, size: int) -> bytes:
+        return self.take(self.uint(size))
+
+    def done(self) -> bool:
+        return self.pos >= len(self.data)
+
+
+def _recv_exact(sock, size: int) -> bytes:
+    data = b""
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))  # never reads past the record, so the tunnel still gets the rest
+        if not chunk:
+            raise ValueError("client closed inside its TLS record")
+        data += chunk
+    return data
+
+
+def read_client_hello(sock) -> bytes:
+    """Return the client's first TLS record exactly as sent; ValueError when it is not a handshake record."""
+    header = _recv_exact(sock, 5)
+    length = int.from_bytes(header[3:5], "big")
+    if header[:2] != b"\x16\x03" or not 0 < length <= TLS_RECORD_LIMIT:
+        raise ValueError("not a TLS handshake record")
+    return header + _recv_exact(sock, length)
+
+
+def client_hello_sni(record: bytes) -> str | None:
+    """Return the one host name in a ClientHello record, or None when it has no server_name extension.
+
+    ValueError for anything else: a non-ClientHello, truncated or malformed bytes, two host names, or an
+    Encrypted ClientHello extension (the real server name is hidden inside it).
+    """
+    cursor = _Cursor(record)
+    header = cursor.take(5)
+    if header[:2] != b"\x16\x03" or int.from_bytes(header[3:5], "big") != len(record) - 5:
+        raise ValueError("not a TLS handshake record")
+    handshake = _Cursor(cursor.take(len(record) - 5))
+    if handshake.uint(1) != 0x01:
+        raise ValueError("not a ClientHello")
+    hello = _Cursor(handshake.vector(3))
+    hello.take(34)  # legacy_version and random
+    hello.vector(1)  # legacy_session_id
+    hello.vector(2)  # cipher_suites
+    hello.vector(1)  # legacy_compression_methods
+    if hello.done():
+        return None
+    extensions = _Cursor(hello.vector(2))
+    server_name = None
+    seen = False
+    while not extensions.done():
+        ext_type = extensions.uint(2)
+        body = _Cursor(extensions.vector(2))
+        if ext_type == 0xFE0D:
+            raise ValueError("encrypted client hello")
+        if ext_type != 0x0000:
+            continue
+        if seen:
+            raise ValueError("duplicate server_name extension")
+        seen = True
+        names = _Cursor(body.vector(2))
+        hosts = []
+        while not names.done():
+            name_type = names.uint(1)
+            name = names.vector(2)
+            if name_type == 0x00:
+                hosts.append(name)
+        if len(hosts) > 1:
+            raise ValueError("more than one host_name")
+        server_name = hosts[0].decode("ascii") if hosts else None
+    return server_name
+
+
 class EgressProxyServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -151,10 +245,26 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
             self._blocked(host, port, "connection-failed", 502)
             return
         try:
+            connect_host = normalize_host(host)
             self.send_response(200, "Connection Established")
             self.end_headers()
+            # ponytail: a ClientHello sent in the same packet as CONNECT stays in rfile and times out (denied); TLS clients wait for the 200.
+            self.connection.settimeout(CLIENT_HELLO_TIMEOUT)
+            try:
+                record = read_client_hello(self.connection)
+                server_name = client_hello_sni(record)
+            except (OSError, ValueError):
+                self.server.log_blocked(connect_host, port, "client-hello-invalid")
+                return
+            if server_name is None:
+                self.server.log_blocked(connect_host, port, "sni-missing")
+                return
+            if server_name.lower() != connect_host:
+                self.server.log_blocked(connect_host, port, "sni-mismatch")
+                return
             self.connection.settimeout(30)
             upstream.settimeout(30)
+            upstream.sendall(record)
             self._tunnel(upstream)
         except OSError:
             return
