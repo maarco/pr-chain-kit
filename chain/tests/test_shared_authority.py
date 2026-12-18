@@ -193,15 +193,18 @@ class SharedAuthorityTest(unittest.TestCase):
         continued = observer.observe_staleness(self.issue)
         self.assertEqual(continued.observation_token, initial.observation_token)
         self.assertEqual(continued.ready_at_monotonic, 15)
-        clock.value = 15
+        # A primary-limit block lasts until GitHub's hourly reset, longer than the
+        # stale window; the same unchanged claim must keep its clock through it.
+        clock.value = 12 + 3500
         ready = observer.observe_staleness(self.issue)
+        self.assertEqual(ready.observation_token, initial.observation_token)
         self.assertEqual(observer.takeover(self.issue, ready, "host-b", "run-b").record.run_id, "run-b")
 
         built = SharedAuthority.from_config(
             {"shared_authority": {"heartbeat_interval_seconds": 5, "missed_heartbeat_count": 3}},
             self.clone_b,
         )
-        self.assertEqual(built._max_observation_gap, 15)
+        self.assertEqual(built._max_observation_gap, 15 + 3600)
 
     def test_observer_lock_accepts_the_existing_maximum_path_name(self) -> None:
         self.auth_a.acquire(self.issue, "host-a", "issue-run")
