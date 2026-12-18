@@ -1249,7 +1249,8 @@ def current_runner_supported(runner_type: str = "local", *, runtime: str = "dock
 
 def _container_run_args(sandbox: IsolatedCommand, *, runtime: str, image: str, size: str,
                        tools: Iterable[str], network: str, name: str, parent_pid: int,
-                       credential_names: Iterable[str] = (), proxy_url: str | None = None) -> list[str]:
+                       credential_names: Iterable[str] = (), proxy_url: str | None = None,
+                       omit_env: Iterable[str] = ()) -> list[str]:
     if sandbox.backend != "container":
         raise WorkerIsolationError("Docker transport requires a container-backed isolated workspace")
     if not network or any(ch.isspace() for ch in network):
@@ -1273,7 +1274,10 @@ def _container_run_args(sandbox: IsolatedCommand, *, runtime: str, image: str, s
         suffix = ",readonly" if not mount.writable else ""
         args.extend(("--mount", f"type=bind,src={mount.copied},dst={mount.target}{suffix}"))
     credentials = set(credential_names)
+    omitted = set(omit_env)
     for key, value in sorted(sandbox.env.items()):
+        if key in omitted:
+            continue
         if key in credentials:
             args.extend(("--env", key))
         else:
@@ -1318,6 +1322,7 @@ def start_container_worker(sandbox: IsolatedCommand, *, runtime: str, image: str
             network=worker_network, name=name, parent_pid=parent_pid,
             credential_names=model_environment,
             proxy_url=egress.proxy_url if egress else None,
+            omit_env=_MODEL_AUTH_ENV if egress else (),  # egress workers get no model credential names or values
         )
     except BaseException:
         if egress:
