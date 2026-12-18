@@ -2371,11 +2371,16 @@ def needs_main(head, main):
 
 def pr_info(pr, *, fresh=False):
     """One PR as the chain reads it: the PR and its head's files over conditional REST (files read once per head), plus
-    closing issues and the review decision, which only GraphQL has, read fresh (#353)."""
+    closing issues and the review decision, which only GraphQL has (#353). An open PR takes those from the one open-PR
+    query every process shares (at most 15 s old when fresh); only a PR that query does not cover is asked for alone
+    (#499: one `gh pr view` per parked PR in every idle selection spent the account's GraphQL budget)."""
     c = gh_client()
     info = c.pr(pr, max_age=0) if fresh else c.pr(pr)
     info["files"] = c.files(pr, info["headRefOid"])
-    info.update(gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision"))
+    links = c.pr_links(max_age=15 if fresh else 600).get(pr) if info.get("state") == "OPEN" else None
+    if links is None:
+        links = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision")
+    info.update(closingIssuesReferences=links["closingIssuesReferences"], reviewDecision=links["reviewDecision"])
     return info
 
 
