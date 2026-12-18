@@ -1160,7 +1160,14 @@ def remote_resume_candidates(ctx):
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
     if not statuses:
-        statuses = {"AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY"}
+        statuses = {
+            "AWAIT-HUMAN",
+            "WAITING-CI",
+            "LAND-STOPPED",
+            "READY",
+            "BATCH-READY",
+            "RECOVERY-RETRY",
+        }
     if getattr(getattr(ctx.pc, "CFG", None), "land_mode", None) == "batch":
         statuses.discard("BATCH-READY")
     authority = _authority(ctx)
@@ -1584,6 +1591,25 @@ def _wake_satisfied(ctx, selected, snapshot):
         except (OSError, ValueError):
             return True, False
     status = state.get("status")
+    if (
+        status == "RECOVERY-RETRY"
+        and snapshot.record.resource.kind.value == "pr"
+    ):
+        if isinstance(selected, dict) and selected.get("requested") is True:
+            return True, True
+        saved_head = state.get("head")
+        if not isinstance(saved_head, str) or not saved_head:
+            return True, False
+        try:
+            info = ctx.pc.pr_info(selected["number"], fresh=True)
+            current_head = ctx.pc.branch_head(info)
+            return True, (
+                isinstance(current_head, str)
+                and bool(current_head)
+                and current_head != saved_head
+            )
+        except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed head
+            return True, False
     if status == "READY":
         return True, ctx.external_entry in ("resume", "land") or bool(
             selected.get("requested")
