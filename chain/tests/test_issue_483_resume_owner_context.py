@@ -52,8 +52,8 @@ class ResumeOwnerContext(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
             first = workers.submit(observe, 441, first_set, second_set)
             second = workers.submit(observe, 443, second_set, first_set)
-            self.assertEqual(first.result(timeout=3), (TMP / "worktree-441", 441))
-            self.assertEqual(second.result(timeout=3), (TMP / "worktree-443", 443))
+            self.assertEqual(first.result(timeout=3), ((TMP / "worktree-441").resolve(), 441))
+            self.assertEqual(second.result(timeout=3), ((TMP / "worktree-443").resolve(), 443))
 
     def test_parallel_activations_keep_their_own_shared_owner(self):
         WORK.mkdir(parents=True, exist_ok=True)
