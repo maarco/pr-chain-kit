@@ -108,12 +108,15 @@ class ResumeLane(unittest.TestCase):
                 saved = json.loads((self.work / "prs" / "412" / "STATE.json").read_text())
                 self.assertEqual(saved["status"], "AWAIT-HUMAN")
 
-    def test_stale_local_batch_ready_that_cannot_be_replaced_stops_the_pass(self):
+    def test_stale_local_batch_ready_that_cannot_be_replaced_retries_one_pr_and_continues(self):
         self.seed(self.work, 412, **GATE)
+        self.seed(self.work, 413, status="READY", head=HEAD)
         remote = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
-        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")), \
-                self.assertRaises(RuntimeError):
-            resume_pass(self.work, {412: pr()}, remote=[(412, remote)])
+        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")):
+            out = resume_pass(self.work, {412: pr(), 413: pr()}, remote=[(412, remote)])
+        self.assertEqual(out["results"], [(412, "RECOVERY-RETRY"), (413, "IDLE")])
+        self.assertEqual(out["direct"], [{"number": 413, "entry": "resume", "context": {"resume_candidates": [(413, {"status": "READY", "head": HEAD})]}}])
+        self.assertEqual(out["chain"], [])
 
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
