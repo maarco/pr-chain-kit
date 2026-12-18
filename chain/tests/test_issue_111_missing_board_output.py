@@ -48,4 +48,18 @@ state = board.state()
 assert state["current"]["agent"]["dir"] == "r1-review", state
 assert state["current"]["agent"]["events"] == [], state["current"]["agent"]
 assert "No agent output yet." in board.PAGE
+
+# A previous run's folder and log can also be newer than the run start by less than a second.
+record_path = WORK / "active-runs" / "123.json"
+record = json.loads(record_path.read_text())
+record["started"] = time.time()
+record_path.write_text(json.dumps(record))
+old_mtime = record["started"] - 0.5
+os.utime(run, (old_mtime, old_mtime))
+run_log = WORK / "logs" / "run-123.log"
+run_log.write_text("[previous] #123 old run output\n")
+os.utime(run_log, (old_mtime, old_mtime))
+state = board.state()
+assert state["current"]["agent"]["dir"] == "", state["current"]["agent"]
+assert state["log"] == [], state["log"]
 print("PASS")
