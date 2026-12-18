@@ -471,6 +471,8 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
         from shared_visibility import Visibility
     except ImportError:
         return
+    from github import Limited
+
     github = ctx.shared.config.get("github", {})
     heartbeat = event_id.startswith("heartbeat:")
     if heartbeat:
@@ -481,7 +483,13 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
                 return
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
-    visibility.event(event_id, stage=stage, message=message, fields=fields)
+    try:
+        visibility.event(event_id, stage=stage, message=message, fields=fields)
+    except Limited as exc:
+        # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
+        # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
+        ctx.pc.log(f"visibility event {event_id[:60]} skipped: {exc}")
+        return
     if heartbeat and message:
         owner.last_progress_comment = now
 
