@@ -461,7 +461,9 @@ def test_cached_pass_retries_untried_blank_when_another_blank_was_retried():
             calls.append(outdir)
             out = Path(outdir) / "shots"
             out.mkdir(parents=True, exist_ok=True)
+            (out / "already-retried.png").write_bytes(solid_png())
             (out / "still-untried.png").write_bytes(visible)
+            (out / "screenshot-retries.json").write_text('{"retried": ["already-retried"]}')
             (Path(outdir) / "ui-verdict.md").write_text(f"PASS\nhead {head}\nSummary: rendered")
             return {}
 
