@@ -108,3 +108,9 @@ with tempfile.TemporaryDirectory() as tmp:
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
     assert len(retries["retried"]) == 6 and len(retries["blank"]) == 6, retries
     assert all(page.reloads == 1 for page in fake_browser.pages), "blank screenshots must not retry more than once"
+
+    fake_browser.pages.clear()
+    quality.screenshot_color_count = lambda _path: None  # unknown: a PNG this reader cannot decode is not blank
+    runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    captured = [shot for page in fake_browser.pages for shot in page.shots]
+    assert len(captured) == 6, f"unknown screenshot was re-shot: {len(captured)} shots"
