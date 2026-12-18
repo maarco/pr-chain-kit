@@ -463,7 +463,8 @@ def _validate_worker_commit_history(
                     raise WorkerIsolationError(f"worker committed a file over {max_file_bytes} bytes: {relative}")
                 data = _run(["git", "-C", str(root), "cat-file", "blob", oid]).stdout
                 # Secret-like strings already in a parent's copy are not the worker's (#517).
-                before = b"".join(
+                # Keep parent blobs separate so matches cannot span their boundary.
+                before = b"\0".join(
                     _run(["git", "-C", str(root), "cat-file", "blob", f"{parent}:{relative}"]).stdout
                     for parent in parents
                     if _git(root, "cat-file", "-t", f"{parent}:{relative}", check=False) == "blob"
