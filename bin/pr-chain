@@ -5329,11 +5329,15 @@ def acquire_resume_worker_slot(limit):
     while not STOPFILE.exists():
         for index in range(limit):
             slot = (slots / str(index)).open("a")
+            locked = False
             try:
                 fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
             except BlockingIOError:
-                slot.close()
                 continue
+            finally:
+                if not locked:  # any failed flock closes the handle; a held lock is returned open
+                    slot.close()
             return slot
         time.sleep(0.1)
     return None
@@ -5440,10 +5444,11 @@ def shared_resume_all(a):
         number, state = candidate
         if STOPFILE.exists():
             return None
-        slot = acquire_resume_worker_slot(worker_limit)
-        if slot is None:
-            return None
+        slot = None
         try:
+            slot = acquire_resume_worker_slot(worker_limit)
+            if slot is None:
+                return None
             if STOPFILE.exists():
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
@@ -5479,7 +5484,8 @@ def shared_resume_all(a):
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
         finally:
-            slot.close()
+            if slot is not None:
+                slot.close()
             if current_shared_owner() is not None:  # no owner: skip, the None path resets process-wide worker state
                 set_shared_owner(None)
             clear_shared_operation_scope()

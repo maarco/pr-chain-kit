@@ -2,6 +2,7 @@
 import fixture_config  # noqa: I001
 
 import atexit
+import errno
 import importlib.machinery
 import importlib.util
 import json
@@ -110,6 +111,51 @@ class ResumeGlobalCap(unittest.TestCase):
             for item in reversed(patches):
                 item.stop()
         self.assertTrue(all(not child.is_alive() for child in children), "resume passes did not finish")
+
+    def test_unusable_slot_dir_fails_one_continuation_not_the_pass(self):
+        blocked = TMP / "blocked-work"
+        blocked.mkdir(parents=True, exist_ok=True)
+        (blocked / "resume-slots").write_text("a file where the slot directory belongs", encoding="utf-8")
+        WORK.mkdir(parents=True, exist_ok=True)
+        BOARD_CONFIG.write_text(json.dumps({"threads": 2}), encoding="utf-8")
+        candidates = [(441, {"status": "WAITING-CI"}), (443, {"status": "WAITING-CI"})]
+        ran = []
+
+        def run(_globals, number, _args, **_kwargs):
+            ran.append(number)
+            return "MERGED"
+
+        patches = [
+            patch.object(pc, "WORK", blocked),
+            patch.object(pc, "pr_state_files", return_value=[]),
+            patch.object(pc, "STOPFILE", TMP / "no-stop"),
+            patch.object(pc, "log"),
+            patch.object(pc.CFG, "land_mode", "pr"),
+            patch.object(pc.chain_engine.shared_steps, "init"),
+            patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=candidates),
+            patch.object(pc.chain_engine, "run", side_effect=run),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            results = pc.shared_resume_all(types.SimpleNamespace())
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        self.assertEqual(ran, [])
+        self.assertEqual(results, [(441, "RECOVERY-RETRY"), (443, "RECOVERY-RETRY")])
+
+    def test_a_failed_flock_closes_the_slot_handle(self):
+        handles = []
+
+        def broken_flock(handle, _flags):
+            handles.append(handle)
+            raise OSError(errno.EIO, "flock failed")
+
+        with patch.object(pc, "WORK", TMP / "flock-work"), patch.object(pc.fcntl, "flock", side_effect=broken_flock):
+            self.assertRaises(OSError, pc.acquire_resume_worker_slot, 1)
+        self.assertEqual(len(handles), 1)
+        self.assertTrue(handles[0].closed, "the slot file stayed open after flock failed")
 
 
 if __name__ == "__main__":
