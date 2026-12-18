@@ -174,6 +174,55 @@ class ResumeOwnerContext(unittest.TestCase):
             worker.join(2)
         self.assertEqual(seen, [module_owner], "a thread that cleared its owner hid the module owner set after it")
 
+    def test_engine_exception_releases_the_owner_supervisor(self):
+        WORK.mkdir(parents=True, exist_ok=True)
+        BOARD_CONFIG.write_text(json.dumps({"threads": 1}), encoding="utf-8")
+
+        class FakeSupervisor:
+            def __init__(self):
+                self.releases = 0
+
+            def release(self):
+                self.releases += 1
+
+        supervisor = FakeSupervisor()
+        owner = types.SimpleNamespace(generation="g441", stopped=False, supervisor=supervisor)
+        nodes = {"claim": {"do": "claim", "next": {}}}
+        logged = []
+        shared = pc.chain_engine.shared_steps
+
+        def run(_globals, number, _args, **_kwargs):
+            pc.set_shared_owner(owner)
+            ctx = types.SimpleNamespace(
+                pc=pc, pr=number, limits={}, counts={}, node=None, shared=types.SimpleNamespace(owner=owner),
+            )
+            # before_node runs outside the engine's handler try, so its exception leaves the owner installed on this thread.
+            return pc.chain_engine._run_nodes(
+                ctx, None, "claim", nodes, {}, types.SimpleNamespace(update=lambda *_: None),
+            )
+
+        patches = [
+            patch.object(pc, "pr_state_files", return_value=[]),
+            patch.object(pc, "STOPFILE", TMP / "no-stop"),
+            patch.object(pc, "log", side_effect=lambda message, *_args, **_kwargs: logged.append(message)),
+            patch.object(pc.CFG, "land_mode", "pr"),
+            patch.object(shared, "init"),
+            patch.object(shared, "remote_resume_candidates", return_value=[(441, {"status": "WAITING-CI"})]),
+            patch.object(shared, "before_node", side_effect=RuntimeError("before_node failed")),
+            patch.object(pc.chain_engine, "run", side_effect=run),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            results = pc.shared_resume_all(types.SimpleNamespace())
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        self.assertEqual(results, [(441, "RECOVERY-RETRY")], "the engine exception did not reach the resume continuation")
+        self.assertTrue(any("before_node failed" in message for message in logged), logged)
+        self.assertEqual(supervisor.releases, 1, "the failed continuation left its supervisor heartbeating the claim")
+        self.assertTrue(owner.stopped)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5486,7 +5486,13 @@ def shared_resume_all(a):
         finally:
             if slot is not None:
                 slot.close()
-            if current_shared_owner() is not None:  # no owner: skip, the None path resets process-wide worker state
+            owner = current_shared_owner()
+            if owner is not None:  # no owner: skip, the None path resets process-wide worker state
+                # An exception that escapes the engine skips _deactivate. Stop this owner's supervisor here, as
+                # _deactivate does, or it keeps heartbeating the claim and worker_alive sees no pid after the clear.
+                owner.stopped = True
+                if getattr(owner, "supervisor", None) is not None:
+                    owner.supervisor.release()
                 set_shared_owner(None)
             clear_shared_operation_scope()
         return number, result
