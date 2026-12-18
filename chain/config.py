@@ -12,16 +12,20 @@ defaults for new installations.
 """
 from __future__ import annotations
 
-import os
+import atexit
+import fcntl
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
+import uuid
 from pathlib import Path
 
 import shared_config
@@ -47,12 +51,6 @@ def user_manifest_path() -> Path:
     return user_config_path().parent / "config" / "config.json"
 
 
-# The TOML-only mode is gone (#458): chains and the loop run from the config.json manifest and nothing else.
-LOCAL_MODE_REMOVED = ("pr-chain: this configuration is a pr-chain.toml, and running chains from a pr-chain.toml was removed "
-                      "(#458). Convert it once with `pr-chain migrate-config OLD.toml NEW_DIR`, then set "
-                      "PR_CHAIN_CONFIG=NEW_DIR/config.json. A new setup: `pr-chain init`.")
-
-
 def state_home() -> Path:
     """The default folder for work + worktrees. Read at call time, not import."""
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "pr-chain"
@@ -60,7 +58,7 @@ def state_home() -> Path:
 
 def _cfg_path() -> Path:
     """PR_CHAIN_CONFIG, else <kit>/pr-chain.local.toml (a clone), else ~/.config/pr-chain/config/config.json (what
-    `pr-chain init` writes), else an old ~/.config/pr-chain/pr-chain.toml (read-only commands still open it), else the template."""
+    `pr-chain init` writes), else an old ~/.config/pr-chain/pr-chain.toml (converted on first start), else the template."""
     if os.environ.get("PR_CHAIN_CONFIG"):
         return Path(os.environ["PR_CHAIN_CONFIG"])
     for c in (ROOT / "pr-chain.local.toml", user_manifest_path(), user_config_path()):
@@ -368,14 +366,157 @@ def _configure_manifest(path):
     return CFG
 
 
+def migrate_legacy_config(old: Path, destination: Path) -> Path:
+    """Convert legacy settings once, validating before publishing the new folder."""
+    old = old.expanduser().resolve()
+    destination = destination.expanduser().resolve()
+    try:
+        settings = tomllib.loads(old.read_text(encoding="utf-8"))
+        paths = settings.setdefault("paths", {})
+        legacy_models_file = paths.pop("models_file", None)
+        source = (Path(os.environ["PR_CHAIN_MODELS_FILE"]) if os.environ.get("PR_CHAIN_MODELS_FILE")
+                  else _p(legacy_models_file or str(CHAIN_DIR / "models.json"), old.parent, ROOT))
+        # Relative paths used to resolve beside the TOML or in the kit.
+        for section, keys in (("repo", ("checkout", "python")),
+                              ("paths", ("lane_root", "lane_status_dir", "board_config")),
+                              ("ui", ("stack_script", "shoot_script", "term_shots_script", "playwright_browsers_path")),
+                              ("tripwire", ("settings_file",))):
+            for key in keys:
+                if settings.get(section, {}).get(key):
+                    path = _p(settings[section][key], old.parent, ROOT)
+                    # A virtual environment's interpreter is a symlink: resolving it would drop the environment.
+                    settings[section][key] = os.path.abspath(path) if key == "python" else str(path.resolve())
+        # Legacy batch-ready saves cannot land without shared claim records.
+        # Keep the old work untouched and create fresh siblings for the shared workflow.
+        old_work = Path(os.environ["KIT_WORK"]) if os.environ.get("KIT_WORK") else _p(
+            paths.get("work") or str(state_home() / "work"), old.parent, ROOT
+        )
+        work = destination.with_name(destination.name + "-work")
+        wt = destination.with_name(destination.name + "-wt")
+        if work.exists() or wt.exists():
+            suffix = uuid.uuid4().hex
+            work = work.with_name(f"{work.name}-{suffix}")
+            wt = wt.with_name(f"{wt.name}-{suffix}")
+        paths.update(work=str(work), worktree_root=str(wt))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            raise ValueError(f"shared config destination already exists: {destination}")
+        with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".legacy-config-") as scratch:
+            manifest = shared_config.create_manifest(Path(scratch) / "config", ROOT, settings)
+            target = manifest.parent / "models.json"
+            data = shared_config.read_object(target)
+            # v0.1.13 model_defaults uses these built-ins for missing/empty roles.
+            defaults = dict.fromkeys(("review", "fix", "build", "scout"), "haiku")
+            defaults.update(dict.fromkeys(("gate", "ui", "redesign", "escalate", "addendum"), "opus"))
+            roles = shared_config.read_object(source) if source.is_file() else {}
+            if unknown := roles.keys() - defaults.keys():
+                raise ValueError(f"models.role_models: unknown roles {', '.join(sorted(unknown))}")
+            data["role_models"] = {role: roles.get(role) or builtin for role, builtin in defaults.items()}
+            for key in ("commands", "profiles"):
+                file = source.with_name(key + ".json")
+                data[key] = shared_config.read_object(file) if file.is_file() else {}
+            for name, profile in data["profiles"].items():
+                if not isinstance(profile, dict) or profile.keys() - defaults.keys():
+                    raise ValueError(f"models.{name}: expected a mapping of known roles")
+                # The old board's write_models merged the profile into the current map.
+                data["profiles"][name] = {**data["role_models"],
+                                          **{role: value or defaults[role] for role, value in profile.items()}}
+            shared_config.write_json_atomic(target, data, indent=2, newline=True)
+            # Operator files the board reads beside the models: providers and the pricing override.
+            for extra in ("providers.json", "rates.json"):
+                if source.with_name(extra).is_file():
+                    shutil.copyfile(source.with_name(extra), manifest.parent / extra)
+            # Preserve prompt edits and the project guide, if present.
+            for prompt in (old.parent / "prompts").glob("*.md"):
+                target_prompt = manifest.parent / "prompts" / prompt.name
+                if target_prompt.is_file():
+                    shutil.copyfile(prompt, target_prompt)
+            guide = settings.get("project", {}).get("field_guide")
+            if guide:
+                source_guide = _p(guide, old.parent, ROOT)
+                if source_guide.is_file():
+                    shutil.copyfile(source_guide, manifest.parent / "prompts" / "project-field-guide.md")
+            sections, files, _, _ = shared_config.load_manifest(manifest)
+            shared_config.validate_workflow(sections["workflow"])
+            candidate = Cfg()
+            candidate.load(sections["settings"], env={}, near=manifest.parent, fallback=ROOT)
+            _load_flow(files["workflow"], candidate)
+            created = []
+            try:
+                for folder in (work, wt):
+                    folder.mkdir()
+                    created.append(folder)
+                # The operator's holds and stop switches live in the work folder: they must outlive the move.
+                for name in ("exclude.txt", "exclude-issues.txt", "NO-BUILD", "STOP", "board-config.json"):
+                    if old_work and (old_work / name).is_file():
+                        shutil.copy2(old_work / name, work / name)
+                # A pull request a person parked stays parked: that hold is read from this saved state, not from its label.
+                for saved in (old_work.glob("prs/*/STATE.json") if old_work else ()):
+                    try:
+                        state = json.loads(saved.read_text(encoding="utf-8"))
+                        held = {state.get(field) for field in ("operator_stopped", "status")}
+                    except (OSError, ValueError, TypeError, AttributeError):  # an unreadable save is not a hold
+                        continue
+                    if held & {True, "NEEDS-PERSON", "STUCK", "POLICY-HOLD"}:
+                        (work / "prs" / saved.parent.name).mkdir(parents=True)
+                        shutil.copy2(saved, work / "prs" / saved.parent.name / "STATE.json")
+                os.rename(manifest.parent, destination)
+            except BaseException:
+                for folder in reversed(created):
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise
+        return destination / "config.json"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise SystemExit(f"invalid legacy configuration: {exc}") from None
+
+
+def _legacy_probe(path: Path) -> bool:
+    # The old updater's compatibility check uses python -c SCRIPT <chain dir>.
+    # Its board activation check uses -c SCRIPT <release dir> with the stock TOML.
+    # Normal bin entry points have a script filename in argv[0].
+    if sys.argv[0] != "-c" or len(sys.argv) != 2:
+        return False
+    argument = Path(sys.argv[1]).resolve()
+    if argument == CHAIN_DIR:
+        if path != ROOT / "pr-chain.toml" and not (path.parent / "config" / "config.json").is_file():
+            destination = path.parent / "config"
+            if destination.exists():
+                raise SystemExit("invalid legacy configuration: config destination already exists")
+            if not os.access(path.parent, os.W_OK | os.X_OK):
+                raise SystemExit("invalid legacy configuration: directory containing pr-chain.toml is not writable")
+        return True
+    return argument == ROOT and path == ROOT / "pr-chain.toml"
+
+
 def configure_standalone() -> Cfg:
-    """The bin/ scripts' entry: the configuration folder, with KIT_* and PR_CHAIN_* variables winning. Call once, before reading CFG."""
-    path = _cfg_path()
+    """Load the configuration folder, converting an old install on first use."""
+    path = _cfg_path().expanduser().resolve()
     if path.suffix.lower() == ".json":
-        return _configure_manifest(path.resolve())
-    if not path.exists() or path == ROOT / "pr-chain.toml":
+        return _configure_manifest(path)
+    if path.suffix.lower() != ".toml":
         raise SystemExit("pr-chain: no configuration yet. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
-    raise SystemExit(LOCAL_MODE_REMOVED)
+    destination = path.parent / "config"
+    manifest = destination / "config.json"
+    if _legacy_probe(path):
+        if manifest.is_file() and path != ROOT / "pr-chain.toml":
+            return _configure_manifest(manifest)
+        scratch = tempfile.TemporaryDirectory(prefix="pr-chain-legacy-probe-")
+        atexit.register(scratch.cleanup)
+        return _configure_manifest(migrate_legacy_config(path, Path(scratch.name) / "config"))
+    converted = False
+    if not manifest.is_file():
+        if not path.is_file() or path == ROOT / "pr-chain.toml":
+            raise SystemExit("pr-chain: no configuration yet. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
+        with (path.parent / ".config-migration.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not manifest.is_file():
+                migrate_legacy_config(path, destination)
+                converted = True
+    service_start = Path(sys.argv[0]).name in {"pr-chain-loop", "pr-chain-board"}
+    if converted or service_start or sys.stderr.isatty():
+        print(f"pr-chain: configuration now lives at {manifest}; the pr-chain.toml is no longer read.",
+              file=sys.stderr, flush=True)
+    return _configure_manifest(manifest)
 
 
 def ensure_standalone() -> Cfg:
@@ -427,8 +568,12 @@ def prompt_names() -> list:
 
 def load_flow() -> dict:
     """flow.json with settings [limits] applied on top (the flow itself always comes from the kit)."""
-    flow = json.loads(FLOW_FILE.read_text())
-    for k, v in CFG.limits.items():
+    return _load_flow(FLOW_FILE, CFG)
+
+
+def _load_flow(path, cfg):
+    flow = json.loads(path.read_text())
+    for k, v in cfg.limits.items():
         if k not in flow["limits"]:
             raise SystemExit(f"settings [limits] {k}: not a flow.json limit (known: {', '.join(sorted(flow['limits']))})")
         flow["limits"][k]["value"] = v

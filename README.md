@@ -63,8 +63,8 @@ Alternatively, run each command with `uvx --from git+https://github.com/maarco/p
 checks. It writes one configuration folder, `~/.config/pr-chain/config/`, whose `config.json` links the settings,
 workflow, models, prompts, GitHub, approval, environments and security files beside it. An existing folder is never
 replaced: edit its files, or run `pr-chain init DIR` for a second one and select it with `PR_CHAIN_CONFIG=DIR/config.json`.
-A `pr-chain.toml` from an older release no longer runs chains: convert it once with
-`pr-chain migrate-config OLD.toml NEW_DIR`.
+A `pr-chain.toml` from an older release is converted once, on the first start of this release, into a `config/`
+folder beside it; after that the `pr-chain.toml` is not read again (see docs/OPERATOR.md, "Upgrading from a pr-chain.toml").
 Enter checks as a comma-separated list such as `package,ci/tests`. If a name contains a comma, enter a JSON array
 such as `["package", "tests (ubuntu-latest, 3.14)"]` (or a `json:`-prefixed array).
 

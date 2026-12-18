@@ -134,8 +134,7 @@ def root_for(package_dir: Path) -> Path | None:
 
 def set_enabled(enabled: bool) -> None:
     """Set updates.enabled in the configuration folder's settings.json."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain"
-    path = Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "config" / "config.json").expanduser()
+    path = default_config_path()
     if path.suffix.lower() == ".json":
         from .cli import shared_config_module
         loader = shared_config_module()
@@ -226,7 +225,17 @@ def _process_identity(pid: int) -> str | None:
 
 def default_config_path() -> Path:
     config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-chain"
-    return Path(os.environ.get("PR_CHAIN_CONFIG") or config_dir / "config" / "config.json").expanduser()
+    configured = os.environ.get("PR_CHAIN_CONFIG")
+    path = Path(configured or config_dir / "config" / "config.json").expanduser()
+    if not configured and not path.exists():
+        legacy = config_dir / "pr-chain.toml"
+        if legacy.exists():
+            path = legacy
+    if path.suffix.lower() == ".toml":
+        manifest = path.resolve().parent / "config/config.json"
+        if manifest.is_file():
+            return manifest
+    return path
 
 
 def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chains: int, draining: bool = False) -> None:

@@ -209,35 +209,10 @@ def migrate_config(args):
     """One-time move from a pr-chain.toml to a configuration folder (#458). The old file is left as it is."""
     if len(args) != 2:
         sys.exit("usage: pr-chain migrate-config OLD.toml NEW_DIR")
-    import tomllib
-    old = Path(args[0]).expanduser().resolve()
-    try:
-        settings = tomllib.loads(old.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        sys.exit(f"cannot read {old}: {exc}")
-    loader = shared_config_module()
-    models_file = settings.get("paths", {}).pop("models_file", None)
-    try:
-        manifest = loader.create_manifest(Path(args[1]), KIT, settings)
-    except ValueError as exc:
-        sys.exit(str(exc))
-    if models_file:  # the old models.json, commands.json and profiles.json become the one models.json
-        source = Path(models_file).expanduser()
-        source = source if source.is_absolute() else old.parent / source
-        target = manifest.parent / "models.json"
-        data = loader.read_object(target)
-        for key, name in (("role_models", source.name), ("commands", "commands.json"), ("profiles", "profiles.json")):
-            if (source.parent / name).is_file():
-                data[key] = loader.read_object(source.parent / name)
-        loader.write_json_atomic(target, data, indent=2, newline=True)
+    sys.path.insert(0, str(KIT / "chain"))
+    import config
+    manifest = config.migrate_legacy_config(Path(args[0]), Path(args[1]))
     print(f"wrote {manifest}")
-    try:
-        sections, _, _, _ = loader.load_manifest(manifest)
-        loader.validate_workflow(sections["workflow"])
-    except (KeyError, TypeError, ValueError, OSError, AttributeError) as exc:
-        print(f"the new configuration does not validate yet: {exc}")
-    print("before the first run: paths.work and paths.worktree_root in settings.json still name the old folders; "
-          "point them at new empty folders, and rewrite any relative path (it now resolves against the new folder)")
     print(f"then: export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")
 
 
