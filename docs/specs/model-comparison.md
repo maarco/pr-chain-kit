@@ -29,6 +29,7 @@ The result parser skips valid JSON lines whose top-level value is not an object.
 
 ## Failure modes
 - Missing brief: exits before creating a worktree.
+- A command file whose JSON root is not an object: reports that the file must contain a JSON object before creating a worktree.
 - Unknown command name: reports the missing name before creating a worktree.
 - Missing budget-capable provider invocation, including Codex: rejects the command rather than running without a spend limit.
 - Invalid effort suffix: exits before creating a worktree.
