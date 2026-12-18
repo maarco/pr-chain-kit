@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import chain_steps
+import github
 import shared_activity
 import shared_steps
 
@@ -196,7 +197,10 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         # An issue can hand off to a different numbered PR during this run.
         pr = ctx.pr
         if at in ends:
-            return shared_steps.finish(ctx, at, ends[at])
+            result = shared_steps.finish(ctx, at, ends[at])
+            if getattr(ctx, "limited", None) is not None:
+                raise ctx.limited  # finished and parked for resume; the run itself still stops LIMITED (#513)
+            return result
         steps += 1
         if steps > limits.get("max_steps", pc.LIM["max_steps"]):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
@@ -242,6 +246,11 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             outcome = handler(ctx, node.get("args") or {})
         except Exception as exc:
             ctx.why = f"shared workflow step {at} failed safely: {str(exc)[:160]}"
+            pc.log(f"#{pr} {ctx.why}")
+            at = "RECOVERY-RETRY"
+            continue
+        except github.Limited as lim:  # a BaseException: without this the claim stayed WORKING with no heartbeat (#513)
+            ctx.why, ctx.limited = f"shared workflow step {at} stopped: {lim}", lim
             pc.log(f"#{pr} {ctx.why}")
             at = "RECOVERY-RETRY"
             continue
