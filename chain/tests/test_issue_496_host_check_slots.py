@@ -82,6 +82,7 @@ def _fold_repo(tmp_path, name, command, timeout, slot_dir, slot_count=None):
                  "PR_CHAIN_CONFIG": fixture_config.make(settings), "KIT_TRAIN": str(train),
                  "KIT_REPO": f"o/{name}", "KIT_PYTHON": sys.executable,
                  "PR_CHAIN_CHECK_SLOT_DIR": str(slot_dir)}
+    child_env.pop("PR_CHAIN_CHECK_SLOTS", None)
     if slot_count is not None:
         child_env["PR_CHAIN_CHECK_SLOTS"] = str(slot_count)
     return [sys.executable, "-B", str(pathlib.Path(__file__).resolve().parents[2] / "agent-kit/land/fold.py"),
