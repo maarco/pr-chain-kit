@@ -103,6 +103,7 @@ require_sandbox = true
 # writable = ["/tmp/pr-chain-output"]
 # network = false
 # env_allowlist = ["PATH", "LANG", "TERM"]
+# egress_allowlist = ["api.example.com"] # container runner only; empty list denies all egress
 # home = "per-stage" # or "inherit"
 # permission_mode = "read-only" # or "read-write"
 # backend = "auto" # bubblewrap only; unsupported backends stop the stage before launch

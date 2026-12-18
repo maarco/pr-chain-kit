@@ -348,6 +348,8 @@ An isolated worker gets a brief in which every host path of a mounted folder is 
 
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
 
+For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
+
 To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
@@ -402,8 +404,8 @@ is missing from this page or the README.
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
-| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable` (absolute paths, default `[]`), `network` (`true`), `env_allowlist` (unset), `home` (`"inherit"`), `permission_mode` (`"read-only"`) and `backend` (`"auto"`) |
-| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; selected profiles require Linux bubblewrap, while unlisted stages keep the existing behavior |
+| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable`, `network`, `env_allowlist`, `home`, `permission_mode`, `backend`, and optional `egress_allowlist` of exact public host names matched to the TLS server name (container runner only; command stages only; RUNNERS.md has the shared-CDN limit) |
+| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; local profiles use Linux bubblewrap; egress profiles require the container runner; unlisted stages keep existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
@@ -419,7 +421,7 @@ is missing from this page or the README.
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
 | | `tools` | `[]` | tools available in the container image |
-| | `network` | `"default"` | container network name |
+| | `network` | `"default"` | container network name; with an egress profile this is the proxy sidecar's outbound network |
 | | `runtime` | `"docker"` | Docker-compatible container CLI |
 | | `hosts` | required for `ssh` | SSH config hosts available for stage work |
 | | `per_host_limit` | `1` | maximum concurrent stages per SSH host |
