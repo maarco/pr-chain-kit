@@ -85,6 +85,13 @@ class ResumeLane(unittest.TestCase):
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
         self.assertEqual([(c["number"], c["approved"]) for c in out["chain"]], [(412, None)])
 
+    def test_moved_head_draft_waits_for_person_before_chain(self):
+        saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
+        out = resume_pass(self.work, {412: pr(isDraft=True)}, remote=[(412, saved)])
+        self.assertEqual(out["chain"], [])
+        self.assertEqual(out["needs_person_rows"], 1)
+        self.assertEqual(json.loads(pc.state_path(412).read_text())["status"], "NEEDS-PERSON")
+
     def test_malformed_local_cache_recovers_from_remote_batch_ready_state(self):
         path = self.work / "prs" / "412" / "STATE.json"
         path.parent.mkdir(parents=True)
