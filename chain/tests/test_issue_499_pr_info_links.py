@@ -36,8 +36,12 @@ class Client:
         return []
 
     def pr_links(self, max_age=600, *, allow_stale=True):
-        self.link_ages.append(max_age)
+        self.link_ages.append((max_age, allow_stale))
+        if self.blocked:
+            raise pc.github.Limited("graphql", 1797600000)
         return LINKS
+
+    blocked = False
 
 
 client = Client()
@@ -49,10 +53,18 @@ info = pc.pr_info(7, fresh=True)
 assert views == [], f"an open PR in the open-PR query must not cost a per-PR GraphQL read: {views}"
 assert info["closingIssuesReferences"] == LINKS[7]["closingIssuesReferences"], info
 assert info["reviewDecision"] == "APPROVED", info
-assert client.link_ages and max(client.link_ages) <= 15, f"fresh reads take the query at most 15 s old: {client.link_ages}"
-
 pc.pr_info(7)
 assert views == [], views
+# Approval checks (BATCH-READY, batch landing) call pr_info without fresh=True and decide on reviewDecision, so
+# every read takes the query at most 15 s old and never a stale copy kept while GraphQL is blocked.
+assert client.link_ages == [(15, False), (15, False)], f"links at most 15 s old, never stale: {client.link_ages}"
+client.blocked = True
+try:
+    pc.pr_info(7)
+    raise AssertionError("a blocked GraphQL query must stop the read, not fall back to a stale review decision")
+except pc.github.Limited:
+    pass
+client.blocked = False
 
 # An open PR newer than the query, and a closed PR, still ask GitHub for that PR.
 info = pc.pr_info(8)
