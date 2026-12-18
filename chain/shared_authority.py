@@ -309,7 +309,7 @@ def run_git(command: list[str], *, input_text: str | None = None, text: bool = T
     # Unattended: never prompt on a terminal or through an ssh askpass program. No GIT_SSH_COMMAND default,
     # which would override a host's core.sshCommand; the timeout bounds anything else.
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
-    env.setdefault("SSH_ASKPASS_REQUIRE", "never")
+    env["SSH_ASKPASS_REQUIRE"] = "never"  # forced: an inherited "force" would open an askpass nobody answers
     # Own process group, so a timeout also kills git's transport child (git-remote-https, ssh).
     proc = subprocess.Popen(
         command,

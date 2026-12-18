@@ -230,6 +230,13 @@ class GitEnvironmentTest(unittest.TestCase):
                 self.assertEqual(self.store._git("fetch", "origin").stdout.strip(), expected)
 
 
+    def test_inherited_ssh_askpass_force_is_overridden(self) -> None:
+        # A GUI askpass would wait for a person until the timeout; unattended git never uses it.
+        with mock.patch.dict(os.environ, {"SSH_ASKPASS_REQUIRE": "force", "SSH_ASKPASS": "/usr/bin/ssh-askpass"}):
+            fake = Path(os.environ["PATH"].split(os.pathsep)[0]) / "git"
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ASKPASS_REQUIRE"\n', encoding="utf-8")
+            self.assertEqual(self.store._git("fetch", "origin").stdout.strip(), "never")
+
 class CheckpointFetchTimeoutTest(unittest.TestCase):
     def test_checkpoint_fetch_is_bounded_and_never_prompts(self) -> None:
         sys.path.insert(0, str(ROOT / "chain"))
