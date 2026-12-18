@@ -176,7 +176,8 @@ function issueAttn(d){
  const change=ev?`<code>${esc(actor)}</code> changed status <code>${esc(ev.from||'none')}</code> → <code>${esc(ev.to||ch.status||'')}</code>${ev.branch?` on <code>${esc(ev.branch)}</code>`:''}`
   :(ch&&ch.status?`<code>${esc(actor)}</code> stopped in <code>${esc(ch.status)}</code>${ch.branch?` on <code>${esc(ch.branch)}</code>`:''}`:'<code>chain/needs-person</code> is set on this issue.');
  let retryText;
- if(!retry)retryText=`The automatic retry policy is unavailable. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
+ if(!ch)retryText=`No failed build is recorded for this issue. To start one, run <code>pr-chain issue ${d.n}</code>.`;
+ else if(!retry)retryText=`The automatic retry policy is unavailable. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
  else if(retry.on_issue_edit||retry.on_main_change){
   const count=retry.retries_left,remaining=`${count} ${count===1?'retry remains':'retries remain'}`;
   const cooldown=retry.cooldown_seconds>0?` after the ${Math.ceil(retry.cooldown_seconds/60)} minute cooldown`:'';

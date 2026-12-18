@@ -40,7 +40,9 @@ const details = [
   {n: 101, chain: {status: 'BUILD-FAILED', why: 'builder said: BLOCKED cannot reproduce', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}}},
   {n: 102, chain: {status: 'BUILD-FAILED', why: 'builder said: BLOCKED cannot reproduce', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: 24, retries_left: 2, cooldown_seconds: 0}}},
   {n: 103, chain: {status: 'BUILD-FAILED', why: 'builder said: ruff check failed', updated: '2026-01-01T00:00:00', retry: {on_issue_edit: false, on_main_change: false, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}}},
-].map(issue => ({...issue, state: 'OPEN', labels: []}));
+  {n: 104, chain: null, labels: ['chain/needs-person']},
+  {n: 105, chain: {status: 'BUILD-FAILED', why: 'builder said: ruff check failed', updated: '2026-01-01T00:00:00', retry: null}},
+].map(issue => ({state: 'OPEN', labels: [], ...issue}));
 const boxes = details.map(issue => issueAttn(issue));
 if (!boxes[0].includes('title or description changes') || !boxes[0].includes('2 retries remain') || !boxes[0].includes('pr-chain issue 101')) {
   throw new Error('fingerprinted cannot-reproduce issue does not explain its edit retry and manual command');
@@ -50,6 +52,12 @@ if (!boxes[1].includes('title or description changes') || !boxes[1].includes('2 
 }
 if (!boxes[2].includes('will not retry this issue automatically') || !boxes[2].includes('pr-chain issue 103')) {
   throw new Error('ruff failure does not explain that it needs a manual retry');
+}
+if (!boxes[3].includes('No failed build is recorded for this issue') || !boxes[3].includes('pr-chain issue 104') || boxes[3].includes('unavailable')) {
+  throw new Error('attention row without a build record does not say how to start one');
+}
+if (!boxes[4].includes('automatic retry policy is unavailable') || !boxes[4].includes('pr-chain issue 105')) {
+  throw new Error('failed build without a retry policy does not say the policy is unavailable');
 }
 
 console.log('PASS: failed issue filter, search, and retry guidance');
