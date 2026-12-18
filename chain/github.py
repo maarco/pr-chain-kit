@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -234,7 +235,8 @@ class Guard:
             hour = int(now // 3600)
             if data.get("hour") != hour:
                 data["prev"] = {k: data.get(k, 0) for k in ("requests", "not_modified", "limited")}
-                data.update(hour=hour, requests=0, not_modified=0, limited=0)
+                data["prev"]["callers"] = data.get("callers", {})
+                data.update(hour=hour, requests=0, not_modified=0, limited=0, callers={})
             fn(data, now)
             write_json_atomic(self._path(resource), data)
             return data
@@ -247,8 +249,9 @@ class Guard:
             if d.get("blocked_until", 0) > now:
                 raise Limited(r, d["blocked_until"], d.get("kind", "secondary"), d.get("reason", ""))
 
-    def observe(self, resource, status=None, headers=None):
-        """Count one request and record the budget GitHub reported."""
+    def observe(self, resource, status=None, headers=None, caller=None):
+        """Count one request (and, given `caller`, which program and command made it) and record the budget GitHub
+        reported."""
         headers = headers or {}
         resource = headers.get("x-ratelimit-resource") or resource
         if resource not in RESOURCES:
@@ -256,6 +259,8 @@ class Guard:
 
         def f(d, now):
             d["requests"] = d.get("requests", 0) + 1
+            if caller:  # #499: the busiest caller on a shared account, readable from the host
+                d.setdefault("callers", {})[caller] = d.get("callers", {}).get(caller, 0) + 1
             if status == 304:
                 d["not_modified"] = d.get("not_modified", 0) + 1
             for h, k in (("x-ratelimit-remaining", "remaining"), ("x-ratelimit-limit", "limit"),
@@ -431,7 +436,10 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
         if check:
             raise lim
         return subprocess.CompletedProcess(argv, EX_LIMITED, p.stdout, str(lim))
-    guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers)
+    cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
+    cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
+    caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
+    guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
     if check and p.returncode:
         msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
         raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)

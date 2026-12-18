@@ -83,6 +83,31 @@ class SharedWakeResumeTest(unittest.TestCase):
             },
         )
 
+    def test_checkpointless_issue_wake_does_not_require_checkpoint_service(self):
+        resource = ResourceIdentity(REPO, ResourceKind.ISSUE, 34)
+        snapshot = SimpleNamespace(
+            oid="issue-claim",
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="issue-generation",
+                wake_condition="status:BUILD-FAILED",
+                pending_effect=None,
+                checkpoint_oid=None,
+            ),
+        )
+        self.ctx.external_entry = "issue"
+        self.ctx.shared.authority = SimpleNamespace(read=Mock(return_value=snapshot))
+
+        with patch.dict(sys.modules, {"shared_checkpoint": None}):
+            result = shared_steps._wake_satisfied(
+                self.ctx,
+                {"kind": "issue", "number": 34, "requested": True},
+                snapshot,
+            )
+
+        self.assertEqual(result, (True, True))
+
     def recovery_retry_snapshot(self):
         parked, saved_state = parked_snapshot()
         parked.record.wake_condition = "status:RECOVERY-RETRY"
@@ -138,7 +163,11 @@ class SharedWakeResumeTest(unittest.TestCase):
         with (
             patch.object(shared_steps, "_authority", return_value=authority),
             patch.object(shared_steps, "_open_prs", return_value=[pr]),
-            patch.object(shared_steps, "_resource", return_value="pr-resource"),
+            patch.object(
+                shared_steps,
+                "_resource",
+                return_value=ResourceIdentity(REPO, ResourceKind.PR, PR),
+            ),
             patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote),
         ):
             self.assertEqual(
@@ -245,6 +274,29 @@ class SharedWakeResumeTest(unittest.TestCase):
 
         self.assertTrue(allowed)
         self.assertTrue(satisfied)
+
+    def test_resume_dispatch_starts_review_for_a_batch_ready_save_without_a_shared_claim(self):
+        """#497: the resume pass marks a BATCH-READY save that no shared claim backs; the dispatch then starts a new
+        review instead of routing to landing. Without the mark the same save keeps its route."""
+        for unapproved, expected in ((True, "new_pr"), (False, "resume_land_try")):
+            with self.subTest(unapproved=unapproved):
+                self.pc.STOPFILE = SimpleNamespace(exists=lambda: False)
+                self.ctx.pr = PR
+                self.ctx.info = None
+                self.ctx.why = ""
+                self.ctx.counts = {}
+                self.ctx.external_entry = "resume"
+                self.ctx.external_context = {"batch_ready_unapproved": True} if unapproved else {}
+                self.ctx.shared = SimpleNamespace(
+                    verified=True,
+                    owner=SimpleNamespace(kind="pr"),
+                    restored_state={
+                        "saved_state": {"status": "BATCH-READY", "head": OLD_HEAD, "gate_head": OLD_HEAD},
+                        "counts": {},
+                    },
+                    gate_evidence={},
+                )
+                self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), expected)
 
     def test_resume_dispatch_sends_changed_land_stopped_head_through_review(self):
         self.info["headRefOid"] = NEW_HEAD

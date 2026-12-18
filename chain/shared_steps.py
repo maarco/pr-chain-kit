@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import config
+from github import Limited
 
 
 class SharedStepError(RuntimeError):
@@ -226,6 +227,11 @@ def checkpoint_config_version(manifest):
         accounts = settings.setdefault("accounts", {})
         accounts["checks"] = list(config.CFG.checks)
         accounts["merger"] = config.CFG.merger
+    accounts = settings.get("accounts")
+    if isinstance(accounts, dict):
+        # Required checks are evaluated against the current CI configuration on resume;
+        # renaming a check does not change the saved workflow state being restored.
+        accounts.pop("checks", None)
     return hashlib.sha256(
         json.dumps(
             data, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -481,7 +487,13 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
                 return
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
-    visibility.event(event_id, stage=stage, message=message, fields=fields)
+    try:
+        visibility.event(event_id, stage=stage, message=message, fields=fields)
+    except Limited as exc:
+        # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
+        # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
+        ctx.pc.log(f"visibility event {event_id[:60]} skipped: {exc}")
+        return
     if heartbeat and message:
         owner.last_progress_comment = now
 
@@ -706,7 +718,23 @@ def _final_parked_checkpoint(ctx, owner):
         latest = owner.authority.read(owner.resource)
         if latest is None or latest.record.pending_effect:
             raise SharedStepError("claim is missing or has an unresolved provider effect")
-        previous = _read_remote_checkpoint(ctx, owner.resource)
+        try:
+            previous = _read_remote_checkpoint(ctx, owner.resource)
+        except shared_checkpoint.CheckpointConfigurationMismatch as exc:
+            resource = owner.resource
+            ctx.why = (
+                f"cannot resume {resource.kind.value} #{resource.number}: {exc}"
+            )
+            ctx.pc.log(ctx.why)
+            if not _read_only_observer(ctx):
+                writer = getattr(
+                    ctx.pc,
+                    "issue_set" if resource.kind.value == "issue" else "set_state",
+                    None,
+                )
+                if callable(writer):
+                    writer(resource.number, why=ctx.why)
+            return SimpleNamespace(status="rejected", detail=str(exc)[:160])
         manifest = previous.manifest if previous is not None else None
         restore_oid = None
         if manifest is not None:
@@ -740,7 +768,9 @@ def _final_parked_checkpoint(ctx, owner):
                         resource=owner.resource,
                         generation=manifest["generation"],
                         run_id=manifest["run_id"],
-                        config_version=checkpoint_config_version(ctx.shared.config),
+                        config_version=_checkpoint_config_version_for_resource(
+                            ctx, owner.resource
+                        ),
                         exclusions=checkpoint_settings.get("exclusions") or (),
                         max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                         max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -857,12 +887,44 @@ def _verify(ctx, kind, *, delay=True):
     return False
 
 
+def _checkpoint_state_path(ctx, resource):
+    kind = resource.kind.value
+    number = resource.number
+    work = getattr(ctx.pc, "WORK", None)
+    if work is None:
+        return None
+    folder = "prs" if kind == "pr" else "issues"
+    return Path(work) / folder / str(number) / "STATE.json"
+
+
+def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
+    path = _checkpoint_state_path(ctx, resource)
+    if path is None:
+        return False
+    try:
+        state = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(state, dict)
+        and state.get("checkpoint_adopted_config_version") == config_version
+    )
+
+
+def _checkpoint_config_version_for_resource(ctx, resource):
+    config_version = checkpoint_config_version(ctx.shared.config)
+    if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
+        return None
+    return config_version
+
+
 def _read_remote_checkpoint(ctx, resource):
     import shared_checkpoint
 
     settings = (ctx.shared.workflow or {}).get("parallel_services", {}).get("checkpoint", {})
+    config_version = _checkpoint_config_version_for_resource(ctx, resource)
     return shared_checkpoint.read_checkpoint_manifest_for_resource(
-        _authority(ctx), resource, config_version=checkpoint_config_version(ctx.shared.config),
+        _authority(ctx), resource, config_version=config_version,
         exclusions=settings.get("exclusions") or (),
         max_file_bytes=int(settings.get("max_file_bytes", 8 * 1024 * 1024)),
         max_total_bytes=int(settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -900,7 +962,27 @@ def _confirmed_waiting_revision(ctx, snapshot, condition, *, require_checkpoint)
         return None, None
     remote = None
     if _record_value(current, "checkpoint_oid"):
-        remote = _read_remote_checkpoint(ctx, current.record.resource)
+        import shared_checkpoint
+
+        try:
+            remote = _read_remote_checkpoint(ctx, current.record.resource)
+        except shared_checkpoint.CheckpointConfigurationMismatch as exc:
+            resource = current.record.resource
+            ctx.why = (
+                f"cannot resume {resource.kind.value} #{resource.number}: {exc}"
+            )
+            log = getattr(ctx.pc, "log", None)
+            if callable(log):
+                log(ctx.why)
+            if not _read_only_observer(ctx):
+                writer = getattr(
+                    ctx.pc,
+                    "issue_set" if resource.kind.value == "issue" else "set_state",
+                    None,
+                )
+                if callable(writer):
+                    writer(resource.number, why=ctx.why)
+            raise
         if (
             remote is None
             or remote.claim_snapshot.oid != current.oid
@@ -1012,11 +1094,44 @@ def _can_restore_claim(ctx, snapshot):
     import shared_checkpoint
     try:
         remote = _read_remote_checkpoint(ctx, snapshot.record.resource)
+    except shared_checkpoint.CheckpointConfigurationMismatch as exc:
+        ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
+        ctx.pc.log(ctx.why)
+        if not _read_only_observer(ctx):
+            kind = snapshot.record.resource.kind.value
+            writer = getattr(ctx.pc, "issue_set" if kind == "issue" else "set_state", None)
+            if callable(writer):
+                writer(snapshot.record.resource.number, why=ctx.why)
+        return False
     except shared_checkpoint.CheckpointError as exc:
         ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
         ctx.pc.log(ctx.why)
         return False
-    return remote is not None and remote.claim_snapshot.oid == snapshot.oid
+    if remote is None or remote.claim_snapshot.oid != snapshot.oid:
+        return False
+    _clear_checkpoint_mismatch_reason(ctx, snapshot.record.resource)
+    if isinstance(getattr(ctx, "why", None), str) and "checkpoint configuration version does not match" in ctx.why:
+        ctx.why = ""
+    return True
+
+
+def _clear_checkpoint_mismatch_reason(ctx, resource):
+    if _read_only_observer(ctx):
+        return
+    path = _checkpoint_state_path(ctx, resource)
+    if path is None:
+        return
+    try:
+        state = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return
+    why = state.get("why") if isinstance(state, dict) else None
+    if not isinstance(why, str) or "checkpoint configuration version does not match" not in why:
+        return
+    kind = resource.kind.value
+    writer = getattr(ctx.pc, "issue_set" if kind == "issue" else "set_state", None)
+    if callable(writer):
+        writer(resource.number, why="")
 
 
 def _read_only_observer(ctx):
@@ -1188,8 +1303,13 @@ def remote_resume_candidates(ctx):
             continue
         try:
             remote = _read_remote_checkpoint(ctx, resource)
-        except CheckpointConfigurationMismatch:
-            ctx.pc.log(f"parked PR #{number} requires a controller with the matching recovery configuration")
+        except CheckpointConfigurationMismatch as exc:
+            message = f"cannot resume parked PR #{number}: {exc}"
+            ctx.pc.log(message)
+            if not _read_only_observer(ctx):
+                writer = getattr(ctx.pc, "set_state", None)
+                if callable(writer):
+                    writer(number, why=message)
             continue
         except Exception as exc:
             raise SharedStepError(
@@ -1203,6 +1323,7 @@ def remote_resume_candidates(ctx):
             or _claim_lifecycle(current) != "waiting"
         ):
             continue
+        _clear_checkpoint_mismatch_reason(ctx, resource)
         workflow_state = remote.manifest.get("workflow_state") or {}
         state = workflow_state.get("saved_state") if isinstance(workflow_state, dict) else None
         if isinstance(state, dict) and state.get("status") in statuses:
@@ -1562,6 +1683,10 @@ def _wake_satisfied(ctx, selected, snapshot):
     remote = None
     remote_state = False
     try:
+        from shared_checkpoint import CheckpointConfigurationMismatch
+    except ImportError:
+        CheckpointConfigurationMismatch = ()
+    try:
         remote = _read_remote_checkpoint(ctx, snapshot.record.resource)
         if remote is not None:
             current = remote.claim_snapshot
@@ -1573,13 +1698,30 @@ def _wake_satisfied(ctx, selected, snapshot):
                 or _claim_lifecycle(current) != "waiting"
             ):
                 return True, False
+            _clear_checkpoint_mismatch_reason(ctx, snapshot.record.resource)
             workflow_state = remote.manifest.get("workflow_state") or {}
             if isinstance(workflow_state, dict):
                 saved = workflow_state.get("saved_state")
                 if isinstance(saved, dict):
                     state = saved
                     remote_state = True
-    except Exception:  # noqa: BLE001 -- unknown remote checkpoint cannot fall back to stale local state
+    except Exception as exc:  # noqa: BLE001 -- unknown remote checkpoint cannot fall back to stale local state
+        if isinstance(exc, CheckpointConfigurationMismatch):
+            resource = snapshot.record.resource
+            ctx.why = (
+                f"cannot resume {resource.kind.value} #{resource.number}: {exc}"
+            )
+            log = getattr(ctx.pc, "log", None)
+            if callable(log):
+                log(ctx.why)
+            if not _read_only_observer(ctx):
+                writer = getattr(
+                    ctx.pc,
+                    "issue_set" if resource.kind.value == "issue" else "set_state",
+                    None,
+                )
+                if callable(writer):
+                    writer(resource.number, why=ctx.why)
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
     if callable(checker):
@@ -2126,7 +2268,9 @@ def _restore(ctx, kind):
                 / ("issues" if kind == "issue" else "prs")
                 / str(ctx.shared.owner.number),
                 worktree_root=ctx.pc.WT_ROOT,
-                config_version=checkpoint_config_version(ctx.shared.config),
+                config_version=_checkpoint_config_version_for_resource(
+                    ctx, ctx.shared.owner.resource
+                ),
                 exclusions=checkpoint_settings.get("exclusions") or (),
                 max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                 max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -2781,6 +2925,12 @@ def shared_resume_dispatch(ctx, args):
         ctx.prev = {}
         ctx.shared.resume_status = None
         return "new_pr"
+    if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unapproved"):
+        # The resume pass found no shared claim waiting at BATCH-READY for this head: the local save alone is no approval (#497).
+        ctx.why = "saved BATCH-READY is not backed by a shared claim for this head; restarting review on the current head"
+        ctx.prev = {}
+        ctx.shared.resume_status = None
+        return "new_pr"
     evidence = restored.get("gate_evidence")
     if isinstance(evidence, dict) and evidence.get("screenshot_head") not in (None, current_head):
         # An agent screenshot decision is a separate proof and cannot survive a head change.
@@ -3048,7 +3198,9 @@ def finish(ctx, status, end):
                     )
                     if updated_at is not None and updated_at > 0:
                         wake_updated_at_utc_ms = int(updated_at * 1000)
-                except Exception:  # noqa: BLE001 -- provider metadata failures leave the wake unconfirmed
+                except (Exception, Limited) as exc:  # noqa: BLE001 -- provider metadata failures leave the wake unconfirmed
+                    if isinstance(exc, Limited):
+                        ctx.limited = exc  # the engine stops the run LIMITED after finish (#513)
                     updated_at = None
                 if wake_updated_at_utc_ms is None:
                     ctx.pc.log(
@@ -3090,7 +3242,9 @@ def finish(ctx, status, end):
             pass
         _deactivate(ctx)
         return status
-    except Exception as exc:  # noqa: BLE001 -- finalization spans remote publication and authority transports
+    except (Exception, Limited) as exc:  # noqa: BLE001 -- finalization spans remote publication and authority transports
+        if isinstance(exc, Limited):
+            ctx.limited = exc  # a BaseException; the engine stops the run LIMITED after finish (#513)
         ctx.pc.log(
             f"shared finalization failed for {owner.kind} #{owner.number}: {str(exc)[:160]}"
         )
