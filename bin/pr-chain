@@ -1738,6 +1738,13 @@ def _tracked_symlink_targets(repo):
     return targets
 
 
+def shared_workspace_writable(role, profile, report_only):
+    """A sandbox profile decides by its permission_mode; a profile-less stage decides by its role."""
+    if report_only or role in READ_ONLY_AGENT_ROLES:
+        return False
+    return profile is None or profile.get("permission_mode", "read-only") == "read-write"
+
+
 def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
@@ -2067,7 +2074,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         sandbox = isolated_command(
             cmd, workspace, env, writable_paths=(outdir,), read_only_paths=read_only_paths,
             cwd=cwd if not report_only else outdir,
-            workspace_writable=not report_only and role not in READ_ONLY_AGENT_ROLES,
+            workspace_writable=shared_workspace_writable(role, profile, report_only),
             network=worker_network, model_credentials=credential_names,
             backend=runner_type if runner_type in ("host", "container") else "bwrap",
             allow_untracked=checkpoint.get("allow_untracked", ()),
