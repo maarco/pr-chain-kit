@@ -19,7 +19,7 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | What every agent is told | `chain/prompts/field-guide.md` plus the per-project file `pr-chain.toml [project] field_guide` points to |
 | Every limit, label, end state and agent budget | `chain/flow.json` (`limits`, `labels`, `end_states`, `agent_calls`, `intake`, `nodes`); `[limits]` in `pr-chain.toml` overrides any `limits` value |
 | Flow engine, built and OFF | `chain/chain_engine.py`, `chain_steps.py`, design `chain/ENGINE.md` |
-| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/config/config.json` (written by `pr-chain init`). A `pr-chain.toml` still opens for read-only commands such as `status`, but chains and the loop refuse it: run `pr-chain migrate-config OLD.toml NEW_DIR` once |
+| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/config/config.json` (written by `pr-chain init`). A path that names a `pr-chain.toml` from an older release is converted once to a `config/` folder beside it and never read again: see "Upgrading from a pr-chain.toml" below |
 | All run state | the `[paths] work` folder, default `~/.local/state/pr-chain/work` (ledger.jsonl, prs/<n>/, logs/, focus.json); worktrees in `~/.local/state/pr-chain/wt` |
 | Shared helpers | `agent-kit/` (`kit.py`, `land/fold.py`, `land/land_pr.py`, `land/changelog_merge.py`) |
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
@@ -185,7 +185,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
 | `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry |
-| `BATCH-READY` | `[land] mode = "batch"`: approved at the audited head | nothing: `resume` lands it in a batch PR |
+| `BATCH-READY` | approved at the audited head; batch mode waits for batch landing | `resume` lands it in a batch PR in batch mode. In PR mode, it rechecks the head and approval, then resumes the chain; a moved head starts a fresh chain, and withdrawn approval waits for a person |
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
 | `CI-TIMEOUT` / `CI-RED` | required checks did not go green (a base flake was already rerun once) | nothing: the loop runs it again (3 per head); red required checks go to the fixer before any review |
 | `STACK-DOWN` | the scratch UI stack did not start, the UI reviewer answered `STACK-BROKEN`, or no `[ui] stack_script` is configured | the loop retries (3 per head); with no `[ui] stack_script` it does not retry until one is configured. `BUILD-FAILED` is a state of an issue, not a PR: see [Failed and Blocked Issue Builds](#failed-and-blocked-issue-builds) |
@@ -235,6 +235,30 @@ pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claud
 pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
 pr-chain path                 # where the kit's own files live
 ```
+
+### Upgrading from a pr-chain.toml
+
+An install that still has a `pr-chain.toml` upgrades with no manual step, from the board's **Upgrade** button or
+`pr-chain updates`. The first start of the new release converts the file once:
+
+- The configuration folder is written to `config/` beside the `pr-chain.toml`, and validated before it appears. A file
+  that does not convert leaves nothing behind and the start fails with the validation error.
+- `PR_CHAIN_CONFIG` and service units can keep naming the `pr-chain.toml`. The release follows it to `config/config.json`.
+  The `pr-chain.toml` is not read again: edit the files in `config/`.
+- `models.json`, `commands.json` and `profiles.json` beside the old models file become the one `config/models.json`;
+  `providers.json` is copied separately to `config/providers.json`. A profile that named only some roles gets the
+  other roles from the current models.
+  A pricing override (`rates.json`) beside the old models file is copied into `config/`.
+- Edited prompts, and the file that `field_guide` in the `project` section names, are copied into `config/prompts/`.
+- New empty work and worktree folders, `config-work/` and `config-wt/`, are created beside `config/`. The old folders
+  are left untouched. `exclude.txt`, `exclude-issues.txt`, `NO-BUILD`, `STOP` and `board-config.json` are copied into
+  the new work folder, so held pull requests stay held.
+- Pull requests parked for a person (`NEEDS-PERSON`, `STUCK`, `POLICY-HOLD`, or stopped by the operator) keep their
+  saved state and stay parked.
+- Saved state of every other open pull request is not carried over: the chain reviews it again, and an approval a
+  person gave under the old release has to be given again.
+
+`pr-chain migrate-config OLD.toml NEW_DIR` runs the same conversion into a folder of your choice.
 
 `compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
 USD spend cap separately, including when Claude is invoked by an absolute path. Codex commands are rejected because
@@ -538,6 +562,9 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
 
 - See it: `pr-chain status` and `pr-chain doctor` print each account's budget left or its pause (`github-paused`
   row). The loop reads `GET /rate_limit`, which is free, once a minute and logs each pause once.
+- Who spends it: each account file counts this hour's calls per caller under `callers` (program and command, for
+  example `pr-chain pr view`), and the previous hour's under `prev.callers`. Read the busiest key when loops sharing
+  one account keep getting paused.
 - Clear a pause by hand: only when you know GitHub lifted it, delete that account's file in `gh-limit/`. An early
   retry makes GitHub extend a secondary limit.
 - A loop slot (a build or `resume`) that ends without a `RESULT` line twice in a row waits 30 s, then 60 s, up to
