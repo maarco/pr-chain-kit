@@ -4011,6 +4011,51 @@ def issue_fingerprint(issue):
     return hashlib.sha256(json.dumps([issue["title"], issue["body"]], ensure_ascii=False).encode()).hexdigest()
 
 
+def issue_retry_policy(st, at=None, *, issue=None):
+    """Describe the automatic retry triggers available for a failed issue build."""
+    at = time.time() if at is None else at
+    why = str(st.get("why", "")).casefold()
+    unreproduced = why.startswith("builder said: blocked cannot reproduce")
+    incomplete_ci = why.startswith("main ci incomplete:")
+    count = st.get("reconsiderations", 0)
+    retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
+    policy = {"auto_retry": False, "on_issue_edit": False, "edit_scope": None, "on_main_change": False,
+              "main_change_hours": None, "retries_left": retries_left, "cooldown_seconds": 0}
+    if issue is not None and why == "builder said: no-report":
+        retry_at = None
+        if st.get("status") == "BUILD-FAILED":
+            retry_at = legacy_no_report_retry_at(issue, st, build_history())
+        elif st.get("status") == "BUILD-ERROR":
+            stored_retry_at = st.get("retry_at")
+            if type(stored_retry_at) in (int, float) and math.isfinite(stored_retry_at):
+                retry_at = stored_retry_at
+        if retry_at is not None:
+            policy["auto_retry"] = True
+            policy["retries_left"] = None
+            policy["cooldown_seconds"] = max(0, int(retry_at - at + 0.999))
+            return policy
+    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
+            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+            or type(count) is not int or not 0 <= count < ISSUE_RECONSIDER_CAP):
+        return policy
+    try:
+        ended = time.mktime(time.strptime(st["updated"], "%Y-%m-%dT%H:%M:%S"))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return policy
+    has_fingerprint = bool(st.get("issue_fingerprint"))
+    age = at - ended
+    recent = has_fingerprint or 0 <= age <= LEGACY_RECONSIDER_WINDOW
+    # Unreproduced builds without a saved fingerprint still wake on a later GitHub issue update (issue_updated_at).
+    policy["on_issue_edit"] = has_fingerprint or unreproduced
+    if policy["on_issue_edit"]:  # "text": title/body changed (needs the saved fingerprint); "any_update": any GitHub issue update
+        policy["edit_scope"] = "text" if has_fingerprint else "any_update"
+    policy["on_main_change"] = unreproduced and recent
+    if policy["on_main_change"] and not has_fingerprint:
+        policy["main_change_hours"] = 24
+    policy["cooldown_seconds"] = max(0, int(ended + BUILD_ERROR_COOLDOWN - at + 0.999))
+    return policy
+
+
 def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue_updated_at=None):
     """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
     why = str(st.get("why", "")).casefold()
@@ -4107,23 +4152,35 @@ def build_history():
     return completed
 
 
-def migrate_build_failure(n, st, history):
+def legacy_no_report_retry_at(n, st, history):
     if st.get("status") != "BUILD-FAILED" or st.get("why") != "builder said: NO-REPORT":
-        return st
+        return None
     match = next((entry for entry in reversed(history) if entry[0] == n), None)
     if not match:
-        return st
+        return None
     _, agent, end = match
+    report = issue_dir(n) / "build-report.md"
+    try:  # bad bytes still mean a report was written; an unreadable file must not abort the idle pick
+        has_report = report.exists() and bool(report.read_text(errors="replace").strip())
+    except OSError:
+        return None
     if (end.get("status") != "BUILD-FAILED" or end.get("why") != st["why"]
             or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < 60
-            or ((issue_dir(n) / "build-report.md").exists() and (issue_dir(n) / "build-report.md").read_text().strip())):
-        return st
+            or has_report):
+        return None
     try:
         ended = time.mktime(time.strptime(st.get("updated", ""), "%Y-%m-%dT%H:%M:%S"))
     except ValueError:
         ended = 0
-    issue_set(n, status="BUILD-ERROR", retry_at=ended + BUILD_ERROR_COOLDOWN)
-    return {**st, "status": "BUILD-ERROR", "retry_at": ended + BUILD_ERROR_COOLDOWN}
+    return ended + BUILD_ERROR_COOLDOWN
+
+
+def migrate_build_failure(n, st, history):
+    retry_at = legacy_no_report_retry_at(n, st, history)
+    if retry_at is None:
+        return st
+    issue_set(n, status="BUILD-ERROR", retry_at=retry_at)
+    return {**st, "status": "BUILD-ERROR", "retry_at": retry_at}
 
 
 def agent_error(outdir):
@@ -4446,7 +4503,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         SHARED_OWNER.supervisor.assert_owned()
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
-    text = rep.read_text().strip() if rep.exists() else ""
+    text = rep.read_text(errors="replace").strip() if rep.exists() else ""  # agent-written: never crash the build on bad bytes
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
     try:
         if status != "BUILT":
