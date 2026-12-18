@@ -288,6 +288,7 @@ DRY = False
 SHARED_OWNER = None               # installed only after the split workflow verifies its claim
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
+SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
 SHARED_OPERATION_SCOPE = "startup"
 SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
@@ -5489,8 +5490,10 @@ def _shared_batch_discover_open(authority):
 
 def _shared_batch_open_members(authority, batch):
     """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest."""
+    global SHARED_BATCH_VERIFIED
     from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
+    SHARED_BATCH_VERIFIED = set()
     local_ready = batch_ready()
     open_rows = gh_client().prs(state="all", max_pages=10, max_age=0, limit=500)
     rows = {int(row["number"]): row for row in open_rows if type(row.get("number")) is int}
@@ -5581,6 +5584,7 @@ def _shared_batch_open_members(authority, batch):
             if snapshot.record.owned_branch_ref != branch_ref:
                 raise RuntimeError("current PR branch is not bound to its shared claim")
             members.append((number, resource, snapshot, info, state, "active" if active_recovery else "waiting"))
+            SHARED_BATCH_VERIFIED.add(number)
         except Exception as exc:  # noqa: BLE001 -- one member's failure leaves only that member out; the others go on
             leave_out(number, batch_member, " ".join(str(exc).split())[:160])
     if not members and not left_batch and (batch.get("pr") or batch.get("pending")):
@@ -6470,10 +6474,18 @@ def approval_withdrawn(info, st=None):
 def _batch_step_body(a):
     """One lap of batch landing. Returns resume's (pr, outcome) rows. Chains it starts (a new push, a PR that must take
     main, a red batch of one) run last, so a landing never waits behind an hour of agents."""
+    global SHARED_BATCH_VERIFIED
+    verified = SHARED_BATCH_VERIFIED
+    SHARED_BATCH_VERIFIED = None
+
+    def ready_batch_members():
+        ready = batch_ready()
+        return ready if verified is None else {number: state for number, state in ready.items() if number in verified}
+
     rows, chains = [], []
     try:
         b = json.loads(BATCH.read_text()) if BATCH.exists() else dict(pr=None, queue=[], held=[])
-        ready, live, skip, stacked, out = batch_ready(), {}, set(), set(), set()
+        ready, live, skip, stacked, out = ready_batch_members(), {}, set(), set(), set()
         merged_batch = bool(b.get("pr")) and pr_state(b["pr"]) == "MERGED"
         for n in list(ready):
             in_batch = str(n) in (b.get("heads") or {})
@@ -6520,11 +6532,11 @@ def _batch_step_body(a):
             for n in b["heads"]:  # a PR of the batch that stopped waiting (a manual run, closed) counts as changed
                 ready.setdefault(int(n), {})
             b, plan_now = batch_open_step(b, live, ready, rows, chains, stacked, skip)
-            ready = batch_ready()
+            ready = ready_batch_members()
         if plan_now:
             batch_plan(b, live, ready, skip, stacked, rows, chains)
         saved = json.loads(BATCH.read_text()) if BATCH.exists() else {}
-        waiting = batch_ready()
+        waiting = ready_batch_members()
         for f in saved.get("fix") or []:  # kept in batch.json until its chain starts, so no lap loses it
             n = f["pr"]
             if n in waiting and n not in skip and live.get(n) == f["head"] == waiting[n].get("gate_head"):
