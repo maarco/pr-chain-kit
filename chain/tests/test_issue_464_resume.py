@@ -85,7 +85,15 @@ class ResumeLane(unittest.TestCase):
         not proof of approval: the chain runs again from review."""
         self.seed(self.work, 412, **GATE)
         out = resume_pass(self.work, {412: pr()}, remote=[])
-        self.assertEqual([(c["number"], c["approved"]) for c in out["chain"]], [(412, None)])
+        # The chain's dispatch reads the local status: a BATCH-READY left in place would still route to landing (#497).
+        self.assertEqual([(c["number"], c["approved"], c["status"]) for c in out["chain"]], [(412, None, None)])
+
+    def test_local_save_without_a_shared_claim_does_not_run_when_its_state_cannot_be_cleared(self):
+        self.seed(self.work, 412, **GATE)
+        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")):
+            out = resume_pass(self.work, {412: pr()}, remote=[])
+        self.assertEqual(out["chain"], [])
+        self.assertEqual(out["results"], [(412, "RECOVERY-RETRY")])
 
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
