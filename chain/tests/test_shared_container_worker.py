@@ -152,7 +152,7 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
 
                 with patch("chain.shared_worker.os.getppid", return_value=os.getpid()), \
                      patch("chain.shared_worker.signal.signal"), \
-                     patch("chain.shared_worker.ctypes.CDLL"), \
+                     patch("chain.shared_worker.sys.platform", "darwin"), \
                      patch("chain.shared_worker.os.killpg") as killpg, \
                      patch("chain.shared_worker.time.sleep"), \
                      patch("chain.shared_worker.subprocess.Popen", return_value=child), \
