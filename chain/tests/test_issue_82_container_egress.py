@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import importlib
 import io
+import json
+import os
 import pathlib
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
@@ -265,6 +269,109 @@ class SniTunnelTest(unittest.TestCase):
         _status, upstream, logs = self._tunnel(client_hello("api.example.com", extra_extensions=b"\xfe\x0d\x00\x00"))
         self.assertEqual(upstream, b"")
         self.assertIn("client-hello-invalid", logs)
+
+
+def _write_fake_docker(directory, fail=""):
+    """A docker CLI stand-in: it logs each call, answers the verification calls and can fail network connect."""
+    log = directory / "docker.log"
+    script = directory / "docker"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"LOG = {str(log)!r}\n"
+        f"FAIL = {fail!r}\n"
+        "args = sys.argv[1:]\n"
+        "with open(LOG, 'a', encoding='utf-8') as stream:\n"
+        "    stream.write(json.dumps(args) + '\\n')\n"
+        "if FAIL == 'network-connect' and args[:2] == ['network', 'connect']:\n"
+        "    sys.stderr.write('fixture network connect failure')\n"
+        "    raise SystemExit(1)\n"
+        "if args[:1] == ['info']:\n"
+        "    print('linux')\n"
+        "elif args[:2] == ['image', 'inspect']:\n"
+        "    print('sha256:fixture')\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return log
+
+
+def _docker_calls(log):
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def _supervisor_stub():
+    """Keep the worker supervisor from launching; every other process still runs for real."""
+    real_popen = subprocess.Popen
+
+    def popen(args, **kwargs):
+        if "--container-supervisor" in args:
+            return SimpleNamespace(pid=4321, poll=lambda: None)
+        return real_popen(args, **kwargs)
+
+    return patch("chain.shared_worker.subprocess.Popen", side_effect=popen)
+
+
+class ContainerEgressWorkerTest(unittest.TestCase):
+    def _setup(self, directory, fail=""):
+        log = _write_fake_docker(directory, fail)
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(directory / "d"))
+        env = {"PATH": f"{directory}{os.pathsep}/usr/bin:/bin", "HOME": str(directory),
+               "DOCKER_HOST": f"unix://{directory / 'd'}"}
+        sandbox = SimpleNamespace(
+            backend="container", root=directory, _inside_cwd="/workspace", command=["agent"], mounts=(),
+            env={"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "fixture-model-credential"},
+        )
+        return log, env, sandbox
+
+    def test_egress_worker_uses_internal_network_proxy_env_and_no_model_credentials(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="egress-worker-") as temp:
+            directory = pathlib.Path(temp)
+            log, env, sandbox = self._setup(directory)
+            with patch.dict(os.environ, env), _supervisor_stub():
+                os.environ.pop("DOCKER_CONTEXT", None)
+                worker = shared_worker.start_container_worker(
+                    sandbox, runtime="docker", image="agent:latest", network="bridge",
+                    egress_allowlist=("api.example.com",),
+                )
+            calls = _docker_calls(log)
+            spec = json.loads(worker.spec_path.read_text(encoding="utf-8"))
+            argv = spec["argv"]
+            network_create = next(call for call in calls if call[:2] == ["network", "create"])
+            self.assertIn("--internal", network_create)
+            self.assertEqual(argv[argv.index("--network") + 1], spec["egress_network"])
+            self.assertTrue(spec["egress_network"].startswith("pr-chain-egress-"))
+            self.assertEqual(argv[argv.index("--dns") + 1], "127.0.0.1")
+            self.assertIn("HTTPS_PROXY=http://pr-chain-egress-proxy:3128", argv)
+            for arg in argv:
+                name, _, value = arg.partition("=")
+                if name.upper().endswith("PROXY"):
+                    self.assertIn(value, ("", "http://pr-chain-egress-proxy:3128"), arg)
+            everything = json.dumps(argv) + json.dumps(calls) + worker.spec_path.read_text(encoding="utf-8")
+            self.assertNotIn("ANTHROPIC_API_KEY", everything)
+            self.assertNotIn("fixture-model-credential", everything)
+
+    def test_failed_egress_start_removes_its_proxy_and_network(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="egress-worker-") as temp:
+            directory = pathlib.Path(temp)
+            log, env, sandbox = self._setup(directory, fail="network-connect")
+            with patch.dict(os.environ, env), _supervisor_stub():
+                os.environ.pop("DOCKER_CONTEXT", None)
+                with self.assertRaises(RuntimeError):
+                    shared_worker.start_container_worker(
+                        sandbox, runtime="docker", image="agent:latest", network="bridge",
+                        egress_allowlist=("api.example.com",),
+                    )
+            calls = _docker_calls(log)
+            network = next(call[-1] for call in calls if call[:2] == ["network", "create"])
+            proxy = next(call[call.index("--name") + 1] for call in calls
+                         if call[:1] == ["run"] and "--name" in call
+                         and call[call.index("--name") + 1].startswith("pr-chain-egress-proxy-"))
+            self.assertIn(["rm", "-f", proxy], calls)
+            self.assertIn(["network", "rm", network], calls)
 
 
 if __name__ == "__main__":
