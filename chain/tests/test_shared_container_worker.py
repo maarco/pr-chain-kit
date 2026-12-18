@@ -128,6 +128,40 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
             self.assertEqual(call.args[0], ["docker", "rm", "-f", "fixture"])
             self.assertEqual(call.kwargs["env"], env)
 
+    def test_timeout_keeps_its_exit_code_and_cleanup_when_a_docker_call_hangs(self) -> None:
+        """A Docker command that outlives its own limit during cleanup must not turn a timed-out worker (124) into a
+        runtime failure (125), and must not skip the cleanup steps after it."""
+        spec_path = Path(self.temp.name) / "spec.json"
+        spec = {"runtime": "docker", "runtime_env": {}, "container_name": "fixture", "parent_pid": os.getpid(),
+                "timeout": 0.1, "argv": ["docker", "run"], "sandbox_root": self.temp.name}
+
+        def hang(args=("docker", "run"), **kwargs):
+            raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+
+        for hung in ("stop", "rm"):
+            with self.subTest(hung=hung):
+                spec_path.write_text(json.dumps(spec), encoding="utf-8")
+                child = SimpleNamespace(pid=4321, returncode=None, poll=lambda: None, wait=hang)
+                calls = []
+
+                def docker(args, hung=hung, calls=calls, **kwargs):
+                    calls.append(args[1])
+                    if args[1] == hung:
+                        hang(args, **kwargs)
+                    return SimpleNamespace(returncode=0, stdout="fixture\n")
+
+                with patch("chain.shared_worker.os.getppid", return_value=os.getpid()), \
+                     patch("chain.shared_worker.signal.signal"), \
+                     patch("chain.shared_worker.ctypes.CDLL"), \
+                     patch("chain.shared_worker.os.killpg") as killpg, \
+                     patch("chain.shared_worker.time.sleep"), \
+                     patch("chain.shared_worker.subprocess.Popen", return_value=child), \
+                     patch("chain.shared_worker.subprocess.run", side_effect=docker):
+                    self.assertEqual(_container_supervisor(spec_path), 124)
+                self.assertEqual(killpg.call_count, 2)  # SIGTERM then SIGKILL still reach the Docker client
+                self.assertIn("stop", calls)
+                self.assertGreaterEqual(calls.count("rm"), 2)  # the retry sweep and the final sweep both run
+
     def test_container_launch_and_cleanup_stay_on_resolved_socket(self) -> None:
         other_socket = Path(self.temp.name) / "other.sock"
         other_listener = socket.socket(socket.AF_UNIX)
