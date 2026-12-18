@@ -39,6 +39,9 @@ _REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 
 
+GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
+
+
 class SharedAuthorityError(RuntimeError):
     """Base class for authority and transport failures."""
 
@@ -753,12 +756,13 @@ class SharedAuthority:
         )
         self._observer_id = str(observer_id or "default")
         self._observation_epoch = 0
-        # The default gap is the whole stale window: GitHub pauses stack past one
-        # heartbeat, and takeover still CASes the exact observed revision.
+        # The default gap is the stale window plus one GitHub hourly reset: a
+        # primary-limit block can last until the reset, and takeover still CASes
+        # the exact observed revision, so a longer gap costs no safety (#510).
         self._max_observation_gap = float(
             max_observation_gap_seconds
             if max_observation_gap_seconds is not None
-            else heartbeat_interval_seconds * missed_heartbeat_count
+            else heartbeat_interval_seconds * missed_heartbeat_count + GITHUB_RESET_SECONDS
         )
         if self._max_observation_gap <= 0:
             raise ValueError("maximum stale-observation gap must be positive")
@@ -893,7 +897,7 @@ class SharedAuthority:
             max_observation_gap_seconds=float(
                 shared.get(
                     "max_observation_gap_seconds",
-                    heartbeat_interval * missed_count,
+                    heartbeat_interval * missed_count + GITHUB_RESET_SECONDS,
                 )
             ),
             observer_id=str(
