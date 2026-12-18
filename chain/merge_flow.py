@@ -301,7 +301,9 @@ def _linked_issues(repo: str, heads: dict[int, str]) -> list[int]:
     return sorted(issues - set(heads))
 
 
-def parse_window_body(body: str) -> tuple[str, dict[int, str]] | None:
+def parse_window_body(body: str | None) -> tuple[str, dict[int, str]] | None:
+    if body is None:
+        return None
     start = body.find(_MARKER)
     if start < 0:
         return None
