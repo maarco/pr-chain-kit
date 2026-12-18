@@ -83,6 +83,68 @@ class SharedWakeResumeTest(unittest.TestCase):
             },
         )
 
+    def recovery_retry_snapshot(self):
+        parked, saved_state = parked_snapshot()
+        parked.record.wake_condition = "status:RECOVERY-RETRY"
+        saved_state["status"] = "RECOVERY-RETRY"
+        return parked, saved_state
+
+    def test_recovery_retry_stays_parked_on_unchanged_head_during_loop_pass(self):
+        parked, saved_state = self.recovery_retry_snapshot()
+        remote = self.remote_checkpoint(parked, saved_state)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, parked), (True, False)
+            )
+
+    def test_recovery_retry_wakes_for_explicit_start(self):
+        parked, saved_state = self.recovery_retry_snapshot()
+        remote = self.remote_checkpoint(parked, saved_state)
+        selected = {"kind": "pr", "number": PR, "requested": True}
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, parked), (True, True)
+            )
+
+    def test_recovery_retry_wakes_changed_head_for_fresh_review(self):
+        parked, saved_state = self.recovery_retry_snapshot()
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.info["headRefOid"] = NEW_HEAD
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, parked), (True, True)
+            )
+
+    def test_recovery_retry_checkpoint_is_in_remote_resume_scan(self):
+        parked, saved_state = self.recovery_retry_snapshot()
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.pc.RESUME_OWNED = ()
+        self.pc.CFG = SimpleNamespace(branch="main")
+        self.pc.is_our_author = lambda author: author == "owner"
+        self.pc.exclusion = lambda *_args: None
+        authority = SimpleNamespace(read=lambda _resource: parked)
+        pr = {
+            "number": PR,
+            "author": {"login": "owner"},
+            "baseRefName": "main",
+            "headRefName": "feature",
+        }
+
+        with (
+            patch.object(shared_steps, "_authority", return_value=authority),
+            patch.object(shared_steps, "_open_prs", return_value=[pr]),
+            patch.object(shared_steps, "_resource", return_value="pr-resource"),
+            patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote),
+        ):
+            self.assertEqual(
+                shared_steps.remote_resume_candidates(self.ctx), [(PR, saved_state)]
+            )
+
     def test_waiting_ci_wakes_when_pr_head_changes(self):
         parked, saved_state = parked_snapshot()
         parked.record.wake_condition = "status:WAITING-CI"

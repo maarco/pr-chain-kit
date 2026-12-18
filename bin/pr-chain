@@ -5131,7 +5131,7 @@ def approval_is_current(pr):
         return True
 
 
-RESUME_OWNED = ("AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY")  # `resume` (every loop lap) takes these up again
+RESUME_OWNED = ("AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY", "RECOVERY-RETRY")  # `resume` (every loop lap) takes these up again
 
 
 def status_before_run(n, started):
