@@ -145,11 +145,13 @@ const SORT={updated:'Updated',number:'Number',created:'Created'};
 const stCls=i=>i.state==='OPEN'?'ok':'dim';
 const stTxt=i=>i.state==='OPEN'?'open':'closed'+(i.reason&&i.reason!=='COMPLETED'?' as '+low(i.reason):'');
 const prLink=p=>`<a class="link" href="/prs#${p.n}" title="Open In The Pull Requests Tab">PR #${p.n}</a>${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`;
-function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(i=>(!q||('#'+i.n+' '+i.title+' '+i.author+' '+i.labels.join(' ')+' '+i.who.join(' ')).toLowerCase().includes(q))&&FLT.every(([k,,f])=>!P.flt[k]||f(i)));
+function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(i=>(!q||('#'+i.n+' '+i.title+' '+i.author+' '+i.labels.join(' ')+' '+i.who.join(' ')+' '+(i.branch_status||'')).toLowerCase().includes(q))&&FLT.every(([k,,f])=>!P.flt[k]||f(i)));
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='created')rows.sort((a,b)=>a.created<b.created?1:-1);else rows.sort((a,b)=>a.at<b.at?1:-1);
  $('tools').innerHTML=`${BoardActions.buttons('global')}<a data-sort title="Click To Change The Order">Sort: ${SORT[P.sort]||'Updated'}</a>${FLT.map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===items.length?'':rows.length+' of '+items.length}</span>`;
  $('list').innerHTML=rows.length?rows.map(i=>{const bits=[],budget=i.budget_estimate?`<span class="budget">budget estimate: model ${money(i.budget_estimate.model_usd)} · compute ${money(i.budget_estimate.compute_usd)}</span>`:'';if(i.state!=='OPEN'&&i.reason&&i.reason!=='COMPLETED')bits.push(low(i.reason));
-   i.prs.forEach(p=>bits.push(`PR #${p.n}${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`));
+   const branchPrs=new Set([...(i.branch_status||'').matchAll(/(?:Merged|Open|Closed) PR #(\d+)/g)].map(m=>Number(m[1])));
+   i.prs.filter(p=>!branchPrs.has(p.n)).forEach(p=>bits.push(`PR #${p.n}${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`));
+   if(i.branch_status)bits.push(esc(i.branch_status));
    if(i.tok)bits.push(tk(i.tok)+' tokens'+us(i.usd));
    if(i.chain)bits.push(`build <span class="${vcls(i.chain)}">${low(i.chain)}</span>`);
    if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));const meta=bits.join(' · ')||'no labels';
@@ -183,6 +185,7 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  <div class="facts">${esc(d.author)} · opened ${since(d.created)} · updated ${since(d.at)} · ${d.thread.length} ${d.thread.length===1?'comment':'comments'}</div>${issueAttn(d)}
  <div class="act"><a id="back">Back To List</a><a href="${esc(d.url)}" target="_blank" rel="noopener">Open On GitHub</a><a data-copy="pr-chain issue ${d.n}">Copy Chain Command</a><a data-copy="Fixes #${d.n}">Copy Fixes Line</a><a id="fresh">Refresh</a></div>
  <dl>${kv('State',`<span class="${stCls(d)}">${stTxt(d)}</span>${d.closed?' '+ago(d.closed)+' ago':''}`)}
+ ${kv('Issue Branch',esc(d.branch_status||''))}
  ${kv('Tokens',d.tok?tk(d.tok)+' across its pull requests'+us(d.usd)+(d.usd?' at API rates':''):'none recorded')}
  ${d.budget_estimate?kv('Budget Estimate',`to date · model ${money(d.budget_estimate.model_usd)} · compute ${money(d.budget_estimate.compute_usd)} · total ${money(d.budget_estimate.total_usd)}`):''}
  ${kv('Pull Requests',d.prs.length?d.prs.map(prLink).join(' · '):'none linked')}

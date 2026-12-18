@@ -45,6 +45,7 @@ import agent_mailbox  # noqa: E402
 import agent_registry  # noqa: E402
 import config  # noqa: E402
 import budgets  # noqa: E402
+import issue_branches  # noqa: E402  shared issue-branch state for the picker and board
 import github  # chain/github.py: the one place gh starts (#353)
 try:
     import dependencies  # noqa: E402
@@ -1474,7 +1475,7 @@ function prBits(p){const b=[];
 function paintPrs(){if(!prRows)return;const r=prRows,f=r.filter(p=>p.fail).length,h=r.filter(p=>/AWAIT-HUMAN|POLICY-HOLD|NEEDS-PERSON|STUCK/.test(String(p.chain).toUpperCase())).length,bt=r.filter(p=>String(p.chain).toUpperCase()==='BATCH-READY').length,d=r.filter(p=>p.draft).length;
  $('prc').innerHTML=[f?w(f+' failing checks','bad'):'',h?w(h+' need you','warn'):'',bt?w(bt+' batch-ready','ok'):'',d?d+' drafts':''].filter(Boolean).join(' · ');
  $('prl').innerHTML=r.length?r.map(p=>`<a class="lr${p.n===curPr?' now':''}" href="/prs#${p.n}" title="${esc(p.title)}"><span class="k">#${p.n}</span><span class="t">${esc(p.title)}</span><span class="s">${prBits(p)}${p.tok?' · '+tk(p.tok)+us(p.usd):''}</span><span class="a">${ago(p.at)}</span></a>`).join(''):'<div class="dim">No open pull requests.</div>'}
-function isBits(i){if(i.chain==='building')return w('in the chain now','ok');if(i.prs&&i.prs.length)return i.prs.map(q=>w('PR #'+q.n)+(q.chain?' '+w(low(q.chain),vcls(String(q.chain).toUpperCase())):'')).join(' · ');
+function isBits(i){if(i.branch_status)return w(i.branch_status);if(i.chain==='building')return w('in the chain now','ok');if(i.prs&&i.prs.length)return i.prs.map(q=>w('PR #'+q.n)+(q.chain?' '+w(low(q.chain),vcls(String(q.chain).toUpperCase())):'')).join(' · ');
  const l=i.labels.filter(x=>!/triage/.test(x)).slice(0,2).join(', ');return w(l||'no labels')}
 function paintIs(){if(!isRows)return;const r=isRows,b=r.filter(i=>i.labels.includes('bug')).length,n=r.filter(i=>!(i.prs&&i.prs.length)).length,top=[...r.filter(i=>i.chain==='building'),...r.filter(i=>i.chain!=='building')].slice(0,40);
  $('isc').innerHTML=[b?b+' bugs':'',n?n+' without a pull request':''].filter(Boolean).join(' · ');
@@ -2300,10 +2301,57 @@ def issue_pr_references(fresh=False):
     return refs
 
 
-def issue_row(r, referenced_prs=()):
+def issue_branch_statuses(rows):
+    """Expose the branch and PR state that makes an open issue unavailable to the picker."""
+    gh_errors.discard("issue-branch-status")
+    issue_states = {row["number"]: row.get("state", "OPEN") for row in rows if row.get("state") == "OPEN"}
+    if not issue_states or not CHECKOUT.is_dir():
+        return {}
+    try:
+        remote = subprocess.run(
+            ["git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+        branches = issue_branches.remote_issue_branches(remote, issue_states)
+        if not branches:
+            return {}
+        pull_requests = issue_branches.repository_pull_requests(
+            gh_client().prs(state="all", max_pages=100, max_age=90)
+        )
+        prs_by_branch = {}
+        for pr in pull_requests:
+            name = pr.get("headRefName")
+            if name:
+                prs_by_branch.setdefault(name, []).append(pr)
+        commit_ages = {}
+        for branch in branches:
+            if prs_by_branch.get(branch["branch"]) or CONF.issue_branch_hold_days == 0:
+                continue
+            try:
+                commit = gh_json(
+                    f"issue-branch-commit-{branch['sha']}", 86400,
+                    ["api", f"repos/{CONF.slug}/commits/{branch['sha']}", "--jq",
+                     "{commit: {committer: {date: .commit.committer.date}}}"],
+                )
+                date = commit["commit"]["committer"]["date"]
+                committed = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+                commit_ages[branch["sha"]] = max(0, time.time() - committed)
+            except Exception:  # noqa: BLE001 -- show an unavailable age as a held branch in the board
+                commit_ages[branch["sha"]] = None
+        statuses = issue_branches.classify_issue_branches(
+            branches, pull_requests, commit_ages, CONF.issue_branch_hold_days, issue_states
+        )
+        return {number: status["summary"] for number, status in statuses.items()}
+    except (Exception, github.Limited):  # noqa: BLE001 -- the issue list stays readable and carries a warning
+        gh_errors.add("issue-branch-status")
+        return {}
+
+
+def issue_row(r, referenced_prs=(), branch_status=""):
     build = issue_chain(r["number"]) or {}
     numbers = {q["number"] for q in r.get("closedByPullRequestsReferences") or []}
     numbers.update(referenced_prs)
+    numbers.update(int(number) for number in re.findall(r"(?:Merged|Open|Closed) PR #(\d+)", branch_status))
     recorded = build.get("pr")
     if str(recorded).isdigit() and int(recorded) > 0:
         numbers.add(int(recorded))
@@ -2311,7 +2359,7 @@ def issue_row(r, referenced_prs=()):
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
-                chain=build.get("status", ""))
+                chain=build.get("status", ""), branch_status=branch_status)
 
 
 def issue_rows(which):
@@ -2330,19 +2378,24 @@ def issue_list(which, fresh=False):
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
     refs = issue_pr_references(fresh)
-    out = [dict(issue_row(r, refs.get(r["number"], ())), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
+    branch_statuses = issue_branch_statuses(rows) if which == "open" else {}
+    out = [dict(issue_row(r, refs.get(r["number"], ()), branch_statuses.get(r["number"], "")),
+                 tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
     if CONF.compute_enabled:
         for row in out:
             row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]),
-                warning="GitHub refresh failed; issue data may be incomplete"
-                if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else "")
+                warning=("GitHub refresh failed; issue data may be incomplete"
+                         if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else
+                         "GitHub refresh failed; branch status may be incomplete"
+                         if "issue-branch-status" in gh_errors else ""))
 
 
 def issue_detail(n, fresh=False):
     d = gh_json(f"issue:{n}", 45, ["issue", "view", str(n), "--json", IVIEW_FIELDS], fresh)
-    out = issue_row(d, issue_pr_references(fresh).get(n, ()))
+    branch_status = issue_branch_statuses([d]).get(n, "") if d.get("state") == "OPEN" else ""
+    out = issue_row(d, issue_pr_references(fresh).get(n, ()), branch_status)
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
     if (estimate := budget_estimate(n)) is not None:

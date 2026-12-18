@@ -75,6 +75,7 @@ import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
+import issue_branches  # noqa: E402  shared issue-branch state for the picker and board
 import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
@@ -4186,6 +4187,40 @@ def issue_owner_reason(i, taken, ps_text, history=None):
     return None
 
 
+def issue_branch_statuses(issues):
+    """Read issue-named remote branches and classify them from their PR and last-commit state."""
+    issue_states = {issue["number"]: issue.get("state", "OPEN") for issue in issues}
+    output = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin", check=True).stdout
+    branches = issue_branches.remote_issue_branches(output, issue_states)
+    if not branches:
+        return {}
+    pull_requests = issue_branches.repository_pull_requests(
+        gh_client().prs(state="all", max_pages=100, max_age=GH_LIST_TTL)
+    )
+    prs_by_branch = {}
+    for pr in pull_requests:
+        name = pr.get("headRefName")
+        if name:
+            prs_by_branch.setdefault(name, []).append(pr)
+    commit_ages = {}
+    for branch in branches:
+        if prs_by_branch.get(branch["branch"]) or CFG.issue_branch_hold_days == 0:
+            continue
+        try:
+            commit = gh_cached(
+                f"issue-branch-commit-{branch['sha']}", None, "api", f"repos/{REPO}/commits/{branch['sha']}",
+                "--jq", "{commit: {committer: {date: .commit.committer.date}}}",
+            )
+            date = commit["commit"]["committer"]["date"]
+            committed = calendar.timegm(time.strptime(date, "%Y-%m-%dT%H:%M:%SZ"))
+            commit_ages[branch["sha"]] = max(0, time.time() - committed)
+        except Exception:  # noqa: BLE001 -- unavailable age is visible as a held branch, not treated as stale
+            commit_ages[branch["sha"]] = None
+    return issue_branches.classify_issue_branches(
+        branches, pull_requests, commit_ages, CFG.issue_branch_hold_days, issue_states
+    )
+
+
 def pick_issue(a=None):
     """The next open issue nobody is working on (no open PR, no branch, no agent), or None."""
     issues = open_issues()
@@ -4193,17 +4228,15 @@ def pick_issue(a=None):
     taken = {}
     for p in prs:
         for n in linked_issues(p):
-            taken[n] = f"open PR #{p['number']} covers it"
-    heads = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin").stdout
-    for ref in re.findall(r"refs/heads/(\S+)", heads):
-        if ref.startswith(("pr-chain-state/", "pr-chain-staging/", "pr-chain-checkpoints/",
-                           "pr-chain-evidence/", "pr-chain-discovery/", "pr-chain-environments/")):
-            continue
-        m = re.search(r"(?:^|/)issue-(\d+)", ref)
-        if not m:
-            continue
-        x = m.group(1)
-        taken.setdefault(int(x), "a remote branch named for it exists")
+            branch = p.get("headRefName") or ""
+            match = issue_branches.ISSUE_BRANCH.search(branch)
+            reason = (f"issue branch {branch} has OPEN PR #{p['number']} (OPEN)"
+                      if match and int(match.group(1)) == n else f"open PR #{p['number']} covers it")
+            taken[n] = reason
+    branch_statuses = issue_branch_statuses(issues)
+    for number, status in branch_statuses.items():
+        if status["held"] or status["merged"]:
+            taken[number] = status["reason"]
     ps_text = sh("/bin/ps", "-axo", "command").stdout
 
     def prio(i):
@@ -4213,12 +4246,14 @@ def pick_issue(a=None):
     rows = []
     history = build_history()
     for i in sorted(issues, key=prio):  # every open issue until a free one turns up: a fixed window of 60 hid 66 free issues on 11-16
-        rows.append((i, issue_owner_reason(i, taken, ps_text, history)))
-        if len(rows) >= 12 and any(not why for _, why in rows):
+        why = issue_owner_reason(i, taken, ps_text, history)
+        rows.append((i, why, branch_statuses.get(i["number"], {}).get("summary", "")))
+        if len(rows) >= 12 and any(not why for _, why, _ in rows):
             break
-    for i, why in rows[:12]:
-        print(f"issue {i['number']:>5} {i['title'][:60]:60} {why or 'FREE'}")
-    free = [i for i, why in rows if not why]
+    for i, why, note in rows[:12]:
+        detail = why or (f"FREE · {note}" if note else "FREE")
+        print(f"issue {i['number']:>5} {i['title'][:60]:60} {detail}")
+    free = [i for i, why, _ in rows if not why]
     pick_issue.prio = label_prio(free[0]["labels"]) if free else 9
     print(f"\nnext issue: #{free[0]['number']}" if free else "\nno free issue")
     return free[0]["number"] if free else None
