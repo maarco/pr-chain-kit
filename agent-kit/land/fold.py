@@ -191,13 +191,14 @@ def configured_checks():
             if not test_files:
                 print("python-suite: full suite deferred to CI")
                 continue
+        if c["name"] == "python-suite" and any("{files}" in arg for arg in c["cmd"]):
+            # Only a cmd with {files} is split into one run per changed test file. Any other cmd is a fixed
+            # command: it runs unchanged in the generic path below.
 
             def command_for(path, check_config=c):
                 test_arg = f"./{path}"
-                if any("{files}" in arg for arg in check_config["cmd"]):
-                    return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg)
-                            for arg in check_config["cmd"]]
-                return ["python", "-B", test_arg]
+                return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg)
+                        for arg in check_config["cmd"]]
 
             def captured(exc):
                 output = exc.stdout or b""
@@ -209,26 +210,26 @@ def configured_checks():
                 display = f"./{path}"
                 remaining = suite_deadline - time.monotonic()
                 if remaining <= 0:
-                    bad.append(f"python-suite: check timed out before running {display}; remaining changed tests are deferred to CI")
+                    bad.append(f"python-suite: fold is blocked by its time budget before running {display}")
+                    bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": "timeout",
+                                           "first": "not run: fold time budget used up", "retry": "not run"}))
                     break
                 try:
                     first = dev_run(*command_for(path), check=False, env=env, timeout=remaining, merge_output=True)
                     first_output = first.stdout.strip()
-                    first_timeout = first.returncode == 124
                     first_code = first.returncode
                 except subprocess.TimeoutExpired as exc:
                     first_output = captured(exc).strip()
-                    first_timeout = True
                     first_code = 124
                 if first_code == 0:
                     print("python-suite:", first_output.splitlines()[-1] if first_output else f"{path} passed")
                     continue
-                failed = (path, display, first_output, f"FAILED {display} exit {first_code}", first_timeout)
+                failed = (path, display, first_output, f"FAILED {display} exit {first_code}")
                 break
 
             if failed is None:
                 continue
-            path, display, first_output, first_marker, first_timeout = failed
+            path, display, first_output, first_marker = failed
             retry_deadline = time.monotonic() + c["timeout"]
             retry_remaining = retry_deadline - time.monotonic()
             try:
@@ -250,7 +251,8 @@ def configured_checks():
                                   "retry": retry_marker}))
                 continue
 
-            result = "timeout" if first_timeout or retry_timeout else "failed"
+            # The retry decides: a timed-out first run that then fails for real is a failure, not a timeout.
+            result = "timeout" if retry_timeout else "failed"
             bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\nRerun {display}: {retry_marker}\n"
                        f"{retry_output[-600:]}")
             bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": result,

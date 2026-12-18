@@ -149,6 +149,64 @@ check(
     f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
 )
 
+
+def fold_events(stdout):
+    events = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("stage") == "fold-test-result":
+            events.append(event)
+    return events
+
+
+# A configured cmd without {files} is a fixed command: it runs unchanged for a changed test file.
+settings["merge_checks"][0]["cmd"] = ["sh", "-c", "echo CUSTOM-CMD-RAN; exit 0"]
+config = fixture_config.make(settings)
+r = fold("test-timeout", FLAKE_STATE=str(tmp / "unused-state"))
+check(
+    "configured cmd without {files} runs unchanged for a changed test file",
+    r.returncode == 0 and "CUSTOM-CMD-RAN" in r.stdout,
+    f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
+)
+
+# A first-run timeout followed by a real retry failure is labelled by the retry: failed, not timeout.
+settings["merge_checks"][0]["cmd"] = ["python", "-B", "{files}"]
+config = fixture_config.make(settings)
+heads["test-real-fail"] = branch(
+    "test-real-fail", "tests/test_realfail.py",
+    "import os, pathlib, sys\n"
+    "state = pathlib.Path(os.environ['FLAKE_STATE'])\n"
+    "if not state.exists():\n"
+    "    state.touch()\n"
+    "    print('first attempt timed out')\n"
+    "    sys.exit(124)\n"
+    "print('retry failed for real')\n"
+    "sys.exit(7)\n",
+)
+r = fold("test-real-fail", FLAKE_STATE=str(tmp / "realfail-state"))
+check(
+    "timed-out first run then a real retry failure is labelled failed, not timeout",
+    [(e["test"], e["result"]) for e in fold_events(r.stdout)] == [("tests/test_realfail.py", "failed")],
+    f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
+)
+
+# An exhausted shared time budget reports the first unrun test as a timeout, not as a deferral.
+settings["merge_checks"][0]["timeout"] = 0
+config = fixture_config.make(settings)
+budget = fold("test-timeout", FLAKE_STATE=str(tmp / "unused-state"))
+check(
+    "exhausted fold time budget reports the first unrun test as a timeout",
+    budget.returncode == 3
+    and [(e["test"], e["result"]) for e in fold_events(budget.stdout)] == [("tests/test_timeout.py", "timeout")]
+    and "deferred to CI" not in budget.stdout and "blocked by its time budget" in budget.stdout,
+    f"rc={budget.returncode}\n{budget.stdout[-1200:]}{budget.stderr[-400:]}",
+)
+settings["merge_checks"][0]["timeout"] = 10
+config = fixture_config.make(settings)
+
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
 (tmp / "work" / "prs" / "494").mkdir(parents=True)
@@ -201,6 +259,16 @@ check(
     "timeout finding names the failing test and timeout type",
     "test_shared_cli_build.py" in findings[0] and "timeout" in findings[0].lower(),
     findings[0],
+)
+
+ctx = types.SimpleNamespace(pc=pc, pr=494, counts={"rounds": 1})
+pc.fold_or_red = lambda _pr: FoldRed(budget.stdout)
+chain_steps.fold_main(ctx, {})
+budget_finding = ctx.vp.read_text()
+check(
+    "exhausted fold time budget reaches the fixer as a fold timeout, not a generic fold failure",
+    "P1 fold-timeout:tests/test_timeout.py" in budget_finding and "P1 fold:0" not in budget_finding,
+    budget_finding,
 )
 
 print("\nall passed" if not fails else f"\n{len(fails)} failed")
