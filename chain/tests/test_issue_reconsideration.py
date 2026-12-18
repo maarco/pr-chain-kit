@@ -137,6 +137,21 @@ class Reconsideration(unittest.TestCase):
         self.assertFalse(pc.issue_retry_policy(capped, later)["on_issue_edit"])
         self.assertFalse(pc.issue_retry_allowed(capped, "a" * 40, None, later, issue_updated_at=edited))
 
+    def test_unreadable_build_report_does_not_abort_idle_pick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = {"status": "BUILD-FAILED", "why": "builder said: NO-REPORT",
+                     "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000))}
+            path = root / "issues/702/STATE.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(state))
+            (path.parent / "build-report.md").write_bytes(b"\xff\xfe not utf-8")
+            history = [(702, {"secs": 30}, {"status": "BUILD-FAILED", "why": state["why"]})]
+            with (patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", root / "claims"),
+                  patch.object(pc, "build_history", return_value=history)):
+                self.assertIn("already tried", pc.local_issue_work(702, history))
+                self.assertFalse(pc.issue_retry_policy(state, 1060, issue=702)["auto_retry"])
+
     def test_changed_evidence_only_after_cooldown_and_under_cap(self):
         st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",
               "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000))}

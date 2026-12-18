@@ -53,11 +53,10 @@ with tempfile.TemporaryDirectory() as tmp:
     path = work / 'issues' / '104' / 'STATE.json'
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(no_report))
-    (path.parent / 'build-report.md').write_bytes(b'\xff\xfe not utf-8')
     pc = board._chain_mod()
     pc.WORK = work
     history = [(104, {'secs': 30}, {'status': 'BUILD-FAILED', 'why': 'builder said: NO-REPORT'})]
-    with patch.object(pc, 'build_history', return_value=history):
+    with patch.object(pc, 'build_history', return_value=history), patch.object(pc, 'issue_retry_policy', side_effect=RuntimeError('policy broke')):
         broken = board.issue_chain(104)
     assert broken is not None and broken['status'] == 'BUILD-FAILED' and broken['retry'] is None, broken
 

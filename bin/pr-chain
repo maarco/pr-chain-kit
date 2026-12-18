@@ -4156,9 +4156,14 @@ def legacy_no_report_retry_at(n, st, history):
     if not match:
         return None
     _, agent, end = match
+    report = issue_dir(n) / "build-report.md"
+    try:  # bad bytes still mean a report was written; an unreadable file must not abort the idle pick
+        has_report = report.exists() and bool(report.read_text(errors="replace").strip())
+    except OSError:
+        return None
     if (end.get("status") != "BUILD-FAILED" or end.get("why") != st["why"]
             or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < 60
-            or ((issue_dir(n) / "build-report.md").exists() and (issue_dir(n) / "build-report.md").read_text().strip())):
+            or has_report):
         return None
     try:
         ended = time.mktime(time.strptime(st.get("updated", ""), "%Y-%m-%dT%H:%M:%S"))
