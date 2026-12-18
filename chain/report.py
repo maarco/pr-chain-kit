@@ -262,7 +262,7 @@ def git_history(checkout, branch="main", since=None):
 
 # A PR's commit on main: a squash ("Title (#N)") or a merge commit ("Merge pull request #N from owner/branch").
 PR_COMMIT = re.compile(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+)\b")
-REVERT_PR = re.compile(r"#(\d+)\b")
+REVERT_PR = re.compile(r"(?:pull request #(\d+)\b|\(#(\d+)\))", re.IGNORECASE)
 
 
 def followups(merged_prs, merged_ts, commits):
@@ -280,7 +280,7 @@ def followups(merged_prs, merged_ts, commits):
     for c in commits:
         if c["subject"].startswith("Revert"):
             for m in REVERT_PR.finditer(c["subject"]):
-                reverts[int(m.group(1))].append(c["sha"][:10])
+                reverts[int(m.group(1) or m.group(2))].append(c["sha"][:10])
     res = []
     for n in merged_prs:
         commit = by_number.get(n)

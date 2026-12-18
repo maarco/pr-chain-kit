@@ -269,6 +269,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes zero and negative ledger PR IDs from PR totals; those rows are counted as non-PR keys.
+- Revert summaries match PR-form references in commit subjects (`pull request #N` or `(#N)`); a plain issue `#N` in a title is not enough to mark that PR reverted.
 - Compute estimates are opt-in. Set `[compute] enabled = true`, choose an `instance_type`, and set `storage_gb` in
   `pr-chain.toml`; edit `chain/compute-rates.json` with `hourly_usd` per instance type and
   `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
