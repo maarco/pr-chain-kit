@@ -158,6 +158,22 @@ class ResumeOwnerContext(unittest.TestCase):
             "the second continuation on the pool thread inherited the first one's owner or scope",
         )
 
+    def test_module_owner_applies_after_a_thread_clears_its_own(self):
+        module_owner = types.SimpleNamespace(generation="module")
+        seen = []
+
+        def run():
+            pc.set_shared_owner(types.SimpleNamespace(generation="thread"))
+            pc.set_shared_owner(None)
+            pc.SHARED_OWNER = module_owner
+            seen.append(pc.current_shared_owner())
+
+        with patch.object(pc, "SHARED_OWNER", None):
+            worker = threading.Thread(target=run)
+            worker.start()
+            worker.join(2)
+        self.assertEqual(seen, [module_owner], "a thread that cleared its owner hid the module owner set after it")
+
 
 if __name__ == "__main__":
     unittest.main()

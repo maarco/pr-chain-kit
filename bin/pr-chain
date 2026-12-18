@@ -288,6 +288,7 @@ UI_RE = re.compile(CFG.ui_paths_re if CFG.ui_enabled else r"(?!)")  # [ui] enabl
 DRY = False
 SHARED_OWNER = None               # installed only after the split workflow verifies its claim
 SHARED_OWNER_CONTEXT = threading.local()
+_NO_THREAD_OWNER = object()        # this thread installed no owner (or cleared its own): the module-level SHARED_OWNER applies
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
@@ -438,7 +439,8 @@ def current_shared_owner():
 
 def _shared_owner_context():
     """Read the active claim without depending on the public accessor being patched by a test or adapter."""
-    return getattr(SHARED_OWNER_CONTEXT, "owner", SHARED_OWNER)
+    owner = getattr(SHARED_OWNER_CONTEXT, "owner", _NO_THREAD_OWNER)
+    return SHARED_OWNER if owner is _NO_THREAD_OWNER else owner
 
 
 def shared_active_worker():
@@ -473,7 +475,7 @@ def set_shared_owner(owner):
             owner.active_worker = getattr(previous, "active_worker", (None, None)) if same_generation else (None, None)
         if previous is not None and not same_generation:
             previous.active_worker = (None, None)
-        SHARED_OWNER_CONTEXT.owner = owner
+        SHARED_OWNER_CONTEXT.owner = _NO_THREAD_OWNER if owner is None else owner
         if owner is None and previous is None:
             SHARED_ACTIVE_WORKTREE = None
             SHARED_ACTIVE_AGENT_PID = None
