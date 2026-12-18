@@ -5321,6 +5321,7 @@ def shared_resume_all(a):
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
+    claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
     try:
         from types import SimpleNamespace
 
@@ -5332,6 +5333,8 @@ def shared_resume_all(a):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
+            if state.get("status") == "BATCH-READY":
+                claimed_ready.add(number)
             if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch" and not DRY:
                 local_path = state_path(number)
                 if local_path.exists():
@@ -5359,7 +5362,9 @@ def shared_resume_all(a):
                     note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
                     # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
                     result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
-                elif branch_head(info) != state.get("gate_head"):
+                elif branch_head(info) != state.get("gate_head") or number not in claimed_ready:
+                    if number not in claimed_ready:
+                        log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
                     result = run_chain(number, a, entry="resume", context=resume_context)
                 else:
                     # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
