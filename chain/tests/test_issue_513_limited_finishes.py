@@ -27,6 +27,7 @@ def boom(ctx, args):
 
 chain_steps.STEPS["boom_513"] = boom
 real_visibility = shared_steps._visibility
+real_finish = shared_steps.finish
 shared_steps.before_node = lambda ctx, node: True
 shared_steps.finish = lambda ctx, status, end: finished.append((status, ctx.why)) or status
 pc = SimpleNamespace(LIM={"max_steps": 50}, cap_stop=lambda pr: None, log=logs.append,
@@ -64,5 +65,19 @@ owner = SimpleNamespace(kind="pr", authority=None, snapshot=None)
 vctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, log=logs.append), shared=SimpleNamespace(config={"github": {}}))
 real_visibility(vctx, owner, "complete:g:RECOVERY-RETRY", stage="parked", message="ended")
 assert event_calls == ["complete:g:RECOVERY-RETRY"], event_calls
+
+# Any other GitHub read inside finish() (the final pr_info, a park) can hit the same pause. It must take finish's
+# recoverable path (owner deactivated, RECOVERY-RETRY) and leave the Limited on ctx so the run still stops LIMITED.
+def paused_verify(*a):
+    raise lim
+
+
+fowner = SimpleNamespace(kind="pr", number=7, generation="g", run_id="r", resource="res", stopped=False,
+                         authority=SimpleNamespace(verify=paused_verify))
+fctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, log=logs.append, set_shared_owner=lambda o: None), why="",
+                       shared=SimpleNamespace(owner=fowner, config={"github": {}}, verified=True))
+assert real_finish(fctx, "LAND-STOPPED", {}) == "RECOVERY-RETRY"
+assert fowner.stopped and fctx.shared.owner is None, "finish must deactivate the owner"
+assert getattr(fctx, "limited", None) is lim, "the run must still stop LIMITED after finish"
 
 print("test_issue_513_limited_finishes: ok")
