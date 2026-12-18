@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import config
+from github import Limited
 
 
 class SharedStepError(RuntimeError):
@@ -481,7 +482,13 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
                 return
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
-    visibility.event(event_id, stage=stage, message=message, fields=fields)
+    try:
+        visibility.event(event_id, stage=stage, message=message, fields=fields)
+    except Limited as exc:
+        # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
+        # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
+        ctx.pc.log(f"visibility event {event_id[:60]} skipped: {exc}")
+        return
     if heartbeat and message:
         owner.last_progress_comment = now
 
@@ -1162,7 +1169,14 @@ def remote_resume_candidates(ctx):
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
     if not statuses:
-        statuses = {"AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "READY", "BATCH-READY"}
+        statuses = {
+            "AWAIT-HUMAN",
+            "WAITING-CI",
+            "LAND-STOPPED",
+            "READY",
+            "BATCH-READY",
+            "RECOVERY-RETRY",
+        }
     if getattr(getattr(ctx.pc, "CFG", None), "land_mode", None) == "batch":
         statuses.discard("BATCH-READY")
     authority = _authority(ctx)
@@ -1586,6 +1600,25 @@ def _wake_satisfied(ctx, selected, snapshot):
         except (OSError, ValueError):
             return True, False
     status = state.get("status")
+    if (
+        status == "RECOVERY-RETRY"
+        and snapshot.record.resource.kind.value == "pr"
+    ):
+        if isinstance(selected, dict) and selected.get("requested") is True:
+            return True, True
+        saved_head = state.get("head")
+        if not isinstance(saved_head, str) or not saved_head:
+            return True, False
+        try:
+            info = ctx.pc.pr_info(selected["number"], fresh=True)
+            current_head = ctx.pc.branch_head(info)
+            return True, (
+                isinstance(current_head, str)
+                and bool(current_head)
+                and current_head != saved_head
+            )
+        except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed head
+            return True, False
     if status == "READY":
         return True, ctx.external_entry in ("resume", "land") or bool(
             selected.get("requested")
@@ -2757,6 +2790,12 @@ def shared_resume_dispatch(ctx, args):
         ctx.prev = {}
         ctx.shared.resume_status = None
         return "new_pr"
+    if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unapproved"):
+        # The resume pass found no shared claim waiting at BATCH-READY for this head: the local save alone is no approval (#497).
+        ctx.why = "saved BATCH-READY is not backed by a shared claim for this head; restarting review on the current head"
+        ctx.prev = {}
+        ctx.shared.resume_status = None
+        return "new_pr"
     evidence = restored.get("gate_evidence")
     if isinstance(evidence, dict) and evidence.get("screenshot_head") not in (None, current_head):
         # An agent screenshot decision is a separate proof and cannot survive a head change.
@@ -3024,7 +3063,9 @@ def finish(ctx, status, end):
                     )
                     if updated_at is not None and updated_at > 0:
                         wake_updated_at_utc_ms = int(updated_at * 1000)
-                except Exception:  # noqa: BLE001 -- provider metadata failures leave the wake unconfirmed
+                except (Exception, Limited) as exc:  # noqa: BLE001 -- provider metadata failures leave the wake unconfirmed
+                    if isinstance(exc, Limited):
+                        ctx.limited = exc  # the engine stops the run LIMITED after finish (#513)
                     updated_at = None
                 if wake_updated_at_utc_ms is None:
                     ctx.pc.log(
@@ -3066,7 +3107,9 @@ def finish(ctx, status, end):
             pass
         _deactivate(ctx)
         return status
-    except Exception as exc:  # noqa: BLE001 -- finalization spans remote publication and authority transports
+    except (Exception, Limited) as exc:  # noqa: BLE001 -- finalization spans remote publication and authority transports
+        if isinstance(exc, Limited):
+            ctx.limited = exc  # a BaseException; the engine stops the run LIMITED after finish (#513)
         ctx.pc.log(
             f"shared finalization failed for {owner.kind} #{owner.number}: {str(exc)[:160]}"
         )

@@ -29,6 +29,7 @@ if Path("/proc/self/environ").exists():
         for env, expected in (
             ({"HOME": str(home), "PR_CHAIN_CONFIG": "~/.config/pr-chain/config/config.json"}, "home/repo"),
             ({"HOME": str(home), "XDG_CONFIG_HOME": "xdg"}, "xdg/repo"),
+            ({"HOME": str(home), "PR_CHAIN_CONFIG": "~/.config/pr-chain/pr-chain.toml"}, "home/repo"),
         ):
             proc = subprocess.Popen([sys.executable, "bin/pr-chain", "run", "6"], cwd=base, env=env)
             try:
