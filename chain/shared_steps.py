@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import config
+from github import Limited
 
 
 class SharedStepError(RuntimeError):
@@ -481,7 +482,13 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
                 return
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
-    visibility.event(event_id, stage=stage, message=message, fields=fields)
+    try:
+        visibility.event(event_id, stage=stage, message=message, fields=fields)
+    except Limited as exc:
+        # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
+        # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
+        ctx.pc.log(f"visibility event {event_id[:60]} skipped: {exc}")
+        return
     if heartbeat and message:
         owner.last_progress_comment = now
 
@@ -3054,7 +3061,9 @@ def finish(ctx, status, end):
                     )
                     if updated_at is not None and updated_at > 0:
                         wake_updated_at_utc_ms = int(updated_at * 1000)
-                except Exception:  # noqa: BLE001 -- provider metadata failures leave the wake unconfirmed
+                except (Exception, Limited) as exc:  # noqa: BLE001 -- provider metadata failures leave the wake unconfirmed
+                    if isinstance(exc, Limited):
+                        ctx.limited = exc  # the engine stops the run LIMITED after finish (#513)
                     updated_at = None
                 if wake_updated_at_utc_ms is None:
                     ctx.pc.log(
@@ -3096,7 +3105,9 @@ def finish(ctx, status, end):
             pass
         _deactivate(ctx)
         return status
-    except Exception as exc:  # noqa: BLE001 -- finalization spans remote publication and authority transports
+    except (Exception, Limited) as exc:  # noqa: BLE001 -- finalization spans remote publication and authority transports
+        if isinstance(exc, Limited):
+            ctx.limited = exc  # a BaseException; the engine stops the run LIMITED after finish (#513)
         ctx.pc.log(
             f"shared finalization failed for {owner.kind} #{owner.number}: {str(exc)[:160]}"
         )

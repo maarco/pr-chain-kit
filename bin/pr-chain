@@ -3660,6 +3660,9 @@ def land(pr, head, reviewer, approve_only=False):
     p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "land_pr.py"), str(pr), head, approver, head, reviewer,
            *(["--approve-only"] if approve_only else []), *(["--batch"] if batch_pr_reason(pr) else []), timeout=1500, **helper_options)
     ledger(pr=pr, stage="approve" if approve_only else "land", rc=p.returncode, tail=(p.stdout + p.stderr)[-400:])
+    limited = re.search(r"^RESULT: LIMITED until=(\d+)$", p.stdout, re.MULTILINE)
+    if p.returncode == github.EX_LIMITED and limited:  # GitHub paused us: end LIMITED and land after the block (#513)
+        raise github.Limited("land", int(limited.group(1)))
     if p.returncode:
         return "LAND-FAILED: " + (p.stdout + p.stderr)[-200:]
     if approve_only:
