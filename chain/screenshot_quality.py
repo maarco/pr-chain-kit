@@ -6,11 +6,27 @@ from pathlib import Path
 
 # Bit depths the PNG spec allows for each color type (0 gray, 2 RGB, 3 palette, 4 gray+alpha, 6 RGBA).
 VALID_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+# Adam7 passes as (x start, y start, x step, y step). A pass with no pixels has no scanlines and no filter bytes.
+ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+BLANK_REASON = "blank or unreadable"
+UNCHECKED_REASON = "screenshot format not checkable (16-bit or interlaced PNG); re-shoot as an 8-bit non-interlaced PNG"
+
+
+def expected_data_size(width, height, bits_per_pixel, interlace):
+    """Bytes the decompressed data must hold: a filter byte per scanline plus packed pixels, one set per Adam7 pass."""
+    passes = ADAM7 if interlace else ((0, 0, 1, 1),)
+    total = 0
+    for x0, y0, dx, dy in passes:
+        pass_width = (max(0, width - x0) + dx - 1) // dx
+        pass_height = (max(0, height - y0) + dy - 1) // dy
+        if pass_width and pass_height:
+            total += pass_height * (1 + (pass_width * bits_per_pixel + 7) // 8)
+    return total
 
 
 def screenshot_color_count(path, limit=5):
-    """Count visible colors, stopping at limit. 0 for a malformed or blank PNG; None for a valid PNG this reader does
-    not decode (bit depth other than 8, or Adam7 interlace). Callers must treat None as not blank."""
+    """Count visible colors, stopping at limit. 0 for a malformed, truncated or blank PNG; None for a valid PNG this reader
+    does not decode (bit depth other than 8, or Adam7 interlace). Callers must treat None as not acceptable evidence."""
     try:
         data = Path(path).read_bytes()
         if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -71,12 +87,12 @@ def screenshot_color_count(path, limit=5):
                 or bit_depth not in VALID_DEPTHS.get(color_type, ()) or channels is None or not image_data):
             return 0
         raw = zlib.decompress(image_data)
+        if len(raw) < expected_data_size(width, height, channels * bit_depth, interlace):
+            return 0
         if bit_depth != 8 or interlace:
-            # ponytail: 16-bit, 1/2/4-bit and Adam7 PNGs are not decoded, so a blank one of those passes; decode them if that matters
+            # ponytail: 16-bit, 1/2/4-bit and Adam7 PNGs are not decoded, so they come back None and callers hold them; decode them if the shooter has to produce them
             return None
         row_size = width * channels
-        if len(raw) < height * (row_size + 1):
-            return 0
 
         colors = set()
         previous = bytearray(row_size)
@@ -146,7 +162,23 @@ def screenshot_color_count(path, limit=5):
         return 0
 
 
+def screenshot_problems(shots):
+    """Map each PNG name that cannot pass as evidence to its reason. None (a valid PNG this reader cannot decode) is never
+    blank and never accepted: it gets UNCHECKED_REASON, so the gate and the review hold it."""
+    problems = {}
+    for path in sorted(Path(shots).glob("*.png")):
+        count = screenshot_color_count(path)
+        if count is None:
+            problems[path.name] = UNCHECKED_REASON
+        elif count < 5:
+            problems[path.name] = BLANK_REASON
+    return problems
+
+
+def describe_problems(problems):
+    return "; ".join(f"{name}: {reason}" for name, reason in problems.items())
+
+
 def blank_screenshots(shots):
     """Return PNG names with fewer than five visible colors or an unreadable image. An unknown (None) image is not blank."""
-    counts = [(path.name, screenshot_color_count(path)) for path in sorted(Path(shots).glob("*.png"))]
-    return [name for name, count in counts if count is not None and count < 5]
+    return [name for name, reason in screenshot_problems(shots).items() if reason == BLANK_REASON]

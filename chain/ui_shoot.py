@@ -25,6 +25,7 @@ out.mkdir(parents=True, exist_ok=True)
 overflow = {}
 retried = []
 blank = []
+unchecked = []
 with sync_playwright() as p:
     br = p.chromium.launch()
     for route in [r for r in a.routes.split(",") if r]:
@@ -49,16 +50,21 @@ with sync_playwright() as p:
                     image = out / f"{key}.png"
                     pg.screenshot(path=str(image), animations="disabled")
                     count = screenshot_color_count(image)
-                    if count is None or count >= 5:  # None: a PNG this reader cannot decode is not blank
+                    if count is not None and count >= 5:  # None: a PNG this reader cannot decode is re-shot like a blank one
                         break
                     if attempt:
-                        blank.append(key)
+                        (unchecked if count is None else blank).append(key)
                 ctx.close()
     br.close()
 (out / "overflow.json").write_text(json.dumps(overflow, indent=1))
 if retried:
-    (out / "screenshot-retries.json").write_text(json.dumps({"retried": retried, "blank": blank}, indent=1))
+    (out / "screenshot-retries.json").write_text(
+        json.dumps({"retried": retried, "blank": blank, "unchecked": unchecked}, indent=1)
+    )
 print(json.dumps({"shots": len(overflow), "overflowing": [k for k, v in overflow.items() if v],
-                  "retried": retried, "blank": blank}))
-if blank:
-    raise SystemExit(f"blank screenshots after one retry: {', '.join(blank)}")
+                  "retried": retried, "blank": blank, "unchecked": unchecked}))
+if blank or unchecked:
+    raise SystemExit("; ".join(part for part in (
+        f"blank screenshots after one retry: {', '.join(blank)}" if blank else "",
+        f"format not checkable after one retry (16-bit or interlaced PNG): {', '.join(unchecked)}" if unchecked else "",
+    ) if part))
