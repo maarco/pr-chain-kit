@@ -64,6 +64,31 @@ def main():
         assert rejected(lambda: shared_worker._validate_worker_commit_history(
             repo, edit, leak, (), max_file_bytes=1 << 20)), \
             "worker commit accepted with a new secret-like string"
+
+        merge_repo = Path(tmp) / "merge"
+        merge_repo.mkdir()
+        git(merge_repo, "init", "-q")
+        git(merge_repo, "config", "user.email", "t@example.invalid")
+        git(merge_repo, "config", "user.name", "t")
+        merge_base = commit(merge_repo, "baseline\n", "base")
+        prefix = "AKIA" + "ABCDEFGH"
+        suffix = "IJKLMNOP"
+        git(merge_repo, "checkout", "-q", "-b", "left")
+        commit(merge_repo, prefix, "left fragment")
+        git(merge_repo, "checkout", "-q", "-b", "right", merge_base)
+        commit(merge_repo, suffix, "right fragment")
+        git(merge_repo, "checkout", "-q", "left")
+        merge = subprocess.run(
+            ["git", "-C", str(merge_repo), "merge", "--no-commit", "--no-ff", "right"],
+            capture_output=True,
+            text=True,
+        )
+        assert merge.returncode == 1, merge.stderr
+        merge_head = commit(merge_repo, FAKE_KEY, "merge key")
+        assert len(git(merge_repo, "rev-list", "--parents", "-n", "1", merge_head).split()) == 3
+        assert rejected(lambda: shared_worker._validate_worker_commit_history(
+            merge_repo, merge_base, merge_head, (), max_file_bytes=1 << 20)), \
+            "worker merge accepted a new key assembled across parent contents"
     print("test_issue_517_inherited_fixture_secrets: ok")
 
 
