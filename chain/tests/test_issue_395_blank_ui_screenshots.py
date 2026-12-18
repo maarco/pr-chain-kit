@@ -250,7 +250,7 @@ def test_human_gate_does_not_publish_alpha_varied_blank_screenshots():
         _test_human_gate_does_not_publish_blank_screenshots(Path(directory), transparent_white_png())
 
 
-def test_cached_pass_with_blank_screenshot_is_rejected():
+def test_cached_pass_with_blank_screenshot_is_left_alone_under_dry_run():
     with tempfile.TemporaryDirectory() as directory:
         tmp_path = Path(directory)
         chain = load_chain(tmp_path)
@@ -263,6 +263,33 @@ def test_cached_pass_with_blank_screenshot_is_rejected():
         verdict_path = review / "ui-verdict.md"
         verdict_path.write_text(f"PASS\nhead {head}\nSummary: rendered")
         (shots / "screen.png").write_bytes(solid_png())
+        chain.pr_info = lambda _pr: {
+            "title": "UI change", "body": "", "files": [], "closingIssuesReferences": [],
+        }
+        chain.fetch = lambda _info: "main"
+        chain.has_readonly_proof = lambda *_args: True
+        result = chain.ui_review(
+            7, 1, head, types.SimpleNamespace(ui_model="vision", no_post=True)
+        )
+
+        assert result[0] == "DRY", f"dry run on a cached blank PASS returned {result[0]}"
+        assert verdict_path.read_text() == f"PASS\nhead {head}\nSummary: rendered", "dry run rewrote the cached verdict"
+
+
+def test_cached_pass_with_blank_screenshot_is_rejected_when_no_retry_is_left():
+    with tempfile.TemporaryDirectory() as directory:
+        tmp_path = Path(directory)
+        chain = load_chain(tmp_path)
+        chain.WORK = tmp_path / "work"
+        chain.DRY = False
+        head = "h" * 40
+        review = chain.WORK / "prs" / "7" / "r1-ui"
+        shots = review / "shots"
+        shots.mkdir(parents=True)
+        verdict_path = review / "ui-verdict.md"
+        verdict_path.write_text(f"PASS\nhead {head}\nSummary: rendered")
+        (shots / "screen.png").write_bytes(solid_png())
+        (shots / "screenshot-retries.json").write_text('{"retried": ["screen"]}')
         chain.pr_info = lambda _pr: {
             "title": "UI change", "body": "", "files": [], "closingIssuesReferences": [],
         }
@@ -483,7 +510,8 @@ if __name__ == "__main__":
     test_unretried_blank_screenshot_still_gets_one_retry()
     test_human_gate_does_not_publish_blank_screenshots()
     test_human_gate_does_not_publish_alpha_varied_blank_screenshots()
-    test_cached_pass_with_blank_screenshot_is_rejected()
+    test_cached_pass_with_blank_screenshot_is_left_alone_under_dry_run()
+    test_cached_pass_with_blank_screenshot_is_rejected_when_no_retry_is_left()
     test_cached_blank_pass_is_reshot_when_retry_is_unused()
     test_cached_pass_retries_untried_blank_when_another_blank_was_retried()
     test_human_gate_does_not_publish_malformed_screenshots()
