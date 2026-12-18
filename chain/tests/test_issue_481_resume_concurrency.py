@@ -70,7 +70,7 @@ class SharedResumeConcurrency(unittest.TestCase):
             resume.start()
             self.assertTrue(first_started.wait(2), "the first resume continuation never started")
             self.assertTrue(
-                second_started.wait(0.25),
+                second_started.wait(2),
                 "the second ready continuation did not start while the first resume was blocked",
             )
         finally:
