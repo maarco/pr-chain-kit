@@ -26,8 +26,9 @@ runtime = "docker"
 
 Opt in per stage by setting `egress_allowlist` in a named `[agent.sandbox_profiles]` profile and assigning it in
 `[agent.stage_profiles]`. This requires `[runner].type = "container"`. An omitted field keeps the existing
-container networking; `egress_allowlist = []` denies every destination. Entries are exact public DNS names or
-public IP addresses, with no wildcard support. HTTPS CONNECT on port 443 is allowed only to listed names. The
+container networking; `egress_allowlist = []` denies every destination. Entries are exact public DNS names, with no
+wildcard support. IP address entries are accepted, but a TLS client sends no server name for an IP address, so
+those tunnels are denied. HTTPS CONNECT on port 443 is allowed only to listed names. The
 proxy resolves each name itself and refuses the connection if any returned address is private, reserved,
 loopback, link-local, or otherwise non-public.
 
