@@ -90,7 +90,8 @@ class ResumeLane(unittest.TestCase):
         out = resume_pass(self.work, {412: pr(isDraft=True)}, remote=[(412, saved)])
         self.assertEqual(out["chain"], [])
         self.assertEqual(out["needs_person_rows"], 1)
-        self.assertEqual(json.loads(pc.state_path(412).read_text())["status"], "NEEDS-PERSON")
+        state_path = self.work / "prs" / "412" / "STATE.json"
+        self.assertEqual(json.loads(state_path.read_text())["status"], "NEEDS-PERSON")
 
     def test_malformed_local_cache_recovers_from_remote_batch_ready_state(self):
         path = self.work / "prs" / "412" / "STATE.json"
