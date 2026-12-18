@@ -257,8 +257,34 @@ def fold_main(ctx, args):
         ctx.head = _head(ctx)
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
         base_ref = pc.base_remote_ref()
-        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
-                          f"merge {base_ref}, reproduce, fix; say BLOCKED when {pc.CFG.branch} alone fails the same way\n"
+        fold_test_results = []
+        for line in str(folded).splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(event, dict) and event.get("stage") == "fold-test-result"
+                    and isinstance(event.get("test"), str)
+                    and event.get("result") in ("timeout", "failed")):
+                fold_test_results.append(event)
+        if fold_test_results:
+            findings = []
+            for event in fold_test_results:
+                test = event["test"]
+                if event["result"] == "timeout":
+                    findings.append(f"- P1 fold-timeout:{test} - {test} timed out on its isolated fold retry after "
+                                    f"{base_ref} was merged; rerun and fix it, or say BLOCKED when "
+                                    f"{pc.CFG.branch} alone times out the same way")
+                else:
+                    findings.append(f"- P1 fold-test:{test} - {test} still failed on its isolated fold retry after "
+                                    f"{base_ref} was merged; reproduce and fix it, or say BLOCKED when "
+                                    f"{pc.CFG.branch} alone fails the same way")
+            finding_text = "\n".join(findings) + "\n"
+        else:
+            finding_text = (f"- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
+                            f"merge {base_ref}, reproduce, fix; say BLOCKED when "
+                            f"{pc.CFG.branch} alone fails the same way\n")
+        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n" + finding_text
                           + "\n".join("    " + ln for ln in str(folded).splitlines()[-40:]) + "\n")
         ctx.verdict, ctx.src = "FAIL", "review replaced by red tests in the fold"
         return "dry" if _verdict(ctx) else "tests_red"

@@ -59,6 +59,8 @@ def branch(name, text):
     (seed / "src").mkdir(exist_ok=True)
     (seed / "src" / "lib.rs").write_text(text)
     (seed / "src" / "notes.txt").write_text("n\n")
+    test = seed / "tests/test_flaky.py"
+    test.write_text(test.read_text() + f"# changed by {name}\n")
     g("add", "-A")
     g("commit", "-q", "-m", name)
     g("push", "-q", "origin", name)
@@ -91,7 +93,7 @@ settings["repo"] = {**settings["repo"], "slug": "o/r", "default_branch": "main",
 settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
 settings["merge_checks"] = [{
     "name": "python-suite",
-    "match": ["*.rs"],
+    "match": ["*.py"],
     "cmd": ["sh", "-c", "python -B ./tests/test_flaky.py || { rc=$?; echo FAILED ./tests/test_flaky.py exit $rc; exit $rc; }"],
     "timeout": 30,
 }]

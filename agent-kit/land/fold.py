@@ -182,6 +182,79 @@ def configured_checks():
         files = [f for f in changed if (WT / f).exists() and any(fnmatch.fnmatch(f, m) or fnmatch.fnmatch(pathlib.Path(f).name, m) for m in c["match"])]
         if not files:
             continue
+        if c["name"] == "python-suite":
+            # The full suite runs in required CI after the fold is pushed. Locally, run only test scripts
+            # changed by this PR; source-only changes must not pay for the whole suite on every fold.
+            test_files = list(dict.fromkeys(pathlib.Path(f) for f in files
+                                            if pathlib.Path(f).name.startswith("test_")
+                                            and pathlib.Path(f).suffix == ".py"))
+            if not test_files:
+                print("python-suite: full suite deferred to CI")
+                continue
+
+            def command_for(path):
+                test_arg = f"./{path}"
+                if any("{files}" in arg for arg in c["cmd"]):
+                    return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg) for arg in c["cmd"]]
+                return ["python", "-B", test_arg]
+
+            def captured(exc):
+                output = exc.stdout or b""
+                return output.decode(errors="replace") if isinstance(output, bytes) else output
+
+            suite_deadline = time.monotonic() + c["timeout"]
+            failed = None
+            for path in test_files:
+                display = f"./{path}"
+                remaining = suite_deadline - time.monotonic()
+                if remaining <= 0:
+                    bad.append(f"python-suite: check timed out before running {display}; remaining changed tests are deferred to CI")
+                    break
+                try:
+                    first = dev_run(*command_for(path), check=False, env=env, timeout=remaining, merge_output=True)
+                    first_output = first.stdout.strip()
+                    first_timeout = first.returncode == 124
+                    first_code = first.returncode
+                except subprocess.TimeoutExpired as exc:
+                    first_output = captured(exc).strip()
+                    first_timeout = True
+                    first_code = 124
+                if first_code == 0:
+                    print("python-suite:", first_output.splitlines()[-1] if first_output else f"{path} passed")
+                    continue
+                failed = (path, display, first_output, f"FAILED {display} exit {first_code}", first_timeout)
+                break
+
+            if failed is None:
+                continue
+            path, display, first_output, first_marker, first_timeout = failed
+            retry_deadline = time.monotonic() + c["timeout"]
+            retry_remaining = retry_deadline - time.monotonic()
+            try:
+                if retry_remaining <= 0:
+                    raise subprocess.TimeoutExpired(command_for(path), c["timeout"], output="")
+                retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining, merge_output=True)
+                retry_output = retry.stdout.strip()
+                retry_timeout = retry.returncode == 124
+                retry_code = retry.returncode
+                retry_marker = retry_output.splitlines()[-1] if retry_output else f"exit {retry_code}"
+            except subprocess.TimeoutExpired as exc:
+                retry_output = captured(exc).strip()
+                retry_timeout = True
+                retry_code = 124
+                retry_marker = f"timed out after {c['timeout']} s"
+
+            if retry_code == 0:
+                print(json.dumps({"stage": "fold-flake", "test": f"./{path}", "first": first_marker,
+                                  "retry": retry_marker}))
+                continue
+
+            result = "timeout" if first_timeout or retry_timeout else "failed"
+            bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\nRerun {display}: {retry_marker}\n"
+                       f"{retry_output[-600:]}")
+            bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": result,
+                                   "first": first_marker, "retry": retry_marker}))
+            continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
         try:
             t = dev_run(*cmd, check=False, env=env, timeout=c["timeout"], merge_output=True)
