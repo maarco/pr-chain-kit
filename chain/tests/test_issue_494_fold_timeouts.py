@@ -162,13 +162,13 @@ def fold_events(stdout):
     return events
 
 
-# A configured cmd without {files} is a fixed command: it runs unchanged for a changed test file.
-settings["merge_checks"][0]["cmd"] = ["sh", "-c", "echo CUSTOM-CMD-RAN; exit 0"]
+# A configured cmd without {files} is a whole-suite command: the fold still runs only the changed test file.
+settings["merge_checks"][0]["cmd"] = ["sh", "-c", "echo WHOLE-SUITE-RAN; exit 0"]
 config = fixture_config.make(settings)
 r = fold("test-timeout", FLAKE_STATE=str(tmp / "unused-state"))
 check(
-    "configured cmd without {files} runs unchanged for a changed test file",
-    r.returncode == 0 and "CUSTOM-CMD-RAN" in r.stdout,
+    "a whole-suite cmd without {files} is not run; the changed test file runs on its own",
+    "WHOLE-SUITE-RAN" not in r.stdout and "test_timeout.py" in r.stdout,
     f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
 )
 

@@ -272,7 +272,7 @@ def fold_main(ctx, args):
             for event in fold_test_results:
                 test = event["test"]
                 if event["result"] == "timeout":
-                    findings.append(f"- P1 fold-timeout:{test} - {test} timed out on its isolated fold retry after "
+                    findings.append(f"- P1 fold-timeout:{test} - {test} did not finish in the fold after "
                                     f"{base_ref} was merged; rerun and fix it, or say BLOCKED when "
                                     f"{pc.CFG.branch} alone times out the same way")
                 else:

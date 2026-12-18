@@ -191,14 +191,16 @@ def configured_checks():
             if not test_files:
                 print("python-suite: full suite deferred to CI")
                 continue
-        if c["name"] == "python-suite" and any("{files}" in arg for arg in c["cmd"]):
-            # Only a cmd with {files} is split into one run per changed test file. Any other cmd is a fixed
-            # command: it runs unchanged in the generic path below.
+        if c["name"] == "python-suite":
+            # One run per changed test file. A cmd with {files} runs with that file; any other cmd is a
+            # whole-suite command (the suite belongs to required CI), so each file runs as a standalone script.
 
             def command_for(path, check_config=c):
                 test_arg = f"./{path}"
-                return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg)
-                        for arg in check_config["cmd"]]
+                if any("{files}" in arg for arg in check_config["cmd"]):
+                    return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg)
+                            for arg in check_config["cmd"]]
+                return ["python", "-B", test_arg]
 
             def captured(exc):
                 output = exc.stdout or b""
