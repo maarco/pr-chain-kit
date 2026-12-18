@@ -340,10 +340,8 @@ class GitPushRefStore:
         env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
         # start_new_session drops the controlling tty, so a prompt would fail oddly: make "never prompt" explicit.
         env.setdefault("GIT_TERMINAL_PROMPT", "0")
-        # BatchMode makes ssh fail instead of waiting on a passphrase or host-key question.
-        # ponytail: GIT_SSH_COMMAND outranks core.sshCommand, so a repo-configured core.sshCommand is bypassed here
-        if "GIT_SSH_COMMAND" not in env and "GIT_SSH" not in env:
-            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
+        # No GIT_SSH_COMMAND default: it would override a host's core.sshCommand. Without a controlling
+        # terminal (own session) ssh cannot prompt, and the timeout bounds anything else.
         # Own process group, so a timeout also kills git's transport child (git-remote-https, ssh).
         proc = subprocess.Popen(
             command,

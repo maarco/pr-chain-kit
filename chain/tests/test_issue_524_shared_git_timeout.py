@@ -220,9 +220,10 @@ class GitEnvironmentTest(unittest.TestCase):
         for name in ("GIT_TERMINAL_PROMPT", "GIT_SSH_COMMAND", "GIT_SSH"):
             os.environ.pop(name, None)
 
-    def test_unattended_git_is_told_not_to_prompt_and_to_use_batch_ssh(self) -> None:
+    def test_unattended_git_is_told_not_to_prompt(self) -> None:
         result = self.store._git("fetch", "origin")
-        self.assertEqual(result.stdout.strip(), "0|ssh -o BatchMode=yes|")
+        # GIT_SSH_COMMAND stays unset so a host's core.sshCommand keeps working.
+        self.assertEqual(result.stdout.strip(), "0||")
 
     def test_caller_prompt_and_ssh_settings_are_kept(self) -> None:
         for env, expected in (
