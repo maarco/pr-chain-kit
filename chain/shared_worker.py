@@ -43,7 +43,7 @@ _SECRET_NAMES = frozenset({
 })
 _MODEL_AUTH_ENV = frozenset({
     "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "AZURE_OPENAI_API_KEY", "GOOGLE_API_KEY",
-    "GEMINI_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "COHERE_API_KEY",
+    "GEMINI_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "COHERE_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
 })
 _SECRET_FILE = re.compile(r"(?i)(^|[/\\])(?:\.env(?:\.|$)|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)$|.*\.(?:pem|key|p12|pfx))")
 _CONTROLLER_NAMES = frozenset({

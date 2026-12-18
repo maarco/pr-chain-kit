@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
@@ -15,6 +17,8 @@ import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import fixture_config
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 for import_path in (str(ROOT), str(ROOT / "chain")):
@@ -372,6 +376,75 @@ class ContainerEgressWorkerTest(unittest.TestCase):
                          and call[call.index("--name") + 1].startswith("pr-chain-egress-proxy-"))
             self.assertIn(["rm", "-f", proxy], calls)
             self.assertIn(["network", "rm", network], calls)
+
+
+    def test_egress_worker_docker_args_carry_no_model_credential_name_or_value(self) -> None:
+        names = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY",
+                 "AZURE_OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+                 "MISTRAL_API_KEY", "COHERE_API_KEY")
+        with tempfile.TemporaryDirectory(prefix="egress-worker-") as temp:
+            directory = pathlib.Path(temp)
+            log, env, sandbox = self._setup(directory)
+            sandbox.env = {"PATH": "/usr/bin", **{name: f"fixture-{name.lower()}" for name in names}}
+            with patch.dict(os.environ, env), _supervisor_stub():
+                os.environ.pop("DOCKER_CONTEXT", None)
+                worker = shared_worker.start_container_worker(
+                    sandbox, runtime="docker", image="agent:latest", network="bridge",
+                    egress_allowlist=("api.example.com",),
+                )
+            argv = json.loads(worker.spec_path.read_text(encoding="utf-8"))["argv"]
+            everything = json.dumps(argv) + json.dumps(_docker_calls(log))
+            for name in names:
+                self.assertFalse(any(arg.partition("=")[0] == name for arg in argv), name)
+                self.assertNotIn(f"fixture-{name.lower()}", everything, name)
+
+
+class EgressModelRefusalTest(unittest.TestCase):
+    """An egress profile refuses an agent stage whose model needs a credential, before any worker starts."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+        loader = importlib.machinery.SourceFileLoader("prchain_egress_refusal_test", str(ROOT / "bin" / "pr-chain"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        cls.pc = importlib.util.module_from_spec(spec)
+        loader.exec_module(cls.pc)
+
+    def test_egress_profile_refuses_agent_stage_that_needs_a_model_credential(self) -> None:
+        pc = self.pc
+        profile = {"name": "build-egress", "egress_allowlist": ("api.example.com",)}
+        cfg = SimpleNamespace(
+            runner={"type": "container", "image": "agent:latest"}, supervised_controls=False,
+            recover_runs=False, compute_enabled=False, agent_env=[], env_allowlist=None,
+        )
+        with tempfile.TemporaryDirectory(prefix="egress-refusal-") as temp:
+            root = pathlib.Path(temp)
+            workspace = root / "worktree"
+            workspace.mkdir()
+            subprocess.run(["git", "-C", str(workspace), "init", "-q"], check=True)
+            outdir = root / "stage"
+            outdir.mkdir()
+            brief = outdir / "brief.md"
+            brief.write_text("fixture task\n", encoding="utf-8")
+            with patch.object(pc, "CFG", cfg), patch.object(pc, "cfg_snapshot", return_value={}), \
+                    patch.object(pc, "runner", return_value=("claude", "fixture-model")), \
+                    patch.object(pc, "kind_for_model", return_value="claude"), \
+                    patch.object(pc, "provider_for_model", return_value=("anthropic", None)), \
+                    patch.object(pc, "agent_cmd", return_value=[sys.executable, "-c", "pass"]), \
+                    patch.object(pc, "ledger", return_value=None), \
+                    patch("shared_worker.current_runner_supported"), \
+                    patch("shared_worker.start_container_worker") as start:
+                result = pc._run_shared_agent(
+                    "build", "claude-fixture", brief, workspace, outdir, 7, None, profile,
+                    {"PATH": "/usr/bin"}, "fixture prompt",
+                )
+        start.assert_not_called()
+        self.assertEqual(result["rc"], 125)
+        self.assertEqual(
+            result["sandbox_error"],
+            "sandbox profile build-egress uses egress_allowlist, which carries no model credentials; "
+            "use it only for command stages",
+        )
 
 
 if __name__ == "__main__":

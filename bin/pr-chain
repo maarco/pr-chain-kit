@@ -1988,6 +1988,11 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         egress_allowlist = profile.get("egress_allowlist") if profile else None
         if egress_allowlist is not None and runner_type != "container":
             raise WorkerIsolationError("sandbox profile egress_allowlist requires [runner].type = 'container'")
+        if egress_allowlist is not None and command_template(model) is None:
+            raise WorkerIsolationError(
+                f"sandbox profile {profile['name']} uses egress_allowlist, which carries no model credentials; "
+                "use it only for command stages"
+            )
         container_runtime = str(runner_config.get("runtime", "docker"))
         container_template = None
         if runner_type == "container":
