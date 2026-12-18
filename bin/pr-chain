@@ -5379,20 +5379,10 @@ def shared_resume_all(a):
                     # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
                     result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
                 elif number not in claimed_ready:
-                    # The chain's dispatch reads the local status and would route BATCH-READY to landing: clear it first.
-                    # A state file that cannot be rewritten raises, so this pull request does not run this pass (#497).
-                    local = json.loads(state_path(number).read_text())
-                    if DRY:  # a dry run writes nothing, so the status cannot be cleared: not resumed
-                        log(f"#{number} dry run: BATCH-READY save has no shared claim; not resumed")
-                        result = "IDLE"
-                    elif not isinstance(local, dict) or local.get("status") != "BATCH-READY":
-                        log(f"#{number} local state changed during this pass; the next pass reads it again")
-                        result = "RECOVERY-RETRY"
-                    else:
-                        log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
-                        cleared = {k: v for k, v in local.items() if k != "status"}
-                        write_json_atomic(state_path(number), {**cleared, "updated": now()}, indent=1)
-                        result = run_chain(number, a, entry="resume", context=resume_context)
+                    # No shared claim backs this save. Nothing is rewritten here (another process may be writing the
+                    # file): the dispatch is told, and it starts a new review instead of routing to landing (#497).
+                    log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
+                    result = run_chain(number, a, entry="resume", context={**resume_context, "batch_ready_unclaimed": True})
                 elif branch_head(info) != state.get("gate_head"):
                     result = run_chain(number, a, entry="resume", context=resume_context)
                 else:

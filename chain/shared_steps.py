@@ -2781,6 +2781,12 @@ def shared_resume_dispatch(ctx, args):
         ctx.prev = {}
         ctx.shared.resume_status = None
         return "new_pr"
+    if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unclaimed"):
+        # The resume pass found this save only on this host: no shared claim waits at BATCH-READY for it (#497).
+        ctx.why = "saved BATCH-READY has no shared claim; restarting review on the current head"
+        ctx.prev = {}
+        ctx.shared.resume_status = None
+        return "new_pr"
     evidence = restored.get("gate_evidence")
     if isinstance(evidence, dict) and evidence.get("screenshot_head") not in (None, current_head):
         # An agent screenshot decision is a separate proof and cannot survive a head change.
