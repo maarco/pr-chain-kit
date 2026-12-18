@@ -84,7 +84,7 @@ class Reconsideration(unittest.TestCase):
                 state.write_text(json.dumps(dict(st, reconsiderations=2)))
                 self.assertIn("already tried", pc.local_issue_work(701))
 
-    def test_legacy_unreproduced_issue_edit_does_not_retry_without_fingerprint(self):
+    def test_legacy_unreproduced_retries_after_issue_edit_only_under_cap(self):
         failure_at = 1000
         now = failure_at + 10 * 24 * 3600
         issue = {
@@ -117,11 +117,25 @@ class Reconsideration(unittest.TestCase):
                 issue["updatedAt"] = time.strftime(
                     "%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at + 2 * 24 * 3600)
                 )
-                self.assertIn("already tried", pc.local_issue_work(701))
+                self.assertIsNone(pc.local_issue_work(701))
                 saved = json.loads(state.read_text())
                 saved["reconsiderations"] = pc.ISSUE_RECONSIDER_CAP
                 state.write_text(json.dumps(saved))
                 self.assertIn("already tried", pc.local_issue_work(701))
+
+    def test_legacy_unreproduced_policy_matches_runtime_on_issue_edit(self):
+        failure_at = 1000
+        st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce", "base": "a" * 40,
+              "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(failure_at))}
+        later = failure_at + 2 * 24 * 3600
+        unedited = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at))
+        edited = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at + 3600))
+        self.assertTrue(pc.issue_retry_policy(st, later)["on_issue_edit"])
+        self.assertFalse(pc.issue_retry_allowed(st, "a" * 40, None, later, issue_updated_at=unedited))
+        self.assertTrue(pc.issue_retry_allowed(st, "a" * 40, None, later, issue_updated_at=edited))
+        capped = dict(st, reconsiderations=pc.ISSUE_RECONSIDER_CAP)
+        self.assertFalse(pc.issue_retry_policy(capped, later)["on_issue_edit"])
+        self.assertFalse(pc.issue_retry_allowed(capped, "a" * 40, None, later, issue_updated_at=edited))
 
     def test_changed_evidence_only_after_cooldown_and_under_cap(self):
         st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",

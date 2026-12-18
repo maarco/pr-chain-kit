@@ -655,7 +655,7 @@ The loop can pick a `BUILD-FAILED` issue again by itself only when all of these 
 - The issue has been reconsidered fewer than 2 times.
 - At least 15 minutes have passed since the failure.
 - One of the following is true:
-  - The issue title or body changed since the build. This needs the text fingerprint that the build saved.
+  - The issue title or body changed since the build. This needs the text fingerprint that the build saved. A cannot-reproduce failure saved without a fingerprint also qualifies when GitHub reports an issue update after the failure.
   - The reason is `cannot reproduce`, the default branch moved since the build, and the issue is an unedited generated
     main-red report whose failed run is explained by cancelled jobs while CI passed on the current head of the default
     branch. A failure recorded without a text fingerprint qualifies this way only within 24 hours of the failure.

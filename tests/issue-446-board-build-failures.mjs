@@ -9,7 +9,7 @@ const pageHtml = await readFile(resolve(boardRoot, 'issues.html'), 'utf8');
 const now = new Date().toISOString().slice(0, 19);
 const cases = [
   {n: 101, title: 'Cannot reproduce with fingerprint', why: 'builder said: BLOCKED cannot reproduce', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}},
-  {n: 102, title: 'Cannot reproduce without fingerprint', why: 'builder said: BLOCKED cannot reproduce', retry: {on_issue_edit: false, on_main_change: true, main_change_hours: 24, retries_left: 2, cooldown_seconds: 0}},
+  {n: 102, title: 'Cannot reproduce without fingerprint', why: 'builder said: BLOCKED cannot reproduce', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: 24, retries_left: 2, cooldown_seconds: 0}},
   {n: 103, title: 'Ruff failure', why: 'builder said: ruff check failed', retry: {on_issue_edit: false, on_main_change: false, main_change_hours: null, retries_left: 0, cooldown_seconds: 0}},
   {n: 104, title: 'Already built', why: '', retry: null},
 ];
