@@ -415,6 +415,7 @@ with section("pick"):
         why = pc.owner_reason(dict(number=1, headRefOid=head, author={"login": "owner"}), "")
         check(f"pick: BATCH-READY is never free ({'same' if head == h else 'new'} head)", bool(why and "batch" in why), True)
     check("BATCH-READY is resume's", "BATCH-READY" in pc.RESUME_OWNED, True)
+    check("RECOVERY-RETRY is resume's", "RECOVERY-RETRY" in pc.RESUME_OWNED, True)
     end = pc.FLOW["end_states"].get("BATCH-READY") or {}
     check("flow.json: BATCH-READY is a waiting state, not retryable", (end.get("group"), bool(end.get("retryable"))), ("waiting", False))
 
