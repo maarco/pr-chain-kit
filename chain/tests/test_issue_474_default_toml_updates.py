@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
 """The default legacy TOML is validated before updates queues an upgrade."""
+import importlib
 import os
 import sys
 import tempfile
@@ -9,8 +9,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "chain")]
 
-import config as chain_config  # noqa: E402
-from pr_chain_kit import updates  # noqa: E402
+chain_config = importlib.import_module("config")
+updates = importlib.import_module("pr_chain_kit.updates")
 
 
 def main():
