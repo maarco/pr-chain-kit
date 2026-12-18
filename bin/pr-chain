@@ -70,6 +70,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
+from screenshot_quality import describe_problems, screenshot_problems  # noqa: E402
 import config  # noqa: E402
 import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
@@ -4841,6 +4842,18 @@ def term_shots(pr, d, wt, main, head, shots):
     return f"the terminal screenshot tool failed (exit {r.returncode}): {(r.stdout + r.stderr)[-300:]}"
 
 
+def retried_shots(shots):
+    """Screenshot names the shooter already re-shot once. A missing or malformed record means none were retried."""
+    try:
+        record = json.loads((shots / "screenshot-retries.json").read_text())
+    except (OSError, ValueError, TypeError, RecursionError):  # deeply nested JSON is a malformed record too
+        return set()
+    retried = record.get("retried") if isinstance(record, dict) else None
+    if not isinstance(retried, list):
+        return set()
+    return {name for name in retried if isinstance(name, str)}
+
+
 def ui_review(pr, rnd, head, a):
     """A vision-capable reviewer drives a scratch stack built from the head and assumes the UI is wrong. (verdict, path, head)."""
     info = pr_info(pr)
@@ -4851,9 +4864,24 @@ def ui_review(pr, rnd, head, a):
         return "FETCH-FAILED", None, head
     d = WORK / "prs" / str(pr) / f"r{rnd}-ui"
     vp = d / "ui-verdict.md"
-    if (vp.exists() and head in vp.read_text() and parse_verdict(vp)
-            and (DRY or has_readonly_proof(d, head))):  # reuse only a verdict with a clean, sandboxed review
-        return parse_verdict(vp), vp, head
+    cached_verdict = parse_verdict(vp) if vp.exists() and head in vp.read_text() else None
+    if cached_verdict and (DRY or has_readonly_proof(d, head)):
+        if cached_verdict != "PASS":
+            return cached_verdict, vp, head
+        problems = screenshot_problems(d / "shots")
+        if not problems:
+            return cached_verdict, vp, head  # reuse only a clean review with acceptable screenshots
+        shooter_retries = retried_shots(d / "shots")
+        retry_needed = [name for name in problems if Path(name).stem not in shooter_retries]
+        if DRY:
+            log(f"[dry] cached UI screenshots are not acceptable: {describe_problems(problems)}; a real run re-runs or writes NO-VERDICT")
+            return "DRY", vp, head
+        if not retry_needed:
+            vp.write_text(
+                f"NO-VERDICT\nhead {head}\nCached PASS has screenshots that cannot be retried: {describe_problems(problems)}\n"
+            )
+            return "NO-VERDICT", vp, head
+        log(f"#{pr} cached UI screenshots are not acceptable; re-running the review once: {', '.join(retry_needed)}")
     ui_files = [f["path"] for f in info["files"] if UI_RE.search(f["path"])]
     if DRY:
         log(f"[dry] would run the UI review ({a.ui_model}) on {len(ui_files)} UI files at {head[:8]}")
@@ -4870,6 +4898,7 @@ def ui_review(pr, rnd, head, a):
                why="UI review worktree is dirty or not at the pinned head")
         return None, vp, head
     reviewer_ran, dirty_after_agent, readonly_violation = False, False, False
+    screenshot_failure = None
     try:
         (d / "pr.md").write_text(public_pr_body(info))
         (d / "issues.md").write_text(issues_text(info))
@@ -4895,6 +4924,37 @@ def ui_review(pr, rnd, head, a):
         brief.write_text(brief.read_text().replace("<!--PR_FOCUS-->", focus))
         res = run_agent("ui", a.ui_model, brief, d, d, pr)
         reviewer_ran = True
+        problems = screenshot_problems(shots)
+        if problems:
+            shooter_retries = retried_shots(shots)
+            retry_needed = [name for name in problems if Path(name).stem not in shooter_retries]
+            if not retry_needed:
+                screenshot_failure = problems
+                log(f"#{pr} UI screenshots remain not acceptable after the shooter's retry: {describe_problems(problems)}")
+            else:
+                log(f"#{pr} UI screenshot harness returned not acceptable shots; retrying once: {', '.join(retry_needed)}")
+                for name in retry_needed:
+                    (shots / name).unlink(missing_ok=True)
+                vp.unlink(missing_ok=True)
+                retry_note = (
+                    "\n\n## Required screenshot retry\n"
+                    "The kit found screenshots it cannot accept: "
+                    f"{describe_problems({name: problems[name] for name in retry_needed})}. "
+                    "Re-shoot each listed route once, after reloading it, and replace the named PNG before inspecting the "
+                    "screenshots. If any remains unacceptable, write NO-VERDICT and stop the review.\n"
+                )
+                brief.write_text(brief.read_text() + retry_note)
+                res = run_agent("ui", a.ui_model, brief, d, d, pr)
+                current_names = {path.name for path in shots.glob("*.png")}
+                problems = {name: why for name, why in problems.items() if name not in current_names}
+                problems.update(screenshot_problems(shots))
+                if problems:
+                    screenshot_failure = problems
+            if screenshot_failure:
+                vp.write_text(
+                    f"NO-VERDICT\nhead {head}\nThe screenshot harness still produced unacceptable "
+                    f"screenshots after one retry: {describe_problems(screenshot_failure)}\n"
+                )
     finally:
         if UI_STACK:
             sh(sys.executable, str(UI_STACK), "down", "--dir", str(stack))
@@ -4913,6 +4973,10 @@ def ui_review(pr, rnd, head, a):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=None, model=a.ui_model,
                readonly_violation=True, **res)
         return None, vp, head
+    if screenshot_failure:
+        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
+               unacceptable_screenshots=describe_problems(screenshot_failure), **res)
+        return "NO-VERDICT", vp, head
     verdict = parse_verdict(vp)
     if verdict is None and vp.exists() and vp.read_text().lstrip("`*# \n").upper().startswith("STACK-BROKEN"):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
@@ -4944,6 +5008,9 @@ def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
+    problems = screenshot_problems(shots)
+    if problems:
+        return die(pr, "NO-VERDICT", f"the screenshot gate refused evidence: {describe_problems(problems)}")
     if DRY:
         if not pngs:
             return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
