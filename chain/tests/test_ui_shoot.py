@@ -110,7 +110,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(page.reloads == 1 for page in fake_browser.pages), "blank screenshots must not retry more than once"
 
     fake_browser.pages.clear()
-    quality.screenshot_color_count = lambda _path: None  # unknown: a PNG this reader cannot decode is not blank
-    runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    quality.screenshot_color_count = lambda _path: None  # a PNG this reader cannot decode is re-shot once, like a blank one
+    try:
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    except SystemExit as error:
+        assert "format not checkable" in str(error), error
+    else:
+        raise AssertionError("uncheckable screenshots must stop the UI shooter")
     captured = [shot for page in fake_browser.pages for shot in page.shots]
-    assert len(captured) == 6, f"unknown screenshot was re-shot: {len(captured)} shots"
+    assert len(captured) == 12, f"uncheckable screenshot was not re-shot once: {len(captured)} shots"
+    retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
+    assert len(retries["unchecked"]) == 6 and not retries["blank"], retries
