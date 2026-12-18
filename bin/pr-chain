@@ -2203,6 +2203,9 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             sandbox_error = (
                 "provider auth unavailable in the host worker; check the configured CLI sign-in"
                 if host_runner else
+                f"sandbox profile {profile['name']} uses egress_allowlist, which carries no model credentials; "
+                "run a model CLI on a profile without egress_allowlist"
+                if profile and profile.get("egress_allowlist") is not None else
                 "provider auth unavailable inside the isolated worker; configure an explicit model credential for the worker"
             )
         else:
