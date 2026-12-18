@@ -5355,12 +5355,12 @@ def shared_resume_all(a):
             resume_context = {"resume_candidates": [(number, state)]}
             if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
                 info = pr_info(number)
-                if branch_head(info) != state.get("gate_head"):
-                    result = run_chain(number, a, entry="resume", context=resume_context)
-                elif why := approval_withdrawn(info, state):
+                if why := approval_withdrawn(info, state):
                     note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
                     # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
                     result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
+                elif branch_head(info) != state.get("gate_head"):
+                    result = run_chain(number, a, entry="resume", context=resume_context)
                 else:
                     # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
                     # dispatch reads the local status, and NEEDS-PERSON would send this PR to a fresh review.
