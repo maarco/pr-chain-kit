@@ -48,7 +48,8 @@ with sync_playwright() as p:
                     overflow[key] = pg.evaluate("document.documentElement.scrollWidth > window.innerWidth")
                     image = out / f"{key}.png"
                     pg.screenshot(path=str(image), animations="disabled")
-                    if screenshot_color_count(image) >= 5:
+                    count = screenshot_color_count(image)
+                    if count is None or count >= 5:  # None: a PNG this reader cannot decode is not blank
                         break
                     if attempt:
                         blank.append(key)

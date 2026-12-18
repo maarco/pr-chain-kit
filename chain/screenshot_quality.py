@@ -4,9 +4,13 @@ import struct
 import zlib
 from pathlib import Path
 
+# Bit depths the PNG spec allows for each color type (0 gray, 2 RGB, 3 palette, 4 gray+alpha, 6 RGBA).
+VALID_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+
 
 def screenshot_color_count(path, limit=5):
-    """Count visible colors in a non-interlaced 8-bit PNG, stopping at limit."""
+    """Count visible colors, stopping at limit. 0 for a malformed or blank PNG; None for a valid PNG this reader does
+    not decode (bit depth other than 8, or Adam7 interlace). Callers must treat None as not blank."""
     try:
         data = Path(path).read_bytes()
         if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -36,7 +40,7 @@ def screenshot_color_count(path, limit=5):
                 width, height, bit_depth, color_type, compression, method, interlace = struct.unpack(
                     ">IIBBBBB", content
                 )
-                if compression or method or interlace:
+                if compression or method or interlace > 1:
                     return 0
             elif kind == b"PLTE":
                 if (not seen_ihdr or seen_idat or palette is not None or not 3 <= len(content) <= 768
@@ -63,11 +67,14 @@ def screenshot_color_count(path, limit=5):
             offset = end + 4
 
         channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
-        if (not seen_iend or not width or not height or width * height > 50_000_000 or bit_depth != 8
-                or channels is None or not image_data):
+        if (not seen_iend or not width or not height or width * height > 50_000_000
+                or bit_depth not in VALID_DEPTHS.get(color_type, ()) or channels is None or not image_data):
             return 0
-        row_size = width * channels
         raw = zlib.decompress(image_data)
+        if bit_depth != 8 or interlace:
+            # ponytail: 16-bit, 1/2/4-bit and Adam7 PNGs are not decoded, so a blank one of those passes; decode them if that matters
+            return None
+        row_size = width * channels
         if len(raw) < height * (row_size + 1):
             return 0
 
@@ -140,5 +147,6 @@ def screenshot_color_count(path, limit=5):
 
 
 def blank_screenshots(shots):
-    """Return PNG names with fewer than five visible colors or an unreadable image."""
-    return [path.name for path in sorted(Path(shots).glob("*.png")) if screenshot_color_count(path) < 5]
+    """Return PNG names with fewer than five visible colors or an unreadable image. An unknown (None) image is not blank."""
+    counts = [(path.name, screenshot_color_count(path)) for path in sorted(Path(shots).glob("*.png"))]
+    return [name for name, count in counts if count is not None and count < 5]

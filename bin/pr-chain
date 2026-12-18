@@ -70,7 +70,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
-from screenshot_quality import blank_screenshots, screenshot_color_count  # noqa: E402
+from screenshot_quality import blank_screenshots  # noqa: E402
 import config  # noqa: E402
 import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
@@ -5007,7 +5007,7 @@ def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
-    blank = [path.name for path in pngs if screenshot_color_count(path) < 5]
+    blank = blank_screenshots(shots)
     if blank:
         return die(pr, "NO-VERDICT", f"the screenshot gate refused blank or unreadable evidence: {', '.join(blank)}")
     if DRY:
