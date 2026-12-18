@@ -111,9 +111,9 @@ class ResumeLane(unittest.TestCase):
     def test_stale_local_batch_ready_that_cannot_be_replaced_stops_the_pass(self):
         self.seed(self.work, 412, **GATE)
         remote = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
-        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")):
-            with self.assertRaises(RuntimeError):
-                resume_pass(self.work, {412: pr()}, remote=[(412, remote)])
+        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")), \
+                self.assertRaises(RuntimeError):
+            resume_pass(self.work, {412: pr()}, remote=[(412, remote)])
 
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
