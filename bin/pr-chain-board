@@ -1195,6 +1195,10 @@ def lane_info(n, led):
     return dict(pr=n, step=step, round=st.get("round"), ui=row.get("ui", False), done=done)
 
 
+# File times can lag the run start by a few milliseconds (#520); keep the allowance narrow so prior-run files stay hidden.
+MTIME_SLACK = 0.02
+
+
 def state(pick_pr=None):
     refresh_pick()
     cur, since = None, 0.0
@@ -1237,7 +1241,7 @@ def state(pick_pr=None):
     loop_on = bool(loop_command)
     # the loop sends each chain's output to logs/run-<pr>.log: show it once this chain has written there, else loop.log as before
     run_log = WORK / "logs" / f"run-{cur}.log"
-    lines = log_lines(run_log if cur is not None and run_log.exists() and run_log.stat().st_mtime >= since else None)
+    lines = log_lines(run_log if cur is not None and run_log.exists() and run_log.stat().st_mtime >= since - MTIME_SLACK else None)
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
@@ -1286,7 +1290,7 @@ def state(pick_pr=None):
     step = step_of(mine[-1].split("] ", 1)[-1]) if mine else None
     stage_dirs = sorted([p for p in d.glob("*") if p.is_dir() and ".old" not in p.name], key=lambda p: p.stat().st_mtime)
     agent = dict(dir="", events=[], idle=None, role="")
-    if stage_dirs and (cur not in shared_prs or stage_dirs[-1].stat().st_mtime >= since):
+    if stage_dirs and (cur not in shared_prs or stage_dirs[-1].stat().st_mtime >= since - MTIME_SLACK):
         sd = stage_dirs[-1]
         # the agent's transcript is the bigger of the two: Codex streams to err.txt, claude -p streams stream-json to
         # out.jsonl (its err.txt holds only startup warnings)
