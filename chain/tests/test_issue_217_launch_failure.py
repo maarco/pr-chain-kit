@@ -47,9 +47,15 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     def fake_sh(*cmd, **kwargs):
         if cmd[0] == "gh" or (cmd[0] == "git" and ("fetch" in cmd or "ls-remote" in cmd)):
             return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "/bin/ps":  # the host's process list is not this test's input (#529)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         return real_sh(*cmd, **kwargs)
 
     pc.sh = fake_sh
+    # Another run of this test on the same host (two CI runners on one machine) shows up in /bin/ps with
+    # issue-217 in its command line. This test must not depend on what else runs on the host (#529).
+    neighbour = subprocess.Popen(["sh", "-c", "sleep 120", "issue-217-neighbour"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     issue = {"number": 217, "title": "broken launch", "body": "", "state": "OPEN",
              "labels": [{"name": "bug"}], "assignees": []}
     pc.gh_json = lambda *args: ([] if args[:2] == ("pr", "list") else
@@ -76,6 +82,8 @@ with tempfile.TemporaryDirectory(prefix="issue217-") as tmp:
     state["retry_at"] = time.time() - 1
     state_path.write_text(json.dumps(state))
     assert pc.pick_issue() == 217
+    neighbour.kill()
+    neighbour.wait()
 
     # Historical failed builds are migrated only with matching short-run evidence.
     historical = {**issue, "number": 218}
