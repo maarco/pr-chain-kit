@@ -78,10 +78,23 @@ class FakeListing:
 
 
 # The gates stay out of this test: an admitted member is one its claim backs, and that is all it checks here.
-pc._shared_batch_latest_info = lambda n: {"number": n, "state": "OPEN", "headRefName": f"pr{n}",
-                                          "baseRefName": pc.CFG.branch, "author": {"login": "owner"}}
-pc._shared_batch_gate_state = lambda authority, resource, snapshot, number, info: {"status": "BATCH-READY",
-                                                                                   "gate_head": f"h{number}"}
+latest_info_reads = []
+gate_info_states = []
+
+
+def latest_info(number):
+    latest_info_reads.append(number)
+    return {"number": number, "state": "CLOSED" if number == 7 else "OPEN", "headRefName": f"pr{number}",
+            "baseRefName": pc.CFG.branch, "author": {"login": "owner"}}
+
+
+def gate_state(_authority, _resource, _snapshot, number, info):
+    gate_info_states.append(info["state"])
+    return {"status": "BATCH-READY", "gate_head": f"h{number}"}
+
+
+pc._shared_batch_latest_info = latest_info
+pc._shared_batch_gate_state = gate_state
 
 
 
@@ -103,11 +116,15 @@ check("the scan lists open PRs only", listing.kw.get("state", "open"), "open")
 check("the parked open PR is still admitted", admitted, [5])
 
 # A stored batch member whose PR is no longer in the open listing is still read through its own path.
+latest_info_reads.clear()
+gate_info_states.clear()
 listing = FakeListing([])
 pc.gh_client = lambda: listing
 authority = CountingAuthority({7: PARKED})
 admitted = [m[0] for m in pc._shared_batch_open_members(authority, {"pr": 900, "heads": {"7": "h7"}})]
 check("a stored batch member outside the open listing is still read", 7 in authority.reads, True)
+check("closed stored member details are fetched once", latest_info_reads, [7])
+check("closed stored member details reach gate validation", gate_info_states, ["CLOSED"])
 
 if fails:
     print(f"{len(fails)} failed")
