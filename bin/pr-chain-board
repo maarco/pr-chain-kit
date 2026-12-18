@@ -1195,9 +1195,8 @@ def lane_info(n, led):
     return dict(pr=n, step=step, round=st.get("round"), ui=row.get("ui", False), done=done)
 
 
-# File times come from a coarse kernel clock that can lag time.time() by a timer tick, so a file made right after a
-# run starts can read a little older than its start (#520).
-MTIME_SLACK = 1.0
+# File times can lag the run start by a few milliseconds (#520); keep the allowance narrow so prior-run files stay hidden.
+MTIME_SLACK = 0.02
 
 
 def state(pick_pr=None):
