@@ -65,6 +65,20 @@ def main():
             repo, edit, leak, (), max_file_bytes=1 << 20)), \
             "worker commit accepted with a new secret-like string"
 
+        # A key body swapped in under an inherited PEM header is a new secret.
+        header = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        footer = "-----END RSA " + "PRIVATE KEY-----"
+        pem_base = commit(repo, f"{header}\nfakebody\n{footer}\n", "pem base")
+        pem_edit = commit(repo, f"{header}\nfakebody\n{footer}\nOTHER = 1\n", "pem edit")
+        pem_swap = commit(repo, f"{header}\nrealbody\n{footer}\nOTHER = 1\n", "pem swap")
+        assert not rejected(lambda: checkpoint._check_tree(repo, tree(pem_base), tree(pem_edit), **limits)), \
+            "checkpoint rejected an edit next to an inherited PEM block"
+        assert rejected(lambda: checkpoint._check_tree(repo, tree(pem_edit), tree(pem_swap), **limits)), \
+            "checkpoint accepted a new key body under an inherited PEM header"
+        assert rejected(lambda: shared_worker._validate_worker_commit_history(
+            repo, pem_edit, pem_swap, (), max_file_bytes=1 << 20)), \
+            "worker commit accepted a new key body under an inherited PEM header"
+
         merge_repo = Path(tmp) / "merge"
         merge_repo.mkdir()
         git(merge_repo, "init", "-q")
@@ -82,6 +96,7 @@ def main():
             ["git", "-C", str(merge_repo), "merge", "--no-commit", "--no-ff", "right"],
             capture_output=True,
             text=True,
+            check=False,
         )
         assert merge.returncode == 1, merge.stderr
         merge_head = commit(merge_repo, FAKE_KEY, "merge key")
