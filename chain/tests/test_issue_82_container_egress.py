@@ -153,5 +153,105 @@ class EgressProxyTest(unittest.TestCase):
         self.assertEqual(addresses[0][4][0], "93.184.216.34")
 
 
+def client_hello(server_name=None, *, extra_extensions=b""):
+    """A minimal ClientHello record; server_name None leaves out the server_name extension."""
+    extensions = extra_extensions
+    if server_name is not None:
+        name = server_name.encode("ascii")
+        entry = b"\x00" + len(name).to_bytes(2, "big") + name
+        server_name_list = len(entry).to_bytes(2, "big") + entry
+        extensions = b"\x00\x00" + len(server_name_list).to_bytes(2, "big") + server_name_list + extensions
+    body = (b"\x03\x03" + bytes(32) + b"\x00"  # legacy_version, random, empty legacy_session_id
+            + b"\x00\x02\x13\x01"                # one cipher suite
+            + b"\x01\x00"                        # null compression
+            + len(extensions).to_bytes(2, "big") + extensions)
+    handshake = b"\x01" + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + len(handshake).to_bytes(2, "big") + handshake
+
+
+class SniTunnelTest(unittest.TestCase):
+    """A CONNECT tunnel to an allowlisted host forwards bytes only when the TLS server name is that host."""
+
+    def _tunnel(self, first_bytes):
+        proxy = importlib.import_module("egress_proxy")
+        upstream = socket.socket()
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(1)
+        upstream.settimeout(5)
+        received = []
+
+        def serve():
+            try:
+                conn, _ = upstream.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5)
+                data = b""
+                while True:
+                    try:
+                        chunk = conn.recv(4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    data += chunk
+                received.append(data)
+
+        port = upstream.getsockname()[1]
+        serving_upstream = threading.Thread(target=serve, daemon=True)
+        serving_upstream.start()
+
+        def resolver(_host, _port, **_kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+        logs = io.StringIO()
+        server = proxy.make_server("127.0.0.1", 0, ("api.example.com",), resolver=resolver, log_stream=logs)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(proxy, "_public_address", return_value=True), \
+                    socket.create_connection(server.server_address, timeout=5) as client:
+                client.sendall(b"CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+                status = client.recv(4096).split(b"\r\n", 1)[0]
+                client.sendall(first_bytes)
+                client.shutdown(socket.SHUT_WR)
+                client.recv(4096)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            serving_upstream.join(timeout=6)
+            upstream.close()
+        return status, (received[0] if received else None), logs.getvalue()
+
+    def test_tunnel_forwards_nothing_when_server_name_is_another_host(self) -> None:
+        status, upstream, logs = self._tunnel(client_hello("evil.example.net"))
+        self.assertIn(b"200", status)
+        self.assertEqual(upstream, b"")
+        self.assertIn("sni-mismatch", logs)
+
+    def test_tunnel_forwards_the_client_hello_when_server_name_matches(self) -> None:
+        record = client_hello("API.Example.com")
+        _status, upstream, logs = self._tunnel(record)
+        self.assertEqual(upstream, record)
+        self.assertNotIn("blocked-egress", logs)
+
+    def test_tunnel_denies_plain_http_bytes_after_connect(self) -> None:
+        _status, upstream, logs = self._tunnel(b"GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n")
+        self.assertEqual(upstream, b"")
+        self.assertIn("client-hello-invalid", logs)
+
+    def test_tunnel_denies_client_hello_without_server_name(self) -> None:
+        _status, upstream, logs = self._tunnel(client_hello(None))
+        self.assertEqual(upstream, b"")
+        self.assertIn("sni-missing", logs)
+
+    def test_tunnel_denies_encrypted_client_hello(self) -> None:
+        _status, upstream, logs = self._tunnel(client_hello("api.example.com", extra_extensions=b"\xfe\x0d\x00\x00"))
+        self.assertEqual(upstream, b"")
+        self.assertIn("client-hello-invalid", logs)
+
+
 if __name__ == "__main__":
     unittest.main()
