@@ -4866,7 +4866,10 @@ def ui_review(pr, rnd, head, a):
         except (OSError, json.JSONDecodeError):
             shooter_retries = set()
         retry_needed = [name for name in blank if Path(name).stem not in shooter_retries]
-        if DRY or not retry_needed:
+        if DRY:
+            log(f"[dry] cached UI screenshots are blank or unreadable: {', '.join(blank)}; a real run re-runs or writes NO-VERDICT")
+            return "DRY", vp, head
+        if not retry_needed:
             vp.write_text(
                 f"NO-VERDICT\nhead {head}\nCached PASS has blank or unreadable screenshots and cannot be retried: "
                 f"{', '.join(blank)}\n"
