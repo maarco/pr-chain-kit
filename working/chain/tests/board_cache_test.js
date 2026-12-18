@@ -1,0 +1,14 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const storage=new Map();let calls=[],waiters=[];
+const ctx={window:{},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},fetch:url=>new Promise(resolve=>{calls.push(url);waiters.push(value=>resolve({ok:true,json:async()=>value}))})};
+vm.runInNewContext(fs.readFileSync('chain/board/cache.js','utf8').replace('__BOARD_REPO_SCOPE__','"owner/repo"'),ctx);
+(async()=>{const c=ctx.window.BoardCache; c.write('pr:1',{n:1,title:'old'});assert.equal(c.read('pr:1').title,'old');
+ const a=c.load('pr:1','/old',true).catch(e=>e.message);const b=c.load('pr:1','/new',true);
+ waiters[1]({n:1,title:'new'});await b;waiters[0]({n:1,title:'stale'});assert.equal(await a,'superseded');assert.equal(c.read('pr:1').title,'new');
+ const other={...ctx,window:{}};vm.runInNewContext(fs.readFileSync('chain/board/cache.js','utf8').replace('__BOARD_REPO_SCOPE__','"other/repo"'),other);assert.equal(other.window.BoardCache.read('pr:1'),null);
+ ctx.BoardCache=c;ctx.document={createElement:()=>({}),head:{appendChild:()=>{}}};
+ vm.runInNewContext(fs.readFileSync('chain/board/runs.js','utf8'),ctx);
+ c.write('runs:issue:1',{groups:[{label:'first',runs:[]}],timeline:[]});ctx.window.Runs.select('issue',1);
+ assert.equal(ctx.window.Runs.groups[0].label,'first');ctx.window.Runs.select('issue',2);
+ assert.equal(ctx.window.Runs.groups,null);
+ console.log('cache ordering and repo isolation: PASS')})().catch(e=>{console.error(e);process.exit(1)});
