@@ -192,10 +192,11 @@ def configured_checks():
                 print("python-suite: full suite deferred to CI")
                 continue
 
-            def command_for(path):
+            def command_for(path, check_config=c):
                 test_arg = f"./{path}"
-                if any("{files}" in arg for arg in c["cmd"]):
-                    return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg) for arg in c["cmd"]]
+                if any("{files}" in arg for arg in check_config["cmd"]):
+                    return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg)
+                            for arg in check_config["cmd"]]
                 return ["python", "-B", test_arg]
 
             def captured(exc):

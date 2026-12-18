@@ -12,7 +12,7 @@ import sys
 import tempfile
 import types
 
-import fixture_config  # noqa: E402,I001
+import fixture_config
 
 root = pathlib.Path(__file__).resolve().parents[2]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="issue494-fold-"))
