@@ -472,6 +472,13 @@ def test_window_body_round_trips_the_landed_heads() -> None:
     assert parse_window_body("no marker here") is None
 
 
+def test_land_rejects_null_window_body(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(cli, "_gh", lambda *_args: json.dumps({"body": None, "state": "OPEN"}))
+
+    assert cli.land_window(Path("."), "origin", "o/r", "main", 42, ()) == 1
+    assert capsys.readouterr().out == "#42 is not an open merge-flow window\n"
+
+
 
 @pytest.mark.parametrize(
     "body",
