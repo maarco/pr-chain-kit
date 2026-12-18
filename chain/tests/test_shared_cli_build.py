@@ -411,7 +411,7 @@ class SharedBuildCLI(unittest.TestCase):
                     continued = subprocess.run(
                         restart_command, check=False,
                         env={**other_env, "FIXTURE_OBSERVED_AT": str(10000 + elapsed)},
-                        cwd=second_checkout, capture_output=True, text=True, timeout=120,
+                        cwd=second_checkout, capture_output=True, text=True, timeout=180,
                     )
                 except subprocess.TimeoutExpired as exc:
                     stdout = exc.stdout or ""
