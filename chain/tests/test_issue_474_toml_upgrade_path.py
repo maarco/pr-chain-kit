@@ -87,13 +87,11 @@ def test_parked_work(home, env):
             assert shared_steps._pr_is_candidate(ctx, row) == (n <= 4), status
             print(status, "saved state recognized; no remote claim")
         pc.gh_client = lambda: SimpleNamespace(prs=lambda **kwargs: rows)
-        try:
-            pc._shared_batch_open_members(authority, {})
-        except RuntimeError as exc:
-            assert "#3 has local batch state but no shared claim" in str(exc), exc
-            print("BATCH-READY fails batch admission:", exc)
-        else:
-            raise AssertionError("legacy batch save admitted without a shared claim")
+        # One member without a claim is left out alone (#464): it is not admitted, and its local BATCH-READY goes.
+        members = pc._shared_batch_open_members(authority, {})
+        assert not members, f"legacy batch save admitted without a shared claim: {members}"
+        assert json.loads(pc.state_path(3).read_text()).get("status") != "BATCH-READY"
+        print("BATCH-READY save without a shared claim is left out of the batch")
         """)
     result = run(["-c", script, str(ROOT), str(home)], env)
     assert result.returncode == 0, result.stderr
