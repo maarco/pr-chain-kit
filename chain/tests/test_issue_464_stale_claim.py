@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import types
+from unittest.mock import patch
 
 import fixture_config
 
@@ -141,6 +142,26 @@ check("unlisted, no claim: the member does not go on",
 # control: a claim parked on BATCH-READY is admitted and keeps its cache
 check("parked BATCH-READY on both: both are admitted",
       scenario(local=[1, 2], claims={1: PARKED, 2: PARKED}, listed=[1, 2]), ([1, 2], [1, 2]))
+
+# A failed cache reconciliation must not put that rejected member back into the planner's disk-backed candidate set.
+shutil.rmtree(pc.WORK / "prs", ignore_errors=True)
+for number in (1, 2):
+    pc.set_state(number, status="BATCH-READY", gate_head=f"h{number}")
+planned = []
+rows = {number: {"number": number, "state": "OPEN", "isDraft": False, "headRefOid": f"h{number}",
+                 "headRefName": f"pr{number}", "baseRefName": pc.CFG.branch, "labels": [],
+                 "reviewDecision": "APPROVED"} for number in (1, 2)}
+with patch.multiple(pc, BATCH=pc.WORK / "batch.json", DRY=False,
+                    gh_client=lambda: FakeListing([1, 2]), pr_info=lambda number: rows[number],
+                    branch_head=lambda info: info["headRefOid"], exclusion=lambda *_args: None,
+                    batch_plan=lambda _batch, _live, ready, *_args: planned.append(sorted(ready)), log=lambda *_args: None), \
+        patch.object(pc, "write_json_atomic", side_effect=PermissionError("cache denied")):
+    members = pc._shared_batch_open_members(
+        FakeAuthority({1: (WAITING, "status:RESTING", "env-1"), 2: PARKED}),
+        {"pr": None, "heads": {}},
+    )
+    pc._batch_step_body(types.SimpleNamespace())
+check("unwritable stale cache is never sent to the batch planner", planned, [[2]])
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall stale claim checks passed")
 sys.exit(1 if fails else 0)
