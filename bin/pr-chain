@@ -5362,9 +5362,14 @@ def shared_resume_all(a):
                     note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
                     # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
                     result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
-                elif branch_head(info) != state.get("gate_head") or number not in claimed_ready:
-                    if number not in claimed_ready:
-                        log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
+                elif number not in claimed_ready:
+                    # The chain's dispatch reads the local status and would route BATCH-READY to landing: clear it first.
+                    # A state file that cannot be rewritten raises, so this pull request does not run this pass (#497).
+                    log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
+                    cleared = {k: v for k, v in json.loads(state_path(number).read_text()).items() if k != "status"}
+                    write_json_atomic(state_path(number), {**cleared, "updated": now()}, indent=1)
+                    result = run_chain(number, a, entry="resume", context=resume_context)
+                elif branch_head(info) != state.get("gate_head"):
                     result = run_chain(number, a, entry="resume", context=resume_context)
                 else:
                     # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
