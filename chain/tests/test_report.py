@@ -107,6 +107,17 @@ check("fix follow-up on PR 13 touching its file", [len(i["fix_followups"]) for i
 check("merged PRs matched to a commit", fu["merged_with_commit"], 2)
 check("merge-commit subject maps to its PR", report.followups([21], {21: 0}, [{"sha": "d" * 40, "epoch": 5, "subject": "Merge pull request #21 from owner/fix/x", "files": {"a"}}])["merged_with_commit"], 1)
 check("PR's own commit is the oldest with its number", report.followups([13], {13: report._epoch(ts(12, 1, 30))}, COMMITS)["items"][0]["commit"], "c1" * 5)
+issue_reference_revert = [
+    {"sha": "a" * 40, "epoch": 10, "subject": "Merge pull request #42 from org/feature", "files": {"a.py"}},
+    {"sha": "b" * 40, "epoch": 20, "subject": "Merge pull request #99 from org/fix-issue-42", "files": {"b.py"}},
+    {"sha": "c" * 40, "epoch": 30, "subject": 'Revert "Fix issue #42"', "files": {"b.py"}},
+]
+check("issue number in revert title is not treated as a PR",
+      report.followups([42], {42: 10}, issue_reference_revert)["items"], [])
+check("merge PR number in revert title is detected",
+      report.followups([99], {99: 20}, [
+          {"sha": "d" * 40, "epoch": 10, "subject": 'Revert "Merge pull request #99 from org/feature"', "files": {"a.py"}},
+      ])["items"][0]["reverted_by"], ["d" * 10])
 
 # A shared file touched by many commits does not link a fix to a PR
 busy = [{"sha": f"{i:040x}", "epoch": 10 + i, "subject": f"Touch shared (#{100 + i})", "files": {"shared.py"}} for i in range(report.HOT_FILE_COMMITS + 2)]
