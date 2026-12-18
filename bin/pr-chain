@@ -5378,13 +5378,13 @@ def shared_resume_all(a):
                     note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
                     # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
                     result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
-                elif number not in claimed_ready:
-                    # No shared claim backs this save. Nothing is rewritten here (another process may be writing the
-                    # file): the dispatch is told, and it starts a new review instead of routing to landing (#497).
-                    log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
-                    result = run_chain(number, a, entry="resume", context={**resume_context, "batch_ready_unclaimed": True})
-                elif branch_head(info) != state.get("gate_head"):
-                    result = run_chain(number, a, entry="resume", context=resume_context)
+                elif number not in claimed_ready or branch_head(info) != state.get("gate_head"):
+                    # No shared claim backs this save, or the claim approved another head. The local file may still say
+                    # BATCH-READY at this head and the dispatch reads it, so the dispatch is told the saved approval does
+                    # not hold and starts a new review. Nothing is rewritten here: another process may be writing (#497).
+                    if number not in claimed_ready:
+                        log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
+                    result = run_chain(number, a, entry="resume", context={**resume_context, "batch_ready_unapproved": True})
                 else:
                     # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
                     # dispatch reads the local status, and NEEDS-PERSON would send this PR to a fresh review.
