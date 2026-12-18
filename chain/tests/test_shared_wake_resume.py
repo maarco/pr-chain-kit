@@ -163,7 +163,11 @@ class SharedWakeResumeTest(unittest.TestCase):
         with (
             patch.object(shared_steps, "_authority", return_value=authority),
             patch.object(shared_steps, "_open_prs", return_value=[pr]),
-            patch.object(shared_steps, "_resource", return_value="pr-resource"),
+            patch.object(
+                shared_steps,
+                "_resource",
+                return_value=ResourceIdentity(REPO, ResourceKind.PR, PR),
+            ),
             patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote),
         ):
             self.assertEqual(
