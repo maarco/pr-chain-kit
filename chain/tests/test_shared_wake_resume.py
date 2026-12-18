@@ -246,6 +246,29 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.assertTrue(allowed)
         self.assertTrue(satisfied)
 
+    def test_resume_dispatch_starts_review_for_a_batch_ready_save_without_a_shared_claim(self):
+        """#497: the resume pass marks a BATCH-READY save that no shared claim backs; the dispatch then starts a new
+        review instead of routing to landing. Without the mark the same save keeps its route."""
+        for unapproved, expected in ((True, "new_pr"), (False, "resume_land_try")):
+            with self.subTest(unapproved=unapproved):
+                self.pc.STOPFILE = SimpleNamespace(exists=lambda: False)
+                self.ctx.pr = PR
+                self.ctx.info = None
+                self.ctx.why = ""
+                self.ctx.counts = {}
+                self.ctx.external_entry = "resume"
+                self.ctx.external_context = {"batch_ready_unapproved": True} if unapproved else {}
+                self.ctx.shared = SimpleNamespace(
+                    verified=True,
+                    owner=SimpleNamespace(kind="pr"),
+                    restored_state={
+                        "saved_state": {"status": "BATCH-READY", "head": OLD_HEAD, "gate_head": OLD_HEAD},
+                        "counts": {},
+                    },
+                    gate_evidence={},
+                )
+                self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), expected)
+
     def test_resume_dispatch_sends_changed_land_stopped_head_through_review(self):
         self.info["headRefOid"] = NEW_HEAD
         self.pc.STOPFILE = SimpleNamespace(exists=lambda: False)
