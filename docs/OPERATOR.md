@@ -19,7 +19,7 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | What every agent is told | `chain/prompts/field-guide.md` plus the per-project file `pr-chain.toml [project] field_guide` points to |
 | Every limit, label, end state and agent budget | `chain/flow.json` (`limits`, `labels`, `end_states`, `agent_calls`, `intake`, `nodes`); `[limits]` in `pr-chain.toml` overrides any `limits` value |
 | Flow engine, built and OFF | `chain/chain_engine.py`, `chain_steps.py`, design `chain/ENGINE.md` |
-| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/config/config.json` (written by `pr-chain init`). A `pr-chain.toml` still opens for read-only commands such as `status`, but chains and the loop refuse it: run `pr-chain migrate-config OLD.toml NEW_DIR` once |
+| Config | `PR_CHAIN_CONFIG`, else `pr-chain.local.toml` in a clone, else `~/.config/pr-chain/config/config.json` (written by `pr-chain init`). A path that names a `pr-chain.toml` from an older release is converted once to a `config/` folder beside it and never read again: see "Upgrading from a pr-chain.toml" below |
 | All run state | the `[paths] work` folder, default `~/.local/state/pr-chain/work` (ledger.jsonl, prs/<n>/, logs/, focus.json); worktrees in `~/.local/state/pr-chain/wt` |
 | Shared helpers | `agent-kit/` (`kit.py`, `land/fold.py`, `land/land_pr.py`, `land/changelog_merge.py`) |
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
@@ -46,7 +46,7 @@ protection API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
 Merge-flow requires every distinct check run sharing a required name to pass; with no required names,
 every reported check must pass.
-A batch PR with malformed merge-flow marker JSON or an unterminated marker is rejected as an invalid window.
+A batch PR with a null body, malformed merge-flow marker JSON, or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
 
@@ -188,6 +188,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
 | `CI-TIMEOUT` / `CI-RED` | required checks did not go green (a base flake was already rerun once) | nothing: the loop runs it again (3 per head); red required checks go to the fixer before any review |
 | `STACK-DOWN` | the scratch UI stack did not start, the UI reviewer answered `STACK-BROKEN`, or no `[ui] stack_script` is configured | the loop retries (3 per head); with no `[ui] stack_script` it does not retry until one is configured. `BUILD-FAILED` is a state of an issue, not a PR: see [Failed and Blocked Issue Builds](#failed-and-blocked-issue-builds) |
+| `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state | run `pr-chain run <n>` to restart it explicitly; the loop starts a fresh review when the PR head changes |
 | `LAND-STOPPED` | merge refused; `why` holds the reason (example: PR body has no `Fixes #N` link) | fix the named thing on the PR; `resume` lands it again once the PR changed, 3 times per head |
 | `MAIN-MOVING` | still behind base after 3 folds | run it again later |
 | `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail. A GitHub rate limit, an HTTP 5xx or a timeout is marked `transient, not counted` and uses none of the 3, up to 10 times per head |
@@ -233,6 +234,30 @@ pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claud
 pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
 pr-chain path                 # where the kit's own files live
 ```
+
+### Upgrading from a pr-chain.toml
+
+An install that still has a `pr-chain.toml` upgrades with no manual step, from the board's **Upgrade** button or
+`pr-chain updates`. The first start of the new release converts the file once:
+
+- The configuration folder is written to `config/` beside the `pr-chain.toml`, and validated before it appears. A file
+  that does not convert leaves nothing behind and the start fails with the validation error.
+- `PR_CHAIN_CONFIG` and service units can keep naming the `pr-chain.toml`. The release follows it to `config/config.json`.
+  The `pr-chain.toml` is not read again: edit the files in `config/`.
+- `models.json`, `commands.json` and `profiles.json` beside the old models file become the one `config/models.json`;
+  `providers.json` is copied separately to `config/providers.json`. A profile that named only some roles gets the
+  other roles from the current models.
+  A pricing override (`rates.json`) beside the old models file is copied into `config/`.
+- Edited prompts, and the file that `field_guide` in the `project` section names, are copied into `config/prompts/`.
+- New empty work and worktree folders, `config-work/` and `config-wt/`, are created beside `config/`. The old folders
+  are left untouched. `exclude.txt`, `exclude-issues.txt`, `NO-BUILD`, `STOP` and `board-config.json` are copied into
+  the new work folder, so held pull requests stay held.
+- Pull requests parked for a person (`NEEDS-PERSON`, `STUCK`, `POLICY-HOLD`, or stopped by the operator) keep their
+  saved state and stay parked.
+- Saved state of every other open pull request is not carried over: the chain reviews it again, and an approval a
+  person gave under the old release has to be given again.
+
+`pr-chain migrate-config OLD.toml NEW_DIR` runs the same conversion into a folder of your choice.
 
 `compare` runs one issue brief with at least two named model/effort commands. Each supported Claude invocation gets the
 USD spend cap separately, including when Claude is invoked by an absolute path. Codex commands are rejected because
@@ -297,6 +322,8 @@ environment. The controller's GitHub credentials and Codex home remain outside
 the worker. See [Codex access tokens](https://developers.openai.com/docs/enterprise/access-tokens).
 
 In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed.
+
+When a fixer advances the PR head before a run parks, final parking snapshots the new head and drops leftover uncommitted files from the finished stage. The prior checkpoint must still be based on an ancestor of the current head.
 
 Pre-node visibility checks wait for a same-resource checkpoint or heartbeat post already in progress. A write left pending by another controller still needs provider reconciliation before the chain continues.
 
