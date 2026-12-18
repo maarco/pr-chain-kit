@@ -4842,6 +4842,18 @@ def term_shots(pr, d, wt, main, head, shots):
     return f"the terminal screenshot tool failed (exit {r.returncode}): {(r.stdout + r.stderr)[-300:]}"
 
 
+def retried_shots(shots):
+    """Screenshot names the shooter already re-shot once. A missing or malformed record means none were retried."""
+    try:
+        record = json.loads((shots / "screenshot-retries.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return set()
+    retried = record.get("retried") if isinstance(record, dict) else None
+    if not isinstance(retried, list):
+        return set()
+    return {name for name in retried if isinstance(name, str)}
+
+
 def ui_review(pr, rnd, head, a):
     """A vision-capable reviewer drives a scratch stack built from the head and assumes the UI is wrong. (verdict, path, head)."""
     info = pr_info(pr)
@@ -4859,12 +4871,7 @@ def ui_review(pr, rnd, head, a):
         blank = blank_screenshots(d / "shots")
         if not blank:
             return cached_verdict, vp, head  # reuse only a clean review with readable screenshots
-        retries_file = d / "shots" / "screenshot-retries.json"
-        try:
-            retry_record = json.loads(retries_file.read_text())
-            shooter_retries = set(retry_record.get("retried", [])) if isinstance(retry_record, dict) else set()
-        except (OSError, json.JSONDecodeError):
-            shooter_retries = set()
+        shooter_retries = retried_shots(d / "shots")
         retry_needed = [name for name in blank if Path(name).stem not in shooter_retries]
         if DRY:
             log(f"[dry] cached UI screenshots are blank or unreadable: {', '.join(blank)}; a real run re-runs or writes NO-VERDICT")
@@ -4920,12 +4927,7 @@ def ui_review(pr, rnd, head, a):
         reviewer_ran = True
         blank = blank_screenshots(shots)
         if blank:
-            retries_file = shots / "screenshot-retries.json"
-            try:
-                retry_record = json.loads(retries_file.read_text())
-                shooter_retries = set(retry_record.get("retried", [])) if isinstance(retry_record, dict) else set()
-            except (OSError, json.JSONDecodeError):
-                shooter_retries = set()
+            shooter_retries = retried_shots(shots)
             retry_needed = [name for name in blank if Path(name).stem not in shooter_retries]
             if not retry_needed:
                 screenshot_failure = sorted(set(blank))
