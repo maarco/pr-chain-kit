@@ -561,6 +561,9 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
 
 - See it: `pr-chain status` and `pr-chain doctor` print each account's budget left or its pause (`github-paused`
   row). The loop reads `GET /rate_limit`, which is free, once a minute and logs each pause once.
+- Who spends it: each account file counts this hour's calls per caller under `callers` (program and command, for
+  example `pr-chain pr view`), and the previous hour's under `prev.callers`. Read the busiest key when loops sharing
+  one account keep getting paused.
 - Clear a pause by hand: only when you know GitHub lifted it, delete that account's file in `gh-limit/`. An early
   retry makes GitHub extend a secondary limit.
 - A loop slot (a build or `resume`) that ends without a `RESULT` line twice in a row waits 30 s, then 60 s, up to
