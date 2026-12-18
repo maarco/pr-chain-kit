@@ -29,17 +29,8 @@ fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the
 config.SHARED_CONFIG["workflow"]["ownership_verification"]["wait_seconds"] = 0  # the origin is local: nothing to wait for
 pc.shared_validate_repository = lambda: None  # World's origin is a local bare repo, not github.com/<slug>
 
-# Behaviour the batch step does not have yet (#464): a member that fails validation ends the whole step. These sections
-# and checks still run. One that fails is reported as a gap; one that passes fails the test, so the fix empties this list.
-KNOWN_GAPS = {
-    "pushed head", "left the batch", "member retargeted off main", "changes requested in an open batch",
-    "draft in an open batch", "approval dismissed, no batch", "already on base and stacked", "F: labels",
-    "L: excluded while it waits", "T6: an unchanged plan is logged once",
-    "rollback: pr mode lands a BATCH-READY PR through the chain", "rollback: a moved head runs the chain with approved None",
-    "M8 (draft): NEEDS-PERSON, no chain", "M8 (dismissed): NEEDS-PERSON, no chain",
-    "M8 (changes requested): NEEDS-PERSON, no chain", "M8 (hold label): NEEDS-PERSON, no chain",
-    "M8 (gate label): NEEDS-PERSON, no chain",
-}
+# #464 regression cases are active checks now, rather than quarantined known gaps.
+KNOWN_GAPS = set()
 fails, gaps = [], []
 pc.log = lambda m: None
 def check(name, got, want):
@@ -424,6 +415,7 @@ with section("pick"):
         why = pc.owner_reason(dict(number=1, headRefOid=head, author={"login": "owner"}), "")
         check(f"pick: BATCH-READY is never free ({'same' if head == h else 'new'} head)", bool(why and "batch" in why), True)
     check("BATCH-READY is resume's", "BATCH-READY" in pc.RESUME_OWNED, True)
+    check("RECOVERY-RETRY is resume's", "RECOVERY-RETRY" in pc.RESUME_OWNED, True)
     end = pc.FLOW["end_states"].get("BATCH-READY") or {}
     check("flow.json: BATCH-READY is a waiting state, not retryable", (end.get("group"), bool(end.get("retryable"))), ("waiting", False))
 
@@ -572,6 +564,22 @@ with section("left the batch"):
     pc.set_state(1, status="RESTING")
     pc.batch_step(ARGS)
     check("a PR no longer BATCH-READY closes the batch", (w.prs[900]["state"], list(w.batch()["heads"]), st(1).get("batch")), ("CLOSED", ["2"], None))
+
+with section("remote claim left BATCH-READY with a stale local cache"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    h2 = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    w.rest(1)
+    w.prs[900]["checks"] = "SUCCESS"
+    pc.batch_step(ARGS)
+    authority = shared_authority.SharedAuthority.from_config(config.SHARED_CONFIG, w.repo)
+    resource = shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, 1)
+    claim = authority.read(resource)
+    batch = w.batch() or {}
+    check("a RESTING shared claim is not landed from stale local BATCH-READY state",
+          (w.prs[900]["state"], w.lands, claim.record.wake_condition, st(1)["status"], batch.get("heads")),
+          ("CLOSED", [], "status:RESTING", "RESTING", {"2": h2}))
 
 with section("a closed PR ends CLOSED and closes the batch"):
     w = World(); w.pr(1, {"f1.py": "1\n"}, ready=False); w.pr(2, {"f2.py": "2\n"})  # the batch is PR 2 alone, as after a leave

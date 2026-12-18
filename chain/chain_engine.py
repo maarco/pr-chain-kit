@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import chain_steps
+import github
 import shared_activity
 import shared_steps
 
@@ -189,6 +190,13 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
         return _run_nodes(ctx, a, flow["start"], nodes, ends, activity)
 
 
+def _finish(ctx, status, end):
+    result = shared_steps.finish(ctx, status, end)
+    if getattr(ctx, "limited", None) is not None:
+        raise ctx.limited  # finished and parked for resume; the run itself still stops LIMITED (#513)
+    return result
+
+
 def _run_nodes(ctx, a, start, nodes, ends, activity):
     pc, limits = ctx.pc, ctx.limits
     at, steps = start, 0
@@ -196,7 +204,7 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         # An issue can hand off to a different numbered PR during this run.
         pr = ctx.pr
         if at in ends:
-            return shared_steps.finish(ctx, at, ends[at])
+            return _finish(ctx, at, ends[at])
         steps += 1
         if steps > limits.get("max_steps", pc.LIM["max_steps"]):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
@@ -245,11 +253,16 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             pc.log(f"#{pr} {ctx.why}")
             at = "RECOVERY-RETRY"
             continue
+        except github.Limited as lim:  # a BaseException: without this the claim stayed WORKING with no heartbeat (#513)
+            ctx.why, ctx.limited = f"shared workflow step {at} stopped: {lim}", lim
+            pc.log(f"#{pr} {ctx.why}")
+            at = "RECOVERY-RETRY"
+            continue
         finally:
             ctx.a = a
         if outcome == "ended":  # the step ended the run itself (the human gate posts and parks); its status stands
             status = str(ctx.ended or "RECOVERY-RETRY")
-            return shared_steps.finish(ctx, status, ends.get(status, {"group": "parked", "means": ctx.why or status}))
+            return _finish(ctx, status, ends.get(status, {"group": "parked", "means": ctx.why or status}))
         pc.log(f"#{pr} [{at}] {outcome}")
         nxt = node["next"].get(outcome)
         if nxt is None:
