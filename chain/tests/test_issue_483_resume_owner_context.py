@@ -109,6 +109,21 @@ class ResumeOwnerContext(unittest.TestCase):
             "the first continuation observed the second PR shared owner",
         )
 
+    def test_operation_scope_is_per_thread(self):
+        first_set, second_set = threading.Event(), threading.Event()
+
+        def observe(scope, ready, other):
+            pc.set_shared_operation_scope(scope)
+            ready.set()
+            self.assertTrue(other.wait(2), "the other operation did not set its scope")
+            return pc.current_shared_operation_scope()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(observe, "WAITING-CI:441", first_set, second_set)
+            second = workers.submit(observe, "WAITING-CI:443", second_set, first_set)
+            self.assertEqual(first.result(timeout=3), "WAITING-CI:441")
+            self.assertEqual(second.result(timeout=3), "WAITING-CI:443")
+
 
 if __name__ == "__main__":
     unittest.main()

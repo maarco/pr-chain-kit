@@ -291,7 +291,8 @@ SHARED_OWNER_CONTEXT = threading.local()
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
-SHARED_OPERATION_SCOPE = "startup"
+SHARED_OPERATION_SCOPE = "startup"  # process default; a thread that set its own scope uses that one instead
+SHARED_OPERATION_CONTEXT = threading.local()
 SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
 SHARED_ACTIVE_LOCK = threading.RLock()
@@ -480,8 +481,13 @@ def set_shared_owner(owner):
 
 
 def set_shared_operation_scope(scope):
-    global SHARED_OPERATION_SCOPE
-    SHARED_OPERATION_SCOPE = str(scope or "workflow")[:160]
+    """Name the GitHub write scope of the operation running on this thread."""
+    SHARED_OPERATION_CONTEXT.scope = str(scope or "workflow")[:160]
+
+
+def current_shared_operation_scope():
+    """This thread's scope, or the process default when this thread set none."""
+    return getattr(SHARED_OPERATION_CONTEXT, "scope", SHARED_OPERATION_SCOPE)
 
 
 def shared_validate_runner():
@@ -602,14 +608,15 @@ def _shared_effect_operation_id(owner, kind, argv):
             except OSError:
                 body = "unreadable-body-file"
         body_digest = hashlib.sha256(body.encode()).hexdigest()
-        scope = SHARED_OPERATION_SCOPE
+        scope = current_shared_operation_scope()
         if owner is not None:
             scope = f"{owner.generation}:{owner.run_id}:{scope}"
         material = json.dumps(["pr-create", repo.lower(), head, base, body_digest, scope], separators=(",", ":"))
     else:
         digest = hashlib.sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
-        generation = f"{owner.generation}:{owner.run_id}" if owner is not None else SHARED_OPERATION_SCOPE
-        material = f"{generation}:{SHARED_OPERATION_SCOPE}:{kind}:{digest}"
+        scope = current_shared_operation_scope()
+        generation = f"{owner.generation}:{owner.run_id}" if owner is not None else scope
+        material = f"{generation}:{scope}:{kind}:{digest}"
     return "cli:" + hashlib.sha256(material.encode()).hexdigest()
 
 
@@ -684,7 +691,7 @@ def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
         import shared_timeline
         github.guard_for(env).check(github.resource_of(argv[1:]))
         operation_id = _shared_effect_operation_id(owner, "github", argv) if owner else (
-            "batch:" + hashlib.sha256((SHARED_OPERATION_SCOPE + "\0" + json.dumps(list(map(str, argv)))).encode()).hexdigest())
+            "batch:" + hashlib.sha256((current_shared_operation_scope() + "\0" + json.dumps(list(map(str, argv)))).encode()).hexdigest())
         send = lambda call_argv=None: github.run((call_argv or argv)[1:], env=env, cwd=cwd, check=False, timeout=timeout)
         if argv[1:3] == ["pr", "create"]:
             return create_pull_request(publisher, argv, send, operation_id=operation_id,
@@ -755,7 +762,7 @@ def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
                         env=env, timeout=timeout)
             if ff.returncode:
                 return failed("shared branch updates must be fast-forward")
-        op = "branch:" + hashlib.sha256(f"{owner.generation}:{SHARED_OPERATION_SCOPE}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
+        op = "branch:" + hashlib.sha256(f"{owner.generation}:{current_shared_operation_scope()}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
         result = owner.authority.guarded_update_refs(
             owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
         )
