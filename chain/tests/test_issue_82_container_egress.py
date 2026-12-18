@@ -34,6 +34,20 @@ class ContainerEgressProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "egress_allowlist"):
             config._sandbox_profiles({"unsafe": {"egress_allowlist": ["169.254.169.254"]}})
 
+    def test_egress_profile_needs_container_runner_at_load(self) -> None:
+        profiles = {"build": {"egress_allowlist": ["api.example.com"]}}
+        with self.assertRaisesRegex(SystemExit, r"\[runner\]\.type"):
+            config._sandbox_profiles(profiles, runner_type="local")
+        self.assertIn("build", config._sandbox_profiles(profiles, runner_type="container"))
+
+    def test_egress_profile_rejects_network_false_at_load(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "network = false"):
+            config._sandbox_profiles({"build": {"network": False, "egress_allowlist": ["api.example.com"]}},
+                                     runner_type="container")
+        closed = config._sandbox_profiles({"deny": {"network": False, "egress_allowlist": []}},
+                                          runner_type="container")
+        self.assertFalse(closed["deny"]["network"])
+
     def test_egress_profile_can_mount_a_reviewer_workspace_readonly(self) -> None:
         commands = []
 
