@@ -208,6 +208,7 @@ def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
         key=lambda c: (
             (c.get("startedAt") or c.get("createdAt")) is None,
             c.get("startedAt") or c.get("createdAt") or "",
+            c.get("databaseId") or 0,
         ),
     ):  # queued = newest
         name = check.get("name") or check.get("context") or ""
