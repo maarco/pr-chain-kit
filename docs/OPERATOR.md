@@ -470,6 +470,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   The Config page reports failed configuration requests and offers Retry; it also retries on its normal refresh.
   Pull request details include closing links and issue references in the description. A missing issue is flagged only when the definition-of-done gate exists on `origin/main`.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
+  On `/issues`, Build Failed filters failed builds, and search includes chain build status and its reason. Failed-build details explain the automatic retry triggers, retries remaining, and the `pr-chain issue N` manual command.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
@@ -482,6 +483,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   before enabling or recovering a held run.
 
 ![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
+
+![Issues board filtering failed builds and showing retry guidance](images/issue-446-build-failed.png)
   When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ### Per-issue spend budgets
@@ -667,7 +670,7 @@ The loop can pick a `BUILD-FAILED` issue again by itself only when all of these 
 - The issue has been reconsidered fewer than 2 times.
 - At least 15 minutes have passed since the failure.
 - One of the following is true:
-  - The issue title or body changed since the build. This needs the text fingerprint that the build saved.
+  - The issue title or body changed since the build. This needs the text fingerprint that the build saved. A cannot-reproduce failure saved without a fingerprint also qualifies when GitHub reports an issue update after the failure.
   - The reason is `cannot reproduce`, the default branch moved since the build, and the issue is an unedited generated
     main-red report whose failed run is explained by cancelled jobs while CI passed on the current head of the default
     branch. A failure recorded without a text fingerprint qualifies this way only within 24 hours of the failure.
