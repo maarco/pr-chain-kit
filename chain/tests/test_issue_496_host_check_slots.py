@@ -76,7 +76,8 @@ def _fold_repo(tmp_path, name, command, timeout, slot_dir, slot_count=None):
     settings = json.loads(pathlib.Path(__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
     settings["repo"].update(slug=f"o/{name}", default_branch="main", checkout=str(train), import_guard="")
     settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
-    settings["merge_checks"] = [{"name": "python-suite", "match": ["*.py"], "cmd": command,
+    # This is a generic command; the python-suite check defers source-only changes to CI.
+    settings["merge_checks"] = [{"name": "host-check", "match": ["*.py"], "cmd": command,
                                  "timeout": timeout}]
     child_env = {**env, "PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_STUB": str(stub),
                  "PR_CHAIN_CONFIG": fixture_config.make(settings), "KIT_TRAIN": str(train),
