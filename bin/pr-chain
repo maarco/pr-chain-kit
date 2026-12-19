@@ -7088,7 +7088,7 @@ def main():
                     return resume_all(a) or resume_note()
                 if a.cmd == "auto":
                     results = []
-                    for lap in range(max(1, a.count)):
+                    for lap in range(max(0, a.count)):
                         if STOPFILE.exists():
                             break
                         result = chain_engine.run(globals(), None, a, entry="auto")
