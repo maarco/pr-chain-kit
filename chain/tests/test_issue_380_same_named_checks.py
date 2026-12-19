@@ -16,3 +16,24 @@ def test_latest_distinct_same_named_run_controls_merge_flow_readiness():
     assert green([passed, passed], ("ci",))
     assert not green([], ())
     assert not green([passed], ("ci", "missing"))
+
+
+def test_newest_same_named_run_wins_when_rollup_is_out_of_order():
+    from merge_flow import green
+
+    older_failure = {
+        "__typename": "CheckRun",
+        "name": "ci",
+        "conclusion": "FAILURE",
+        "startedAt": "1",
+        "databaseId": 11,
+    }
+    newer_success = {
+        "__typename": "CheckRun",
+        "name": "ci",
+        "conclusion": "SUCCESS",
+        "startedAt": "2",
+        "databaseId": 22,
+    }
+
+    assert green([newer_success, older_failure], ("ci",))
