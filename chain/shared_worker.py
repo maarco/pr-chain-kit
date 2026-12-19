@@ -1066,6 +1066,9 @@ class IsolatedCommand:
         scratch_dirs = frozenset(scratch_dirs)
         for path in mount.copied.rglob("*"):
             rel = path.relative_to(mount.copied)
+            # pytest's own temporary tree is never a stage output (#541).
+            if len(rel.parts) > 1 and rel.parts[0].startswith("pytest-of-"):
+                continue
             if path.is_symlink():
                 if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
                     continue
