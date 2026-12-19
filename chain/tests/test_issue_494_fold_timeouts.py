@@ -240,7 +240,10 @@ HANG_ONCE = (
 )
 settings["merge_checks"][0]["timeout"] = 2
 config = fixture_config.make(settings)
-heads["hang-once"] = branch("hang-once", "tests/test_hang_once.py", HANG_ONCE)
+heads["hang-once"] = branch(
+    "hang-once", "tests/test_hang_once.py", HANG_ONCE,
+    also=(("tests/test_z_after_timeout.py", "print('AFTER-RAN')\n"),),
+)
 timeout_log = tmp / "timeout-log"
 timeout_state = tmp / "timeout-state"
 r = fold("hang-once", TIMEOUT_LOG=str(timeout_log), TIMEOUT_STATE=str(timeout_state))
@@ -248,7 +251,9 @@ timeout_runs = timeout_log.read_text().splitlines() if timeout_log.exists() else
 check(
     "process-timeout retry passes and keeps the fold clean",
     r.returncode == 0 and timeout_runs == ["run", "run"]
-    and "fold-flake" in r.stdout and "isolated retry passed" in r.stdout,
+    and "fold-flake" in r.stdout and "isolated retry passed" in r.stdout
+    and "remaining changed tests deferred to CI after isolated retry" in r.stdout
+    and "AFTER-RAN" not in r.stdout,
     f"runs={timeout_runs} rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
 )
 
