@@ -37,3 +37,29 @@ def test_newest_same_named_run_wins_when_rollup_is_out_of_order():
     }
 
     assert green([newer_success, older_failure], ("ci",))
+
+
+def test_newest_check_run_wins_over_older_same_named_status_context():
+    from merge_flow import ready_prs
+
+    item = {
+        "number": 5,
+        "reviewDecision": "APPROVED",
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "name": "ci",
+                "conclusion": "FAILURE",
+                "startedAt": "2026-12-18T11:00:00Z",
+                "databaseId": 42,
+            },
+            {
+                "__typename": "StatusContext",
+                "context": "ci",
+                "state": "SUCCESS",
+                "createdAt": "2026-12-18T10:00:00Z",
+            },
+        ],
+    }
+
+    assert ready_prs([item], ("ci",)) == []
