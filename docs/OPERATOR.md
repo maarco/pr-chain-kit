@@ -138,11 +138,19 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
-For a check named `python-suite` using that `FAILED <file>.py exit <code>` final line, fold reruns the
-reported Python files individually in the same environment, within one additional check timeout. If they
-all pass, the fold continues; each passing retry is recorded as `fold-flake` in the ledger and filed or
-appended to an existing issue for that file. A failed or timed-out retry remains a failure and includes both
-outputs for the fixer. Failures without a recognized file remain failures.
+For a check named `python-suite`, fold runs only changed `test_*.py` scripts, one at a time; source-only
+changes defer the full suite to required CI after the merge is pushed. A nonzero result or timeout is rerun
+once by itself with a fresh check timeout. If that retry passes after the suite budget is used, remaining
+changed test scripts defer to required CI. A passing retry is recorded as `fold-flake` in the ledger and filed
+or appended to an existing issue for that file. A persistent timeout or failure names its test in the finding,
+so a different test or failure type does not count as the same finding on the next round. Required CI remains
+responsible for the full test suite.
+
+Before a merge check starts, fold acquires a host-wide file-lock slot shared by all repositories. Set
+`PR_CHAIN_CHECK_SLOTS` to the slot count (default `1`) consistently for every loop on the host. The lock directory
+defaults to `/tmp/pr-chain-check-slots`; `PR_CHAIN_CHECK_SLOT_DIR` selects another shared writable directory. A waiting
+check logs the occupied slots and its acquired slot. The check timeout starts after acquisition, and the operating
+system releases the lock when its holder exits, so stale lock files need no cleanup.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
@@ -277,7 +285,8 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 - A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
 - Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
-  scouts. A `NO-BUILD` file in the work folder switches issue building off.
+  scouts. `--count 0` returns without starting an auto cycle. A `NO-BUILD` file in the work folder switches
+  issue building off.
 - Before a fresh issue build, a review agent compares the issue with the current code and GitHub history. It closes
   issues it identifies as fixed, superseded, or fully duplicated after posting its explanation and evidence. If an
   open PR covers the issue, the chain waits and reconsiders when that PR closes. A failed or invalid review stops
@@ -348,6 +357,8 @@ An isolated worker gets a brief in which every host path of a mounted folder is 
 
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
 
+For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
+
 To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
@@ -402,8 +413,8 @@ is missing from this page or the README.
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
-| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable` (absolute paths, default `[]`), `network` (`true`), `env_allowlist` (unset), `home` (`"inherit"`), `permission_mode` (`"read-only"`) and `backend` (`"auto"`) |
-| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; selected profiles require Linux bubblewrap, while unlisted stages keep the existing behavior |
+| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable`, `network`, `env_allowlist`, `home`, `permission_mode`, `backend`, and optional `egress_allowlist` of exact public host names matched to the TLS server name (container runner only; command stages only; RUNNERS.md has the shared-CDN limit) |
+| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; local profiles use Linux bubblewrap; egress profiles require the container runner; unlisted stages keep existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
@@ -414,12 +425,12 @@ is missing from this page or the README.
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
-| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; none = ruff + pytest |
+| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` runs only changed `test_*.py` scripts; none = ruff + pytest |
 | `[runner]` | `type` | `"local"` | stage execution location: `local`, `container` or `ssh` |
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
 | | `tools` | `[]` | tools available in the container image |
-| | `network` | `"default"` | container network name |
+| | `network` | `"default"` | container network name; with an egress profile this is the proxy sidecar's outbound network |
 | | `runtime` | `"docker"` | Docker-compatible container CLI |
 | | `hosts` | required for `ssh` | SSH config hosts available for stage work |
 | | `per_host_limit` | `1` | maximum concurrent stages per SSH host |
@@ -440,10 +451,13 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
 - While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
-- Each loop lap starts `resume` when a resume slot is due, then runs `pick` and starts `run <PR> --land` for free PRs
-  up to the thread count, and starts `auto` if a slot is free and issue building is on. When no chain is running,
+- Each loop lap starts `resume` when a resume slot is due. A resume child advances ready parked PRs concurrently up
+  to the configured thread count, with the shared claim guarding each PR; the loop then runs `pick` and starts
+  `run <PR> --land` for free PRs up to the thread count, and starts `auto` if a slot is free and issue building is on.
+  When no chain is running,
   the loop looks again after 20 seconds. When a PR runs again is decided by its rest back-off and per-head retry caps.
-- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. The second starts only
+- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
+  continuations up to the configured thread count. The second starts only
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds, and only one child at a time runs the batch landing step. Output goes to `<work>/logs/resume.log`
