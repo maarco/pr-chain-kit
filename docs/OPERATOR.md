@@ -146,6 +146,12 @@ or appended to an existing issue for that file. A persistent timeout or failure 
 so a different test or failure type does not count as the same finding on the next round. Required CI remains
 responsible for the full test suite.
 
+Before a merge check starts, fold acquires a host-wide file-lock slot shared by all repositories. Set
+`PR_CHAIN_CHECK_SLOTS` to the slot count (default `1`) consistently for every loop on the host. The lock directory
+defaults to `/tmp/pr-chain-check-slots`; `PR_CHAIN_CHECK_SLOT_DIR` selects another shared writable directory. A waiting
+check logs the occupied slots and its acquired slot. The check timeout starts after acquisition, and the operating
+system releases the lock when its holder exits, so stale lock files need no cleanup.
+
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
 resources, then remove the `chain/needs-person` label to allow a retry. The reason includes the diagnostic.
@@ -191,7 +197,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
 | `CI-TIMEOUT` / `CI-RED` | required checks did not go green (a base flake was already rerun once) | nothing: the loop runs it again (3 per head); red required checks go to the fixer before any review |
 | `STACK-DOWN` | the scratch UI stack did not start, the UI reviewer answered `STACK-BROKEN`, or no `[ui] stack_script` is configured | the loop retries (3 per head); with no `[ui] stack_script` it does not retry until one is configured. `BUILD-FAILED` is a state of an issue, not a PR: see [Failed and Blocked Issue Builds](#failed-and-blocked-issue-builds) |
-| `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state | run `pr-chain run <n>` to restart it explicitly; the loop starts a fresh review when the PR head changes |
+| `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state | after a GitHub rate limit: nothing, `resume` takes it up once the limit ends. Otherwise run `pr-chain run <n>` to restart it explicitly; the loop starts a fresh review when the PR head changes |
 | `LAND-STOPPED` | merge refused; `why` holds the reason (example: PR body has no `Fixes #N` link) | fix the named thing on the PR; `resume` lands it again once the PR changed, 3 times per head |
 | `MAIN-MOVING` | still behind base after 3 folds | run it again later |
 | `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail. A GitHub rate limit, an HTTP 5xx or a timeout is marked `transient, not counted` and uses none of the 3, up to 10 times per head |
@@ -351,6 +357,8 @@ An isolated worker gets a brief in which every host path of a mounted folder is 
 
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
 
+For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
+
 To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
@@ -405,8 +413,8 @@ is missing from this page or the README.
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
-| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable` (absolute paths, default `[]`), `network` (`true`), `env_allowlist` (unset), `home` (`"inherit"`), `permission_mode` (`"read-only"`) and `backend` (`"auto"`) |
-| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; selected profiles require Linux bubblewrap, while unlisted stages keep the existing behavior |
+| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable`, `network`, `env_allowlist`, `home`, `permission_mode`, `backend`, and optional `egress_allowlist` of exact public host names matched to the TLS server name (container runner only; command stages only; RUNNERS.md has the shared-CDN limit) |
+| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; local profiles use Linux bubblewrap; egress profiles require the container runner; unlisted stages keep existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
@@ -422,7 +430,7 @@ is missing from this page or the README.
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
 | | `tools` | `[]` | tools available in the container image |
-| | `network` | `"default"` | container network name |
+| | `network` | `"default"` | container network name; with an egress profile this is the proxy sidecar's outbound network |
 | | `runtime` | `"docker"` | Docker-compatible container CLI |
 | | `hosts` | required for `ssh` | SSH config hosts available for stage work |
 | | `per_host_limit` | `1` | maximum concurrent stages per SSH host |
@@ -462,6 +470,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   The Config page reports failed configuration requests and offers Retry; it also retries on its normal refresh.
   Pull request details include closing links and issue references in the description. A missing issue is flagged only when the definition-of-done gate exists on `origin/main`.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
+  On `/issues`, Build Failed filters failed builds, and search includes chain build status and its reason. Failed-build details explain the automatic retry triggers, retries remaining, and the `pr-chain issue N` manual command.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
@@ -474,6 +483,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   before enabling or recovering a held run.
 
 ![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
+
+![Issues board filtering failed builds and showing retry guidance](images/issue-446-build-failed.png)
   When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ### Per-issue spend budgets
@@ -659,7 +670,7 @@ The loop can pick a `BUILD-FAILED` issue again by itself only when all of these 
 - The issue has been reconsidered fewer than 2 times.
 - At least 15 minutes have passed since the failure.
 - One of the following is true:
-  - The issue title or body changed since the build. This needs the text fingerprint that the build saved.
+  - The issue title or body changed since the build. This needs the text fingerprint that the build saved. A cannot-reproduce failure saved without a fingerprint also qualifies when GitHub reports an issue update after the failure.
   - The reason is `cannot reproduce`, the default branch moved since the build, and the issue is an unedited generated
     main-red report whose failed run is explained by cancelled jobs while CI passed on the current head of the default
     branch. A failure recorded without a text fingerprint qualifies this way only within 24 hours of the failure.

@@ -191,8 +191,11 @@ def _run_identity(ctx):
     return ctx.shared.run_identity
 
 
-def checkpoint_config_version(manifest):
-    """Fingerprint shared recovery policy independently of controller installation paths."""
+def checkpoint_config_version(manifest, *, with_checks=False):
+    """Fingerprint shared recovery policy independently of controller installation paths.
+
+    with_checks gives the value v0.1.17 and earlier saved, which also counted the required check names.
+    """
     data = deepcopy(manifest)
     environments = data.get("environments")
     if isinstance(environments, dict):
@@ -228,7 +231,7 @@ def checkpoint_config_version(manifest):
         accounts["checks"] = list(config.CFG.checks)
         accounts["merger"] = config.CFG.merger
     accounts = settings.get("accounts")
-    if isinstance(accounts, dict):
+    if isinstance(accounts, dict) and not with_checks:
         # Required checks are evaluated against the current CI configuration on resume;
         # renaming a check does not change the saved workflow state being restored.
         accounts.pop("checks", None)
@@ -913,11 +916,16 @@ def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
     )
 
 
+def accepted_checkpoint_config_versions(manifest):
+    """Versions a saved checkpoint may carry under this configuration: today's formula, then v0.1.17's (#540)."""
+    return (checkpoint_config_version(manifest), checkpoint_config_version(manifest, with_checks=True))
+
+
 def _checkpoint_config_version_for_resource(ctx, resource):
     config_version = checkpoint_config_version(ctx.shared.config)
     if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
         return None
-    return config_version
+    return accepted_checkpoint_config_versions(ctx.shared.config)
 
 
 def _read_remote_checkpoint(ctx, resource):
@@ -1328,7 +1336,10 @@ def remote_resume_candidates(ctx):
         _clear_checkpoint_mismatch_reason(ctx, resource)
         workflow_state = remote.manifest.get("workflow_state") or {}
         state = workflow_state.get("saved_state") if isinstance(workflow_state, dict) else None
-        if isinstance(state, dict) and state.get("status") in statuses:
+        if isinstance(state, dict) and (
+            state.get("status") in statuses
+            or (_limit_park(ctx, current) and state.get("status") not in _HELD)
+        ):
             results.append((number, state))
     return sorted(results, key=lambda item: item[0])
 
@@ -1622,6 +1633,39 @@ def _reserved_branch(name):
     ))
 
 
+_HELD = ("POLICY-HOLD", "NEEDS-PERSON", "AWAIT-HUMAN", "STUCK")  # only a person or the existing rule lifts these
+
+
+def _limit_park(ctx, snapshot):
+    """Whether a GitHub rate limit stopped this claim's run. The claim names the park; its checkpoint can predate it."""
+    limit = getattr(ctx.pc, "LIMIT_WHY", None)
+    return bool(limit and _record_value(snapshot, "wake_condition") == "status:RECOVERY-RETRY"
+                and limit.search(_record_value(snapshot, "park_reason") or ""))
+
+
+def _machine_park_wakes(ctx, selected, snapshot, state):
+    """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
+
+    A start by number or a moved head wakes a retryable state. A GitHub rate limit also ends by itself: a fresh PR read
+    that succeeds shows that it is over (#546).
+    """
+    # ponytail: no automatic retry at the same head for the other states; claims mode keeps no retry count yet (#547).
+    parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
+    limited = _limit_park(ctx, snapshot)
+    if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
+        return None
+    if state.get("status") in _HELD:
+        return None
+    if selected.get("requested") is True:
+        return True
+    try:
+        current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
+    except Exception:  # noqa: BLE001 -- GitHub does not answer yet
+        return False
+    saved_head = state.get("head")
+    return limited or (bool(saved_head and current_head) and current_head != saved_head)
+
+
 def _wake_satisfied(ctx, selected, snapshot):
     if snapshot is None:
         return False, False
@@ -1735,6 +1779,10 @@ def _wake_satisfied(ctx, selected, snapshot):
         except (OSError, ValueError):
             return True, False
     status = state.get("status")
+    if snapshot.record.resource.kind.value == "pr":
+        wakes = _machine_park_wakes(ctx, selected, snapshot, state)
+        if wakes is not None:
+            return True, wakes
     if (
         status == "RECOVERY-RETRY"
         and snapshot.record.resource.kind.value == "pr"
@@ -1849,11 +1897,12 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
+    wakes = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
     if (
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or _record_value(snapshot, "wake_condition") != "status:RESTING"
+        or (_record_value(snapshot, "wake_condition") or "").removeprefix("status:") not in wakes
         or _record_value(snapshot, "pending_effect")
     ):
         return False
