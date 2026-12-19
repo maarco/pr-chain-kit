@@ -204,7 +204,11 @@ def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
     """Return the result from the newest run for each check name."""
     runs: dict[tuple[str, Any], str | None] = {}
     for check in sorted(
-        checks, key=lambda c: (c.get("startedAt") is None, c.get("startedAt") or "")
+        checks,
+        key=lambda c: (
+            (c.get("startedAt") or c.get("createdAt")) is None,
+            c.get("startedAt") or c.get("createdAt") or "",
+        ),
     ):  # queued = newest
         name = check.get("name") or check.get("context") or ""
         run_id = check.get("databaseId") if check.get("__typename") == "CheckRun" else None
