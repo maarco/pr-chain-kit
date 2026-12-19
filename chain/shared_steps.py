@@ -1630,6 +1630,29 @@ def _reserved_branch(name):
     ))
 
 
+def _machine_park_wakes(ctx, selected, snapshot, state):
+    """Whether a PR that the machinery parked, not its own code, can be taken up again (#546).
+
+    The claim names the park; the checkpoint can predate it. A start by number or a moved head wakes it. A GitHub rate
+    limit also ends by itself: a fresh PR read that succeeds shows that it is over.
+    """
+    # ponytail: no automatic retry at the same head for the other states; claims mode keeps no retry count to bound it.
+    parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
+    if parked != "RECOVERY-RETRY" and parked not in getattr(ctx.pc, "RETRYABLE", ()):
+        return False
+    if selected.get("requested") is True:
+        return True
+    try:
+        current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
+    except Exception:  # noqa: BLE001 -- GitHub does not answer yet
+        return False
+    limit = getattr(ctx.pc, "LIMIT_WHY", None)
+    if parked == "RECOVERY-RETRY" and limit and limit.search(_record_value(snapshot, "park_reason") or ""):
+        return True
+    saved_head = state.get("head")
+    return bool(saved_head and current_head) and current_head != saved_head
+
+
 def _wake_satisfied(ctx, selected, snapshot):
     if snapshot is None:
         return False, False
@@ -1743,6 +1766,8 @@ def _wake_satisfied(ctx, selected, snapshot):
         except (OSError, ValueError):
             return True, False
     status = state.get("status")
+    if snapshot.record.resource.kind.value == "pr" and _machine_park_wakes(ctx, selected, snapshot, state):
+        return True, True
     if (
         status == "RECOVERY-RETRY"
         and snapshot.record.resource.kind.value == "pr"
@@ -1857,11 +1882,12 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
+    wakes = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
     if (
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or _record_value(snapshot, "wake_condition") != "status:RESTING"
+        or (_record_value(snapshot, "wake_condition") or "").removeprefix("status:") not in wakes
         or _record_value(snapshot, "pending_effect")
     ):
         return False

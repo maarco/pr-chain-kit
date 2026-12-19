@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -144,6 +145,39 @@ class SharedWakeResumeTest(unittest.TestCase):
             self.assertEqual(
                 shared_steps._wake_satisfied(self.ctx, selected, parked), (True, True)
             )
+
+    def wake(self, condition, reason, *, requested=False, saved="running"):
+        """_wake_satisfied for a PR whose claim is parked; its checkpoint can predate the park."""
+        parked, saved_state = parked_snapshot()
+        parked.record.wake_condition = f"status:{condition}"
+        parked.record.park_reason = reason
+        saved_state["status"] = saved
+        self.pc.RETRYABLE = ("NO-VERDICT", "ERROR")
+        self.pc.LIMIT_WHY = re.compile(r"GitHub rate limit: paused", re.IGNORECASE)
+        selected = {"kind": "pr", "number": PR, "requested": requested}
+        remote = self.remote_checkpoint(parked, saved_state)
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            resting = shared_steps._resting_claim_wake_satisfied(self.ctx, selected, parked)
+            return shared_steps._wake_satisfied(self.ctx, selected, parked)[1], resting
+
+    def test_rate_limit_park_wakes_by_itself_once_github_answers(self):
+        """#546: the account's limit stopped the step, not the PR."""
+        limit = "shared workflow step review stopped: GitHub rate limit: paused until 02:57:39 (graphql, secondary)"
+        for saved in ("running", "RECOVERY-RETRY"):
+            self.assertTrue(self.wake("RECOVERY-RETRY", limit, saved=saved)[0], saved)
+        self.assertFalse(self.wake("RECOVERY-RETRY", "saved state is unknown")[0])
+        self.assertFalse(self.wake("AWAIT-HUMAN", limit)[0])
+        self.pc.pr_info.side_effect = RuntimeError("GitHub rate limit: paused until 03:10:00 (graphql, secondary)")
+        self.assertFalse(self.wake("RECOVERY-RETRY", limit)[0])
+
+    def test_no_verdict_park_wakes_for_explicit_start_or_changed_head_only(self):
+        """#546: NO-VERDICT and its siblings had no wake path."""
+        self.assertEqual(self.wake("NO-VERDICT", "no PASS/FAIL line"), (False, False))
+        self.assertTrue(self.wake("NO-VERDICT", "no PASS/FAIL line", requested=True)[0])
+        self.assertFalse(self.wake("POLICY-HOLD", "owner decides", requested=True)[0])
+        self.info["headRefOid"] = NEW_HEAD
+        self.assertEqual(self.wake("NO-VERDICT", "no PASS/FAIL line"), (True, True))
+        self.assertEqual(self.wake("POLICY-HOLD", "owner decides"), (False, False))
 
     def test_recovery_retry_checkpoint_is_in_remote_resume_scan(self):
         parked, saved_state = self.recovery_retry_snapshot()
