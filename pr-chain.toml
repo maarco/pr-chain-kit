@@ -49,6 +49,22 @@ human_approved = "human-approved"    # label that sends an AWAIT-HUMAN PR to CI 
 blocked = ["wontfix", "duplicate", "invalid", "question", "status/blocked", "status/needs-info",
            "status/needs-repro", "status/ready-for-human"]   # the chain never picks issues with these
 
+# [steward]
+# interval_hours = 2
+# max_writes_per_pass = 10
+# max_model_calls_per_pass = 3
+# max_model_calls_per_day = 12
+# [steward.jobs]
+# type_labels = "report"   # off, report, or act
+# unreproduced = "report"
+# stuck = "report"
+# [steward.labels]
+# hold = "steward-hold"
+# [steward.labels.types]
+# fix = "bug"
+# feat = "enhancement"
+# docs = "documentation"
+
 [changelog]
 # Files no fixer or builder may edit (the project's changelog(s)), plus the fragment rule: a PR that
 # closes an issue must add <fragment_dir>/<issue>.<section>.md with a "- ... (#issue)" bullet.

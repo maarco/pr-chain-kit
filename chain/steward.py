@@ -1,0 +1,397 @@
+"""Bounded, model-free maintenance jobs for repository issues and pull requests."""
+from __future__ import annotations
+
+import fcntl
+import json
+import re
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+import github
+
+_TYPE_JOB = "type_labels"
+_PENDING_JOBS = ("unreproduced", "stuck")
+_TERMINAL_CLAIMS = {"complete", "released"}
+
+
+class _RateLimited(RuntimeError):
+    """A GitHub request was refused by the shared rate-limit guard."""
+
+
+def _write_options(args, allowed, required=()):
+    """Accept only the option/value pairs needed by an allowlisted write."""
+    flags = []
+    index = 0
+    while index < len(args):
+        value = str(args[index])
+        if value.startswith("--"):
+            if value not in allowed or index + 1 >= len(args):
+                return False
+            next_value = str(args[index + 1])
+            if next_value.startswith("--"):
+                return False
+            flags.append(value)
+            index += 2
+        else:
+            index += 1
+    return len(flags) == len(set(flags)) and set(required) <= set(flags)
+
+
+def _has_number(args):
+    return len(args) > 2 and str(args[2]).isdigit() and int(args[2]) > 0
+
+
+def _allowed_gh(verb, args):
+    if len(args) < 2 or str(args[1]) != verb:
+        return False
+    command = (str(args[0]), verb)
+    if command in {
+        ("label", "list"),
+        ("issue", "list"),
+        ("issue", "view"),
+        ("pr", "list"),
+        ("pr", "view"),
+    }:
+        return True
+    if command in {("issue", "edit"), ("pr", "edit")}:
+        return _has_number(args) and _write_options(
+            args[3:], {"--add-label", "--repo"}, {"--add-label", "--repo"}
+        )
+    if command in {("issue", "comment"), ("pr", "comment")}:
+        return _has_number(args) and _write_options(
+            args[3:], {"--body", "--repo"}, {"--body", "--repo"}
+        )
+    if command == ("issue", "close"):
+        return _has_number(args) and _write_options(args[3:], {"--repo"}, {"--repo"})
+    if command == ("issue", "create"):
+        return (
+            "--title" in args
+            and "--body" in args
+            and _write_options(
+                args[2:], {"--title", "--body", "--label", "--repo"}, {"--title", "--body", "--repo"}
+            )
+        )
+    return False
+
+
+def run_gh(verb, args, *, runner=None):
+    """Run one allowlisted `gh` operation, using a list so arguments are never shell-expanded."""
+    command = list(map(str, args))
+    if not _allowed_gh(str(verb), command):
+        raise ValueError(f"refused GitHub verb: {verb}")
+    run = runner or github.run
+    try:
+        result = run(command, check=True)
+    except github.Limited as exc:
+        raise _RateLimited(str(exc)) from exc
+    if getattr(result, "returncode", 0) == github.EX_LIMITED:
+        raise _RateLimited(getattr(result, "stderr", "") or "GitHub rate limit pause")
+    if getattr(result, "returncode", 0):
+        detail = getattr(result, "stderr", "") or getattr(result, "stdout", "")
+        raise RuntimeError(f"GitHub {verb} failed: {github.scrub(str(detail))[-300:]}")
+    return result
+
+
+def _json_result(result, description):
+    if isinstance(result, (dict, list)):
+        return result
+    raw = getattr(result, "stdout", result)
+    try:
+        return json.loads(raw or "null")
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"GitHub returned invalid JSON for {description}") from exc
+
+
+def _label_names(rows):
+    if not isinstance(rows, list):
+        raise TypeError("GitHub returned an invalid label list")
+    return {
+        str(row.get("name", "")).casefold()
+        for row in rows
+        if isinstance(row, dict) and row.get("name")
+    }
+
+
+def _item_labels(item):
+    labels = item.get("labels") or []
+    if not isinstance(labels, list):
+        return set()
+    return {
+        str(label.get("name", "")).casefold()
+        for label in labels
+        if isinstance(label, dict) and label.get("name")
+    }
+
+
+def _author(item):
+    author = item.get("author") or {}
+    return str(author.get("login", "")) if isinstance(author, dict) else ""
+
+
+def _prefix_for(title, mapping):
+    title = str(title or "").strip()
+    for prefix in sorted(mapping, key=lambda value: (-len(value), value.casefold())):
+        pattern = rf"^{re.escape(prefix)}(?:\([^()\r\n]*\))?!?:"
+        if re.match(pattern, title, re.IGNORECASE):
+            return prefix, mapping[prefix]
+    return None, None
+
+
+def _live_shared_claims(cfg):
+    """Read shared claim records once; a transport error fails closed in the caller."""
+    import config as chain_config
+    from shared_authority import CLAIM_REF_PREFIX, SharedAuthority
+
+    manifest = getattr(chain_config, "SHARED_CONFIG", None)
+    if manifest is None:
+        raise RuntimeError("shared claim configuration is unavailable")
+    authority = SharedAuthority.from_config(manifest, cfg.checkout)
+    records = authority.store.read_records(f"{CLAIM_REF_PREFIX}/*")
+    repository = str(cfg.slug).casefold()
+    return {
+        (record.resource.kind.value, record.resource.number)
+        for record in records.values()
+        if record.resource.repository.casefold() == repository
+        and record.resource.number is not None
+        and record.lifecycle.value not in _TERMINAL_CLAIMS
+    }
+
+
+@contextmanager
+def _pass_lock(work):
+    path = Path(work)
+    path.mkdir(parents=True, exist_ok=True)
+    lock_path = path / "steward.lock"
+    with lock_path.open("a", encoding="utf-8") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def _record(ledger, row):
+    if ledger is not None:
+        ledger(**row)
+
+
+def _ledger_row(kind, number, status, *, prefix=None, label=None, title=""):
+    row = {
+        "stage": "steward",
+        "role": "steward",
+        "job": _TYPE_JOB,
+        "pr": number if kind == "pr" else f"i{number}",
+        "item": f"{kind}#{number}",
+        "status": status,
+    }
+    if kind == "issue":
+        row["issue"] = number
+    if prefix:
+        row["prefix"] = prefix
+    if label:
+        row["label"] = label
+    if title:
+        row["title"] = str(title)[:160]
+    return row
+
+
+def _mode(cfg):
+    jobs = cfg.steward["jobs"]
+    return jobs.get(_TYPE_JOB, "report")
+
+
+def _new_result(cfg):
+    return {
+        "status": "complete",
+        "items": [],
+        "writes": 0,
+        "model_calls": 0,
+        "pending_jobs": {
+            name: cfg.steward["jobs"].get(name, "report")
+            for name in _PENDING_JOBS
+            if cfg.steward["jobs"].get(name, "report") != "off"
+        },
+    }
+
+
+def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, result):
+    mode = _mode(cfg)
+    if mode == "off":
+        result["status"] = "off"
+        if not dry_run:
+            _record(ledger, {"stage": "steward", "role": "steward", "job": _TYPE_JOB, "status": "off"})
+        return result
+
+    slug = str(getattr(cfg, "slug", "")).strip()
+    if not slug:
+        raise RuntimeError("steward needs [repo].slug to be configured")
+    settings = cfg.steward
+    label_map = settings["labels"]["types"]
+    type_labels = {str(label).casefold() for label in label_map.values()}
+    hold_label = str(settings["labels"]["hold"]).casefold()
+    blocked_labels = {str(label).casefold() for label in getattr(cfg, "block_labels", ())}
+    authors = {str(author).casefold() for author in getattr(cfg, "authors", ())}
+    repo_arg = ["--repo", slug]
+    def gh(verb, args):
+        return run_gh(verb, args, runner=runner)
+
+    available_labels = _label_names(_json_result(
+        gh("list", ["label", "list", *repo_arg, "--limit", "1000", "--json", "name"]),
+        "repository labels",
+    ))
+    candidates = []
+    for kind in ("issue", "pr"):
+        raw = _json_result(
+            gh("list", [kind, "list", *repo_arg, "--state", "open", "--limit", "1000",
+                         "--json", "number,title,labels,author"]),
+            f"open {kind}s",
+        )
+        if not isinstance(raw, list):
+            raise TypeError(f"GitHub returned an invalid open {kind} list")
+        candidates.extend((kind, item) for item in raw if isinstance(item, dict))
+
+    if claim_reader is None:
+        shared_claims = _live_shared_claims(cfg)
+
+        def claim_reader(kind, number):
+            return (kind, number) in shared_claims
+
+    for kind, listed in candidates:
+        number = listed.get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            continue
+        listed_prefix, listed_label = _prefix_for(listed.get("title"), label_map)
+        if listed_prefix is None:
+            continue
+        item = {"item": f"{kind}#{number}", "prefix": listed_prefix, "label": listed_label}
+        result["items"].append(item)
+        status = None
+
+        labels = _item_labels(listed)
+        if labels & type_labels:
+            status = "skip_type_label"
+        elif hold_label in labels:
+            status = "skip_hold_label"
+        elif labels & blocked_labels:
+            status = "skip_blocked_label"
+        elif authors and _author(listed).casefold() not in authors:
+            status = "skip_author"
+        elif claim_reader(kind, number):
+            status = "skip_shared_claim"
+        elif str(listed_label).casefold() not in available_labels:
+            status = "skip_missing_label"
+
+        current = listed
+        if status is None and mode == "act" and not dry_run:
+            current = _json_result(
+                gh("view", [kind, "view", str(number), *repo_arg, "--json", "number,title,labels,author"]),
+                f"{kind} #{number}",
+            )
+            if not isinstance(current, dict) or current.get("number") != number:
+                raise RuntimeError(f"GitHub returned an invalid {kind} #{number} view")
+            prefix, label = _prefix_for(current.get("title"), label_map)
+            if prefix is None:
+                continue
+            item.update(prefix=prefix, label=label)
+            labels = _item_labels(current)
+            if labels & type_labels:
+                status = "skip_type_label"
+            elif hold_label in labels:
+                status = "skip_hold_label"
+            elif labels & blocked_labels:
+                status = "skip_blocked_label"
+            elif authors and _author(current).casefold() not in authors:
+                status = "skip_author"
+            elif claim_reader(kind, number):
+                status = "skip_shared_claim"
+            elif str(label).casefold() not in available_labels:
+                status = "skip_missing_label"
+            else:
+                item.update(prefix=prefix, label=label)
+
+        if status is None:
+            if dry_run:
+                status = "would_label"
+            elif mode == "report":
+                status = "report"
+            elif settings["max_writes_per_pass"] - result["writes"] < 2:
+                status = "skip_write_cap"
+            else:
+                prefix, label = item["prefix"], item["label"]
+                writes_before = result["writes"]
+                try:
+                    gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
+                    result["writes"] += 1
+                    gh("comment", [kind, "comment", str(number), "--body",
+                                   f"Steward added `{label}` based on the `{prefix}:` title prefix.", *repo_arg])
+                    result["writes"] += 1
+                    status = "labeled"
+                except Exception:
+                    if result["writes"] > writes_before:
+                        _record(ledger, _ledger_row(kind, number, "partial_write", prefix=prefix,
+                                                    label=label, title=current.get("title", "")))
+                    raise
+
+        item["status"] = status
+        if not dry_run:
+            _record(ledger, _ledger_row(kind, number, status, prefix=item["prefix"],
+                                        label=item["label"], title=current.get("title", "")))
+
+    if not result["items"] and not dry_run:
+        _record(ledger, {"stage": "steward", "role": "steward", "job": _TYPE_JOB,
+                         "status": "no_candidates"})
+    return result
+
+
+def run(cfg, work, *, ledger=None, dry_run=False, runner=None, claim_reader=None):
+    """Run the configured type-label job once, with one cross-process write budget."""
+    result = _new_result(cfg)
+    if dry_run:
+        try:
+            return _run_pass(cfg, ledger=ledger, dry_run=True, runner=runner,
+                             claim_reader=claim_reader, result=result)
+        except _RateLimited:
+            result["status"] = "rate_limited"
+            return result
+
+    with _pass_lock(work):
+        try:
+            return _run_pass(cfg, ledger=ledger, dry_run=False, runner=runner,
+                             claim_reader=claim_reader, result=result)
+        except _RateLimited:
+            result["status"] = "rate_limited"
+            _record(ledger, {"stage": "steward", "role": "steward", "job": _TYPE_JOB,
+                             "status": "rate_limited"})
+            return result
+
+
+def can_schedule(*, interval_elapsed, slot_free, chain_waiting, rate_paused):
+    """Return true only when the interval is due and the loop has an unclaimed slot."""
+    return bool(interval_elapsed and slot_free and not chain_waiting and not rate_paused)
+
+
+def is_due(work, interval_hours, *, now=None):
+    """Check the newest valid steward ledger timestamp, tolerating a missing or torn ledger."""
+    current = datetime.now(UTC).timestamp() if now is None else float(now)
+    ledger_path = Path(work) / "ledger.jsonl"
+    try:
+        lines = ledger_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    latest = None
+    for line in lines:
+        try:
+            row = json.loads(line)
+            if not isinstance(row, dict) or row.get("stage") != "steward" or not row.get("ts"):
+                continue
+            stamp = datetime.fromisoformat(str(row["ts"]))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=UTC)
+            epoch = stamp.timestamp()
+        except (ValueError, TypeError, OverflowError):
+            continue
+        latest = epoch if latest is None else max(latest, epoch)
+    return latest is None or current - latest >= float(interval_hours) * 3600

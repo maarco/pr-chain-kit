@@ -6750,6 +6750,8 @@ def main():
     rp.add_argument("--no-git", action="store_true", help="skip reading main's history (no revert / fix follow-up figures)")
     rp.add_argument("--main", default=CFG.branch, metavar="BRANCH",
                     help=f"branch whose first-parent history is read (default {CFG.branch})")
+    st = sub.add_parser("steward", help="bounded maintenance pass for issue and pull-request labels")
+    st.add_argument("--dry-run", action="store_true", help="preview steward decisions without writing state or GitHub")
     sim = sub.add_parser("simulate-spend", help="estimate issue batch tokens, dollars, and time from recorded runs")
     sim.add_argument("issues", nargs="+", type=int, metavar="ISSUE")
     for role in ("build", "review", "fix", "gate"):
@@ -6773,7 +6775,7 @@ def main():
     if a.cmd in ("pick", "status", "report"):
         if not WORK.is_dir():
             raise SystemExit(f"pr-chain: work folder does not exist: {WORK}")
-    elif a.cmd not in ("models", "permissions"):
+    elif not (a.cmd == "steward" and a.dry_run) and a.cmd not in ("models", "permissions"):
         WORK.mkdir(parents=True, exist_ok=True)
         SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
     for role in MODEL_ROLES:  # cmd:<name> -> Cmd, failing here (before any work) on a missing or bad command
@@ -6798,6 +6800,23 @@ def main():
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
         raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))
+    elif a.cmd == "steward":
+        import steward  # noqa: E402 - the metadata pass uses the shared GitHub and claim clients
+        try:
+            result = steward.run(CFG, WORK, ledger=ledger, dry_run=a.dry_run)
+        except (RuntimeError, ValueError) as exc:
+            raise SystemExit(f"pr-chain steward: {exc}") from exc
+        if result["status"] == "rate_limited":
+            print("LIMITED steward paused by the GitHub rate limit")
+            raise SystemExit(github.EX_LIMITED)
+        for item in result["items"]:
+            if item["status"] in ("report", "would_label", "labeled"):
+                print(f"{item['item']}: {item['status']} {item['label']} (title prefix {item['prefix']})")
+        pending = ", ".join(result.get("pending_jobs", {}))
+        if pending:
+            print(f"steward: pending jobs not implemented in this pass: {pending}")
+        print(f"steward: {result['status']}; {len(result['items'])} candidate(s); "
+              f"{result['writes']} GitHub write(s); {result['model_calls']} model call(s)")
     elif a.cmd == "simulate-spend":
         import spend_simulate  # noqa: E402 - read-only ledger analysis
         models = {role: getattr(a, f"{role}_model") for role in ("build", "review", "fix", "gate")}
