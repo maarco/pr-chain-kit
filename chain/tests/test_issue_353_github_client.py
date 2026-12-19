@@ -153,6 +153,18 @@ scan = next(x for x in out if x.get("context") == "ci/security-scan")
 assert scan["state"] == "FAILURE" and scan["createdAt"], scan
 assert out[0]["conclusion"] == "SUCCESS"
 
+# 3b. A queued run keeps its creation time so a newer same-name success wins.
+fake = fresh()
+sha = "e" * 40
+fake.answer(f"repos/{R}/commits/{sha}/check-runs?per_page=100", 200, {"total_count": 2, "check_runs": [
+    {"name": "ci", "status": "queued", "conclusion": None, "created_at": "2026-12-18T10:00:00Z",
+     "started_at": None, "id": 101},
+    {"name": "ci", "status": "completed", "conclusion": "success", "created_at": "2026-12-18T11:00:00Z",
+     "started_at": "2026-12-18T11:01:00Z", "id": 102}]})
+fake.answer(f"repos/{R}/commits/{sha}/status?per_page=100", 200, {"total_count": 0, "statuses": []})
+rollup = github.Client(R, WORK).checks(sha)
+assert rollup[0].get("createdAt") == "2026-12-18T10:00:00Z", rollup[0]
+
 # 4. A short read never passes for a whole list: total_count larger than what was read raises.
 fake = fresh()
 fake.answer(f"repos/{R}/commits/{'d' * 40}/check-runs?per_page=100", 200, {"total_count": 150, "check_runs": runs})
