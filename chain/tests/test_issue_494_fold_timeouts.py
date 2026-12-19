@@ -297,6 +297,10 @@ check(
 )
 settings["merge_checks"][0]["timeout"] = 10
 config = fixture_config.make(settings)
+long_failures = [(f"tests/test_{letter}_long_fail.py",
+                  f"print({letter!r} * 900)\nraise SystemExit(7)\n") for letter in "abcd"]
+heads["many-failures"] = branch("many-failures", *long_failures[0], also=tuple(long_failures[1:]))
+multiple = fold("many-failures")
 
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(tmp / "work")
@@ -326,6 +330,17 @@ pc.release = lambda *_args: None
 pc.branch_head = lambda _info: "head"
 pc.pr_info = lambda _pr: {}
 pc.base_remote_ref = lambda: "origin/main"
+fold_error_tail = getattr(pc, "fold_error_tail", lambda output: output[-3000:])
+pc.fold_or_red = lambda _pr: FoldRed(fold_error_tail(multiple.stdout + multiple.stderr))
+multi_ctx = types.SimpleNamespace(pc=pc, pr=494, counts={"rounds": 1})
+chain_steps.fold_main(multi_ctx, {})
+multi_finding = multi_ctx.vp.read_text()
+check(
+    "all failed changed tests survive the fold error tail and reach the finding parser",
+    multiple.returncode == 3
+    and all(f"fold-test:{path}" in multi_finding for path, _ in long_failures),
+    multi_finding[-1800:],
+)
 events = [
     ("chain/tests/test_shared_cli_build.py", "timeout"),
     ("chain/tests/test_batch_land.py", "timeout"),
