@@ -1,6 +1,7 @@
 """Split configuration uses the same files in the CLI and board."""
 import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -93,6 +94,22 @@ class TestManifest(unittest.TestCase):
                 self.write("workflow", workflow)
                 with self.assertRaisesRegex(ValueError, key):
                     shared_config.load_manifest(self.manifest)
+
+    def test_large_workflow_limit_is_reported_without_traceback(self):
+        workflow = json.loads((self.dir / "workflow.json").read_text())
+        workflow["limits"]["max_rounds"]["value"] = 10**1000
+        self.write("workflow", workflow)
+
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "bin/pr-chain-check-config"), str(self.manifest)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Configuration check failed: workflow.limits.max_rounds", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_environment_discovery_configuration_is_validated_before_git(self):
         supported = json.loads((ROOT / "docs/specs/github-coordination/proposed/environments.json").read_text())

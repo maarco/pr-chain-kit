@@ -19,7 +19,7 @@ assert result.returncode != 0 and "CHAIN_AGENT_TIMEOUT" in result.stderr, (resul
 
 for value in (-1, 0, 2):
     assert config.agent_limit(value, "test") == value
-for value in (-2, -0.5, math.inf, math.nan, True, "-1"):
+for value in (-2, -0.5, math.inf, math.nan, True, "-1", 10**1000):
     try:
         config.agent_limit(value, "test")
     except SystemExit as exc:
