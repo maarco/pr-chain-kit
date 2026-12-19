@@ -180,6 +180,27 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
 
         self.assertEqual(stderr.getvalue().splitlines(), ["container supervisor stopped on RuntimeError; exit 125"])
 
+    def test_supervisor_catchall_cleans_up_when_stderr_is_closed(self) -> None:
+        class ClosedStderr:
+            def write(self, _value: str) -> None:
+                raise BrokenPipeError("closed")
+
+        spec_path = Path(self.temp.name) / "spec.json"
+        spec = {"runtime": "docker", "runtime_env": {}, "container_name": "fixture", "parent_pid": os.getpid(),
+                "timeout": 1, "argv": ["docker", "run"], "sandbox_root": self.temp.name}
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+
+        with patch("chain.shared_worker.os.getppid", return_value=os.getpid()), \
+             patch("chain.shared_worker.signal.signal"), \
+             patch("chain.shared_worker.sys.platform", "darwin"), \
+             patch("chain.shared_worker.sys.stderr", ClosedStderr()), \
+             patch("chain.shared_worker.subprocess.Popen", side_effect=RuntimeError("private")), \
+             patch("chain.shared_worker.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="fixture\n")) as docker:
+            self.assertEqual(_container_supervisor(spec_path), 125)
+
+        docker.assert_called_once()
+        self.assertEqual(docker.call_args.args[0], ["docker", "rm", "-f", "fixture"])
+
     def test_container_launch_and_cleanup_stay_on_resolved_socket(self) -> None:
         other_socket = Path(self.temp.name) / "other.sock"
         other_listener = socket.socket(socket.AF_UNIX)
