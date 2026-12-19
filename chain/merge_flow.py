@@ -36,6 +36,9 @@ FIX_MINUTES = 8.4  # estimate: one fix agent run
 FIX_AGENTS = 4
 OPEN_PR_LIMIT = 1000
 _ENV = {
+    # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection (#524).
+    "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
+    "GIT_HTTP_LOW_SPEED_TIME": "30",
     **os.environ,
     "GIT_AUTHOR_NAME": "merge-flow",
     "GIT_AUTHOR_EMAIL": "merge-flow@users.noreply.github.com",
