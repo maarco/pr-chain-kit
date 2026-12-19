@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -128,12 +129,22 @@ class StewardLabelsTest(unittest.TestCase):
 
     def test_prefix_map_classifies_fix_feat_scope_and_docs(self):
         gh = FakeGitHub(
-            issues=[issue(1, "fix: correct the parser"), issue(2, "feat(ui): add a view"), issue(3, "docs: explain setup")]
+            issues=[
+                issue(1, "fix: correct the parser"),
+                issue(2, "feat(ui): add a view"),
+                issue(3, "docs: explain setup"),
+                issue(13, "FIX(core): réparer l'aperçu"),
+            ]
         )
         _result, rows = self.run_pass(gh)
         self.assertEqual(
             {row["item"]: row["label"] for row in rows if row.get("status") == "report"},
-            {"issue#1": "bug", "issue#2": "enhancement", "issue#3": "documentation"},
+            {
+                "issue#1": "bug",
+                "issue#2": "enhancement",
+                "issue#3": "documentation",
+                "issue#13": "bug",
+            },
         )
         self.assertEqual(gh.writes, [])
 
@@ -176,6 +187,10 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(gh.writes, [])
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["status"], "report")
+        self.assertEqual(rows[0]["stage"], "steward")
+        self.assertEqual(rows[0]["role"], "steward")
+        self.assertEqual(rows[0]["pr"], "i10")
+        self.assertEqual(rows[0]["issue"], 10)
 
     def test_dry_run_writes_no_github_or_local_state(self):
         gh = FakeGitHub(issues=[issue(11, "feat: preview")])
@@ -198,6 +213,52 @@ class StewardLabelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "refused GitHub verb"):
             steward_module().run_gh("merge", ["pr", "merge", "12"], runner=gh.run)
         self.assertEqual(gh.calls, [])
+
+    def test_repeating_a_pass_does_not_repeat_the_label_or_comment(self):
+        gh = FakeGitHub(issues=[issue(14, "fix: repeat safely")])
+        first, _rows = self.run_pass(gh, mode="act")
+        second, _rows = self.run_pass(gh, mode="act")
+        self.assertEqual(first["items"][0]["status"], "labeled")
+        self.assertEqual(second["items"][0]["status"], "skip_type_label")
+        self.assertEqual(len(gh.writes), 2)
+
+    def test_two_concurrent_passes_do_not_duplicate_an_act(self):
+        barrier = threading.Barrier(2)
+
+        class RacingGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                result = super().run(args, **kwargs)
+                if args[1:2] == ["view"]:
+                    try:
+                        barrier.wait(timeout=0.2)
+                    except threading.BrokenBarrierError:
+                        pass
+                return result
+
+        gh = RacingGitHub(issues=[issue(15, "feat: one act")])
+        errors = []
+
+        def run_pass():
+            try:
+                steward_module().run(
+                    self.config("act"),
+                    self.work,
+                    ledger=lambda **_row: None,
+                    runner=gh.run,
+                    claim_reader=lambda _kind, _number: False,
+                )
+            except Exception as exc:  # surfaced in the assertion below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run_pass) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads), "steward pass did not release its lock")
+        self.assertEqual(errors, [])
+        self.assertEqual(len(gh.writes), 2)
 
 
 if __name__ == "__main__":
