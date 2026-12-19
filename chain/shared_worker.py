@@ -85,6 +85,21 @@ def _copy_file(source: Path, destination: Path) -> None:
         raise WorkerIsolationError(f"only regular files and directories can be copied into a worker: {source}")
 
 
+def _is_secret_file(path: str) -> bool:
+    """Whether a tracked path's name marks a secret file, beyond the checkpoint's own private-path rules.
+
+    Only the final name of an env template or of a secrets.py-style module is exempt; its directories and any key
+    suffix inside the name still count (#539).
+    """
+    checkpoint = _checkpoint_module()
+    parent, _, name = path.rpartition("/")
+    if checkpoint._is_env_template(name):
+        name = ""
+    elif checkpoint._is_source_module(name):
+        name = re.sub(r"(?i)^(?:credentials?|secrets?)\.", "module.", name)
+    return bool(_SECRET_FILE.search(f"{parent}/{name}"))
+
+
 def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
                exclude_controller: bool = False) -> None:
     if source.is_symlink() or not source.is_dir():
@@ -338,7 +353,7 @@ def _private_git_copy(
     private_paths = [
         path
         for path in checkpoint._tree_entries(root, base_tree)
-        if checkpoint._is_private_path(path) or _SECRET_FILE.search(path)
+        if checkpoint._is_private_path(path) or _is_secret_file(path)
     ]
     if private_paths:
         raise WorkerIsolationError(
@@ -449,7 +464,7 @@ def _validate_worker_commit_history(
                 checkpoint._safe_relative(relative)
             except Exception as exc:
                 raise WorkerIsolationError(f"worker commit contains an unsafe path: {relative!r}") from exc
-            if checkpoint._is_private_path(relative) or _SECRET_FILE.search(relative):
+            if checkpoint._is_private_path(relative) or _is_secret_file(relative):
                 raise WorkerIsolationError(f"worker commit changes a private path: {relative}")
             if checkpoint._excluded(relative, effective_exclusions):
                 raise WorkerIsolationError(f"worker commit changes an excluded path: {relative}")
