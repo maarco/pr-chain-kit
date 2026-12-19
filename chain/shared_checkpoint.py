@@ -266,7 +266,7 @@ def _is_private_path(path: str) -> bool:
         or basename in {".envrc", "env.secret"}
     ):
         return True
-    return PurePosixPath(basename).suffix.lower() in _PRIVATE_SUFFIXES
+    return _has_key_suffix(basename)
 
 
 def _excluded(path: str, patterns: Iterable[str]) -> bool:
