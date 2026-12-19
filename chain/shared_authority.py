@@ -408,6 +408,41 @@ class GitPushRefStore:
         self._fetch_ref_object(ref, oid)
         return oid
 
+    def list_refs(self, pattern: str) -> dict[str, str]:
+        if not pattern.startswith(f"{CLAIM_REF_PREFIX}/") or not pattern.endswith("/*"):
+            raise ValueError("shared ref pattern must be below the claim namespace and end in /*")
+        result = self._git("ls-remote", "--refs", self.remote, pattern, check=False)
+        if result.returncode:
+            raise RefStoreError(f"could not list shared refs on {self.remote}: {result.stderr.strip()}")
+        refs = {}
+        for line in result.stdout.splitlines():
+            if "\t" not in line:
+                continue
+            oid, ref = line.split("\t", 1)
+            if not ref.startswith(f"{CLAIM_REF_PREFIX}/"):
+                raise RefStoreError(f"remote returned an out-of-scope shared ref: {ref}")
+            self._check_ref(ref)
+            if ref in refs:
+                raise RefStoreError(f"remote returned duplicate values for {ref}")
+            refs[ref] = oid
+        return refs
+
+    def read_records(self, pattern: str) -> dict[str, ClaimRecord]:
+        refs = self.list_refs(pattern)
+        if not refs:
+            return {}
+        cache_pattern = "refs/pr-chain-cache/steward/*"
+        result = self._git("fetch", "--no-tags", self.remote, f"+{pattern}:{cache_pattern}", check=False)
+        if result.returncode:
+            raise RefStoreError(f"could not fetch shared refs from {self.remote}: {result.stderr.strip()}")
+        records = {}
+        for ref, oid in refs.items():
+            record = self.read_record(oid)
+            if record.resource.ref != ref:
+                raise RefStoreError(f"state at {ref} names another resource")
+            records[ref] = record
+        return records
+
     def read_record(self, oid: str) -> ClaimRecord:
         value = self.read_json(oid, "record.json")
         return ClaimRecord.from_dict(value)

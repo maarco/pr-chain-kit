@@ -2750,8 +2750,7 @@ def runs_view(kind, n):
         if runs:
             groups.append(dict(label=f"Pull Request #{pn}", runs=runs))
         ev += _timeline(pn, f"#{pn} ")
-    if groups and groups[0]["label"] == "Issue Build":
-        ev += _timeline(f"i{n}")
+    ev += _timeline(f"i{n}")
     return dict(groups=groups, timeline=sorted(ev))
 
 

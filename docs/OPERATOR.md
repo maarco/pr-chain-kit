@@ -236,6 +236,40 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
+### Steward metadata pass
+
+`pr-chain steward` runs the type-label job once. The loop runs it when its two-hour interval has elapsed, a chain slot is free, no chain is waiting for that slot, and GitHub is not rate-limited. The default `report` mode records proposed labels without GitHub writes; `act` adds a label and an explanatory comment; `off` skips the job. `--dry-run` prints a preview without GitHub writes or local state writes and can be used before the interval is due.
+
+The title map defaults to `fix` → `bug`, `feat` → `enhancement`, and `docs` → `documentation`. The pass skips excluded items, items with a type label already present, the `steward-hold` label, a blocked label, a live local or shared chain claim, and authors outside `[accounts].authors`. The target label must already exist in the repository. Job 1 uses no model calls; each `act` classification reserves two writes, up to ten writes per pass. The configured model caps (three calls per pass and twelve per day) apply when a later steward job uses a model. GitHub calls are restricted to listing and viewing, adding a label, commenting, closing an issue, and creating an issue.
+
+Configure the interval, caps, map, and each job's `off`, `report`, or `act` mode in `[steward]`. All three job modes default to `report`; this release implements only `type_labels`.
+Within `[steward]`, the `jobs` table selects each job mode; the `hold` key in `[steward.labels]` names the hold label, and the `types` table maps title prefixes to existing repository labels.
+
+```toml
+[steward]
+interval_hours = 2
+max_writes_per_pass = 10
+max_model_calls_per_pass = 3
+max_model_calls_per_day = 12
+extra_retries = 1
+extra_rounds = 2
+
+[steward.jobs]
+type_labels = "report"
+unreproduced = "report"
+stuck = "report"
+
+[steward.labels]
+hold = "steward-hold"
+
+[steward.labels.types]
+fix = "bug"
+feat = "enhancement"
+docs = "documentation"
+```
+
+The ledger records `stage=steward` and `role=steward`; issue entries appear in the issue timeline even before an issue build.
+
 ### Upgrading from a pr-chain.toml
 
 An install that still has a `pr-chain.toml` upgrades with no manual step, from the board's **Upgrade** button or
@@ -384,6 +418,13 @@ is missing from this page or the README.
 | `[board]` | `allowed_hosts` | `[]` | extra Host header authorities accepted for board writes through a proxy or VPN; empty keeps the default loopback host |
 | `[labels]` | `human_approved` | `"human-approved"` | the label that sends an `AWAIT-HUMAN` PR to CI and merge |
 | | `blocked` | `[]` | issue labels the chain never builds |
+| `[steward]` | `interval_hours` | `2` | minimum hours between steward passes |
+| | `jobs.type_labels`, `jobs.unreproduced`, `jobs.stuck` | `"report"` | each job accepts `off`, `report`, or `act`; this release implements `type_labels` |
+| | `max_writes_per_pass` | `10` | GitHub writes permitted per pass; a type-label action reserves two |
+| | `max_model_calls_per_pass`, `max_model_calls_per_day` | `3`, `12` | model-call caps for steward jobs that use a model |
+| | `extra_retries`, `extra_rounds` | `1`, `2` | additional retries and rounds available to the model-backed steward jobs |
+| | `labels.types` | `fix=bug`, `feat=enhancement`, `docs=documentation` | title-prefix to existing repository label map |
+| | `labels.hold` | `"steward-hold"` | label that keeps an item out of steward actions |
 | `[changelog]` | `forbidden` | `[]` | files no fixer or builder may edit (for example `CHANGELOG.md`) |
 | | `fragment_dir` | `""` | a PR that closes an issue must add `<fragment_dir>/<issue>.<section>.md`; empty = no fragment required |
 | `[ui]` | `enabled` | `true` | TOML boolean; `false` turns UI review off, and non-booleans are rejected |

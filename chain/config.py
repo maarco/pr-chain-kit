@@ -132,6 +132,48 @@ def _sandbox_profiles(raw):
     return profiles
 
 
+def _steward_settings(raw):
+    if not isinstance(raw, dict):
+        raise SystemExit("settings [steward] must be a table")
+    jobs = raw.get("jobs", {})
+    if not isinstance(jobs, dict):
+        raise SystemExit("settings [steward].jobs must be a table")
+    job_names = ("type_labels", "unreproduced", "stuck")
+    if unknown := set(jobs) - set(job_names):
+        raise SystemExit(f"settings [steward].jobs has unknown jobs: {', '.join(sorted(unknown))}")
+    modes = {name: jobs.get(name, "report") for name in job_names}
+    for name, mode in modes.items():
+        if mode not in ("off", "report", "act"):
+            raise SystemExit(f"settings [steward].jobs.{name} must be off, report, or act")
+
+    labels = raw.get("labels", {})
+    if not isinstance(labels, dict):
+        raise SystemExit("settings [steward].labels must be a table")
+    types = labels.get("types", {"fix": "bug", "feat": "enhancement", "docs": "documentation"})
+    if not isinstance(types, dict):
+        raise SystemExit("settings [steward].labels.types must be a table")
+    for prefix, label in types.items():
+        if (not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", prefix)
+                or not isinstance(label, str) or not label.strip()):
+            raise SystemExit("settings [steward].labels.types must map title prefixes to non-empty labels")
+    hold_label = labels.get("hold", "steward-hold")
+    if not isinstance(hold_label, str) or not hold_label.strip():
+        raise SystemExit("settings [steward].labels.hold must be a non-empty label")
+
+    interval = raw.get("interval_hours", 2)
+    if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
+        raise SystemExit("settings [steward].interval_hours must be a finite positive number")
+    caps = {}
+    for key, default in (("max_writes_per_pass", 10), ("max_model_calls_per_pass", 3),
+                         ("max_model_calls_per_day", 12), ("extra_retries", 1), ("extra_rounds", 2)):
+        value = raw.get(key, default)
+        if type(value) is not int or value < 0:
+            raise SystemExit(f"settings [steward].{key} must be a nonnegative integer")
+        caps[key] = value
+    return {"interval_hours": float(interval), "jobs": modes,
+            "labels": {"hold": hold_label.strip(), "types": dict(types)}, **caps}
+
+
 class Cfg:
     """Flat view over the settings. Every attribute is resolved (paths absolute, env applied). load() fills this same
     object in place, so a module that did `from config import CFG` holds the configured one after configure()."""
@@ -161,6 +203,7 @@ class Cfg:
         updates = data.get("updates", {})
         budgets = data.get("budgets", {})
         tools = data.get("tools", {})
+        self.steward = _steward_settings(data.get("steward", {}))
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []

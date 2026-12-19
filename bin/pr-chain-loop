@@ -24,6 +24,7 @@ Logs: <work>/logs/loop.log (this loop and `resume`). Each chain appends its own 
 started).   Board: pr-chain-board (http://127.0.0.1:8790)
 """
 import ast
+import importlib
 import json
 import os
 import re
@@ -37,6 +38,7 @@ import config  # noqa: E402
 import github  # the one GitHub client: guard blocks, budgets, scrub (#353)
 from atomic import write_json_atomic
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
+steward = importlib.import_module("steward")
 
 config.ensure_standalone()
 if not CONF.configured:  # no repo set (or only the template's owner/name): nothing to loop over, and no gh call may happen
@@ -82,7 +84,7 @@ def threads():
 
 
 TAG = ("--repo", CONF.slug)  # every chain this loop starts names its repo, so loops for other repos on this host do not count it
-CHAIN_RE = re.compile(r"bin/pr-chain (auto|run|land|resume|issue|scout)\b")
+CHAIN_RE = re.compile(r"bin/pr-chain (auto|run|land|resume|issue|scout|steward)\b")
 
 
 def ours(cmdline):
@@ -334,6 +336,7 @@ def main():
     last_resume = 0.0
     last_budget = 0.0  # when the GitHub budget was last read: every 60 s (#353)
     next_auto = 0.0  # earliest time a new `auto` may start after one ended having built nothing (11-16)
+    last_steward = 0.0
     last_drain_note = ""
     try:
         while not STOP.exists():
@@ -432,6 +435,21 @@ def main():
                 p, pos = launched
                 running[slot] = [p, log, pos]
                 time.sleep(2)  # let the shared claim settle before another auto selection
+            now = time.time()
+            interval_hours = CONF.steward["interval_hours"]
+            interval_elapsed = now - last_steward >= interval_hours * 3600
+            due = interval_elapsed and steward.is_due(WORK, interval_hours, now=now)
+            active_now = max(len(running), chains_out())
+            waiting = time.time() >= next_auto and auto_slot(running) is not None
+            if steward.can_schedule(interval_elapsed=due, slot_free=active_now < limit,
+                                    chain_waiting=waiting, rate_paused=bool(start_pause())):
+                log = WORK / "logs" / "steward.log"
+                say(f"steward slot ({active_now + 1}/{limit}; output: {log})")
+                launched = spawn_logged_current(log, "steward", allow_exec=not running)
+                if launched is not None:
+                    p, pos = launched
+                    running["steward"] = [p, log, pos]
+                    last_steward = now
             others = max(0, chains_out() - len(running))
             if others and others != last_others:
                 say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
