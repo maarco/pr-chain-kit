@@ -84,6 +84,21 @@ class SharedCliEntryTests(unittest.TestCase):
                 recorded,
             )
 
+            calls_before_zero = calls.read_text().splitlines()
+            zero = subprocess.run(
+                [str(ROOT / "bin" / "pr-chain"), "auto", "--dry-run", "--count", "0"],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(zero.returncode, 0, zero.stderr + zero.stdout)
+            self.assertIn("RESULT: no free PR, issue, or scout work", zero.stdout)
+            self.assertNotIn("[shared_intake_stop] go", zero.stdout)
+            self.assertEqual(calls.read_text().splitlines(), calls_before_zero)
+
     def test_normal_auto_uses_shared_priority_and_no_build_keeps_pr_work(self):
         with tempfile.TemporaryDirectory(prefix="shared-auto-policy-") as temp:
             scratch = Path(temp)
