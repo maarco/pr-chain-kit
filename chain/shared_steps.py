@@ -1646,10 +1646,9 @@ def _limit_park(ctx, snapshot):
 def _machine_park_wakes(ctx, selected, snapshot, state):
     """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
 
-    A start by number or a moved head wakes a retryable state. A GitHub rate limit also ends by itself: a fresh PR read
-    that succeeds shows that it is over (#546).
+    A start by number or a moved head wakes a retryable state. At the same head, its checkpointed retry count must be
+    below the cap. A GitHub rate limit also ends by itself: a fresh PR read that succeeds shows that it is over (#546).
     """
-    # ponytail: no automatic retry at the same head for the other states; claims mode keeps no retry count yet (#547).
     parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
     limited = _limit_park(ctx, snapshot)
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
@@ -1663,7 +1662,18 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     except Exception:  # noqa: BLE001 -- GitHub does not answer yet
         return False
     saved_head = state.get("head")
-    return limited or (bool(saved_head and current_head) and current_head != saved_head)
+    if limited:
+        return True
+    if not isinstance(saved_head, str) or not saved_head or not isinstance(current_head, str) or not current_head:
+        return False
+    if current_head != saved_head:
+        return True
+    if state.get("status") not in (parked, "running"):
+        return False
+    retries = state.get("retries")
+    tried = retries.get(saved_head, 0) if isinstance(retries, dict) else 0
+    retry_cap = getattr(ctx.pc, "RETRY_CAP", 3)
+    return type(tried) is int and 0 <= tried < retry_cap
 
 
 def _wake_satisfied(ctx, selected, snapshot):
@@ -3060,6 +3070,42 @@ def _land_stopped_state_fields(ctx):
     return {"head": head, "land_tries": tries}
 
 
+def _retryable_state_fields(ctx, status):
+    """Count a machine-caused shared park against the current head's retry budget."""
+    if status not in getattr(ctx.pc, "RETRYABLE", ()):
+        return {}
+    state = {}
+    try:
+        state_path = ctx.pc.state_path(ctx.pr)
+        if state_path.exists():
+            value = json.loads(state_path.read_text())
+            if isinstance(value, dict):
+                state.update(value)
+    except (OSError, ValueError):
+        pass
+    restored = getattr(ctx.shared, "restored_state", {}) or {}
+    saved = restored.get("saved_state") if isinstance(restored, dict) else None
+    if isinstance(saved, dict):
+        state.update(saved)
+    previous = getattr(ctx, "prev", None)
+    if isinstance(previous, dict):
+        state.update(previous)
+    head = getattr(ctx, "head", None) or getattr(ctx, "first_head", None) or state.get("head")
+    if not isinstance(head, str) or not head:
+        return {}
+    retries = state.get("retries")
+    current = retries.get(head, 0) if isinstance(retries, dict) else 0
+    if type(current) is not int or current < 0:
+        current = 0
+    tried = current + 1
+    fields = {"head": head, "retries": {head: tried}}
+    cap = getattr(ctx.pc, "RETRY_CAP", 3)
+    needs_person = getattr(ctx.pc, "NEEDS_PERSON_LABEL", None)
+    if isinstance(needs_person, str) and needs_person:
+        fields["chain_label_pending"] = needs_person if tried >= cap else ""
+    return fields
+
+
 def _resting_state_fields(ctx):
     state = {}
     try:
@@ -3163,7 +3209,7 @@ def finish(ctx, status, end):
                 if status == "LAND-STOPPED"
                 else _resting_state_fields(ctx)
                 if status == "RESTING"
-                else {}
+                else _retryable_state_fields(ctx, status)
             )
             ctx.pc.set_state(
                 owner.number,
@@ -3172,6 +3218,17 @@ def finish(ctx, status, end):
                 shared_generation=owner.generation,
                 **state_fields,
             )
+            needs_person = getattr(ctx.pc, "NEEDS_PERSON_LABEL", None)
+            labeler = getattr(ctx.pc, "chain_label", None)
+            if (
+                state_fields.get("chain_label_pending") == needs_person
+                and isinstance(needs_person, str)
+                and callable(labeler)
+            ):
+                try:
+                    labeler(owner.number, needs_person)
+                except (Exception, Limited) as exc:  # noqa: BLE001 -- preserve the retry park if its handoff label fails
+                    ctx.pc.log(f"#{owner.number} needs-person label failed: {str(exc)[:120]}")
         elif owner.kind == "issue":
             ctx.pc.issue_set(
                 owner.number, status=status, why=why, shared_generation=owner.generation

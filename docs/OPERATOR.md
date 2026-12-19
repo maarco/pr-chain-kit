@@ -199,11 +199,13 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `STACK-DOWN` | the scratch UI stack did not start, the UI reviewer answered `STACK-BROKEN`, or no `[ui] stack_script` is configured | the loop retries (3 per head); with no `[ui] stack_script` it does not retry until one is configured. `BUILD-FAILED` is a state of an issue, not a PR: see [Failed and Blocked Issue Builds](#failed-and-blocked-issue-builds) |
 | `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state | after a GitHub rate limit: nothing, `resume` takes it up once the limit ends. Otherwise run `pr-chain run <n>` to restart it explicitly; the loop starts a fresh review when the PR head changes |
 | `LAND-STOPPED` | merge refused; `why` holds the reason (example: PR body has no `Fixes #N` link) | fix the named thing on the PR; `resume` lands it again once the PR changed, 3 times per head |
-| `MAIN-MOVING` | still behind base after 3 folds | run it again later |
+| `MAIN-MOVING` | still behind base after 3 folds | nothing: the loop retries at this head up to the per-head cap |
 | `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail. A GitHub rate limit, an HTTP 5xx or a timeout is marked `transient, not counted` and uses none of the 3, up to 10 times per head |
 | `FETCH-FAILED` | the remote fetch of the PR head failed before its worktree was made: the head is not in the clone yet, or the remote did not answer | nothing: `pick` hands it out again at the same head, 3 times per head; the `fetch-failed` line in `ledger.jsonl` holds the git error |
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
+
+In claims mode, the per-head retry count for these machine-caused PR failures is saved with the shared checkpoint. At the cap, the chain adds `chain/needs-person` and waits for a person.
 
 When a cached PR list does not show `chain/needs-person`, the picker checks the current label before releasing a parked PR. If that read fails, the PR stays parked until a later check succeeds.
 
