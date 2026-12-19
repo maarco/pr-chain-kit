@@ -85,6 +85,21 @@ def _copy_file(source: Path, destination: Path) -> None:
         raise WorkerIsolationError(f"only regular files and directories can be copied into a worker: {source}")
 
 
+def _is_secret_file(path: str) -> bool:
+    """Whether a tracked path's name marks a secret file, beyond the checkpoint's own private-path rules.
+
+    Only the final name of an env template or of a secrets.py-style module is exempt; its directories and any key
+    suffix inside the name still count (#539).
+    """
+    checkpoint = _checkpoint_module()
+    parent, _, name = path.rpartition("/")
+    if checkpoint._is_env_template(name):
+        name = ""
+    elif checkpoint._is_source_module(name):
+        name = re.sub(r"(?i)^(?:credentials?|secrets?)\.", "module.", name)
+    return bool(_SECRET_FILE.search(f"{parent}/{name}"))
+
+
 def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
                exclude_controller: bool = False) -> None:
     if source.is_symlink() or not source.is_dir():
@@ -338,7 +353,7 @@ def _private_git_copy(
     private_paths = [
         path
         for path in checkpoint._tree_entries(root, base_tree)
-        if checkpoint._is_private_path(path) or _SECRET_FILE.search(path)
+        if checkpoint._is_private_path(path) or _is_secret_file(path)
     ]
     if private_paths:
         raise WorkerIsolationError(
@@ -449,7 +464,7 @@ def _validate_worker_commit_history(
                 checkpoint._safe_relative(relative)
             except Exception as exc:
                 raise WorkerIsolationError(f"worker commit contains an unsafe path: {relative!r}") from exc
-            if checkpoint._is_private_path(relative) or _SECRET_FILE.search(relative):
+            if checkpoint._is_private_path(relative) or _is_secret_file(relative):
                 raise WorkerIsolationError(f"worker commit changes a private path: {relative}")
             if checkpoint._excluded(relative, effective_exclusions):
                 raise WorkerIsolationError(f"worker commit changes an excluded path: {relative}")
@@ -1051,6 +1066,9 @@ class IsolatedCommand:
         scratch_dirs = frozenset(scratch_dirs)
         for path in mount.copied.rglob("*"):
             rel = path.relative_to(mount.copied)
+            # pytest's own temporary tree is never a stage output (#541).
+            if len(rel.parts) > 1 and rel.parts[0].startswith("pytest-of-"):
+                continue
             if path.is_symlink():
                 if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
                     continue
@@ -1405,15 +1423,23 @@ class ContainerWorkerProcess:
 
 
 def _docker_stop(runtime: str, name: str, env: Mapping[str, str]) -> None:
-    subprocess.run([runtime, "stop", "--time", "1", name], env=dict(env), stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    # A Docker command that outlives its limit is one failed cleanup step: the steps after it still run,
+    # and it does not change the exit code the supervisor already decided.
+    try:
+        subprocess.run([runtime, "stop", "--time", "1", name], env=dict(env), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _docker_remove(runtime: str, name: str, env: Mapping[str, str]) -> bool:
-    result = subprocess.run(
-        [runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False, text=True,
-    )
+    try:
+        result = subprocess.run(
+            [runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False, text=True,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     # Some Docker versions silently return zero for a missing name. Only
     # an actual removal prints the name of the container.
     return result.returncode == 0 and name in result.stdout.splitlines()
@@ -1465,7 +1491,10 @@ def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            child.wait(timeout=3)
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass  # the container sweep below does not depend on reaping the Docker client
     # Docker may finish creating the named container after the CLI exits.
     # Give the daemon time to publish it before the final supervisor sweep.
     for delay in (0.1, 0.2, 0.4, 0.8, 1.6):
@@ -1540,7 +1569,11 @@ def _container_supervisor(spec_path: Path) -> int:
             # unusual daemon/client failure before acknowledging completion.
             _docker_remove(runtime, name, env)
         return result
-    except BaseException:  # noqa: BLE001 -- supervisor must clean up even on interrupts or cancellation
+    except BaseException as exc:  # noqa: BLE001 -- supervisor must clean up even on interrupts or cancellation
+        try:
+            print(f"container supervisor stopped on {type(exc).__name__}; exit 125", file=sys.stderr)
+        except BaseException:  # noqa: BLE001 -- a broken diagnostic stream must not prevent cleanup
+            pass
         if child is not None and child.poll() is None:
             _stop_container_child(child, runtime, name, env)
         else:

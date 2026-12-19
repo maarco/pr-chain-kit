@@ -191,8 +191,11 @@ def _run_identity(ctx):
     return ctx.shared.run_identity
 
 
-def checkpoint_config_version(manifest):
-    """Fingerprint shared recovery policy independently of controller installation paths."""
+def checkpoint_config_version(manifest, *, with_checks=False):
+    """Fingerprint shared recovery policy independently of controller installation paths.
+
+    with_checks gives the value v0.1.17 and earlier saved, which also counted the required check names.
+    """
     data = deepcopy(manifest)
     environments = data.get("environments")
     if isinstance(environments, dict):
@@ -228,7 +231,7 @@ def checkpoint_config_version(manifest):
         accounts["checks"] = list(config.CFG.checks)
         accounts["merger"] = config.CFG.merger
     accounts = settings.get("accounts")
-    if isinstance(accounts, dict):
+    if isinstance(accounts, dict) and not with_checks:
         # Required checks are evaluated against the current CI configuration on resume;
         # renaming a check does not change the saved workflow state being restored.
         accounts.pop("checks", None)
@@ -594,7 +597,7 @@ def _start_supervisor(ctx, owner):
                 status="rejected",
                 detail="repository ownership has no per-resource checkpoint",
             )
-        path, _pid = _active_worker_observation(ctx)
+        path, _pid = _active_worker_observation(ctx, owner)
         if path is None or not Path(path).is_dir():
             return SimpleNamespace(status="rejected", detail="no active stage worktree")
         try:
@@ -611,11 +614,7 @@ def _start_supervisor(ctx, owner):
         check = getattr(ctx.pc, "shared_worker_alive", None)
         if callable(check):
             return bool(check(owner))
-        active_worker = getattr(ctx.pc, "shared_active_worker", None)
-        if callable(active_worker):
-            _path, pid = active_worker()
-        else:
-            pid = getattr(ctx.pc, "SHARED_ACTIVE_AGENT_PID", None)
+        _path, pid = _active_worker_observation(ctx, owner)
         if pid:
             probe = getattr(ctx.pc, "pid_alive", None)
             return bool(probe(pid)) if callable(probe) else True
@@ -640,7 +639,13 @@ def _start_supervisor(ctx, owner):
     )
 
 
-def _active_worker_observation(ctx):
+def _active_worker_observation(ctx, owner=None):
+    if owner is not None and hasattr(owner, "active_worker"):
+        lock = getattr(ctx.pc, "SHARED_ACTIVE_LOCK", None)
+        if lock is None:
+            return owner.active_worker
+        with lock:
+            return owner.active_worker
     active_worker = getattr(ctx.pc, "shared_active_worker", None)
     if callable(active_worker):
         return active_worker()
@@ -650,8 +655,8 @@ def _active_worker_observation(ctx):
     )
 
 
-def _worker_is_active(ctx):
-    path, pid = _active_worker_observation(ctx)
+def _worker_is_active(ctx, owner=None):
+    path, pid = _active_worker_observation(ctx, owner or getattr(ctx.shared, "owner", None))
     if path is not None and Path(path).is_dir():
         return True
     if pid is None:
@@ -675,7 +680,7 @@ def _checkpoint_git(repo, *args):
 
 
 def _verify_final_pr_head(ctx, owner, expected_head=None):
-    if _worker_is_active(ctx):
+    if _worker_is_active(ctx, owner):
         raise SharedStepError("a stage worker is active during final checkpoint capture")
     if not owner.authority.verify(owner.resource, owner.generation, owner.run_id):
         raise SharedStepError("shared ownership is no longer current")
@@ -911,11 +916,16 @@ def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
     )
 
 
+def accepted_checkpoint_config_versions(manifest):
+    """Versions a saved checkpoint may carry under this configuration: today's formula, then v0.1.17's (#540)."""
+    return (checkpoint_config_version(manifest), checkpoint_config_version(manifest, with_checks=True))
+
+
 def _checkpoint_config_version_for_resource(ctx, resource):
     config_version = checkpoint_config_version(ctx.shared.config)
     if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
         return None
-    return config_version
+    return accepted_checkpoint_config_versions(ctx.shared.config)
 
 
 def _read_remote_checkpoint(ctx, resource):
@@ -3131,7 +3141,7 @@ def finish(ctx, status, end):
             # workers have exited by this point, so capture a clean detached
             # worktree at the freshly verified PR head and carry forward any safe
             # same-head checkpoint state.
-            if _worker_is_active(ctx):
+            if _worker_is_active(ctx, owner):
                 result = (
                     owner.supervisor.checkpoint_now()
                     if owner.supervisor is not None

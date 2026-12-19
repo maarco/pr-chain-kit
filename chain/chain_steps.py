@@ -9,6 +9,11 @@ from pathlib import Path
 # What a failed landing says when the base branch moved under the pull request: land_pr.py's "#N is BEHIND" and GitHub's
 # own refusal. The land step and the batch step fold the base in again on it instead of ending the run.
 LAND_DRIFT = re.compile(r"is (BEHIND|DIRTY)\b|not up to date with the base branch")
+# The "first" or "retry" marker agent-kit/land/fold.py writes when the fold time budget ran out before a test, or its rerun, started.
+FOLD_BUDGET_NOT_RUN = "not run: fold time budget used up"
+# The tail agent-kit/land/fold.py adds to a rerun's "timed out after N s" marker when the fold time budget, not the test's
+# own timeout, stopped that rerun.
+FOLD_BUDGET_CUT = "cut short by the fold time budget"
 
 
 def init(ctx):
@@ -257,8 +262,45 @@ def fold_main(ctx, args):
         ctx.head = _head(ctx)
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
         base_ref = pc.base_remote_ref()
-        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
-                          f"merge {base_ref}, reproduce, fix; say BLOCKED when {pc.CFG.branch} alone fails the same way\n"
+        fold_test_results = []
+        for line in str(folded).splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(event, dict) and event.get("stage") == "fold-test-result"
+                    and isinstance(event.get("test"), str)
+                    and event.get("result") in ("timeout", "failed")):
+                fold_test_results.append(event)
+        if fold_test_results:
+            findings = []
+            for event in fold_test_results:
+                test = event["test"]
+                if event["result"] == "timeout" and event.get("first") == FOLD_BUDGET_NOT_RUN:
+                    # The fold ran out of time before this test started: the fold has to fit its budget, the test is not at fault.
+                    findings.append(f"- P1 fold-timeout:{test} - {test} did not run: the fold time budget ran out first; "
+                                    f"the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout" and event.get("retry") == FOLD_BUDGET_NOT_RUN:
+                    # The test ran and timed out or failed, but the fold time budget ran out before its rerun.
+                    findings.append(f"- P1 fold-timeout:{test} - the rerun of {test} did not run: the fold time budget ran out "
+                                    f"first; the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout" and FOLD_BUDGET_CUT in str(event.get("retry")):
+                    findings.append(f"- P1 fold-timeout:{test} - the rerun of {test} was cut short when the fold time budget "
+                                    f"ran out; the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout":
+                    findings.append(f"- P1 fold-timeout:{test} - {test} did not finish in the fold after "
+                                    f"{base_ref} was merged; rerun and fix it, or say BLOCKED when "
+                                    f"{pc.CFG.branch} alone times out the same way")
+                else:
+                    findings.append(f"- P1 fold-test:{test} - {test} still failed on its isolated fold retry after "
+                                    f"{base_ref} was merged; reproduce and fix it, or say BLOCKED when "
+                                    f"{pc.CFG.branch} alone fails the same way")
+            finding_text = "\n".join(findings) + "\n"
+        else:
+            finding_text = (f"- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
+                            f"merge {base_ref}, reproduce, fix; say BLOCKED when "
+                            f"{pc.CFG.branch} alone fails the same way\n")
+        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n" + finding_text
                           + "\n".join("    " + ln for ln in str(folded).splitlines()[-40:]) + "\n")
         ctx.verdict, ctx.src = "FAIL", "review replaced by red tests in the fold"
         return "dry" if _verdict(ctx) else "tests_red"
