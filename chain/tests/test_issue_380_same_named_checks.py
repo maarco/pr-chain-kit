@@ -63,3 +63,35 @@ def test_newest_check_run_wins_over_older_same_named_status_context():
     }
 
     assert ready_prs([item], ("ci",)) == []
+
+
+def test_latest_repeated_status_context_stays_newest_after_check_run():
+    from merge_flow import ready_prs
+
+    item = {
+        "number": 6,
+        "reviewDecision": "APPROVED",
+        "statusCheckRollup": [
+            {
+                "__typename": "StatusContext",
+                "context": "ci",
+                "state": "FAILURE",
+                "createdAt": "2026-12-18T10:00:00Z",
+            },
+            {
+                "__typename": "CheckRun",
+                "name": "ci",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-12-18T11:00:00Z",
+                "databaseId": 43,
+            },
+            {
+                "__typename": "StatusContext",
+                "context": "ci",
+                "state": "FAILURE",
+                "createdAt": "2026-12-18T12:00:00Z",
+            },
+        ],
+    }
+
+    assert ready_prs([item], ("ci",)) == []
