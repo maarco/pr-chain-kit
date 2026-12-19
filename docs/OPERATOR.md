@@ -140,10 +140,11 @@ For a suite of standalone test files, the `python-suite` example in `pr-chain.to
 file and exit code even when the test exits without output. Adapt its test path to your project.
 For a check named `python-suite`, fold runs only changed `test_*.py` scripts, one at a time; source-only
 changes defer the full suite to required CI after the merge is pushed. A nonzero result or timeout is rerun
-once by itself. A passing retry is recorded as `fold-flake` in the ledger and filed or appended to an existing
-issue for that file. A persistent timeout or failure names its test in the finding, so a different test or
-failure type does not count as the same finding on the next round. Required CI remains responsible for the
-full test suite.
+once by itself with a fresh check timeout. If that retry passes after the suite budget is used, remaining
+changed test scripts defer to required CI. A passing retry is recorded as `fold-flake` in the ledger and filed
+or appended to an existing issue for that file. A persistent timeout or failure names its test in the finding,
+so a different test or failure type does not count as the same finding on the next round. Required CI remains
+responsible for the full test suite.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough

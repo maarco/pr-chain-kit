@@ -228,8 +228,8 @@ def configured_checks():
                     print("python-suite:", first_output.splitlines()[-1] if first_output else f"{path} passed")
                     continue
                 first_marker = f"FAILED {display} exit {first_code}"
-                # The rerun gets at most a fresh c["timeout"], and never more than the suite budget has left.
-                retry_remaining = min(c["timeout"], suite_deadline - time.monotonic())
+                # The isolated retry gets a fresh timeout even when the first run used the suite budget.
+                retry_remaining = c["timeout"]
                 if retry_remaining <= 0:
                     bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\n"
                                f"Rerun {display}: not run, the fold time budget ran out first")
@@ -254,6 +254,10 @@ def configured_checks():
                 if retry_code == 0:
                     print(json.dumps({"stage": "fold-flake", "test": f"./{path}", "first": first_marker,
                                       "retry": retry_marker}))
+                    if time.monotonic() >= suite_deadline:
+                        if path != test_files[-1]:
+                            print("python-suite: remaining changed tests deferred to CI after isolated retry")
+                        break
                     continue
 
                 # The retry decides: a timed-out first run that then fails for real is a failure, not a timeout.
@@ -262,6 +266,8 @@ def configured_checks():
                            f"{retry_output[-600:]}")
                 bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": result,
                                        "first": first_marker, "retry": retry_marker}))
+                if time.monotonic() >= suite_deadline:
+                    break
             continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
         try:
