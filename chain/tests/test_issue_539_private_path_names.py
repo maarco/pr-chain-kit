@@ -24,6 +24,7 @@ PRIVATE = (
     "credentials.toml", "credentials/key.pem", "id_rsa", "certs/server.pem", "certs/server.key", "store.p12",
     ".ssh/config.py", ".aws/credentials", ".aws/secrets/x.py",
     "credentials.toml/.env.example", ".env.production/settings.py", "server.key.ts", "secrets.pem.py",
+    ".env.key.example", "web/.env.pem.sample",
 )
 
 
