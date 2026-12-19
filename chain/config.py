@@ -165,7 +165,7 @@ def _steward_settings(raw):
         raise SystemExit("settings [steward].interval_hours must be a finite positive number")
     caps = {}
     for key, default in (("max_writes_per_pass", 10), ("max_model_calls_per_pass", 3),
-                         ("max_model_calls_per_day", 12)):
+                         ("max_model_calls_per_day", 12), ("extra_retries", 1), ("extra_rounds", 2)):
         value = raw.get(key, default)
         if type(value) is not int or value < 0:
             raise SystemExit(f"settings [steward].{key} must be a nonnegative integer")

@@ -14,8 +14,8 @@ Provide a scheduled, bounded pass that reports or adds labels from title prefixe
 
 ## What people see
 
-- `pr-chain steward` runs one pass. Its default mode is `report`, which records proposed labels in the ledger without changing GitHub items.
-- `pr-chain steward --dry-run` prints proposed labels and does not create work state or a ledger row.
+- `pr-chain steward` runs one pass. Its default mode is `report`, which records proposed labels in the ledger without changing GitHub items or other local state.
+- `pr-chain steward --dry-run` prints proposed labels and does not write GitHub items, work state, or ledger rows.
 - `act` mode adds the mapped label and a short explanatory comment. Each item consumes two writes.
 - The loop starts a pass only after its interval has elapsed, with a free slot, no waiting chain, and no GitHub rate-limit pause.
 - The Issues timeline shows steward ledger events even when the issue has no build.
@@ -24,8 +24,9 @@ Provide a scheduled, bounded pass that reports or adds labels from title prefixe
 
 - `[steward].jobs` accepts `type_labels`, `unreproduced`, and `stuck`, each set to `off`, `report`, or `act`; all default to `report`.
 - `interval_hours` defaults to `2`; `max_writes_per_pass` defaults to `10`; `max_model_calls_per_pass` and `max_model_calls_per_day` default to `3` and `12`.
+- `extra_retries` and `extra_rounds` default to `1` and `2` for the later model-backed jobs.
 - `[steward].labels.types` maps title prefixes to repository labels and defaults to `fix=bug`, `feat=enhancement`, and `docs=documentation`. Prefix matching accepts optional scopes and a breaking-change marker, case-insensitively.
-- `[steward].labels.hold` defaults to `steward-hold`. Items with a type label, the hold label, a blocked label, a disallowed configured author, or a live shared claim are skipped.
+- `[steward].labels.hold` defaults to `steward-hold`. Excluded items, items with a type label, the hold label, a blocked label, an author outside the configured chain authors, or a live local or shared claim are skipped.
 - The GitHub allowlist covers listing and viewing issues, pull requests, and labels; adding a label; commenting; closing an issue; and creating an issue. Other verbs and broader edit flags are refused.
 - Each ledger event uses `stage=steward`, `role=steward`, and `job=type_labels`; issue events use the `i<number>` board key so they appear without an issue build.
 
@@ -35,6 +36,7 @@ Provide a scheduled, bounded pass that reports or adds labels from title prefixe
 - If the item already has any configured type label, then the pass leaves it alone even when its title maps to another type.
 - If the target label is missing from the repository, then the pass records a skip and performs no write.
 - If a hold label or live shared claim is present, then the pass leaves the item alone.
+- If an item is excluded, has a live local chain claim, or its author is outside the configured chain authors, then the pass leaves it alone.
 - If act mode has fewer than two write slots remaining, then the pass skips the item without adding a label or comment.
 - If `--dry-run` is set, then the pass makes no GitHub or ledger writes.
 - If a requested GitHub operation is outside the allowlist, then it is refused before the GitHub runner is called.

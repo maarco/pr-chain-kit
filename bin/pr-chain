@@ -3988,6 +3988,28 @@ def excluded_issues():
     return out
 
 
+def steward_is_excluded(kind, item):
+    number = item.get("number")
+    if kind == "issue":
+        try:
+            return number in excluded_issues()
+        except (OSError, UnicodeError):
+            return True
+    return exclusion(number, item.get("headRefName") or "") is not None
+
+
+def steward_has_live_local_claim(kind, number):
+    claim = CLAIMS / (f"i{number}" if kind == "issue" else str(number))
+    if not claim.exists():
+        return False
+    pid_path = claim / "pid"
+    try:
+        pid = pid_path.read_text().strip() if pid_path.exists() else ""
+    except (OSError, UnicodeError):
+        return True
+    return bool(pid and pid_alive(pid))
+
+
 # A launch failure is temporary; leave enough time for an operator to repair the agent setup.
 BUILD_ERROR_COOLDOWN = 15 * 60
 ISSUE_RECONSIDER_CAP = 2
@@ -6777,7 +6799,8 @@ def main():
             raise SystemExit(f"pr-chain: work folder does not exist: {WORK}")
     elif not (a.cmd == "steward" and a.dry_run) and a.cmd not in ("models", "permissions"):
         WORK.mkdir(parents=True, exist_ok=True)
-        SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
+        if a.cmd != "steward":
+            SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
     for role in MODEL_ROLES:  # cmd:<name> -> Cmd, failing here (before any work) on a missing or bad command
         if getattr(a, f"{role}_model", None):
             setattr(a, f"{role}_model", resolve_cmd(getattr(a, f"{role}_model")))
@@ -6803,7 +6826,14 @@ def main():
     elif a.cmd == "steward":
         import steward  # noqa: E402 - the metadata pass uses the shared GitHub and claim clients
         try:
-            result = steward.run(CFG, WORK, ledger=ledger, dry_run=a.dry_run)
+            result = steward.run(
+                CFG,
+                WORK,
+                ledger=ledger,
+                dry_run=a.dry_run,
+                local_claim_reader=steward_has_live_local_claim,
+                exclusion_reader=steward_is_excluded,
+            )
         except (RuntimeError, ValueError) as exc:
             raise SystemExit(f"pr-chain steward: {exc}") from exc
         if result["status"] == "rate_limited":

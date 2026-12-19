@@ -54,6 +54,8 @@ blocked = ["wontfix", "duplicate", "invalid", "question", "status/blocked", "sta
 # max_writes_per_pass = 10
 # max_model_calls_per_pass = 3
 # max_model_calls_per_day = 12
+# extra_retries = 1
+# extra_rounds = 2
 # [steward.jobs]
 # type_labels = "report"   # off, report, or act
 # unreproduced = "report"

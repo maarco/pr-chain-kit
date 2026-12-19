@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -162,13 +163,13 @@ def _live_shared_claims(cfg):
 def _pass_lock(work):
     path = Path(work)
     path.mkdir(parents=True, exist_ok=True)
-    lock_path = path / "steward.lock"
-    with lock_path.open("a", encoding="utf-8") as stream:
-        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
 
 
 def _record(ledger, row):
@@ -215,7 +216,7 @@ def _new_result(cfg):
     }
 
 
-def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, result):
+def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader, exclusion_reader, result):
     mode = _mode(cfg)
     if mode == "off":
         result["status"] = "off"
@@ -242,9 +243,10 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, result):
     ))
     candidates = []
     for kind in ("issue", "pr"):
+        fields = "number,title,labels,author" + (",headRefName" if kind == "pr" else "")
         raw = _json_result(
             gh("list", [kind, "list", *repo_arg, "--state", "open", "--limit", "1000",
-                         "--json", "number,title,labels,author"]),
+                         "--json", fields]),
             f"open {kind}s",
         )
         if not isinstance(raw, list):
@@ -269,14 +271,18 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, result):
         status = None
 
         labels = _item_labels(listed)
-        if labels & type_labels:
+        if exclusion_reader is not None and exclusion_reader(kind, listed):
+            status = "skip_excluded"
+        elif labels & type_labels:
             status = "skip_type_label"
         elif hold_label in labels:
             status = "skip_hold_label"
         elif labels & blocked_labels:
             status = "skip_blocked_label"
-        elif authors and _author(listed).casefold() not in authors:
+        elif _author(listed).casefold() not in authors:
             status = "skip_author"
+        elif local_claim_reader is not None and local_claim_reader(kind, number):
+            status = "skip_local_claim"
         elif claim_reader(kind, number):
             status = "skip_shared_claim"
         elif str(listed_label).casefold() not in available_labels:
@@ -284,8 +290,9 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, result):
 
         current = listed
         if status is None and mode == "act" and not dry_run:
+            fields = "number,title,labels,author" + (",headRefName" if kind == "pr" else "")
             current = _json_result(
-                gh("view", [kind, "view", str(number), *repo_arg, "--json", "number,title,labels,author"]),
+                gh("view", [kind, "view", str(number), *repo_arg, "--json", fields]),
                 f"{kind} #{number}",
             )
             if not isinstance(current, dict) or current.get("number") != number:
@@ -295,14 +302,18 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, result):
                 continue
             item.update(prefix=prefix, label=label)
             labels = _item_labels(current)
-            if labels & type_labels:
+            if exclusion_reader is not None and exclusion_reader(kind, current):
+                status = "skip_excluded"
+            elif labels & type_labels:
                 status = "skip_type_label"
             elif hold_label in labels:
                 status = "skip_hold_label"
             elif labels & blocked_labels:
                 status = "skip_blocked_label"
-            elif authors and _author(current).casefold() not in authors:
+            elif _author(current).casefold() not in authors:
                 status = "skip_author"
+            elif local_claim_reader is not None and local_claim_reader(kind, number):
+                status = "skip_local_claim"
             elif claim_reader(kind, number):
                 status = "skip_shared_claim"
             elif str(label).casefold() not in available_labels:
@@ -344,21 +355,27 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, result):
     return result
 
 
-def run(cfg, work, *, ledger=None, dry_run=False, runner=None, claim_reader=None):
+def run(cfg, work, *, ledger=None, dry_run=False, runner=None, claim_reader=None,
+        local_claim_reader=None, exclusion_reader=None):
     """Run the configured type-label job once, with one cross-process write budget."""
     result = _new_result(cfg)
-    if dry_run:
+    if dry_run or _mode(cfg) != "act":
         try:
-            return _run_pass(cfg, ledger=ledger, dry_run=True, runner=runner,
-                             claim_reader=claim_reader, result=result)
+            return _run_pass(cfg, ledger=ledger, dry_run=dry_run, runner=runner,
+                             claim_reader=claim_reader, local_claim_reader=local_claim_reader,
+                             exclusion_reader=exclusion_reader, result=result)
         except _RateLimited:
             result["status"] = "rate_limited"
+            if not dry_run:
+                _record(ledger, {"stage": "steward", "role": "steward", "job": _TYPE_JOB,
+                                 "status": "rate_limited"})
             return result
 
     with _pass_lock(work):
         try:
             return _run_pass(cfg, ledger=ledger, dry_run=False, runner=runner,
-                             claim_reader=claim_reader, result=result)
+                             claim_reader=claim_reader, local_claim_reader=local_claim_reader,
+                             exclusion_reader=exclusion_reader, result=result)
         except _RateLimited:
             result["status"] = "rate_limited"
             _record(ledger, {"stage": "steward", "role": "steward", "job": _TYPE_JOB,
