@@ -27,21 +27,22 @@ def _wait_for_file(path, timeout=5):
 def _wait_for_output(process, expected, timeout=3):
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
-    lines = []
+    output = bytearray()
     deadline = time.monotonic() + timeout
     try:
         while time.monotonic() < deadline:
             if not selector.select(max(0, deadline - time.monotonic())):
                 break
-            line = process.stdout.readline()
-            if not line:
+            chunk = os.read(process.stdout.fileno(), 4096)
+            if not chunk:
                 break
-            lines.append(line)
-            if expected in line:
-                return "".join(lines)
+            output.extend(chunk)
+            text = output.decode(process.stdout.encoding or "utf-8", errors="replace")
+            if expected in text:
+                return text
     finally:
         selector.close()
-    return "".join(lines)
+    return output.decode(process.stdout.encoding or "utf-8", errors="replace")
 
 
 def test_wait_for_output_reads_buffered_lines_while_process_is_running():
