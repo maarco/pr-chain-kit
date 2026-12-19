@@ -202,7 +202,7 @@ def plan(repo: Path, base: str, heads: list[Head], agents: int = FIX_AGENTS) -> 
 
 def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
     """Return the result from the newest run for each check name."""
-    runs: dict[tuple[str, Any], str | None] = {}
+    latest: dict[str, str | None] = {}
     for check in sorted(
         checks,
         key=lambda c: (
@@ -211,11 +211,7 @@ def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
         ),
     ):  # queued = newest
         name = check.get("name") or check.get("context") or ""
-        run_id = check.get("databaseId") if check.get("__typename") == "CheckRun" else None
-        runs[name, run_id] = check.get("conclusion") or check.get("state")
-    latest: dict[str, str | None] = {}
-    for (name, _), result in runs.items():
-        latest[name] = result
+        latest[name] = check.get("conclusion") or check.get("state")
     return latest
 
 
