@@ -238,6 +238,8 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
+`--main` selects the Git revision used for history-based follow-up statistics. The value is passed as a revision, so a flag-like value cannot broaden the history to all refs.
+
 ### Upgrading from a pr-chain.toml
 
 An install that still has a `pr-chain.toml` upgrades with no manual step, from the board's **Upgrade** button or

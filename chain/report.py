@@ -237,9 +237,10 @@ def build(rows, states=None, commits=None, since=None):
 
 def git_history(checkout, branch="main", since=None):
     """Commits on `branch` (first parent), newest first: [{sha, epoch, subject, files}]. None if git cannot read it."""
-    cmd = ["git", "-C", str(checkout), "log", "--first-parent", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", branch]
+    cmd = ["git", "-C", str(checkout), "log", "--first-parent", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s"]
     if since:
-        cmd.insert(-1, f"--since={since}")
+        cmd.append(f"--since={since}")
+    cmd.extend(["--end-of-options", branch])
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
