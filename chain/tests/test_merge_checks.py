@@ -78,7 +78,7 @@ early.write_text("echo early-out; echo early-warning >&2; echo after-warning\n")
 late.write_text("exit 23\n")
 loop = (f'for t in "{early}" "{late}"; do sh "$t" || '
         '{ rc=$?; echo "FAILED $t exit $rc"; exit $rc; }; done')
-settings["merge_checks"] = [rs_lint, md_never, {"name": "python-suite", "match": ["*.rs"], "cmd": ["sh", "-c", loop]}]
+settings["merge_checks"] = [rs_lint, md_never, {"name": "script-check", "match": ["*.rs"], "cmd": ["sh", "-c", loop]}]
 r = fold("good", fixture_config.make(settings))
 work = tmp / "work"
 (work / "prs" / "1").mkdir(parents=True)
@@ -90,12 +90,12 @@ pc = types.SimpleNamespace(FoldRed=FoldRed, FoldResource=type("FoldResource", (F
                            branch_head=lambda info: heads["good"], pr_info=lambda pr: {}, WORK=work,
                            log=lambda *args: None, DRY=False, set_state=lambda *args, **kwargs: None)
 ctx = types.SimpleNamespace(pc=pc, pr=1, counts={"rounds": 1})
-check("silent suite failure stops the fold", r.returncode == 3, f"rc={r.returncode}")
+check("silent configured check failure stops the fold", r.returncode == 3, f"rc={r.returncode}")
 chain_steps.fold_main(ctx, {})
 finding = ctx.vp.read_text()
 check("finding preserves output order and names silent failure and exit code",
       f"early-out\n    early-warning\n    after-warning\n    FAILED {late} exit 23" in finding
-      and "python-suite: exit 23" in finding, finding[-1000:])
+      and "script-check: exit 23" in finding, finding[-1000:])
 
 print("\nall passed" if not fails else f"\n{len(fails)} failed")
 sys.exit(1 if fails else 0)

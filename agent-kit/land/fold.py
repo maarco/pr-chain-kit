@@ -258,6 +258,93 @@ def configured_checks():
         files = [f for f in changed if (WT / f).exists() and any(fnmatch.fnmatch(f, m) or fnmatch.fnmatch(pathlib.Path(f).name, m) for m in c["match"])]
         if not files:
             continue
+        if c["name"] == "python-suite":
+            # The full suite runs in required CI after the fold is pushed. Locally, run only test scripts
+            # changed by this PR; source-only changes must not pay for the whole suite on every fold.
+            test_files = list(dict.fromkeys(pathlib.Path(f) for f in files
+                                            if pathlib.Path(f).name.startswith("test_")
+                                            and pathlib.Path(f).suffix == ".py"))
+            if not test_files:
+                print("python-suite: full suite deferred to CI")
+                continue
+        if c["name"] == "python-suite":
+            # One run per changed test file. A cmd with {files} runs with that file; any other cmd is a
+            # whole-suite command (the suite belongs to required CI), so each file runs as a standalone script.
+
+            def command_for(path, check_config=c):
+                test_arg = f"./{path}"
+                if any("{files}" in arg for arg in check_config["cmd"]):
+                    return [arg.replace("{wt}", str(WT)).replace("{files}", test_arg)
+                            for arg in check_config["cmd"]]
+                return ["python", "-B", test_arg]
+
+            def captured(exc):
+                output = exc.stdout or b""
+                return output.decode(errors="replace") if isinstance(output, bytes) else output
+
+            suite_deadline = time.monotonic() + c["timeout"]
+            if not any("{files}" in arg for arg in c["cmd"]):
+                print("python-suite: cmd has no {files}; running each changed test file as a standalone script")
+            for path in test_files:
+                display = f"./{path}"
+                remaining = suite_deadline - time.monotonic()
+                if remaining <= 0:
+                    bad.append(f"python-suite: fold is blocked by its time budget before running {display}")
+                    bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": "timeout",
+                                           "first": "not run: fold time budget used up", "retry": "not run"}))
+                    break
+                try:
+                    first = dev_run(*command_for(path), check=False, env=env, timeout=remaining, merge_output=True)
+                    first_output = first.stdout.strip()
+                    first_code = first.returncode
+                except subprocess.TimeoutExpired as exc:
+                    first_output = captured(exc).strip()
+                    first_code = 124
+                if first_code == 0:
+                    print("python-suite:", first_output.splitlines()[-1] if first_output else f"{path} passed")
+                    continue
+                first_marker = f"FAILED {display} exit {first_code}"
+                # The isolated retry gets a fresh timeout even when the first run used the suite budget.
+                retry_remaining = c["timeout"]
+                if retry_remaining <= 0:
+                    bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\n"
+                               f"Rerun {display}: not run, the fold time budget ran out first")
+                    bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": "timeout",
+                                           "first": first_marker, "retry": "not run: fold time budget used up"}))
+                    continue
+                try:
+                    retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining, merge_output=True)
+                    retry_output = retry.stdout.strip()
+                    retry_timeout = retry.returncode == 124
+                    retry_code = retry.returncode
+                    retry_marker = retry_output.splitlines()[-1] if retry_output else f"exit {retry_code}"
+                except subprocess.TimeoutExpired as exc:
+                    retry_output = captured(exc).strip()
+                    retry_timeout = True
+                    retry_code = 124
+                    retry_marker = f"timed out after {round(retry_remaining)} s"
+                    if retry_remaining < c["timeout"]:
+                        # Must match chain/chain_steps.py FOLD_BUDGET_CUT: the budget, not the test, stopped this rerun.
+                        retry_marker += "; cut short by the fold time budget"
+
+                if retry_code == 0:
+                    print(json.dumps({"stage": "fold-flake", "test": f"./{path}", "first": first_marker,
+                                      "retry": retry_marker}))
+                    if time.monotonic() >= suite_deadline:
+                        if path != test_files[-1]:
+                            print("python-suite: remaining changed tests deferred to CI after isolated retry")
+                        break
+                    continue
+
+                # The retry decides: a timed-out first run that then fails for real is a failure, not a timeout.
+                result = "timeout" if retry_timeout else "failed"
+                bad.append(f"python-suite: {first_marker}\n{first_output[-600:]}\nRerun {display}: {retry_marker}\n"
+                           f"{retry_output[-600:]}")
+                bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": result,
+                                       "first": first_marker, "retry": retry_marker}))
+                if time.monotonic() >= suite_deadline:
+                    break
+            continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
         try:
             with host_check_slot(c["name"]):

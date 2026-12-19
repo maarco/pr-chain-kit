@@ -39,11 +39,12 @@ models_file = ""                     # models.json (commands.json, profiles.json
 # match = ["*.rs", "Cargo.toml"]
 # cmd = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
 # timeout = 900
-# For a suite of standalone Python test files, identify silent failures as well:
+# `python-suite` locally runs only changed standalone test scripts; required CI runs the full suite.
+# `{files}` expands to each changed test file, and a failed or timed-out file is retried by itself once.
 # [[merge_checks]]
 # name = "python-suite"
 # match = ["*.py"]
-# cmd = ["sh", "-c", 'for t in chain/tests/test_*.py; do python -B "$t" || { rc=$?; echo "FAILED $t exit $rc"; exit $rc; }; done']
+# cmd = ["python", "-B", "{files}"]
 # timeout = 900
 
 [labels]
