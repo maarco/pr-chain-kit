@@ -46,6 +46,11 @@ _MODEL_AUTH_ENV = frozenset({
     "GEMINI_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "COHERE_API_KEY",
 })
 _SECRET_FILE = re.compile(r"(?i)(^|[/\\])(?:\.env(?:\.|$)|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)$|.*\.(?:pem|key|p12|pfx))")
+# A source module named secrets.py or credentials.ts holds code; a data file such as secrets.yaml does not (#539).
+_SOURCE_SUFFIXES = frozenset({
+    ".c", ".cc", ".cjs", ".cpp", ".cs", ".go", ".h", ".java", ".js", ".jsx", ".kt", ".mjs", ".php", ".py", ".pyi",
+    ".rb", ".rs", ".swift", ".ts", ".tsx",
+})
 _CONTROLLER_NAMES = frozenset({
     ".git", "control", "claim", "no-gh", "out.jsonl", "err.txt", "pid", "control-hold.json",
     "control-handoff.md", "shared-owner.json", "publisher.json", "worker-state.json", "checkpoint-state.json",
@@ -85,6 +90,16 @@ def _copy_file(source: Path, destination: Path) -> None:
         raise WorkerIsolationError(f"only regular files and directories can be copied into a worker: {source}")
 
 
+def _is_secret_file(path: str) -> bool:
+    """Whether a path's name marks a secret file, beyond the checkpoint's own private-path rules."""
+    name = Path(path).name.lower()
+    if _checkpoint_module()._is_env_template(name):
+        return False
+    if Path(name).suffix in _SOURCE_SUFFIXES and not name.startswith(".env"):
+        return False
+    return bool(_SECRET_FILE.search(path))
+
+
 def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
                exclude_controller: bool = False) -> None:
     if source.is_symlink() or not source.is_dir():
@@ -92,7 +107,7 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
     destination.mkdir(parents=True, exist_ok=True)
     for child in source.iterdir():
         if ((ignore_git and child.name == ".git")
-                or _SECRET_FILE.search(child.name)
+                or _is_secret_file(child.name)
                 or (exclude_controller and child.name in _CONTROLLER_NAMES)):
             continue
         target = destination / child.name
@@ -338,7 +353,7 @@ def _private_git_copy(
     private_paths = [
         path
         for path in checkpoint._tree_entries(root, base_tree)
-        if checkpoint._is_private_path(path) or _SECRET_FILE.search(path)
+        if checkpoint._is_private_path(path) or _is_secret_file(path)
     ]
     if private_paths:
         raise WorkerIsolationError(
@@ -449,7 +464,7 @@ def _validate_worker_commit_history(
                 checkpoint._safe_relative(relative)
             except Exception as exc:
                 raise WorkerIsolationError(f"worker commit contains an unsafe path: {relative!r}") from exc
-            if checkpoint._is_private_path(relative) or _SECRET_FILE.search(relative):
+            if checkpoint._is_private_path(relative) or _is_secret_file(relative):
                 raise WorkerIsolationError(f"worker commit changes a private path: {relative}")
             if checkpoint._excluded(relative, effective_exclusions):
                 raise WorkerIsolationError(f"worker commit changes an excluded path: {relative}")

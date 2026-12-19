@@ -69,6 +69,8 @@ _PRIVATE_COMPONENTS = {
     "known_hosts",
 }
 _PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+# Committed templates such as .env.example; their content is still scanned for secrets (#539).
+_ENV_TEMPLATE_SUFFIXES = {".example", ".sample", ".template"}
 _SECRET_PATTERNS = (
     # The whole block, so a key body swapped under an inherited header is a new match (#517).
     re.compile(
@@ -225,6 +227,11 @@ def _safe_relative(value: str) -> str:
     return path.as_posix()
 
 
+def _is_env_template(basename: str) -> bool:
+    name = basename.lower()
+    return name.startswith(".env.") and PurePosixPath(name).suffix in _ENV_TEMPLATE_SUFFIXES
+
+
 def _is_private_path(path: str) -> bool:
     parts = PurePosixPath(path).parts
     lower_parts = tuple(part.lower() for part in parts)
@@ -236,7 +243,7 @@ def _is_private_path(path: str) -> bool:
         return True
     if (
         basename == ".env"
-        or basename.startswith(".env.")
+        or (basename.startswith(".env.") and not _is_env_template(basename))
         or basename in {".envrc", "env.secret"}
     ):
         return True
