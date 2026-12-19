@@ -191,8 +191,11 @@ def _run_identity(ctx):
     return ctx.shared.run_identity
 
 
-def checkpoint_config_version(manifest):
-    """Fingerprint shared recovery policy independently of controller installation paths."""
+def checkpoint_config_version(manifest, *, with_checks=False):
+    """Fingerprint shared recovery policy independently of controller installation paths.
+
+    with_checks gives the value v0.1.17 and earlier saved, which also counted the required check names.
+    """
     data = deepcopy(manifest)
     environments = data.get("environments")
     if isinstance(environments, dict):
@@ -228,7 +231,7 @@ def checkpoint_config_version(manifest):
         accounts["checks"] = list(config.CFG.checks)
         accounts["merger"] = config.CFG.merger
     accounts = settings.get("accounts")
-    if isinstance(accounts, dict):
+    if isinstance(accounts, dict) and not with_checks:
         # Required checks are evaluated against the current CI configuration on resume;
         # renaming a check does not change the saved workflow state being restored.
         accounts.pop("checks", None)
@@ -913,11 +916,16 @@ def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
     )
 
 
+def accepted_checkpoint_config_versions(manifest):
+    """Versions a saved checkpoint may carry under this configuration: today's formula, then v0.1.17's (#540)."""
+    return (checkpoint_config_version(manifest), checkpoint_config_version(manifest, with_checks=True))
+
+
 def _checkpoint_config_version_for_resource(ctx, resource):
     config_version = checkpoint_config_version(ctx.shared.config)
     if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
         return None
-    return config_version
+    return accepted_checkpoint_config_versions(ctx.shared.config)
 
 
 def _read_remote_checkpoint(ctx, resource):
