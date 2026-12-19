@@ -95,3 +95,25 @@ def test_latest_repeated_status_context_stays_newest_after_check_run():
     }
 
     assert ready_prs([item], ("ci",)) == []
+
+
+def test_higher_database_id_breaks_same_timestamp_tie():
+    from merge_flow import ready_prs
+
+    newer_success = {
+        "__typename": "CheckRun",
+        "databaseId": 102,
+        "name": "ci",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-18T11:00:00Z",
+    }
+    older_failure = {
+        "__typename": "CheckRun",
+        "databaseId": 101,
+        "name": "ci",
+        "conclusion": "FAILURE",
+        "startedAt": "2026-12-18T11:00:00Z",
+    }
+    item = {"number": 1, "reviewDecision": "APPROVED", "statusCheckRollup": [newer_success, older_failure]}
+
+    assert ready_prs([item], ("ci",)) == [1]
