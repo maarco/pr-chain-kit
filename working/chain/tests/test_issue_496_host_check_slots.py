@@ -1,0 +1,258 @@
+"""Fold merge checks share host-wide slots across repositories and survive holder death."""
+import json
+import os
+import pathlib
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+import fixture_config
+
+
+def _run(*args, cwd=None, env):
+    return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _wait_for_file(path, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"timed out waiting for {path.name}")
+
+
+def _wait_for_output(process, expected, timeout=3):
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    lines = []
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            if not selector.select(max(0, deadline - time.monotonic())):
+                break
+            line = process.stdout.readline()
+            if not line:
+                break
+            lines.append(line)
+            if expected in line:
+                return "".join(lines)
+    finally:
+        selector.close()
+    return "".join(lines)
+
+
+def _fold_repo(tmp_path, name, command, timeout, slot_dir, slot_count=None, *, check_name="host-check",
+               test_script=None):
+    root = tmp_path / name
+    upstream, seed, train = (root / path for path in ("up.git", "seed", "train"))
+    root.mkdir()
+    env = {**os.environ, "HOME": str(tmp_path), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    _run("git", "init", "-q", "--bare", "-b", "main", str(upstream), env=env)
+    _run("git", "clone", "-q", str(upstream), str(seed), env=env)
+    _run("git", "checkout", "-q", "-b", "main", cwd=seed, env=env)
+    (seed / "README.md").write_text("base\n")
+    _run("git", "add", "-A", cwd=seed, env=env)
+    _run("git", "commit", "-q", "-m", "base", cwd=seed, env=env)
+    _run("git", "push", "-q", "origin", "main", cwd=seed, env=env)
+    (seed / "change.py").write_text("value = 1\n")
+    _run("git", "add", "-A", cwd=seed, env=env)
+    _run("git", "commit", "-q", "-m", "change", cwd=seed, env=env)
+    _run("git", "push", "-q", "origin", "HEAD:refs/heads/issue-496", cwd=seed, env=env)
+    head = _run("git", "rev-parse", "HEAD", cwd=seed, env=env)
+    _run("git", "clone", "-q", str(upstream), str(train), env=env)
+
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text('#!/bin/sh\ncat "$GH_STUB"\n')
+    gh.chmod(0o755)
+    stub = root / "pr.json"
+    stub.write_text(json.dumps({"headRefName": "issue-496", "headRefOid": head, "state": "OPEN",
+                                "baseRefName": "main", "closingIssuesReferences": []}))
+
+    settings = json.loads(pathlib.Path(__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
+    settings["repo"].update(slug=f"o/{name}", default_branch="main", checkout=str(train), import_guard="")
+    settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
+    # This is a generic command; the python-suite check defers source-only changes to CI.
+    check_command = ["python", "-B", "{files}"] if check_name == "python-suite" else command
+    settings["merge_checks"] = [{"name": check_name, "match": ["*.py"], "cmd": check_command,
+                                 "timeout": timeout}]
+    child_env = {**env, "PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_STUB": str(stub),
+                 "PR_CHAIN_CONFIG": fixture_config.make(settings), "KIT_TRAIN": str(train),
+                 "KIT_REPO": f"o/{name}", "KIT_PYTHON": sys.executable,
+                 "PR_CHAIN_CHECK_SLOT_DIR": str(slot_dir)}
+    child_env.pop("PR_CHAIN_CHECK_SLOTS", None)
+    if slot_count is not None:
+        child_env["PR_CHAIN_CHECK_SLOTS"] = str(slot_count)
+    if test_script is not None:
+        (seed / "test_slot.py").write_text(test_script)
+        _run("git", "add", "test_slot.py", cwd=seed, env=env)
+        _run("git", "commit", "-q", "-m", "changed test", cwd=seed, env=env)
+        _run("git", "push", "-q", "origin", "HEAD:refs/heads/issue-496", cwd=seed, env=env)
+        head = _run("git", "rev-parse", "HEAD", cwd=seed, env=env)
+        stub.write_text(json.dumps({"headRefName": "issue-496", "headRefOid": head, "state": "OPEN",
+                                    "baseRefName": "main", "closingIssuesReferences": []}))
+    return [sys.executable, "-B", str(pathlib.Path(__file__).resolve().parents[2] / "agent-kit/land/fold.py"),
+            "496"], child_env
+
+
+def test_host_check_slots_serialize_folds_and_release_after_holder_dies(tmp_path):
+    lock_dir = tmp_path / "slots"
+    events = tmp_path / "events"
+    holder_started = tmp_path / "holder-started"
+    release = tmp_path / "release-holder"
+    holder_script = (
+        "import pathlib,sys,time; events,started,release=map(pathlib.Path,sys.argv[1:4]); "
+        "events.open('a').write('a:start\\n'); started.write_text('ready'); "
+        "deadline=time.monotonic()+8; "
+        "exec(\"while not release.exists():\\n if time.monotonic()>deadline: raise SystemExit(21)\\n time.sleep(.01)\"); "
+        "events.open('a').write('a:end\\n')"
+    )
+    waiter_script = (
+        "import pathlib,sys,time; events=pathlib.Path(sys.argv[1]); "
+        "events.open('a').write('b:start\\n'); time.sleep(.05); events.open('a').write('b:end\\n')"
+    )
+    holder_command = ["python", "-c", holder_script, str(events), str(holder_started), str(release)]
+    waiter_command = ["python", "-c", waiter_script, str(events)]
+    holder_argv, holder_env = _fold_repo(tmp_path, "repo-a", holder_command, 5, lock_dir)
+    waiter_argv, waiter_env = _fold_repo(tmp_path, "repo-b", waiter_command, 1, lock_dir)
+
+    holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True)
+    waiter = None
+    try:
+        _wait_for_file(holder_started)
+        waiter = subprocess.Popen(waiter_argv, env=waiter_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True)
+        wait_output = _wait_for_output(waiter, "waiting for host check slot")
+        assert "waiting for host check slot" in wait_output, wait_output
+        assert "1/1" in wait_output, wait_output
+        time.sleep(1.2)
+        release.write_text("go")
+        holder_out, holder_err = holder.communicate(timeout=6)
+        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        assert holder.returncode == 0, holder_out + holder_err
+        assert waiter.returncode == 0, wait_output + waiter_out + waiter_err
+        assert events.read_text().splitlines() == ["a:start", "a:end", "b:start", "b:end"]
+
+        events.write_text("")
+        holder_started.unlink()
+        release.unlink()
+        holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True)
+        _wait_for_file(holder_started)
+        waiter = subprocess.Popen(waiter_argv, env=waiter_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True)
+        wait_output = _wait_for_output(waiter, "waiting for host check slot")
+        assert "waiting for host check slot" in wait_output, wait_output
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=3)
+        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        assert waiter.returncode == 0, wait_output + waiter_out + waiter_err
+        assert events.read_text().splitlines() == ["a:start", "b:start", "b:end"]
+    finally:
+        for process in (holder, waiter):
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=3)
+
+
+def test_configured_host_check_slot_count_allows_parallel_checks(tmp_path):
+    lock_dir = tmp_path / "slots"
+    events = tmp_path / "events"
+    holder_started = tmp_path / "holder-started"
+    release = tmp_path / "release-holder"
+    holder_script = (
+        "import pathlib,sys,time; events,started,release=map(pathlib.Path,sys.argv[1:4]); "
+        "events.open('a').write('a:start\\n'); started.write_text('ready'); "
+        "deadline=time.monotonic()+8; "
+        "exec(\"while not release.exists():\\n if time.monotonic()>deadline: raise SystemExit(21)\\n time.sleep(.01)\"); "
+        "events.open('a').write('a:end\\n')"
+    )
+    waiter_script = (
+        "import pathlib,sys,time; events=pathlib.Path(sys.argv[1]); "
+        "events.open('a').write('b:start\\n'); time.sleep(.05); events.open('a').write('b:end\\n')"
+    )
+    holder_argv, holder_env = _fold_repo(
+        tmp_path, "repo-a", ["python", "-c", holder_script, str(events), str(holder_started), str(release)],
+        5, lock_dir, slot_count=2)
+    waiter_argv, waiter_env = _fold_repo(
+        tmp_path, "repo-b", ["python", "-c", waiter_script, str(events)], 5, lock_dir, slot_count=2)
+    holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True)
+    waiter = None
+    try:
+        _wait_for_file(holder_started)
+        waiter = subprocess.Popen(waiter_argv, env=waiter_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True)
+        output = _wait_for_output(waiter, "acquired host check slot 2/2")
+        assert "acquired host check slot 2/2" in output, output
+        _wait_for_file(events)
+        deadline = time.monotonic() + 3
+        while "b:end" not in events.read_text().splitlines() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert "b:end" in events.read_text().splitlines()
+        assert holder.poll() is None
+        release.write_text("go")
+        holder_out, holder_err = holder.communicate(timeout=6)
+        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        assert holder.returncode == 0, holder_out + holder_err
+        assert waiter.returncode == 0, output + waiter_out + waiter_err
+        assert events.read_text().splitlines() == ["a:start", "b:start", "b:end", "a:end"]
+    finally:
+        for process in (holder, waiter):
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=3)
+
+
+def test_python_suite_checks_wait_for_the_host_slot_without_spending_timeout(tmp_path):
+    lock_dir = tmp_path / "slots"
+    events = tmp_path / "events"
+    holder_started = tmp_path / "holder-started"
+    release = tmp_path / "release-holder"
+    holder_script = (
+        f"import pathlib,time\nevents=pathlib.Path({str(events)!r})\n"
+        f"started=pathlib.Path({str(holder_started)!r})\nrelease=pathlib.Path({str(release)!r})\n"
+        "events.open('a').write('a:start\\n')\nstarted.write_text('ready')\n"
+        "deadline=time.monotonic()+8\nwhile not release.exists():\n"
+        "    if time.monotonic()>deadline: raise SystemExit(21)\n    time.sleep(.01)\n"
+        "events.open('a').write('a:end\\n')\n"
+    )
+    waiter_script = (
+        f"import pathlib,time\nevents=pathlib.Path({str(events)!r})\n"
+        "events.open('a').write('b:start\\n')\ntime.sleep(.05)\n"
+        "events.open('a').write('b:end\\n')\n"
+    )
+    holder_argv, holder_env = _fold_repo(
+        tmp_path, "repo-a", [], 6, lock_dir, check_name="python-suite", test_script=holder_script)
+    waiter_argv, waiter_env = _fold_repo(
+        tmp_path, "repo-b", [], 1, lock_dir, check_name="python-suite", test_script=waiter_script)
+
+    holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True)
+    waiter = None
+    try:
+        _wait_for_file(holder_started)
+        waiter = subprocess.Popen(waiter_argv, env=waiter_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True)
+        wait_output = _wait_for_output(waiter, "waiting for host check slot")
+        assert "waiting for host check slot" in wait_output, wait_output
+        assert "1/1" in wait_output, wait_output
+        time.sleep(1.2)
+        release.write_text("go")
+        holder_out, holder_err = holder.communicate(timeout=6)
+        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        assert holder.returncode == 0, holder_out + holder_err
+        assert waiter.returncode == 0, wait_output + waiter_out + waiter_err
+        assert events.read_text().splitlines() == ["a:start", "a:end", "b:start", "b:end"]
+    finally:
+        release.write_text("go")
+        for process in (holder, waiter):
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=3)
