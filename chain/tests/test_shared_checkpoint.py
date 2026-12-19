@@ -1169,6 +1169,59 @@ class SharedCheckpointTest(unittest.TestCase):
             {head: 3},
         )
 
+    def test_shared_transient_errors_use_their_separate_budgets(self):
+        for offset, (reason, budget) in enumerate(
+            (("gh api HTTP 503", "transient"), ("GitHub rate limit: paused", "limits")),
+            start=19,
+        ):
+            with self.subTest(budget=budget):
+                _, repo, resource, head, _, policy, config_version, authority, info = (
+                    make_pr_claim_fixture(self.tmp / f"transient-remote-{offset}", offset)
+                )
+                ctx, state_path = make_finish_context(
+                    self.tmp / f"transient-host-{offset}",
+                    repo,
+                    authority,
+                    resource,
+                    policy,
+                    info,
+                    head,
+                    "run-a",
+                    {"status": "running", "head": head},
+                )
+                ctx.pc.RETRYABLE = ("ERROR", "FETCH-FAILED")
+                ctx.pc.RETRY_CAP = 3
+                ctx.pc.TRANSIENT_STATES = ("ERROR", "FETCH-FAILED")
+                ctx.pc.TRANSIENT_CAP = 2
+                ctx.pc.LIMIT_CAP = 2
+                ctx.pc.LIMIT_WHY = SimpleNamespace(
+                    search=lambda value: "rate limit" in value.lower()
+                )
+
+                def is_transient(value):
+                    return "HTTP 503" in value or "rate limit" in value.lower()
+
+                ctx.pc.TRANSIENT_WHY = SimpleNamespace(search=is_transient)
+                ctx.why = reason
+                with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
+                    self.assertEqual(
+                        shared_steps.finish(
+                            ctx, "ERROR", {"group": "parked", "means": "host call failed"}
+                        ),
+                        "ERROR",
+                    )
+
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                self.assertEqual(state[budget], {head: 1})
+                self.assertNotIn("retries", state)
+                checkpoint = shared_checkpoint.read_checkpoint_manifest_for_resource(
+                    authority, resource, config_version=config_version
+                )
+                self.assertEqual(
+                    checkpoint.manifest["workflow_state"]["saved_state"][budget],
+                    {head: 1},
+                )
+
     def test_final_review_park_rejects_head_movement_after_ci_read(self):
         import chain_steps
 
