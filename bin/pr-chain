@@ -5390,22 +5390,36 @@ def resume_worker_limit():
 
 
 def acquire_resume_worker_slot(limit):
-    """Acquire a board-wide resume slot; closing its file handle releases it, including after process exit."""
+    """Acquire a board-wide slot against the live limit; closing its file handle releases it."""
     slots = WORK / "resume-slots"
     slots.mkdir(parents=True, exist_ok=True)
+    allocator = slots / "allocator"
     while not STOPFILE.exists():
-        for index in range(limit):
-            slot = (slots / str(index)).open("a")
-            locked = False
+        allocator_handle = allocator.open("a")
+        try:
+            fcntl.flock(allocator_handle, fcntl.LOCK_EX)
+            current_limit = min(max(1, int(limit)), resume_worker_limit())
+            available = []
             try:
-                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = True
-            except BlockingIOError:
-                continue
+                for index in range(8):
+                    slot = (slots / str(index)).open("a")
+                    try:
+                        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        slot.close()
+                    except Exception:
+                        slot.close()
+                        raise
+                    else:
+                        available.append(slot)
+                if 8 - len(available) < current_limit and available:
+                    acquired = available.pop()
+                    return acquired
             finally:
-                if not locked:  # any failed flock closes the handle; a held lock is returned open
+                for slot in available:
                     slot.close()
-            return slot
+        finally:
+            allocator_handle.close()
         time.sleep(0.1)
     return None
 
