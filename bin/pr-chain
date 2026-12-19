@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import fcntl
@@ -287,10 +288,13 @@ TRIPWIRE_CFG = CFG.tripwire_file or WORK / "absent-tripwire"  # damage tripwire;
 UI_RE = re.compile(CFG.ui_paths_re if CFG.ui_enabled else r"(?!)")  # [ui] enabled = false: no path is a UI path, no UI review
 DRY = False
 SHARED_OWNER = None               # installed only after the split workflow verifies its claim
+SHARED_OWNER_CONTEXT = threading.local()
+_NO_THREAD_OWNER = object()        # this thread installed no owner (or cleared its own): the module-level SHARED_OWNER applies
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
-SHARED_OPERATION_SCOPE = "startup"
+SHARED_OPERATION_SCOPE = "startup"  # process default; a thread that set its own scope uses that one instead
+SHARED_OPERATION_CONTEXT = threading.local()
 SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
 SHARED_ACTIVE_LOCK = threading.RLock()
@@ -430,41 +434,68 @@ def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
 
 
 def current_shared_owner():
-    """The verified claim currently guarding this controller's shared work."""
-    return SHARED_OWNER
+    """The verified claim guarding this thread's shared work, or the legacy process owner."""
+    return _shared_owner_context()
+
+
+def _shared_owner_context():
+    """Read the active claim without depending on the public accessor being patched by a test or adapter."""
+    owner = getattr(SHARED_OWNER_CONTEXT, "owner", _NO_THREAD_OWNER)
+    return SHARED_OWNER if owner is _NO_THREAD_OWNER else owner
 
 
 def shared_active_worker():
-    """Return the active isolated worker's checkpoint worktree and PID atomically."""
+    """Return this owner context's isolated worker, or the legacy process worker."""
+    owner = _shared_owner_context()
     with SHARED_ACTIVE_LOCK:
-        return SHARED_ACTIVE_WORKER
+        return getattr(owner, "active_worker", SHARED_ACTIVE_WORKER) if owner is not None else SHARED_ACTIVE_WORKER
 
 
 def _set_shared_active_worker(worktree, pid):
-    """Publish one coherent worker observation state to checkpoint/supervisor callbacks."""
+    """Publish worker state with its verified owner, or update the legacy process state."""
     global SHARED_ACTIVE_WORKTREE, SHARED_ACTIVE_AGENT_PID, SHARED_ACTIVE_WORKER
     path = Path(worktree).resolve() if worktree is not None else None
     active_pid = int(pid) if pid is not None else None
+    owner = _shared_owner_context()
     with SHARED_ACTIVE_LOCK:
-        SHARED_ACTIVE_WORKTREE = path
-        SHARED_ACTIVE_AGENT_PID = active_pid
-        SHARED_ACTIVE_WORKER = (path, active_pid)
+        if owner is not None:
+            owner.active_worker = (path, active_pid)
+        else:
+            SHARED_ACTIVE_WORKTREE = path
+            SHARED_ACTIVE_AGENT_PID = active_pid
+            SHARED_ACTIVE_WORKER = (path, active_pid)
 
 
 def set_shared_owner(owner):
-    """Install or clear the publisher and worker context used by shared workflow steps."""
-    global SHARED_OWNER
-    previous = SHARED_OWNER
-    SHARED_OWNER = owner
-    if owner is None:
-        _set_shared_active_worker(None, None)
-    elif previous is None or previous.generation != owner.generation:
-        _set_shared_active_worker(None, None)
+    """Install or clear the publisher and worker context used by this shared run."""
+    global SHARED_ACTIVE_WORKTREE, SHARED_ACTIVE_AGENT_PID, SHARED_ACTIVE_WORKER
+    previous = _shared_owner_context()
+    same_generation = previous is not None and owner is not None and previous.generation == owner.generation
+    with SHARED_ACTIVE_LOCK:
+        if owner is not None:
+            owner.active_worker = getattr(previous, "active_worker", (None, None)) if same_generation else (None, None)
+        if previous is not None and not same_generation:
+            previous.active_worker = (None, None)
+        SHARED_OWNER_CONTEXT.owner = _NO_THREAD_OWNER if owner is None else owner
+        if owner is None and previous is None:
+            SHARED_ACTIVE_WORKTREE = None
+            SHARED_ACTIVE_AGENT_PID = None
+            SHARED_ACTIVE_WORKER = (None, None)
 
 
 def set_shared_operation_scope(scope):
-    global SHARED_OPERATION_SCOPE
-    SHARED_OPERATION_SCOPE = str(scope or "workflow")[:160]
+    """Name the GitHub write scope of the operation running on this thread."""
+    SHARED_OPERATION_CONTEXT.scope = str(scope or "workflow")[:160]
+
+
+def current_shared_operation_scope():
+    """This thread's scope, or the process default when this thread set none."""
+    return getattr(SHARED_OPERATION_CONTEXT, "scope", SHARED_OPERATION_SCOPE)
+
+
+def clear_shared_operation_scope():
+    """Forget this thread's scope so its next operation starts from the process default."""
+    vars(SHARED_OPERATION_CONTEXT).pop("scope", None)
 
 
 def shared_validate_runner():
@@ -585,14 +616,15 @@ def _shared_effect_operation_id(owner, kind, argv):
             except OSError:
                 body = "unreadable-body-file"
         body_digest = hashlib.sha256(body.encode()).hexdigest()
-        scope = SHARED_OPERATION_SCOPE
+        scope = current_shared_operation_scope()
         if owner is not None:
             scope = f"{owner.generation}:{owner.run_id}:{scope}"
         material = json.dumps(["pr-create", repo.lower(), head, base, body_digest, scope], separators=(",", ":"))
     else:
         digest = hashlib.sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
-        generation = f"{owner.generation}:{owner.run_id}" if owner is not None else SHARED_OPERATION_SCOPE
-        material = f"{generation}:{SHARED_OPERATION_SCOPE}:{kind}:{digest}"
+        scope = current_shared_operation_scope()
+        generation = f"{owner.generation}:{owner.run_id}" if owner is not None else scope
+        material = f"{generation}:{scope}:{kind}:{digest}"
     return "cli:" + hashlib.sha256(material.encode()).hexdigest()
 
 
@@ -637,7 +669,7 @@ def _shared_gh_target(args):
 def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
     import subprocess as _subprocess
     failed = lambda why: _subprocess.CompletedProcess(argv, 75, "", why)
-    owner = SHARED_OWNER
+    owner = _shared_owner_context()
     batch = SHARED_BATCH_PUBLISHER
     if owner is None and batch is None:
         return failed("no verified shared resource owns this GitHub write")
@@ -667,7 +699,7 @@ def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
         import shared_timeline
         github.guard_for(env).check(github.resource_of(argv[1:]))
         operation_id = _shared_effect_operation_id(owner, "github", argv) if owner else (
-            "batch:" + hashlib.sha256((SHARED_OPERATION_SCOPE + "\0" + json.dumps(list(map(str, argv)))).encode()).hexdigest())
+            "batch:" + hashlib.sha256((current_shared_operation_scope() + "\0" + json.dumps(list(map(str, argv)))).encode()).hexdigest())
         send = lambda call_argv=None: github.run((call_argv or argv)[1:], env=env, cwd=cwd, check=False, timeout=timeout)
         if argv[1:3] == ["pr", "create"]:
             return create_pull_request(publisher, argv, send, operation_id=operation_id,
@@ -689,7 +721,7 @@ def _git_push(argv):
 
 def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
     import subprocess as _subprocess
-    owner = SHARED_OWNER
+    owner = _shared_owner_context()
     failed = lambda why: _subprocess.CompletedProcess(argv, 1, "", why)
     if owner is None or SHARED_BATCH_PUBLISHER is not None:
         return failed("shared Git pushes require one verified, claim-bound branch owner")
@@ -738,7 +770,7 @@ def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
                         env=env, timeout=timeout)
             if ff.returncode:
                 return failed("shared branch updates must be fast-forward")
-        op = "branch:" + hashlib.sha256(f"{owner.generation}:{SHARED_OPERATION_SCOPE}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
+        op = "branch:" + hashlib.sha256(f"{owner.generation}:{current_shared_operation_scope()}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
         result = owner.authority.guarded_update_refs(
             owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
         )
@@ -2413,14 +2445,15 @@ def pr_state(pr):
 
 
 def make_wt(path, ref, branch=None):
+    owner = _shared_owner_context()
     if path.exists():
-        if SHARED_OWNER is not None:
+        if owner is not None:
             _set_shared_active_worker(Path(path).resolve(), None)
         return
     mode = ["-b", branch] if branch else ["--detach"]
     sh("git", "-C", str(CHECKOUT), "worktree", "prune")  # a folder deleted by hand stays registered and blocks the add
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
-    if SHARED_OWNER is not None:
+    if owner is not None:
         _set_shared_active_worker(Path(path).resolve(), None)
     install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
@@ -4459,8 +4492,9 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         if guidance:
             brief_text += "\n\n## Effort tags\n\n" + "\n".join(f"- {line}" for line in guidance) + "\n"
     brief.write_text(brief_text)
-    if SHARED_OWNER.supervisor is not None:
-        SHARED_OWNER.supervisor.assert_owned()
+    owner = current_shared_owner()
+    if owner.supervisor is not None:
+        owner.supervisor.assert_owned()
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
     text = rep.read_text().strip() if rep.exists() else ""
@@ -5363,6 +5397,50 @@ def resume_all(a):
     return shared_resume_all(a)
 
 
+def resume_worker_limit():
+    """Read the same 1-8 worker limit as the loop; an absent or invalid board setting keeps resume serial."""
+    board_config = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CFG.board_config or WORK / "board-config.json"))
+    try:
+        return max(1, min(8, int(json.loads(board_config.read_text())["threads"])))
+    except Exception:  # noqa: BLE001 -- a missing or malformed board setting keeps the safe single-worker default
+        return 1
+
+
+def acquire_resume_worker_slot(limit):
+    """Acquire a board-wide slot against the live limit; closing its file handle releases it."""
+    slots = WORK / "resume-slots"
+    slots.mkdir(parents=True, exist_ok=True)
+    allocator = slots / "allocator"
+    while not STOPFILE.exists():
+        allocator_handle = allocator.open("a")
+        try:
+            fcntl.flock(allocator_handle, fcntl.LOCK_EX)
+            current_limit = min(max(1, int(limit)), resume_worker_limit())
+            available = []
+            try:
+                for index in range(8):
+                    slot = (slots / str(index)).open("a")
+                    try:
+                        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        slot.close()
+                    except Exception:
+                        slot.close()
+                        raise
+                    else:
+                        available.append(slot)
+                if 8 - len(available) < current_limit and available:
+                    acquired = available.pop()
+                    return acquired
+            finally:
+                for slot in available:
+                    slot.close()
+        finally:
+            allocator_handle.close()
+        time.sleep(0.1)
+    return None
+
+
 def _local_needs_person_why(number):
     """The why of PR `number`'s local NEEDS-PERSON ("" when it has none), or None when its local state is not NEEDS-PERSON."""
     path = state_path(number)
@@ -5458,10 +5536,19 @@ def shared_resume_all(a):
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     a.land = True
-    for number, state in sorted(by_number.items()):
+    worker_limit = resume_worker_limit()
+
+    def resume_candidate(candidate):
+        number, state = candidate
         if STOPFILE.exists():
-            break
+            return None
+        slot = None
         try:
+            slot = acquire_resume_worker_slot(worker_limit)
+            if slot is None:
+                return None
+            if STOPFILE.exists():
+                return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
                 log(f"#{number} dry run: the local BATCH-READY file differs from the shared claim; not resumed")
@@ -5494,9 +5581,26 @@ def shared_resume_all(a):
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
-        results.append((number, result))
-        if DRY:
-            break
+        finally:
+            if slot is not None:
+                slot.close()
+            owner = current_shared_owner()
+            if owner is not None:  # no owner: skip, the None path resets process-wide worker state
+                # An exception that escapes the engine skips _deactivate. Stop this owner's supervisor here, as
+                # _deactivate does, or it keeps heartbeating the claim and worker_alive sees no pid after the clear.
+                owner.stopped = True
+                if getattr(owner, "supervisor", None) is not None:
+                    owner.supervisor.release()
+                set_shared_owner(None)
+            clear_shared_operation_scope()
+        return number, result
+
+    candidates = sorted(by_number.items())
+    if DRY:
+        candidates = candidates[:1]
+    if candidates:
+        with ThreadPoolExecutor(max_workers=min(worker_limit, len(candidates))) as workers:
+            results.extend(result for result in workers.map(resume_candidate, candidates) if result is not None)
     if CFG.land_mode == "batch" and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results

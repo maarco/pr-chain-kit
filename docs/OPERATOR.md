@@ -442,10 +442,13 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
 - While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
-- Each loop lap starts `resume` when a resume slot is due, then runs `pick` and starts `run <PR> --land` for free PRs
-  up to the thread count, and starts `auto` if a slot is free and issue building is on. When no chain is running,
+- Each loop lap starts `resume` when a resume slot is due. A resume child advances ready parked PRs concurrently up
+  to the configured thread count, with the shared claim guarding each PR; the loop then runs `pick` and starts
+  `run <PR> --land` for free PRs up to the thread count, and starts `auto` if a slot is free and issue building is on.
+  When no chain is running,
   the loop looks again after 20 seconds. When a PR runs again is decided by its rest back-off and per-head retry caps.
-- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. The second starts only
+- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
+  continuations up to the configured thread count. The second starts only
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds, and only one child at a time runs the batch landing step. Output goes to `<work>/logs/resume.log`
