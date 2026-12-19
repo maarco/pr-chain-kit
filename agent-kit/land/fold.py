@@ -293,8 +293,13 @@ def configured_checks():
                     bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": "timeout",
                                            "first": "not run: fold time budget used up", "retry": "not run"}))
                     break
+                slot_wait_started = time.monotonic()
                 try:
-                    first = dev_run(*command_for(path), check=False, env=env, timeout=remaining, merge_output=True)
+                    with host_check_slot(c["name"]):
+                        suite_deadline += time.monotonic() - slot_wait_started
+                        remaining = suite_deadline - time.monotonic()
+                        first = dev_run(*command_for(path), check=False, env=env, timeout=remaining,
+                                        merge_output=True)
                     first_output = first.stdout.strip()
                     first_code = first.returncode
                 except subprocess.TimeoutExpired as exc:
@@ -313,7 +318,12 @@ def configured_checks():
                                            "first": first_marker, "retry": "not run: fold time budget used up"}))
                     continue
                 try:
-                    retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining, merge_output=True)
+                    slot_wait_started = time.monotonic()
+                    with host_check_slot(c["name"]):
+                        suite_deadline += time.monotonic() - slot_wait_started
+                        retry_remaining = c["timeout"]
+                        retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining,
+                                        merge_output=True)
                     retry_output = retry.stdout.strip()
                     retry_timeout = retry.returncode == 124
                     retry_code = retry.returncode
