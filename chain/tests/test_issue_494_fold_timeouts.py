@@ -368,8 +368,10 @@ pc.fold_or_red = lambda _pr: FoldRed(hang_stdout)
 chain_steps.fold_main(ctx, {})
 hang_finding = ctx.vp.read_text()
 check(
-    "a timed-out test whose rerun the budget cut off says the rerun did not run and does not tell the fixer to fix it",
-    "the rerun of tests/test_hang.py did not run" in hang_finding and "rerun and fix" not in hang_finding,
+    "a repeated process-timeout names the timed-out test after its isolated retry",
+    "P1 fold-timeout:tests/test_hang.py" in hang_finding
+    and "tests/test_hang.py did not finish in the fold" in hang_finding
+    and "rerun and fix it" in hang_finding,
     hang_finding,
 )
 
