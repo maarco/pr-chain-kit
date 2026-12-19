@@ -227,7 +227,32 @@ check(
     f"rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
 )
 
-# A timed-out test is not retried once the check's time budget is used up: the retry gets only what is left.
+# A timed-out test gets one isolated retry even when its first run used the suite time budget.
+HANG_ONCE = (
+    "import os, pathlib, time\n"
+    "with open(os.environ['TIMEOUT_LOG'], 'a') as log:\n"
+    "    print('run', file=log)\n"
+    "state = pathlib.Path(os.environ['TIMEOUT_STATE'])\n"
+    "if not state.exists():\n"
+    "    state.touch()\n"
+    "    time.sleep(60)\n"
+    "print('isolated retry passed')\n"
+)
+settings["merge_checks"][0]["timeout"] = 2
+config = fixture_config.make(settings)
+heads["hang-once"] = branch("hang-once", "tests/test_hang_once.py", HANG_ONCE)
+timeout_log = tmp / "timeout-log"
+timeout_state = tmp / "timeout-state"
+r = fold("hang-once", TIMEOUT_LOG=str(timeout_log), TIMEOUT_STATE=str(timeout_state))
+timeout_runs = timeout_log.read_text().splitlines() if timeout_log.exists() else []
+check(
+    "process-timeout retry passes and keeps the fold clean",
+    r.returncode == 0 and timeout_runs == ["run", "run"]
+    and "fold-flake" in r.stdout and "isolated retry passed" in r.stdout,
+    f"runs={timeout_runs} rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
+)
+
+# A persistent process timeout gets one isolated retry and remains a timeout finding.
 HANG = (
     "import os, time\n"
     "with open(os.environ['HANG_LOG'], 'a') as log:\n"
@@ -244,10 +269,11 @@ hang_stdout = r.stdout
 hang_events = fold_events(hang_stdout)
 hang_runs = hang_log.read_text().splitlines() if hang_log.exists() else []
 check(
-    "a timed-out test is not retried after the check's time budget is used up",
-    r.returncode == 3 and hang_runs == ["run"]
+    "a timed-out test is retried alone and a repeated timeout remains a timeout finding",
+    r.returncode == 3 and hang_runs == ["run", "run"]
     and [(e["test"], e["result"]) for e in hang_events] == [("tests/test_hang.py", "timeout")]
-    and hang_events[0]["retry"].startswith("not run"),
+    and hang_events[0]["retry"].startswith("timed out after")
+    and "Rerun ./tests/test_hang.py: timed out after" in hang_stdout,
     f"runs={hang_runs} rc={r.returncode}\n{r.stdout[-1200:]}{r.stderr[-400:]}",
 )
 settings["merge_checks"][0]["timeout"] = 10
