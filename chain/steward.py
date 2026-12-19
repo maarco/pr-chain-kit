@@ -299,27 +299,26 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                 raise RuntimeError(f"GitHub returned an invalid {kind} #{number} view")
             prefix, label = _prefix_for(current.get("title"), label_map)
             if prefix is None:
-                continue
-            item.update(prefix=prefix, label=label)
-            labels = _item_labels(current)
-            if exclusion_reader is not None and exclusion_reader(kind, current):
-                status = "skip_excluded"
-            elif labels & type_labels:
-                status = "skip_type_label"
-            elif hold_label in labels:
-                status = "skip_hold_label"
-            elif labels & blocked_labels:
-                status = "skip_blocked_label"
-            elif _author(current).casefold() not in authors:
-                status = "skip_author"
-            elif local_claim_reader is not None and local_claim_reader(kind, number):
-                status = "skip_local_claim"
-            elif claim_reader(kind, number):
-                status = "skip_shared_claim"
-            elif str(label).casefold() not in available_labels:
-                status = "skip_missing_label"
+                status = "skip_title_changed"
             else:
                 item.update(prefix=prefix, label=label)
+                labels = _item_labels(current)
+                if exclusion_reader is not None and exclusion_reader(kind, current):
+                    status = "skip_excluded"
+                elif labels & type_labels:
+                    status = "skip_type_label"
+                elif hold_label in labels:
+                    status = "skip_hold_label"
+                elif labels & blocked_labels:
+                    status = "skip_blocked_label"
+                elif _author(current).casefold() not in authors:
+                    status = "skip_author"
+                elif local_claim_reader is not None and local_claim_reader(kind, number):
+                    status = "skip_local_claim"
+                elif claim_reader(kind, number):
+                    status = "skip_shared_claim"
+                elif str(label).casefold() not in available_labels:
+                    status = "skip_missing_label"
 
         if status is None:
             if dry_run:
