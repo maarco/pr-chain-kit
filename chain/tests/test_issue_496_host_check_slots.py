@@ -44,6 +44,21 @@ def _wait_for_output(process, expected, timeout=3):
     return "".join(lines)
 
 
+def test_wait_for_output_reads_buffered_lines_while_process_is_running():
+    child = (
+        "print('fold started'); print('waiting for host check slot 1/1', flush=True); "
+        "import time; time.sleep(2)"
+    )
+    process = subprocess.Popen([sys.executable, "-B", "-c", child], stdout=subprocess.PIPE, text=True)
+    try:
+        output = _wait_for_output(process, "waiting for host check slot", timeout=0.5)
+        assert "waiting for host check slot" in output, output
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=3)
+
+
 def _fold_repo(tmp_path, name, command, timeout, slot_dir, slot_count=None, *, check_name="host-check",
                test_script=None):
     root = tmp_path / name
