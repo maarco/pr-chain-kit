@@ -103,7 +103,8 @@ class StewardLabelsTest(unittest.TestCase):
         )
         return cfg
 
-    def run_pass(self, gh, *, mode="report", write_cap=10, claimed=(), dry_run=False, work=None):
+    def run_pass(self, gh, *, mode="report", write_cap=10, claimed=(), dry_run=False, work=None,
+                 local_claimed=(), excluded=()):
         rows = []
         result = steward_module().run(
             self.config(mode, write_cap),
@@ -112,6 +113,8 @@ class StewardLabelsTest(unittest.TestCase):
             dry_run=dry_run,
             runner=gh.run,
             claim_reader=lambda kind, number: (kind, number) in claimed,
+            local_claim_reader=lambda kind, number: (kind, number) in local_claimed,
+            exclusion_reader=lambda _kind, item: item["number"] in excluded,
         )
         return result, rows
 
@@ -170,6 +173,24 @@ class StewardLabelsTest(unittest.TestCase):
             [item["status"] for item in result["items"]],
             ["skip_shared_claim", "skip_hold_label"],
         )
+
+    def test_excluded_items_live_local_claims_and_unlisted_authors_are_skipped(self):
+        gh = FakeGitHub(issues=[
+            issue(16, "fix: excluded", author="chain-bot"),
+            issue(17, "fix: local chain", author="chain-bot"),
+            issue(18, "fix: outside author", author="outside-user"),
+        ])
+        result, _rows = self.run_pass(
+            gh,
+            mode="act",
+            excluded={16},
+            local_claimed={("issue", 17)},
+        )
+        self.assertEqual(
+            [item["status"] for item in result["items"]],
+            ["skip_excluded", "skip_local_claim", "skip_author"],
+        )
+        self.assertEqual(gh.writes, [])
 
     def test_write_cap_counts_label_and_comment_writes(self):
         gh = FakeGitHub(issues=[issue(8, "fix: first"), issue(9, "feat: second")])
