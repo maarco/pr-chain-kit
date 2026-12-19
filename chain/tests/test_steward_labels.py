@@ -244,6 +244,20 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(second["items"][0]["status"], "skip_type_label")
         self.assertEqual(len(gh.writes), 2)
 
+    def test_act_skips_when_title_loses_its_prefix_before_fresh_view(self):
+        class ChangingTitleGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                result = super().run(args, **kwargs)
+                if args[:2] == ["issue", "list"]:
+                    self.issues[0]["title"] = "no longer a conventional title"
+                return result
+
+        gh = ChangingTitleGitHub(issues=[issue(19, "fix: title changes")])
+        result, rows = self.run_pass(gh, mode="act")
+        self.assertEqual(result["items"][0]["status"], "skip_title_changed")
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(rows[-1]["status"], "skip_title_changed")
+
     def test_two_concurrent_passes_do_not_duplicate_an_act(self):
         barrier = threading.Barrier(2)
 
