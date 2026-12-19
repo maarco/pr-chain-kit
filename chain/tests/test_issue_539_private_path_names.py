@@ -23,7 +23,8 @@ PRIVATE = (
     "secrets.json", "secrets.yaml", "secrets", "secrets/prod.json", "secrets/token", "secrets/.env.py", "credentials",
     "credentials.toml", "credentials/key.pem", "id_rsa", "certs/server.pem", "certs/server.key", "store.p12",
     ".ssh/config.py", ".aws/credentials", ".aws/secrets/x.py",
-    "credentials.toml/.env.example", ".env.production/settings.py", "server.key.ts", "secrets.pem.py",
+    "credentials.toml/.env.example", ".env.production/settings.py",
+    *(f"server{suffix}.ts" for suffix in sorted(checkpoint._PRIVATE_SUFFIXES)), "secrets.pem.py",
     *(f".env{suffix}.example" for suffix in sorted(checkpoint._PRIVATE_SUFFIXES)),
     *(f"secrets{suffix}.py" for suffix in sorted(checkpoint._PRIVATE_SUFFIXES)), "secrets/server.jks.py",
 )
