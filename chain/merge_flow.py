@@ -201,7 +201,7 @@ def plan(repo: Path, base: str, heads: list[Head], agents: int = FIX_AGENTS) -> 
 
 
 def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
-    """Aggregate results by name without hiding distinct identified check runs."""
+    """Return the result from the newest run for each check name."""
     runs: dict[tuple[str, Any], str | None] = {}
     for check in sorted(
         checks, key=lambda c: (c.get("startedAt") is None, c.get("startedAt") or "")
@@ -211,8 +211,7 @@ def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
         runs[name, run_id] = check.get("conclusion") or check.get("state")
     latest: dict[str, str | None] = {}
     for (name, _), result in runs.items():
-        if name not in latest or latest[name] == "SUCCESS":
-            latest[name] = result
+        latest[name] = result
     return latest
 
 
