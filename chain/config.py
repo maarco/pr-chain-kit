@@ -618,7 +618,7 @@ def _load_flow(path, cfg):
 
 def agent_limit(value, name):
     """Reject values that could silently disable a timeout or advisory call budget."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or (value < 0 and value != -1):
+    if not shared_config.is_finite_number(value) or (value < 0 and value != -1):
         raise SystemExit(f"{name}: expected -1 (unlimited) or a finite nonnegative number; got {value!r}")
     return value
 
