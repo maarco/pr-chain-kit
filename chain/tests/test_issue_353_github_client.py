@@ -153,6 +153,25 @@ scan = next(x for x in out if x.get("context") == "ci/security-scan")
 assert scan["state"] == "FAILURE" and scan["createdAt"], scan
 assert out[0]["conclusion"] == "SUCCESS"
 
+# 3b. A queued older check must keep its creation time so a later success can win by name.
+fake = fresh()
+sha = "e" * 40
+queued_runs = [
+    {"name": "ci/tests", "status": "in_progress", "conclusion": None, "created_at": "2026-12-18T10:00:00Z",
+     "started_at": None, "id": 101},
+    {"name": "ci/tests", "status": "completed", "conclusion": "success", "created_at": "2026-12-18T10:30:00Z",
+     "started_at": "2026-12-18T11:00:00Z", "id": 102},
+]
+fake.answer(f"repos/{R}/commits/{sha}/check-runs?per_page=100", 200,
+            {"total_count": 2, "check_runs": queued_runs})
+fake.answer(f"repos/{R}/commits/{sha}/status?per_page=100", 200,
+            {"state": "success", "total_count": 0, "statuses": []})
+out = github.Client(R, WORK).checks(sha)
+item = {"number": 1, "reviewDecision": "APPROVED", "statusCheckRollup": out}
+assert __import__("merge_flow").ready_prs([item], ("ci/tests",)) == [1]
+queued = next(x for x in out if x.get("status") == "IN_PROGRESS")
+assert queued["createdAt"] == "2026-12-18T10:00:00Z", queued
+
 # 4. A short read never passes for a whole list: total_count larger than what was read raises.
 fake = fresh()
 fake.answer(f"repos/{R}/commits/{'d' * 40}/check-runs?per_page=100", 200, {"total_count": 150, "check_runs": runs})
