@@ -138,11 +138,13 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
-For a check named `python-suite` using that `FAILED <file>.py exit <code>` final line, fold reruns the
-reported Python files individually in the same environment, within one additional check timeout. If they
-all pass, the fold continues; each passing retry is recorded as `fold-flake` in the ledger and filed or
-appended to an existing issue for that file. A failed or timed-out retry remains a failure and includes both
-outputs for the fixer. Failures without a recognized file remain failures.
+For a check named `python-suite`, fold runs only changed `test_*.py` scripts, one at a time; source-only
+changes defer the full suite to required CI after the merge is pushed. A nonzero result or timeout is rerun
+once by itself with a fresh check timeout. If that retry passes after the suite budget is used, remaining
+changed test scripts defer to required CI. A passing retry is recorded as `fold-flake` in the ledger and filed
+or appended to an existing issue for that file. A persistent timeout or failure names its test in the finding,
+so a different test or failure type does not count as the same finding on the next round. Required CI remains
+responsible for the full test suite.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
@@ -414,7 +416,7 @@ is missing from this page or the README.
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
-| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; none = ruff + pytest |
+| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` runs only changed `test_*.py` scripts; none = ruff + pytest |
 | `[runner]` | `type` | `"local"` | stage execution location: `local`, `container` or `ssh` |
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
@@ -440,10 +442,13 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
 - While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
-- Each loop lap starts `resume` when a resume slot is due, then runs `pick` and starts `run <PR> --land` for free PRs
-  up to the thread count, and starts `auto` if a slot is free and issue building is on. When no chain is running,
+- Each loop lap starts `resume` when a resume slot is due. A resume child advances ready parked PRs concurrently up
+  to the configured thread count, with the shared claim guarding each PR; the loop then runs `pick` and starts
+  `run <PR> --land` for free PRs up to the thread count, and starts `auto` if a slot is free and issue building is on.
+  When no chain is running,
   the loop looks again after 20 seconds. When a PR runs again is decided by its rest back-off and per-head retry caps.
-- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. The second starts only
+- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
+  continuations up to the configured thread count. The second starts only
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds, and only one child at a time runs the batch landing step. Output goes to `<work>/logs/resume.log`
