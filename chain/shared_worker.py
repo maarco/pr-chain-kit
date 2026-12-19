@@ -462,8 +462,17 @@ def _validate_worker_commit_history(
                 if size > max_file_bytes:
                     raise WorkerIsolationError(f"worker committed a file over {max_file_bytes} bytes: {relative}")
                 data = _run(["git", "-C", str(root), "cat-file", "blob", oid]).stdout
+                # Secret-like strings already in a parent's copy are not the worker's (#517).
+                # Keep parent blobs separate so matches cannot span their boundary.
+                before = b"\0".join(
+                    _run(["git", "-C", str(root), "cat-file", "blob", f"{parent}:{relative}"]).stdout
+                    for parent in parents
+                    if checkpoint._secret_matches(data)
+                    and _git(root, "cat-file", "-t", f"{parent}:{relative}", check=False) == "blob"
+                    and int(_git(root, "cat-file", "-s", f"{parent}:{relative}")) <= max_file_bytes
+                )
                 try:
-                    checkpoint._check_content(relative, mode, data, max_file_bytes)
+                    checkpoint._check_content(relative, mode, data, max_file_bytes, before)
                 except Exception as exc:
                     raise WorkerIsolationError(f"worker committed unsafe content at {relative}") from exc
             touched.add(relative)
