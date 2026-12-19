@@ -1484,7 +1484,10 @@ def _container_supervisor(spec_path: Path) -> int:
             _docker_remove(runtime, name, env)
         return result
     except BaseException as exc:  # noqa: BLE001 -- supervisor must clean up even on interrupts or cancellation
-        print(f"container supervisor stopped on {type(exc).__name__}; exit 125", file=sys.stderr)
+        try:
+            print(f"container supervisor stopped on {type(exc).__name__}; exit 125", file=sys.stderr)
+        except BaseException:  # noqa: BLE001 -- a broken diagnostic stream must not prevent cleanup
+            pass
         if child is not None and child.poll() is None:
             _stop_container_child(child, runtime, name, env)
         else:
