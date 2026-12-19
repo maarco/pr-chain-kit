@@ -177,6 +177,56 @@ def test_host_check_slots_serialize_folds_and_release_after_holder_dies(tmp_path
                 process.wait(timeout=3)
 
 
+def test_check_child_keeps_host_slot_after_fold_process_dies(tmp_path):
+    lock_dir = tmp_path / "slots"
+    events = tmp_path / "events"
+    slow_script = (
+        "import pathlib,sys,time; events=pathlib.Path(sys.argv[1]); "
+        "events.open('a').write('a:start\\n'); time.sleep(4); events.open('a').write('a:end\\n')"
+    )
+    fast_script = (
+        "import pathlib,sys,time; events=pathlib.Path(sys.argv[1]); "
+        "events.open('a').write('b:start\\n'); time.sleep(.05); events.open('a').write('b:end\\n')"
+    )
+    holder_argv, holder_env = _fold_repo(tmp_path, "repo-a", ["python", "-c", slow_script, str(events)],
+                                          10, lock_dir)
+    waiter_argv, waiter_env = _fold_repo(tmp_path, "repo-b", ["python", "-c", fast_script, str(events)],
+                                          10, lock_dir)
+    holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True)
+    waiter = None
+    try:
+        deadline = time.monotonic() + 5
+        while not events.exists() or "a:start" not in events.read_text().splitlines():
+            assert time.monotonic() < deadline, "first check did not start"
+            time.sleep(.01)
+        os.kill(holder.pid, signal.SIGKILL)
+        holder_out, holder_err = holder.communicate(timeout=3)
+        assert holder.returncode == -signal.SIGKILL, holder_out + holder_err
+
+        waiter = subprocess.Popen(waiter_argv, env=waiter_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True)
+        time.sleep(.25)
+        assert events.read_text().splitlines() == ["a:start"], events.read_text()
+
+        expected = ["a:start", "a:end", "b:start", "b:end"]
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and events.read_text().splitlines() != expected:
+            time.sleep(.01)
+        assert events.read_text().splitlines() == expected
+        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        assert waiter.returncode == 0, waiter_out + waiter_err
+    finally:
+        for process in (holder, waiter):
+            if process is not None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if process.poll() is None:
+                    process.wait(timeout=3)
+
+
 def test_configured_host_check_slot_count_allows_parallel_checks(tmp_path):
     lock_dir = tmp_path / "slots"
     events = tmp_path / "events"
