@@ -123,6 +123,16 @@ class SharedAuthorityTest(unittest.TestCase):
         records = self.store_b.read_records(pattern)
         self.assertEqual(records[self.issue.ref], acquired.record)
 
+    def test_read_records_rejects_a_record_stored_under_another_resource_ref(self) -> None:
+        acquired = self.auth_a.acquire(
+            self.issue, "host-a", "run-a", claim_id_utc_ms=1700000000123, operation_id="steward-mismatch"
+        )
+        oid = self.store_a.write_record(acquired.record)
+        wrong_ref = f"{CLAIM_REF_PREFIX}/issue-35"
+        self.assertTrue(self.store_a.compare_and_swap({wrong_ref: (None, oid)}))
+        with self.assertRaisesRegex(RefStoreError, "state at .* names another resource"):
+            self.store_b.read_records(f"{CLAIM_REF_PREFIX}/*")
+
     def test_two_independent_clones_racing_for_absent_ref_have_one_winner(self) -> None:
         barrier = Barrier(2)
 
