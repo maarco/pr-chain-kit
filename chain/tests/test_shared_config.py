@@ -111,6 +111,14 @@ class TestManifest(unittest.TestCase):
         self.assertIn("Configuration check failed: workflow.limits.max_rounds", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_large_base_age_is_rejected_as_config_error(self):
+        settings = json.loads((self.dir / "settings.json").read_text())
+        settings.setdefault("land", {})["max_base_age_hours"] = 10**1000
+        self.write("settings", settings)
+
+        with self.assertRaisesRegex(SystemExit, r"settings \[land\] max_base_age_hours"):
+            config.configure_standalone()
+
     def test_environment_discovery_configuration_is_validated_before_git(self):
         supported = json.loads((ROOT / "docs/specs/github-coordination/proposed/environments.json").read_text())
         supported["discovery"]["enabled"] = False
