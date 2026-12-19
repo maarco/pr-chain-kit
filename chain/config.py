@@ -17,7 +17,6 @@ import fcntl
 import json
 import ipaddress
 import logging
-import math
 import os
 import re
 import shutil
@@ -290,7 +289,7 @@ class Cfg:
             logging.getLogger(__name__).warning('settings [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
             self.land_mode = "pr"
         age = land.get("max_base_age_hours", 48)
-        if type(age) not in (int, float) or not (math.isfinite(age) and age >= 0):
+        if not shared_config.is_finite_number(age) or age < 0:
             raise SystemExit(f"settings [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
         self.max_base_age_hours = float(age)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
