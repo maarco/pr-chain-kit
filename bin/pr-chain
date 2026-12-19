@@ -5617,7 +5617,7 @@ merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's g
 
 
 def _shared_batch_config_version():
-    return chain_engine.shared_steps.checkpoint_config_version(config.SHARED_CONFIG)
+    return chain_engine.shared_steps.accepted_checkpoint_config_versions(config.SHARED_CONFIG)
 
 
 def _shared_batch_authority():

@@ -979,7 +979,7 @@ def _load_artifact(
     resource: Mapping[str, Any] | None,
     generation: str | None,
     run_id: str | None,
-    config_version: str | None,
+    config_version: str | tuple[str, ...] | None,
     exclusions: Iterable[str],
     max_file_bytes: int,
     max_total_bytes: int,
@@ -1069,7 +1069,8 @@ def _load_artifact(
         raise CheckpointIntegrityError(
             "checkpoint run ID does not match the confirmed record"
         )
-    if config_version is not None and manifest["config_version"] != config_version:
+    accepted = (config_version,) if isinstance(config_version, str) else config_version
+    if accepted is not None and manifest["config_version"] not in accepted:
         raise CheckpointConfigurationMismatch(
             "checkpoint configuration version does not match"
         )
@@ -1123,7 +1124,7 @@ def validate_checkpoint(
     resource: Any,
     generation: str,
     run_id: str,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1169,7 +1170,7 @@ def restore_checkpoint(
     resource: Any,
     generation: str,
     run_id: str,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1242,7 +1243,7 @@ def restore_for_resource(
     destination: str | Path,
     *,
     worktree_root: str | Path,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1370,7 +1371,7 @@ def read_checkpoint_manifest_for_resource(
     authority: Any,
     resource: Any,
     *,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
