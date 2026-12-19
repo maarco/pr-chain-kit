@@ -233,6 +233,8 @@ pr-chain permissions          # check the GitHub credential's permissions on the
 pr-chain clean 970            # remove leftover worktrees (never --force)
 pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
 pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
+
+`--main` selects the Git revision used for history-based follow-up statistics. The value is passed as a revision, so a flag-like value cannot broaden the history to all refs.
 pr-chain path                 # where the kit's own files live
 ```
 
