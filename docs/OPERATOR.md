@@ -146,6 +146,12 @@ or appended to an existing issue for that file. A persistent timeout or failure 
 so a different test or failure type does not count as the same finding on the next round. Required CI remains
 responsible for the full test suite.
 
+Before a merge check starts, fold acquires a host-wide file-lock slot shared by all repositories. Set
+`PR_CHAIN_CHECK_SLOTS` to the slot count (default `1`) consistently for every loop on the host. The lock directory
+defaults to `/tmp/pr-chain-check-slots`; `PR_CHAIN_CHECK_SLOT_DIR` selects another shared writable directory. A waiting
+check logs the occupied slots and its acquired slot. The check timeout starts after acquisition, and the operating
+system releases the lock when its holder exits, so stale lock files need no cleanup.
+
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
 resources, then remove the `chain/needs-person` label to allow a retry. The reason includes the diagnostic.

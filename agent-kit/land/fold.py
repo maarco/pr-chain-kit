@@ -9,8 +9,9 @@ Changelog-only conflicts are resolved with the sibling changelog_merge.py. When 
 scripts/changelog.py (the changes/ entry files), a PR's own new CHANGELOG bullets then move into changes/<issue>.<section>.md in a separate commit
 and both changelog copies go back to the base branch's text; anything but pure new entries stops for a hand move.
 Exit 0 = pushed (or checks passed without --push), 2 = conflict, 3 = checks failed, 1 = anything else.
-Reads: KIT_REPO, KIT_TRAIN, KIT_PYTHON.
+Reads: KIT_REPO, KIT_TRAIN, KIT_PYTHON, PR_CHAIN_CHECK_SLOTS, PR_CHAIN_CHECK_SLOT_DIR.
 """
+import fcntl
 import fnmatch
 import json
 import os
@@ -19,6 +20,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "chain"))
@@ -49,6 +51,80 @@ def dev_run(*cmd, check=True, **kw):
     if CFG.run_prefix:
         return run(*[a.replace("{wt}", str(WT)) for a in CFG.run_prefix], *cmd, check=check, **kw)
     return run(str(PY) if cmd[0] == "python" else cmd[0], *cmd[1:], check=check, **kw)
+
+
+def check_slot_count():
+    raw = os.environ.get("PR_CHAIN_CHECK_SLOTS", "1")
+    try:
+        slots = int(raw)
+    except ValueError:
+        raise SystemExit("PR_CHAIN_CHECK_SLOTS must be a positive integer") from None
+    if slots < 1:
+        raise SystemExit("PR_CHAIN_CHECK_SLOTS must be a positive integer")
+    return slots
+
+
+def check_slot_dir():
+    configured = os.environ.get("PR_CHAIN_CHECK_SLOT_DIR")
+    directory = pathlib.Path(configured or "/tmp/pr-chain-check-slots")
+    if configured:
+        if not directory.is_absolute():
+            raise SystemExit("PR_CHAIN_CHECK_SLOT_DIR must be an absolute path")
+        directory.mkdir(parents=True, exist_ok=True)
+        if not directory.is_dir():
+            raise SystemExit(f"PR_CHAIN_CHECK_SLOT_DIR is not a directory: {directory}")
+        return directory
+    try:
+        os.mkdir(directory, 0o1777)
+    except FileExistsError:
+        pass
+    if directory.is_symlink() or not directory.is_dir():
+        raise SystemExit("/tmp/pr-chain-check-slots must be a real directory")
+    info = directory.stat()
+    if (info.st_mode & 0o1777) != 0o1777:
+        if info.st_uid != os.getuid():
+            raise SystemExit("/tmp/pr-chain-check-slots must be sticky and world-writable")
+        directory.chmod(0o1777)
+    return directory
+
+
+@contextmanager
+def host_check_slot(name):
+    slots = check_slot_count()
+    directory = check_slot_dir()
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    acquired = None
+    waiting = False
+    while acquired is None:
+        for number in range(1, slots + 1):
+            path = directory / f"slot-{number}.lock"
+            try:
+                fd = os.open(path, flags | os.O_EXCL, 0o666)
+            except FileExistsError:
+                fd = os.open(path, flags, 0o666)
+            else:
+                os.fchmod(fd, 0o666)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            acquired = (fd, number)
+            break
+        if acquired is None:
+            if not waiting:
+                held = ", ".join(f"{number}/{slots}" for number in range(1, slots + 1))
+                print(f"{name}: waiting for host check slot(s) {held}", flush=True)
+                waiting = True
+            time.sleep(0.1)
+    fd, number = acquired
+    if waiting or number > 1:
+        print(f"{name}: acquired host check slot {number}/{slots}", flush=True)
+    try:
+        yield fd
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def check_env():
@@ -217,8 +293,14 @@ def configured_checks():
                     bad.append(json.dumps({"stage": "fold-test-result", "test": str(path), "result": "timeout",
                                            "first": "not run: fold time budget used up", "retry": "not run"}))
                     break
+                slot_wait_started = time.monotonic()
                 try:
-                    first = dev_run(*command_for(path), check=False, env=env, timeout=remaining, merge_output=True)
+                    with host_check_slot(c["name"]) as slot_fd:
+                        suite_deadline += time.monotonic() - slot_wait_started
+                        remaining = suite_deadline - time.monotonic()
+                        first = dev_run(*command_for(path), check=False, pass_fds=(slot_fd,), env=env,
+                                        timeout=remaining,
+                                        merge_output=True)
                     first_output = first.stdout.strip()
                     first_code = first.returncode
                 except subprocess.TimeoutExpired as exc:
@@ -237,7 +319,13 @@ def configured_checks():
                                            "first": first_marker, "retry": "not run: fold time budget used up"}))
                     continue
                 try:
-                    retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining, merge_output=True)
+                    slot_wait_started = time.monotonic()
+                    with host_check_slot(c["name"]) as slot_fd:
+                        suite_deadline += time.monotonic() - slot_wait_started
+                        retry_remaining = c["timeout"]
+                        retry = dev_run(*command_for(path), check=False, pass_fds=(slot_fd,), env=env,
+                                        timeout=retry_remaining,
+                                        merge_output=True)
                     retry_output = retry.stdout.strip()
                     retry_timeout = retry.returncode == 124
                     retry_code = retry.returncode
@@ -271,7 +359,9 @@ def configured_checks():
             continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
         try:
-            t = dev_run(*cmd, check=False, env=env, timeout=c["timeout"], merge_output=True)
+            with host_check_slot(c["name"]) as slot_fd:
+                t = dev_run(*cmd, check=False, pass_fds=(slot_fd,), env=env, timeout=c["timeout"],
+                            merge_output=True)
         except subprocess.TimeoutExpired as exc:
             output = exc.stdout or b""
             out = output.decode(errors="replace") if isinstance(output, bytes) else output
@@ -288,27 +378,28 @@ def configured_checks():
                 if all(not path.is_absolute() and (WT / path).resolve().is_relative_to(WT.resolve())
                        and (WT / path).is_file() for path in paths):
                     retry_bad = []
-                    deadline = time.monotonic() + c["timeout"]
-                    for path in paths:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            retry_bad.append(f"Rerun {path}: retry time budget exhausted")
-                            continue
-                        try:
-                            retry = dev_run("python", "-B", str(path), check=False, env=env,
-                                            timeout=remaining, merge_output=True)
-                        except subprocess.TimeoutExpired as exc:
-                            output = exc.stdout or b""
-                            again = output.decode(errors="replace") if isinstance(output, bytes) else output
-                            retry_bad.append(f"Rerun {path}: {again[-600:]}\nRerun timed out")
-                            continue
-                        again = retry.stdout.strip()
-                        if retry.returncode:
-                            retry_bad.append(f"Rerun {path}:\n{again[-600:]}\nRerun exit {retry.returncode}")
-                        else:
-                            first = next(m.group(0) for m in markers if pathlib.Path(m.group(1)) == path)
-                            print(json.dumps({"stage": "fold-flake", "test": str(path), "first": first,
-                                              "retry": again.splitlines()[-1] if again else "exit 0"}))
+                    with host_check_slot(c["name"]) as slot_fd:
+                        deadline = time.monotonic() + c["timeout"]
+                        for path in paths:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                retry_bad.append(f"Rerun {path}: retry time budget exhausted")
+                                continue
+                            try:
+                                retry = dev_run("python", "-B", str(path), check=False, pass_fds=(slot_fd,), env=env,
+                                                timeout=remaining, merge_output=True)
+                            except subprocess.TimeoutExpired as exc:
+                                output = exc.stdout or b""
+                                again = output.decode(errors="replace") if isinstance(output, bytes) else output
+                                retry_bad.append(f"Rerun {path}: {again[-600:]}\nRerun timed out")
+                                continue
+                            again = retry.stdout.strip()
+                            if retry.returncode:
+                                retry_bad.append(f"Rerun {path}:\n{again[-600:]}\nRerun exit {retry.returncode}")
+                            else:
+                                first = next(m.group(0) for m in markers if pathlib.Path(m.group(1)) == path)
+                                print(json.dumps({"stage": "fold-flake", "test": str(path), "first": first,
+                                                  "retry": again.splitlines()[-1] if again else "exit 0"}))
                     if not retry_bad:
                         continue
                     bad.append(f"{c['name']}: {out[-600:]}\n" + "\n".join(retry_bad))
@@ -321,8 +412,9 @@ if CFG.merge_checks:
     pys, tests = [], []  # the configured checks replace the Python default
 if pys:
     # Same rule set as CI's standards-check (ci.yml): the base may carry style warnings, so a full ruff run stops on noise.
-    lint = dev_run("python", "-m", "ruff", "check", "--select", "E9,F63,F7,F82", *pys,
-                   check=False, env=check_env())
+    with host_check_slot("ruff") as slot_fd:
+        lint = dev_run("python", "-m", "ruff", "check", "--select", "E9,F63,F7,F82", *pys,
+                       check=False, pass_fds=(slot_fd,), env=check_env())
     if lint.returncode:
         bad.append("ruff: " + lint.stdout[-400:])
 # One pytest call per import root: two test folders can both be packages whose top name is `tests`,
@@ -334,7 +426,9 @@ for f in tests:
         d = d.parent
     groups.setdefault(str(d), []).append(f)
 for part in groups.values():
-    t = dev_run("python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *part, check=False, env=env, timeout=900)
+    with host_check_slot("pytest") as slot_fd:
+        t = dev_run("python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *part,
+                    check=False, pass_fds=(slot_fd,), env=env, timeout=900)
     print("pytest:", t.stdout.strip().splitlines()[-1] if t.stdout.strip() else t.stderr[-300:])
     # pytest exits 5 when no test ran, e.g. after a module-level skip.
     if t.returncode not in (0, 5):
