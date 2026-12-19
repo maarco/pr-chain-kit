@@ -170,6 +170,49 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.pc.pr_info.side_effect = RuntimeError("GitHub rate limit: paused until 03:10:00 (graphql, secondary)")
         self.assertFalse(self.wake("RECOVERY-RETRY", limit)[0])
 
+    def test_saved_hold_outlives_a_machine_park(self):
+        """#546: a start by number or a past rate limit must not restart work a person or a policy holds."""
+        limit = "GitHub rate limit: paused until 02:57:39 (graphql, secondary)"
+        self.pc.human_signal = lambda *_args: ("none", None)
+        for saved in ("POLICY-HOLD", "NEEDS-PERSON", "AWAIT-HUMAN", "STUCK"):
+            for requested in (False, True):
+                for condition, reason in (("RECOVERY-RETRY", "unknown state"), ("RECOVERY-RETRY", limit), ("NO-VERDICT", "")):
+                    with self.subTest(saved=saved, requested=requested, condition=condition, reason=reason):
+                        self.assertFalse(self.wake(condition, reason, requested=requested, saved=saved)[0])
+
+    def test_no_verdict_park_ignores_an_older_saved_status(self):
+        """#546: an expired RESTING or a settled CI wait in an older checkpoint is not a retry at the same head."""
+        for saved in ("RESTING", "WAITING-CI", "READY", "BATCH-READY"):
+            self.pc.CFG = SimpleNamespace(land_mode="pr")
+            self.pc.ci_pending = lambda *_args: False
+            self.assertEqual(self.wake("NO-VERDICT", "no PASS/FAIL line", saved=saved), (False, False), saved)
+
+    def test_rate_limit_park_is_found_on_a_fresh_host(self):
+        """#546: the checkpoint of a run the limit stopped still says running."""
+        for condition, reason, saved, found in (
+            ("RECOVERY-RETRY", "GitHub rate limit: paused until 02:57:39 (graphql, secondary)", "running", True),
+            ("RECOVERY-RETRY", "GitHub rate limit: paused until 02:57:39 (graphql, secondary)", "POLICY-HOLD", False),
+            ("RECOVERY-RETRY", "unknown state", "running", False),
+            ("NO-VERDICT", "no PASS/FAIL line", "running", False),
+        ):
+            with self.subTest(condition=condition, reason=reason, saved=saved):
+                parked, saved_state = parked_snapshot()
+                parked.record.wake_condition, parked.record.park_reason = f"status:{condition}", reason
+                saved_state["status"] = saved
+                self.pc.RESUME_OWNED, self.pc.CFG = (), SimpleNamespace(branch="main")
+                self.pc.LIMIT_WHY = re.compile(r"GitHub rate limit: paused", re.IGNORECASE)
+                self.pc.is_our_author, self.pc.exclusion = (lambda author: True), (lambda *_args: None)
+                pr = {"number": PR, "author": {"login": "owner"}, "baseRefName": "main", "headRefName": "feature"}
+                with (
+                    patch.object(shared_steps, "_authority", return_value=SimpleNamespace(read=Mock(return_value=parked))),
+                    patch.object(shared_steps, "_open_prs", return_value=[pr]),
+                    patch.object(shared_steps, "_resource", return_value=ResourceIdentity(REPO, ResourceKind.PR, PR)),
+                    patch.object(shared_steps, "_read_remote_checkpoint",
+                                 return_value=self.remote_checkpoint(parked, saved_state)),
+                ):
+                    self.assertEqual(shared_steps.remote_resume_candidates(self.ctx),
+                                     [(PR, saved_state)] if found else [])
+
     def test_no_verdict_park_wakes_for_explicit_start_or_changed_head_only(self):
         """#546: NO-VERDICT and its siblings had no wake path."""
         self.assertEqual(self.wake("NO-VERDICT", "no PASS/FAIL line"), (False, False))

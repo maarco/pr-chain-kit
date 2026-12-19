@@ -1336,7 +1336,10 @@ def remote_resume_candidates(ctx):
         _clear_checkpoint_mismatch_reason(ctx, resource)
         workflow_state = remote.manifest.get("workflow_state") or {}
         state = workflow_state.get("saved_state") if isinstance(workflow_state, dict) else None
-        if isinstance(state, dict) and state.get("status") in statuses:
+        if isinstance(state, dict) and (
+            state.get("status") in statuses
+            or (_limit_park(ctx, current) and state.get("status") not in _HELD)
+        ):
             results.append((number, state))
     return sorted(results, key=lambda item: item[0])
 
@@ -1630,27 +1633,37 @@ def _reserved_branch(name):
     ))
 
 
-def _machine_park_wakes(ctx, selected, snapshot, state):
-    """Whether a PR that the machinery parked, not its own code, can be taken up again (#546).
+_HELD = ("POLICY-HOLD", "NEEDS-PERSON", "AWAIT-HUMAN", "STUCK")  # only a person or the existing rule lifts these
 
-    The claim names the park; the checkpoint can predate it. A start by number or a moved head wakes it. A GitHub rate
-    limit also ends by itself: a fresh PR read that succeeds shows that it is over.
+
+def _limit_park(ctx, snapshot):
+    """Whether a GitHub rate limit stopped this claim's run. The claim names the park; its checkpoint can predate it."""
+    limit = getattr(ctx.pc, "LIMIT_WHY", None)
+    return bool(limit and _record_value(snapshot, "wake_condition") == "status:RECOVERY-RETRY"
+                and limit.search(_record_value(snapshot, "park_reason") or ""))
+
+
+def _machine_park_wakes(ctx, selected, snapshot, state):
+    """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
+
+    A start by number or a moved head wakes a retryable state. A GitHub rate limit also ends by itself: a fresh PR read
+    that succeeds shows that it is over (#546).
     """
-    # ponytail: no automatic retry at the same head for the other states; claims mode keeps no retry count to bound it.
+    # ponytail: no automatic retry at the same head for the other states; claims mode keeps no retry count yet (#547).
     parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
-    if parked != "RECOVERY-RETRY" and parked not in getattr(ctx.pc, "RETRYABLE", ()):
-        return False
+    limited = _limit_park(ctx, snapshot)
+    if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
+        return None
+    if state.get("status") in _HELD:
+        return None
     if selected.get("requested") is True:
         return True
     try:
         current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
     except Exception:  # noqa: BLE001 -- GitHub does not answer yet
         return False
-    limit = getattr(ctx.pc, "LIMIT_WHY", None)
-    if parked == "RECOVERY-RETRY" and limit and limit.search(_record_value(snapshot, "park_reason") or ""):
-        return True
     saved_head = state.get("head")
-    return bool(saved_head and current_head) and current_head != saved_head
+    return limited or (bool(saved_head and current_head) and current_head != saved_head)
 
 
 def _wake_satisfied(ctx, selected, snapshot):
@@ -1766,8 +1779,10 @@ def _wake_satisfied(ctx, selected, snapshot):
         except (OSError, ValueError):
             return True, False
     status = state.get("status")
-    if snapshot.record.resource.kind.value == "pr" and _machine_park_wakes(ctx, selected, snapshot, state):
-        return True, True
+    if snapshot.record.resource.kind.value == "pr":
+        wakes = _machine_park_wakes(ctx, selected, snapshot, state)
+        if wakes is not None:
+            return True, wakes
     if (
         status == "RECOVERY-RETRY"
         and snapshot.record.resource.kind.value == "pr"
