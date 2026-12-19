@@ -114,6 +114,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
+   blank or unreadable screenshots are re-shot once; if any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
    error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
@@ -359,7 +360,7 @@ When GitHub confirms a previously closed PR is open again, the shared picker con
 
 After a refused landing (`LAND-STOPPED`), the controller records GitHub's last PR update time on the parked claim after posting its final checkpoint. Another host can retry the same head after a later PR update while the per-head landing budget allows it. A changed head goes back through review. Older remote claims without the timestamp can still wake on a changed head.
 
-Controllers can have different checkout, worktree, Python, and GitHub CLI locations. Checkpoint recovery verifies the shared configuration and prompt contents. Use the same workflow, model and approval policies on controllers that resume one another's work. The scheduler checks whether its runner is available before taking work. A missing runner leaves the job available to another controller.
+Controllers can have different checkout, worktree, Python, and GitHub CLI locations. Checkpoint recovery verifies the shared configuration and prompt contents, but required CI check names do not invalidate an existing checkpoint because the current checks are applied when the work resumes. Use the same workflow, model and approval policies on controllers that resume one another's work. If a recovery-affecting configuration mismatch still strands an item, `pr-chain status` names the affected issue or PR. For a checkpoint saved before a fingerprint change, first confirm that the configuration edit does not change recovery behavior, then run `pr-chain adopt-checkpoint issue N` or `pr-chain adopt-checkpoint pr N` on the controller that will resume the work. This records explicit consent for that resource under the current fingerprint; `pr-chain resume` still validates the checkpoint identity and contents before restoring it. The scheduler checks whether its runner is available before taking work. A missing runner leaves the job available to another controller.
 
 Every key `pr-chain.toml` is read for (`chain/config.py`). Relative paths resolve next to the config file when
 they exist there, else under the kit. `chain/tests/test_docs_coverage.py` fails when a key or section the code reads
@@ -567,6 +568,9 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
 
 - See it: `pr-chain status` and `pr-chain doctor` print each account's budget left or its pause (`github-paused`
   row). The loop reads `GET /rate_limit`, which is free, once a minute and logs each pause once.
+- Who spends it: each account file counts this hour's calls per caller under `callers` (program and command, for
+  example `pr-chain pr view`), and the previous hour's under `prev.callers`. Read the busiest key when loops sharing
+  one account keep getting paused.
 - Clear a pause by hand: only when you know GitHub lifted it, delete that account's file in `gh-limit/`. An early
   retry makes GitHub extend a secondary limit.
 - A loop slot (a build or `resume`) that ends without a `RESULT` line twice in a row waits 30 s, then 60 s, up to

@@ -31,14 +31,15 @@ def pr(**kw):
     return row
 
 
-def resume_pass(work, rows, remote=(), land_mode="pr", raises=()):
+def resume_pass(work, rows, remote=(), land_mode="pr", raises=(), dry=False):
     """One shared_resume_all pass. rows: {number: PR row}. remote: the (number, saved state) pairs the shared scan returns.
     raises: numbers whose chain run raises. Returns what the pass did."""
     chain, direct, batch, ledger = [], [], MagicMock(return_value=[]), MagicMock()
 
     def run_chain(number, _a, **kw):
         seen = json.loads(pc.state_path(number).read_text()).get("status")
-        chain.append({"number": number, "approved": kw.get("approved"), "entry": kw.get("entry"), "status": seen})
+        chain.append({"number": number, "approved": kw.get("approved"), "entry": kw.get("entry"), "status": seen,
+                      "unapproved": bool((kw.get("context") or {}).get("batch_ready_unapproved"))})
         if number in raises:
             raise RuntimeError(f"#{number} broke while resuming")
         return "IDLE"
@@ -47,7 +48,7 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=()):
         direct.append({"number": number, "entry": kw.get("entry"), "context": kw.get("context")})
         return "IDLE"
 
-    with patch.multiple(pc, WORK=work, STOPFILE=work / "STOP", DRY=False, pr_info=lambda n, **_kw: rows[n],
+    with patch.multiple(pc, WORK=work, STOPFILE=work / "STOP", DRY=dry, pr_info=lambda n, **_kw: rows[n],
                         chain_label=MagicMock(), ledger=ledger, log=MagicMock(), cleanup_pr=MagicMock(),
                         run_chain=run_chain, batch_step=batch), \
             patch.object(pc.CFG, "land_mode", land_mode), \
@@ -57,6 +58,34 @@ def resume_pass(work, rows, remote=(), land_mode="pr", raises=()):
         results = pc.shared_resume_all(types.SimpleNamespace())
     needs_person = [c for c in ledger.call_args_list if c.kwargs.get("status") == "NEEDS-PERSON"]
     return {"results": results, "chain": chain, "direct": direct, "batch": batch.call_count, "needs_person_rows": len(needs_person)}
+
+
+def dispatch_routes(work, rows, remote=(), land_mode="pr", dry=False):
+    """One shared_resume_all pass whose chain runs go through the real shared_resume_dispatch. Returns one
+    (route, approval handed over) pair per pull request the pass handed to the chain. A pull request with a shared
+    claim gets that claim's state as its restored checkpoint, as a real resume does."""
+    routes, steps, claims = [], pc.chain_engine.shared_steps, dict(remote)
+
+    def dispatch(number, approved, context):
+        restored = {"saved_state": claims[number], "counts": {}} if number in claims else {}
+        ctx = types.SimpleNamespace(
+            pc=pc, pr=number, info=None, why="", counts={}, approved=approved, external_entry="resume",
+            external_context=dict(context or {}),
+            shared=types.SimpleNamespace(verified=True, owner=types.SimpleNamespace(kind="pr"), restored_state=restored,
+                                         gate_evidence={}))
+        routes.append((steps.shared_resume_dispatch(ctx, {}), approved is not None))
+        return "IDLE"
+
+    with patch.multiple(pc, WORK=work, STOPFILE=work / "STOP", DRY=dry, pr_info=lambda n, **_kw: rows[n],
+                        chain_label=MagicMock(), ledger=MagicMock(), log=MagicMock(), cleanup_pr=MagicMock(),
+                        human_signal=lambda *_a, **_kw: ("none", None), batch_step=MagicMock(return_value=[]),
+                        run_chain=lambda n, _a, **kw: dispatch(n, kw.get("approved"), kw.get("context"))), \
+            patch.object(pc.CFG, "land_mode", land_mode), \
+            patch.object(pc.chain_engine, "run", side_effect=lambda _g, n, _a, **kw: dispatch(n, None, kw.get("context"))), \
+            patch.object(steps, "init"), \
+            patch.object(steps, "remote_resume_candidates", return_value=list(remote)):
+        pc.shared_resume_all(types.SimpleNamespace())
+    return routes
 
 
 class ResumeLane(unittest.TestCase):
@@ -80,10 +109,128 @@ class ResumeLane(unittest.TestCase):
         self.assertEqual(out["chain"][0]["approved"]["gate_head"], HEAD)
         self.assertEqual(out["needs_person_rows"], 0)
 
+    def test_local_save_without_a_shared_claim_resumes_without_its_approval(self):
+        """A BATCH-READY save that exists only on this host (carried from an older release, or left by a lost claim) is
+        not proof of approval. The chain runs without it and its dispatch is told so (#497); no file is rewritten, in a
+        dry run or a live one, so nothing another process wrote meanwhile can be lost."""
+        path = self.work / "prs" / "412" / "STATE.json"
+        for dry in (False, True):
+            with self.subTest(dry=dry):
+                self.seed(self.work, 412, **GATE)
+                before = path.read_text()
+                out = resume_pass(self.work, {412: pr()}, remote=[], dry=dry)
+                self.assertEqual([(c["number"], c["approved"], c["unapproved"]) for c in out["chain"]], [(412, None, True)])
+                self.assertEqual(path.read_text(), before)
+
+    def test_a_shared_batch_ready_claim_on_the_same_head_keeps_its_approval(self):
+        saved = self.seed(self.work, 412, **GATE)
+        out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
+        self.assertEqual([c["unapproved"] for c in out["chain"]], [False])
+
+    def test_stale_local_batch_ready_takes_the_status_the_shared_claim_holds(self):
+        """The shared scan says AWAIT-HUMAN, the local file still says BATCH-READY: the dispatch reads the local file, so it
+        must hold the shared status before the resume runs (#497). Both land modes."""
+        for land_mode in ("pr", "batch"):
+            with self.subTest(land_mode=land_mode):
+                self.seed(self.work, 412, **GATE)
+                remote = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
+                out = resume_pass(self.work, {412: pr()}, remote=[(412, remote)], land_mode=land_mode)
+                self.assertEqual(out["chain"], [])
+                self.assertEqual([d["number"] for d in out["direct"]], [412])
+                saved = json.loads((self.work / "prs" / "412" / "STATE.json").read_text())
+                self.assertEqual(saved["status"], "AWAIT-HUMAN")
+
+    def test_stale_local_batch_ready_that_cannot_be_replaced_stops_the_pass(self):
+        self.seed(self.work, 412, **GATE)
+        remote = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
+        with patch.object(pc, "write_json_atomic", side_effect=OSError("read-only work folder")), \
+                self.assertRaises(RuntimeError):
+            resume_pass(self.work, {412: pr()}, remote=[(412, remote)])
+
+    def test_dry_run_neither_rewrites_nor_resumes_a_stale_local_batch_ready(self):
+        """A dry run writes nothing, so it cannot replace the stale local file: the pull request is not handed on."""
+        path = self.work / "prs" / "412" / "STATE.json"
+        for land_mode in ("pr", "batch"):
+            with self.subTest(land_mode=land_mode):
+                self.seed(self.work, 412, **GATE)
+                before = path.read_text()
+                remote = [(412, {"status": "AWAIT-HUMAN", "head": HEAD})]
+                out = resume_pass(self.work, {412: pr()}, remote=remote, land_mode=land_mode, dry=True)
+                self.assertEqual((out["chain"], out["direct"]), ([], []))
+                self.assertEqual(path.read_text(), before)
+
+    def test_only_a_shared_claim_for_this_head_routes_a_batch_ready_file_to_landing(self):
+        """#497, every combination: the local file says BATCH-READY at the current head (or is missing), crossed with what
+        the shared claim holds, the land mode, a withdrawn approval and a dry run. The route comes from the real dispatch.
+        Only a shared BATCH-READY claim for the current head, approval intact, reaches resume_land_try."""
+        ready, old = dict(GATE), {**GATE, "gate_head": OLD, "head": OLD}
+        waiting = {"status": "AWAIT-HUMAN", "gate_head": HEAD, "head": HEAD}
+        land = [("resume_land_try", True)]
+        review = [("new_pr", False)]
+        table = [  # (land mode, local file, shared claim, PR row, live routes, dry routes)
+            ("pr", ready, None, pr(), review, review),
+            ("pr", ready, waiting, pr(), [("unknown", False)], []),
+            ("pr", ready, ready, pr(), land, land),
+            ("pr", ready, old, pr(), review, review),
+            ("pr", ready, ready, pr(isDraft=True), [], []),
+            ("pr", ready, None, pr(isDraft=True), [], []),
+            ("pr", None, ready, pr(), land, land),
+            ("pr", None, old, pr(), review, review),
+            ("batch", ready, None, pr(), [], []),
+            ("batch", ready, waiting, pr(), [("unknown", False)], []),
+        ]
+        path = self.work / "prs" / "412" / "STATE.json"
+        for land_mode, local, claim, row, live, dry_routes in table:
+            for dry, expected in ((False, live), (True, dry_routes)):
+                with self.subTest(land_mode=land_mode, local=local and local["gate_head"][:1], dry=dry,
+                                  claim=claim and (claim["status"], claim["gate_head"][:1]), draft=row["isDraft"]):
+                    path.unlink(missing_ok=True)
+                    if local:
+                        self.seed(self.work, 412, **local)
+                    remote = [(412, dict(claim))] if claim else []
+                    before = path.read_text() if path.exists() else None
+                    self.assertEqual(dispatch_routes(self.work, {412: row}, remote, land_mode, dry), expected)
+                    if dry:  # a dry run writes nothing, a withdrawn approval included
+                        self.assertEqual(path.read_text() if path.exists() else None, before)
+
+    def test_batch_gate_state_writes_no_local_cache_in_a_dry_run(self):
+        path = self.work / "prs" / "412" / "STATE.json"
+        saved = {"saved_state": {"gate_head": HEAD, "head": HEAD}}
+        for dry in (True, False):
+            with self.subTest(dry=dry), \
+                    patch.multiple(pc, WORK=self.work, DRY=dry, _shared_batch_manifest=lambda *_a: saved,
+                                   is_our_author=lambda _login: True):
+                path.unlink(missing_ok=True)
+                state = pc._shared_batch_gate_state(None, None, None, 412, {"author": {"login": "author"}})
+                self.assertEqual((state["status"], state["gate_head"]), ("BATCH-READY", HEAD))
+                self.assertEqual(path.exists(), not dry)
+
+    def test_dry_run_writes_nothing_for_a_restored_approval_or_a_merged_pull_request(self):
+        """The two remaining writes of the resume pass (#497): the local NEEDS-PERSON that goes back to BATCH-READY when
+        approval returns, and the end state of a pull request merged or closed outside the chain."""
+        path = self.work / "prs" / "412" / "STATE.json"
+        saved = self.seed(self.work, 412, **GATE)
+        resume_pass(self.work, {412: pr(isDraft=True)}, remote=[(412, saved)])  # live: withdrawn, local NEEDS-PERSON
+        before = path.read_text()
+        resume_pass(self.work, {412: pr()}, remote=[(412, saved)], dry=True)  # approval is back
+        self.assertEqual(path.read_text(), before)
+        self.seed(self.work, 412, status="AWAIT-HUMAN", head=HEAD)
+        before = path.read_text()
+        out = resume_pass(self.work, {412: pr(state="MERGED")}, dry=True)
+        self.assertEqual((out["results"], path.read_text()), ([(412, "MERGED")], before))
+
     def test_moved_head_resumes_without_the_old_approval(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})
         out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
         self.assertEqual([(c["number"], c["approved"]) for c in out["chain"]], [(412, None)])
+
+    def test_shared_claim_for_an_old_head_voids_a_newer_local_batch_ready(self):
+        """The shared claim approves an old head; the local file says BATCH-READY at the current head. The chain's dispatch
+        reads the local file, so it is told the saved approval does not hold (#497)."""
+        self.seed(self.work, 412, **GATE)
+        claim = {**GATE, "gate_head": OLD, "head": OLD}
+        out = resume_pass(self.work, {412: pr()}, remote=[(412, claim)])
+        self.assertEqual([(c["approved"], c["unapproved"]) for c in out["chain"]], [(None, True)])
 
     def test_moved_head_draft_waits_for_person_before_chain(self):
         saved = self.seed(self.work, 412, **{**GATE, "gate_head": OLD, "head": OLD})

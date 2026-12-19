@@ -70,6 +70,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
+from screenshot_quality import describe_problems, screenshot_problems  # noqa: E402
 import config  # noqa: E402
 import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
@@ -2371,11 +2372,17 @@ def needs_main(head, main):
 
 def pr_info(pr, *, fresh=False):
     """One PR as the chain reads it: the PR and its head's files over conditional REST (files read once per head), plus
-    closing issues and the review decision, which only GraphQL has, read fresh (#353)."""
+    closing issues and the review decision, which only GraphQL has (#353). An open PR takes those from the one open-PR
+    query every process shares, at most 15 s old and never a stale copy while GraphQL is blocked: approval checks
+    decide on reviewDecision. Only a PR that query does not cover is asked for alone (#499: one `gh pr view` per parked
+    PR in every idle selection spent the account's GraphQL budget)."""
     c = gh_client()
     info = c.pr(pr, max_age=0) if fresh else c.pr(pr)
     info["files"] = c.files(pr, info["headRefOid"])
-    info.update(gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision"))
+    links = c.pr_links(max_age=15, allow_stale=False).get(pr) if info.get("state") == "OPEN" else None
+    if links is None:
+        links = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision")
+    info.update(closingIssuesReferences=links["closingIssuesReferences"], reviewDecision=links["reviewDecision"])
     return info
 
 
@@ -3654,6 +3661,9 @@ def land(pr, head, reviewer, approve_only=False):
     p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "land_pr.py"), str(pr), head, approver, head, reviewer,
            *(["--approve-only"] if approve_only else []), *(["--batch"] if batch_pr_reason(pr) else []), timeout=1500, **helper_options)
     ledger(pr=pr, stage="approve" if approve_only else "land", rc=p.returncode, tail=(p.stdout + p.stderr)[-400:])
+    limited = re.search(r"^RESULT: LIMITED until=(\d+)$", p.stdout, re.MULTILINE)
+    if p.returncode == github.EX_LIMITED and limited:  # GitHub paused us: end LIMITED and land after the block (#513)
+        raise github.Limited("land", int(limited.group(1)))
     if p.returncode:
         return "LAND-FAILED: " + (p.stdout + p.stderr)[-200:]
     if approve_only:
@@ -4832,6 +4842,18 @@ def term_shots(pr, d, wt, main, head, shots):
     return f"the terminal screenshot tool failed (exit {r.returncode}): {(r.stdout + r.stderr)[-300:]}"
 
 
+def retried_shots(shots):
+    """Screenshot names the shooter already re-shot once. A missing or malformed record means none were retried."""
+    try:
+        record = json.loads((shots / "screenshot-retries.json").read_text())
+    except (OSError, ValueError, TypeError, RecursionError):  # deeply nested JSON is a malformed record too
+        return set()
+    retried = record.get("retried") if isinstance(record, dict) else None
+    if not isinstance(retried, list):
+        return set()
+    return {name for name in retried if isinstance(name, str)}
+
+
 def ui_review(pr, rnd, head, a):
     """A vision-capable reviewer drives a scratch stack built from the head and assumes the UI is wrong. (verdict, path, head)."""
     info = pr_info(pr)
@@ -4842,9 +4864,24 @@ def ui_review(pr, rnd, head, a):
         return "FETCH-FAILED", None, head
     d = WORK / "prs" / str(pr) / f"r{rnd}-ui"
     vp = d / "ui-verdict.md"
-    if (vp.exists() and head in vp.read_text() and parse_verdict(vp)
-            and (DRY or has_readonly_proof(d, head))):  # reuse only a verdict with a clean, sandboxed review
-        return parse_verdict(vp), vp, head
+    cached_verdict = parse_verdict(vp) if vp.exists() and head in vp.read_text() else None
+    if cached_verdict and (DRY or has_readonly_proof(d, head)):
+        if cached_verdict != "PASS":
+            return cached_verdict, vp, head
+        problems = screenshot_problems(d / "shots")
+        if not problems:
+            return cached_verdict, vp, head  # reuse only a clean review with acceptable screenshots
+        shooter_retries = retried_shots(d / "shots")
+        retry_needed = [name for name in problems if Path(name).stem not in shooter_retries]
+        if DRY:
+            log(f"[dry] cached UI screenshots are not acceptable: {describe_problems(problems)}; a real run re-runs or writes NO-VERDICT")
+            return "DRY", vp, head
+        if not retry_needed:
+            vp.write_text(
+                f"NO-VERDICT\nhead {head}\nCached PASS has screenshots that cannot be retried: {describe_problems(problems)}\n"
+            )
+            return "NO-VERDICT", vp, head
+        log(f"#{pr} cached UI screenshots are not acceptable; re-running the review once: {', '.join(retry_needed)}")
     ui_files = [f["path"] for f in info["files"] if UI_RE.search(f["path"])]
     if DRY:
         log(f"[dry] would run the UI review ({a.ui_model}) on {len(ui_files)} UI files at {head[:8]}")
@@ -4861,6 +4898,7 @@ def ui_review(pr, rnd, head, a):
                why="UI review worktree is dirty or not at the pinned head")
         return None, vp, head
     reviewer_ran, dirty_after_agent, readonly_violation = False, False, False
+    screenshot_failure = None
     try:
         (d / "pr.md").write_text(public_pr_body(info))
         (d / "issues.md").write_text(issues_text(info))
@@ -4886,6 +4924,37 @@ def ui_review(pr, rnd, head, a):
         brief.write_text(brief.read_text().replace("<!--PR_FOCUS-->", focus))
         res = run_agent("ui", a.ui_model, brief, d, d, pr)
         reviewer_ran = True
+        problems = screenshot_problems(shots)
+        if problems:
+            shooter_retries = retried_shots(shots)
+            retry_needed = [name for name in problems if Path(name).stem not in shooter_retries]
+            if not retry_needed:
+                screenshot_failure = problems
+                log(f"#{pr} UI screenshots remain not acceptable after the shooter's retry: {describe_problems(problems)}")
+            else:
+                log(f"#{pr} UI screenshot harness returned not acceptable shots; retrying once: {', '.join(retry_needed)}")
+                for name in retry_needed:
+                    (shots / name).unlink(missing_ok=True)
+                vp.unlink(missing_ok=True)
+                retry_note = (
+                    "\n\n## Required screenshot retry\n"
+                    "The kit found screenshots it cannot accept: "
+                    f"{describe_problems({name: problems[name] for name in retry_needed})}. "
+                    "Re-shoot each listed route once, after reloading it, and replace the named PNG before inspecting the "
+                    "screenshots. If any remains unacceptable, write NO-VERDICT and stop the review.\n"
+                )
+                brief.write_text(brief.read_text() + retry_note)
+                res = run_agent("ui", a.ui_model, brief, d, d, pr)
+                current_names = {path.name for path in shots.glob("*.png")}
+                problems = {name: why for name, why in problems.items() if name not in current_names}
+                problems.update(screenshot_problems(shots))
+                if problems:
+                    screenshot_failure = problems
+            if screenshot_failure:
+                vp.write_text(
+                    f"NO-VERDICT\nhead {head}\nThe screenshot harness still produced unacceptable "
+                    f"screenshots after one retry: {describe_problems(screenshot_failure)}\n"
+                )
     finally:
         if UI_STACK:
             sh(sys.executable, str(UI_STACK), "down", "--dir", str(stack))
@@ -4904,6 +4973,10 @@ def ui_review(pr, rnd, head, a):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=None, model=a.ui_model,
                readonly_violation=True, **res)
         return None, vp, head
+    if screenshot_failure:
+        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
+               unacceptable_screenshots=describe_problems(screenshot_failure), **res)
+        return "NO-VERDICT", vp, head
     verdict = parse_verdict(vp)
     if verdict is None and vp.exists() and vp.read_text().lstrip("`*# \n").upper().startswith("STACK-BROKEN"):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
@@ -4935,6 +5008,9 @@ def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
+    problems = screenshot_problems(shots)
+    if problems:
+        return die(pr, "NO-VERDICT", f"the screenshot gate refused evidence: {describe_problems(problems)}")
     if DRY:
         if not pngs:
             return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
@@ -5317,10 +5393,13 @@ def shared_resume_all(a):
             continue
         if state != "OPEN":
             del by_number[number]
-            results.append((number, die(number, "MERGED" if state == "MERGED" else "CLOSED", f"PR is {state}")))
+            ended = "MERGED" if state == "MERGED" else "CLOSED"
+            results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
+    claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
+    dry_stale = set()  # a dry run writes nothing, so a stale local BATCH-READY it cannot replace is not resumed
     try:
         from types import SimpleNamespace
 
@@ -5332,6 +5411,20 @@ def shared_resume_all(a):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
+            if state.get("status") == "BATCH-READY":
+                claimed_ready.add(number)
+            else:
+                # The chain's dispatch reads the local file. A BATCH-READY left there while the shared claim holds another
+                # status would route to landing, so the shared state replaces it; a failed write stops this pass (#497).
+                try:
+                    stale = json.loads(state_path(number).read_text()).get("status") == "BATCH-READY"
+                except (OSError, ValueError, AttributeError):
+                    stale = False
+                if stale and DRY:
+                    dry_stale.add(number)
+                elif stale:
+                    log(f"#{number} local BATCH-READY replaced by the shared claim's {state.get('status')}")
+                    write_json_atomic(state_path(number), state, indent=1)
             if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch" and not DRY:
                 local_path = state_path(number)
                 if local_path.exists():
@@ -5353,18 +5446,28 @@ def shared_resume_all(a):
             break
         try:
             resume_context = {"resume_candidates": [(number, state)]}
-            if state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
+            if number in dry_stale:
+                log(f"#{number} dry run: the local BATCH-READY file differs from the shared claim; not resumed")
+                result = "IDLE"
+            elif state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
                 info = pr_info(number)
                 if why := approval_withdrawn(info, state):
                     note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
                     # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
-                    result = "NEEDS-PERSON" if _local_needs_person_why(number) == note else die(number, "NEEDS-PERSON", note)
-                elif branch_head(info) != state.get("gate_head"):
-                    result = run_chain(number, a, entry="resume", context=resume_context)
+                    # A dry run records nothing: die() writes the local state.
+                    seen = DRY or _local_needs_person_why(number) == note
+                    result = "NEEDS-PERSON" if seen else die(number, "NEEDS-PERSON", note)
+                elif number not in claimed_ready or branch_head(info) != state.get("gate_head"):
+                    # No shared claim backs this save, or the claim approved another head. The local file may still say
+                    # BATCH-READY at this head and the dispatch reads it, so the dispatch is told the saved approval does
+                    # not hold and starts a new review. Nothing is rewritten here: another process may be writing (#497).
+                    if number not in claimed_ready:
+                        log(f"#{number} BATCH-READY save has no shared claim: the chain runs again without the old approval")
+                    result = run_chain(number, a, entry="resume", context={**resume_context, "batch_ready_unapproved": True})
                 else:
                     # A stale local NEEDS-PERSON from an earlier withdrawal goes back to BATCH-READY first: the chain's
                     # dispatch reads the local status, and NEEDS-PERSON would send this PR to a fresh review.
-                    if _local_needs_person_why(number) is not None:
+                    if _local_needs_person_why(number) is not None and not DRY:  # a dry run writes nothing
                         set_state(number, status="BATCH-READY", why="approval is back on the same head; resume lands it")
                     result = run_chain(number, a, approved=state, entry="resume", context=resume_context)
             else:
@@ -5455,8 +5558,8 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
     # Rehydrate the local cache from a validated remote checkpoint when a new host
     # has no STATE.json. Existing local state is kept for its additional retry data.
     merged = {**saved, **local, "status": "BATCH-READY", "gate_head": gate_head}
-    if not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head:
-        set_state(number, **merged)
+    if not DRY and (not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head):
+        set_state(number, **merged)  # a dry run writes nothing
     return merged
 
 
@@ -5495,7 +5598,8 @@ def _shared_batch_open_members(authority, batch):
 
     SHARED_BATCH_VERIFIED = set()
     local_ready = batch_ready()
-    open_rows = gh_client().prs(state="all", max_pages=10, max_age=0, limit=500)
+    # Open PRs only: every row costs a remote claim read, and stored batch members are read below either way (#526).
+    open_rows = gh_client().prs(state="open", max_pages=10, max_age=0, limit=500)
     rows = {int(row["number"]): row for row in open_rows if type(row.get("number")) is int}
     numbers = set(local_ready) | {int(n) for n in (batch.get("heads") or {})}
     # Remote claim state is the cross-host candidate list; batch.json and STATE.json
@@ -6656,8 +6760,53 @@ def loop_slot_lines():
             for name, s in sorted(slots.items()) if isinstance(s, dict) and s.get("no_result_streak")]
 
 
+def stranded_checkpoint_lines():
+    lines = []
+    for kind, folder in (("issue", WORK / "issues"), ("PR", WORK / "prs")):
+        for path in folder.glob("*/STATE.json"):
+            name = path.parent.name
+            if not name.isascii() or not name.isdigit():
+                continue
+            try:
+                state = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(state, dict):
+                continue
+            why = state.get("why")
+            if isinstance(why, str) and "checkpoint configuration version does not match" in why:
+                lines.append(f"stranded checkpoint: {kind} #{int(name)}: {why[:160]}")
+    return sorted(lines)
+
+
+def cmd_adopt_checkpoint(a):
+    if a.number < 1:
+        raise SystemExit("pr-chain adopt-checkpoint: resource number must be positive")
+    if config.SHARED_CONFIG is None:
+        raise SystemExit("pr-chain adopt-checkpoint: shared recovery configuration is not loaded")
+    folder = "issues" if a.kind == "issue" else "prs"
+    path = WORK / folder / str(a.number) / "STATE.json"
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"pr-chain adopt-checkpoint: no readable saved state for {a.kind} #{a.number}") from exc
+    if not isinstance(state, dict):
+        raise SystemExit(f"pr-chain adopt-checkpoint: saved state for {a.kind} #{a.number} is invalid")
+    why = state.get("why")
+    if not isinstance(why, str) or "checkpoint configuration version does not match" not in why:
+        raise SystemExit(f"pr-chain adopt-checkpoint: {a.kind} #{a.number} has no recorded checkpoint configuration mismatch")
+    config_version = chain_engine.shared_steps.checkpoint_config_version(config.SHARED_CONFIG)
+    message = "checkpoint adoption requested under current recovery configuration; resume to verify and restore"
+    fields = {"checkpoint_adopted_config_version": config_version, "why": message}
+    if a.kind == "issue":
+        issue_set(a.number, **fields)
+    else:
+        set_state(a.number, **fields)
+    print(f"adoption recorded for {a.kind} #{a.number}; resume to verify and restore the checkpoint")
+
+
 def cmd_status(_a):
-    for line in github_lines() + loop_slot_lines():
+    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
         print(line)
     for p in pr_state_files():
         s = json.loads(p.read_text())
@@ -6717,6 +6866,9 @@ def main():
         if name in ("auto", "resume"):
             s.add_argument("--count", type=int, default=1, help="how many PRs to take, one after another")
     sub.add_parser("status")
+    adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")
+    adopt.add_argument("kind", choices=("issue", "pr"))
+    adopt.add_argument("number", type=int)
     rp = sub.add_parser("report", help="read-only: end states, review rounds, minutes, rests, reverts and fix follow-ups")
     rp.add_argument("--json", action="store_true", help="machine-readable output")
     rp.add_argument("--since", type=nonnegative_days, metavar="DAYS", default=None, help="only ledger rows from the last DAYS days")
@@ -6768,6 +6920,8 @@ def main():
         cmd_pick(a)
     elif a.cmd == "status":
         cmd_status(a)
+    elif a.cmd == "adopt-checkpoint":
+        cmd_adopt_checkpoint(a)
     elif a.cmd == "report":
         import report  # noqa: E402 - chain/ is on sys.path; read-only, so no lock and no config backup
         raise SystemExit(report.run(WORK, as_json=a.json, since_days=a.since, checkout=CHECKOUT, branch=a.main, use_git=not a.no_git, export=a.export))

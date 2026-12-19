@@ -913,6 +913,200 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIn("configuration version", self.ctx.why)
         self.authority.takeover.assert_not_called()
 
+    def test_checkpoint_configuration_mismatch_is_saved_for_status(self):
+        from unittest.mock import patch
+
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        key = self.occupy(ResourceKind.ISSUE, 34)
+        claim = self.claims[key]
+        claim.record.resource = key
+        claim.record.checkpoint_oid = "a" * 40
+        self.pc.log = Mock()
+        self.pc.issue_set = Mock()
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertFalse(shared_steps._can_restore_claim(self.ctx, claim))
+
+        self.assertIn("issue #34", self.ctx.why)
+        self.pc.issue_set.assert_called_once_with(34, why=self.ctx.why)
+
+    def test_issue_wake_saves_checkpoint_configuration_mismatch_for_status(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        parked = self.explicit_parked_issue()
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"why": "BUILD-FAILED: previous build failed"}),
+            encoding="utf-8",
+        )
+
+        def issue_set(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        self.pc.log = Mock()
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertEqual(
+                shared_steps._wake_satisfied(
+                    self.ctx, self.ctx.shared.selected, parked
+                ),
+                (True, False),
+            )
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn(
+            "checkpoint configuration version does not match",
+            saved.get("why", ""),
+        )
+
+    def test_explicit_handoff_retry_saves_checkpoint_configuration_mismatch(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        self.handoff_parked_issue()
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 34}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text("{}", encoding="utf-8")
+
+        def issue_set(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "unresolved")
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn(
+            "checkpoint configuration version does not match",
+            saved.get("why", ""),
+        )
+
+    def test_checkpoint_configuration_warning_clears_after_restore_succeeds(self):
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)
+        claim = SimpleNamespace(
+            record=SimpleNamespace(resource=resource, checkpoint_oid="a" * 40),
+            oid="claim-oid",
+        )
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({
+                "why": "cannot resume issue #34: checkpoint configuration version does not match"
+            }),
+            encoding="utf-8",
+        )
+
+        def issue_set(number, **fields):
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            saved.update(fields)
+            state_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        self.pc.log = Mock()
+        remote = SimpleNamespace(claim_snapshot=SimpleNamespace(oid=claim.oid))
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertTrue(shared_steps._can_restore_claim(self.ctx, claim))
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["why"], "")
+
+    def test_resting_pr_checkpoint_configuration_mismatch_is_saved_for_status(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        number = 472
+        head = "a" * 40
+        self.add_resting_pr(number, head, head, 9_999_999_999)
+        self.pc.WORK = self.root
+        self.pc.log = Mock()
+        state_path = self.root / "prs" / str(number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(json.dumps({"why": ""}), encoding="utf-8")
+
+        def set_state(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.set_state = set_state
+        mismatch = CheckpointConfigurationMismatch(
+            "checkpoint configuration version does not match"
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", side_effect=mismatch):
+            self.assertIsNone(shared_steps._first_available(self.ctx, "pr", [{"number": number}]))
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn("checkpoint configuration version does not match", saved["why"])
+
+    def test_resting_pr_checkpoint_warning_clears_after_validation(self):
+        number = 473
+        head = "b" * 40
+        self.add_resting_pr(number, head, head, 9_999_999_999)
+        self.pc.WORK = self.root
+        state_path = self.root / "prs" / str(number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"why": "cannot resume PR #473: checkpoint configuration version does not match"}),
+            encoding="utf-8",
+        )
+
+        def set_state(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.set_state = set_state
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        parked = self.claims[resource]
+        remote = SimpleNamespace(
+            claim_snapshot=parked,
+            manifest={
+                "workflow_state": {
+                    "saved_state": {
+                        "status": "RESTING",
+                        "head": head,
+                        "rest_until": 9_999_999_999,
+                    }
+                }
+            },
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(
+                    self.ctx, {"kind": "pr", "number": number, "requested": False}, parked
+                ),
+                (True, False),
+            )
+
+        self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["why"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

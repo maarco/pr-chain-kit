@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -576,6 +577,152 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertIsNone(authority.store.read_ref(ref))
         self.assertIsNone(authority.read(self.resource).record.checkpoint_oid)
 
+    def test_changed_required_checks_do_not_strand_a_checkpoint(self):
+        repo = make_repo(self.tmp / "required-check-change")
+        manifest = {"settings": {"accounts": {"checks": ["test (3.11)"]}}}
+        config = shared_steps.config
+        with patch.object(config, "SHARED_CONFIG", manifest), patch.object(
+            config.CFG, "checks", ("test (3.11)",)
+        ):
+            old_version = shared_steps.checkpoint_config_version(manifest)
+            checkpoint = capture_checkpoint(
+                repo,
+                repository=self.resource.repository,
+                resource=self.resource,
+                generation="generation-1",
+                run_id="run-1",
+                stage="BUILD",
+                config_version=old_version,
+            )
+            with patch.object(
+                config.CFG, "checks", ("package", "test (3.14)")
+            ):
+                current_version = shared_steps.checkpoint_config_version(manifest)
+                restored = validate_checkpoint(
+                    repo,
+                    checkpoint.commit_oid,
+                    repository=self.resource.repository,
+                    resource=self.resource,
+                    generation="generation-1",
+                    run_id="run-1",
+                    config_version=current_version,
+                )
+
+        self.assertEqual(restored.manifest["stage"], "BUILD")
+
+    def test_operator_adoption_restores_checkpoint_saved_with_legacy_fingerprint(self):
+        repo = make_repo(self.tmp / "legacy-required-check-change")
+        resource = self.resource
+        old_manifest = {"settings": {"accounts": {"checks": ["test (3.11)"]}}}
+        old_version = hashlib.sha256(
+            json.dumps(old_manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        ).hexdigest()
+        checkpoint = capture_checkpoint(
+            repo,
+            repository=resource.repository,
+            resource=resource,
+            generation="generation-1",
+            run_id="run-1",
+            stage="BUILD",
+            config_version=old_version,
+        )
+        manifest = {"settings": {"accounts": {"checks": ["package", "test (3.14)"]}}}
+        current_version = shared_steps.checkpoint_config_version(manifest)
+        state_path = self.tmp / "issues" / str(resource.number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"checkpoint_adopted_config_version": current_version}),
+            encoding="utf-8",
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, WORK=self.tmp, state_path=lambda _number: state_path),
+            shared=SimpleNamespace(config=manifest, workflow={}),
+        )
+
+        def validate_saved_checkpoint(_authority, _resource, *, config_version, **_kwargs):
+            return validate_checkpoint(
+                repo,
+                checkpoint.commit_oid,
+                repository=resource.repository,
+                resource=resource,
+                generation="generation-1",
+                run_id="run-1",
+                config_version=config_version,
+            )
+
+        with patch.object(shared_steps, "_authority", return_value=object()), patch.object(
+            shared_checkpoint,
+            "read_checkpoint_manifest_for_resource",
+            side_effect=validate_saved_checkpoint,
+        ):
+            restored = shared_steps._read_remote_checkpoint(ctx, resource)
+
+        self.assertEqual(restored.manifest["stage"], "BUILD")
+
+    def test_adopted_legacy_checkpoint_restores_through_worker_path(self):
+        repo = make_repo(self.tmp / "legacy-worker-restore")
+        resource = self.resource
+        old_manifest = {"settings": {"accounts": {"checks": ["test (3.11)"]}}}
+        old_version = hashlib.sha256(
+            json.dumps(old_manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        ).hexdigest()
+        checkpoint = capture_checkpoint(
+            repo,
+            repository=resource.repository,
+            resource=resource,
+            generation="generation-1",
+            run_id="run-1",
+            stage="BUILD",
+            config_version=old_version,
+        )
+        manifest = {"settings": {"accounts": {"checks": ["package", "test (3.14)"]}}}
+        current_version = shared_steps.checkpoint_config_version(manifest)
+        state_path = self.tmp / "issues" / str(resource.number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"checkpoint_adopted_config_version": current_version}),
+            encoding="utf-8",
+        )
+        owner = SimpleNamespace(
+            snapshot=object(),
+            authority=object(),
+            resource=resource,
+            number=resource.number,
+            kind="issue",
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, WORK=self.tmp, WT_ROOT=self.tmp / "worktrees"),
+            shared=SimpleNamespace(
+                verified=True,
+                owner=owner,
+                workflow={},
+                config=manifest,
+            ),
+            counts={},
+        )
+
+        def validate_saved_checkpoint(_authority, _snapshot, _resource, _destination,
+                                      *, config_version, **_kwargs):
+            return validate_checkpoint(
+                repo,
+                checkpoint.commit_oid,
+                repository=resource.repository,
+                resource=resource,
+                generation="generation-1",
+                run_id="run-1",
+                config_version=config_version,
+            )
+
+        with patch.object(
+            shared_checkpoint,
+            "restore_for_resource",
+            side_effect=validate_saved_checkpoint,
+        ):
+            result = shared_steps._restore(ctx, "issue")
+
+        self.assertEqual(result, "restored", ctx.why if hasattr(ctx, "why") else "")
+        self.assertEqual(ctx.shared.restored_stage, "BUILD")
+
     def test_real_authority_publishes_checkpoint_and_another_clone_restores_it(self):
         remote, repo = make_remote_repo(self.tmp / "remote-case")
         resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 11)
@@ -981,6 +1128,56 @@ class SharedCheckpointTest(unittest.TestCase):
         current = authority.read(resource)
         self.assertEqual(current.record.lifecycle.value, "working")
         self.assertIsNone(current.record.checkpoint_oid)
+
+    def test_final_park_configuration_mismatch_is_saved_for_status(self):
+        _remote, repo, resource, head, _workflow, policy, _config_version, authority, info = make_pr_claim_fixture(
+            self.tmp / "config-mismatch-remote", 440
+        )
+        ctx, _unused_path = make_finish_context(
+            self.tmp / "config-mismatch-host",
+            repo,
+            authority,
+            resource,
+            policy,
+            info,
+            head,
+            "run-a",
+            {"status": "WAITING-CI", "head": head, "why": "waiting for CI checks"},
+        )
+        state_path = self.tmp / "config-mismatch-host" / "prs" / str(resource.number) / "STATE.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps({"status": "WAITING-CI", "head": head, "why": "waiting for CI checks"}),
+            encoding="utf-8",
+        )
+        ctx.pc.WORK = self.tmp / "config-mismatch-host"
+        ctx.pc.state_path = lambda _number: state_path
+
+        def set_state(_number, **fields):
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            saved.update(fields)
+            state_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        ctx.pc.set_state = set_state
+        ctx.why = "waiting for CI checks"
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
+            checkpoint = shared_steps._publish_checkpoint_from_worktree(
+                ctx, ctx.shared.owner, repo, pinned_head=head
+            )
+            self.assertEqual(checkpoint.status, "confirmed")
+            policy["workflow"]["parallel_services"]["checkpoint"]["max_file_bytes"] = 16 * 1024 * 1024
+            self.assertEqual(
+                shared_steps.finish(
+                    ctx,
+                    "WAITING-CI",
+                    {"group": "waiting", "means": "waiting for CI checks"},
+                ),
+                "RECOVERY-RETRY",
+            )
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "WAITING-CI")
+        self.assertIn("checkpoint configuration version does not match", saved["why"])
 
     def test_final_park_rejects_pr_head_movement_during_capture_without_worktree_leak(self):
         _remote, repo, resource, head, _workflow, policy, _config_version, authority, info = make_pr_claim_fixture(
