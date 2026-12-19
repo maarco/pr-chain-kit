@@ -66,6 +66,17 @@ class SharedWakeResumeTest(unittest.TestCase):
             pr_info=Mock(side_effect=lambda _number, **_kwargs: dict(self.info)),
             pr_updated=Mock(return_value=1_797_266_460),
             state_path=lambda _number: self.state_path,
+            RETRYABLE=(
+                "NO-VERDICT",
+                "UI-NO-VERDICT",
+                "ERROR",
+                "STACK-DOWN",
+                "FETCH-FAILED",
+                "CI-TIMEOUT",
+                "CI-RED",
+                "MAIN-MOVING",
+            ),
+            RETRY_CAP=3,
         )
         self.ctx = SimpleNamespace(
             pc=self.pc,
@@ -152,7 +163,6 @@ class SharedWakeResumeTest(unittest.TestCase):
         parked.record.wake_condition = f"status:{condition}"
         parked.record.park_reason = reason
         saved_state["status"] = saved
-        self.pc.RETRYABLE = ("NO-VERDICT", "ERROR")
         self.pc.LIMIT_WHY = re.compile(r"GitHub rate limit: paused", re.IGNORECASE)
         selected = {"kind": "pr", "number": PR, "requested": requested}
         remote = self.remote_checkpoint(parked, saved_state)
@@ -213,14 +223,39 @@ class SharedWakeResumeTest(unittest.TestCase):
                     self.assertEqual(shared_steps.remote_resume_candidates(self.ctx),
                                      [(PR, saved_state)] if found else [])
 
-    def test_no_verdict_park_wakes_for_explicit_start_or_changed_head_only(self):
-        """#546: NO-VERDICT and its siblings had no wake path."""
-        self.assertEqual(self.wake("NO-VERDICT", "no PASS/FAIL line"), (False, False))
+    def test_machine_park_wakes_automatically_at_same_head_below_cap(self):
+        """#547: machine-caused parks retry at the same head until the shared cap."""
+        for status in self.pc.RETRYABLE:
+            with self.subTest(status=status):
+                self.assertEqual(self.wake(status, "machine failed"), (True, True))
         self.assertTrue(self.wake("NO-VERDICT", "no PASS/FAIL line", requested=True)[0])
         self.assertFalse(self.wake("POLICY-HOLD", "owner decides", requested=True)[0])
         self.info["headRefOid"] = NEW_HEAD
         self.assertEqual(self.wake("NO-VERDICT", "no PASS/FAIL line"), (True, True))
         self.assertEqual(self.wake("POLICY-HOLD", "owner decides"), (False, False))
+
+    def test_machine_park_stays_parked_at_retry_cap(self):
+        for status in (
+            "NO-VERDICT",
+            "UI-NO-VERDICT",
+            "ERROR",
+            "STACK-DOWN",
+            "FETCH-FAILED",
+            "CI-TIMEOUT",
+            "CI-RED",
+            "MAIN-MOVING",
+        ):
+            with self.subTest(status=status):
+                parked, saved_state = parked_snapshot()
+                parked.record.wake_condition = f"status:{status}"
+                saved_state.update(status=status, retries={OLD_HEAD: self.pc.RETRY_CAP})
+                remote = self.remote_checkpoint(parked, saved_state)
+                selected = {"kind": "pr", "number": PR, "requested": False}
+                with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+                    self.assertEqual(
+                        shared_steps._wake_satisfied(self.ctx, selected, parked),
+                        (True, False),
+                    )
 
     def test_recovery_retry_checkpoint_is_in_remote_resume_scan(self):
         parked, saved_state = self.recovery_retry_snapshot()

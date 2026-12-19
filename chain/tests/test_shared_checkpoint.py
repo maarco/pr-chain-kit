@@ -11,7 +11,7 @@ import unittest
 from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_checkpoint
@@ -1081,6 +1081,9 @@ class SharedCheckpointTest(unittest.TestCase):
             "run-a",
             {"status": "NO-VERDICT", "head": head},
         )
+        ctx.pc.RETRYABLE = ("NO-VERDICT", "UI-NO-VERDICT", "ERROR", "STACK-DOWN",
+                            "FETCH-FAILED", "CI-TIMEOUT", "CI-RED", "MAIN-MOVING")
+        ctx.pc.RETRY_CAP = 3
         with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
             self.assertEqual(
                 shared_steps.finish(ctx, "NO-VERDICT", {"group": "waiting", "means": "review needs retry"}),
@@ -1094,6 +1097,10 @@ class SharedCheckpointTest(unittest.TestCase):
         )
         self.assertEqual(remote_checkpoint.manifest["base_oid"], head)
         self.assertEqual(remote_checkpoint.manifest["workflow_state"]["saved_state"]["status"], "NO-VERDICT")
+        self.assertEqual(
+            remote_checkpoint.manifest["workflow_state"]["saved_state"]["retries"],
+            {head: 1},
+        )
         self.assertEqual(
             git(repo, "worktree", "list", "--porcelain").count("worktree "), 1,
             "final temporary worktree remained registered",
@@ -1123,6 +1130,44 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertIsNotNone(restored)
         self.assertEqual(git(restored.worktree, "rev-parse", "HEAD"), head)
         self.assertEqual(git(restored.worktree, "status", "--porcelain"), "")
+
+    def test_retryable_shared_park_hands_off_at_per_head_cap(self):
+        _, repo, resource, head, _, policy, config_version, authority, info = make_pr_claim_fixture(
+            self.tmp / "retry-cap-remote", 18
+        )
+        ctx, state_path = make_finish_context(
+            self.tmp / "retry-cap-host",
+            repo,
+            authority,
+            resource,
+            policy,
+            info,
+            head,
+            "run-a",
+            {"status": "running", "head": head, "retries": {head: 2}},
+        )
+        ctx.pc.RETRYABLE = ("NO-VERDICT", "UI-NO-VERDICT", "ERROR", "STACK-DOWN",
+                            "FETCH-FAILED", "CI-TIMEOUT", "CI-RED", "MAIN-MOVING")
+        ctx.pc.RETRY_CAP = 3
+        ctx.pc.NEEDS_PERSON_LABEL = "chain/needs-person"
+        ctx.pc.chain_label = Mock()
+
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
+            self.assertEqual(
+                shared_steps.finish(ctx, "NO-VERDICT", {"group": "parked", "means": "review needs retry"}),
+                "NO-VERDICT",
+            )
+
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["retries"], {head: 3})
+        ctx.pc.chain_label.assert_called_once_with(resource.number, "chain/needs-person")
+        checkpoint = shared_checkpoint.read_checkpoint_manifest_for_resource(
+            authority, resource, config_version=config_version
+        )
+        self.assertEqual(
+            checkpoint.manifest["workflow_state"]["saved_state"]["retries"],
+            {head: 3},
+        )
 
     def test_final_review_park_rejects_head_movement_after_ci_read(self):
         import chain_steps
