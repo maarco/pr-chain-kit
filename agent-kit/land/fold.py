@@ -121,7 +121,7 @@ def host_check_slot(name):
     if waiting or number > 1:
         print(f"{name}: acquired host check slot {number}/{slots}", flush=True)
     try:
-        yield
+        yield fd
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
@@ -295,10 +295,11 @@ def configured_checks():
                     break
                 slot_wait_started = time.monotonic()
                 try:
-                    with host_check_slot(c["name"]):
+                    with host_check_slot(c["name"]) as slot_fd:
                         suite_deadline += time.monotonic() - slot_wait_started
                         remaining = suite_deadline - time.monotonic()
-                        first = dev_run(*command_for(path), check=False, env=env, timeout=remaining,
+                        first = dev_run(*command_for(path), check=False, pass_fds=(slot_fd,), env=env,
+                                        timeout=remaining,
                                         merge_output=True)
                     first_output = first.stdout.strip()
                     first_code = first.returncode
@@ -319,10 +320,11 @@ def configured_checks():
                     continue
                 try:
                     slot_wait_started = time.monotonic()
-                    with host_check_slot(c["name"]):
+                    with host_check_slot(c["name"]) as slot_fd:
                         suite_deadline += time.monotonic() - slot_wait_started
                         retry_remaining = c["timeout"]
-                        retry = dev_run(*command_for(path), check=False, env=env, timeout=retry_remaining,
+                        retry = dev_run(*command_for(path), check=False, pass_fds=(slot_fd,), env=env,
+                                        timeout=retry_remaining,
                                         merge_output=True)
                     retry_output = retry.stdout.strip()
                     retry_timeout = retry.returncode == 124
@@ -357,8 +359,9 @@ def configured_checks():
             continue
         cmd = [a for x in c["cmd"] for a in (files if x == "{files}" else [x.replace("{wt}", str(WT))])]
         try:
-            with host_check_slot(c["name"]):
-                t = dev_run(*cmd, check=False, env=env, timeout=c["timeout"], merge_output=True)
+            with host_check_slot(c["name"]) as slot_fd:
+                t = dev_run(*cmd, check=False, pass_fds=(slot_fd,), env=env, timeout=c["timeout"],
+                            merge_output=True)
         except subprocess.TimeoutExpired as exc:
             output = exc.stdout or b""
             out = output.decode(errors="replace") if isinstance(output, bytes) else output
@@ -375,7 +378,7 @@ def configured_checks():
                 if all(not path.is_absolute() and (WT / path).resolve().is_relative_to(WT.resolve())
                        and (WT / path).is_file() for path in paths):
                     retry_bad = []
-                    with host_check_slot(c["name"]):
+                    with host_check_slot(c["name"]) as slot_fd:
                         deadline = time.monotonic() + c["timeout"]
                         for path in paths:
                             remaining = deadline - time.monotonic()
@@ -383,7 +386,7 @@ def configured_checks():
                                 retry_bad.append(f"Rerun {path}: retry time budget exhausted")
                                 continue
                             try:
-                                retry = dev_run("python", "-B", str(path), check=False, env=env,
+                                retry = dev_run("python", "-B", str(path), check=False, pass_fds=(slot_fd,), env=env,
                                                 timeout=remaining, merge_output=True)
                             except subprocess.TimeoutExpired as exc:
                                 output = exc.stdout or b""
@@ -409,9 +412,9 @@ if CFG.merge_checks:
     pys, tests = [], []  # the configured checks replace the Python default
 if pys:
     # Same rule set as CI's standards-check (ci.yml): the base may carry style warnings, so a full ruff run stops on noise.
-    with host_check_slot("ruff"):
+    with host_check_slot("ruff") as slot_fd:
         lint = dev_run("python", "-m", "ruff", "check", "--select", "E9,F63,F7,F82", *pys,
-                       check=False, env=check_env())
+                       check=False, pass_fds=(slot_fd,), env=check_env())
     if lint.returncode:
         bad.append("ruff: " + lint.stdout[-400:])
 # One pytest call per import root: two test folders can both be packages whose top name is `tests`,
@@ -423,9 +426,9 @@ for f in tests:
         d = d.parent
     groups.setdefault(str(d), []).append(f)
 for part in groups.values():
-    with host_check_slot("pytest"):
+    with host_check_slot("pytest") as slot_fd:
         t = dev_run("python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *part,
-                    check=False, env=env, timeout=900)
+                    check=False, pass_fds=(slot_fd,), env=env, timeout=900)
     print("pytest:", t.stdout.strip().splitlines()[-1] if t.stdout.strip() else t.stderr[-300:])
     # pytest exits 5 when no test ran, e.g. after a module-level skip.
     if t.returncode not in (0, 5):
