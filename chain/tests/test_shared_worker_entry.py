@@ -395,6 +395,35 @@ class SharedWorkerEntryTest(unittest.TestCase):
         self.assertEqual((self.outdir / "probes" / "probe.py").read_text(), "ordinary probe")
         self.assertFalse((self.outdir / "probes" / "pytest-root").exists())
 
+    @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
+                         "host review requires the platform's normal read-only wrapper")
+    def test_host_review_survives_a_pytest_temp_tree_in_its_output(self) -> None:
+        """#541: pytest's pytest-of-<user> tree is dropped; any other top-level symlink still rejects the result."""
+        pc = self.pc
+        output = self.outdir / "verdict.md"
+        for link, accepted in (("pytest-of-worker/pytest-current", True), ("notes/current", False)):
+            with self.subTest(link=link):
+                output.unlink(missing_ok=True)
+                script = (
+                    "from pathlib import Path\n"
+                    f"output = Path({str(output)!r})\n"
+                    f"link = output.parent / {link!r}\n"
+                    "link.parent.mkdir()\n"
+                    "(link.parent / 'leftover.txt').write_text('temporary')\n"
+                    "link.symlink_to(Path.cwd(), target_is_directory=True)\n"
+                    "output.write_text('PASS\\n')\n"
+                )
+                with self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable), \
+                     patch.object(pc, "CHECKOUT", self.workspace), \
+                     patch.object(pc, "WT_ROOT", self.workspace.parent), \
+                     patch.object(pc, "wt_for", return_value=self.workspace):
+                    pc._run_shared_agent(
+                        "review", "fixture:model", self.brief, self.workspace, self.outdir,
+                        7, None, None, dict(os.environ), "fixture prompt",
+                    )
+                self.assertEqual(output.exists(), accepted, (self.outdir / "err.txt").read_text())
+                self.assertFalse((self.outdir / link).parent.exists())
+
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"),
                          "entry regression requires Linux bubblewrap")
     def test_live_private_clone_is_checkpointed_then_state_restored(self) -> None:
