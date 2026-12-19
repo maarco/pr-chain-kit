@@ -2702,6 +2702,23 @@ class FoldResource(FoldRed):
     """A merge check failed because the host filesystem ran out of space or quota."""
 
 
+def fold_error_tail(output, limit=3000):
+    """Keep the fold log tail and any per-test result events truncated out of it."""
+    tail = output[-limit:]
+    tail_lines = set(tail.splitlines())
+    events = []
+    for line in output.splitlines():
+        if line in tail_lines:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("stage") == "fold-test-result":
+            events.append(line)
+    return tail + ("\n" if tail and events else "") + "\n".join(events)
+
+
 def fold_resource_error(output):
     """Recognize OS/Git diagnostics, not arbitrary mentions in a failed assertion."""
     return bool(re.search(
@@ -2808,7 +2825,7 @@ def fold(pr, info):
         return None
     if p.returncode == 3:
         sh("git", "-C", str(train), "merge", "--abort")
-        raise FoldRed((p.stdout + p.stderr)[-3000:])
+        raise FoldRed(fold_error_tail(p.stdout + p.stderr))
     raise RuntimeError(f"fold.py failed rc={p.returncode}: {(p.stdout + p.stderr)[-300:]}")
 
 
