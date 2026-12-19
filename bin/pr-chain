@@ -1771,11 +1771,24 @@ def _tracked_symlink_targets(repo):
     return targets
 
 
+def shared_workspace_writable(role, profile, report_only):
+    """A sandbox profile decides by its permission_mode; a profile-less stage decides by its role."""
+    if report_only or role in READ_ONLY_AGENT_ROLES:
+        return False
+    return profile is None or profile.get("permission_mode", "read-only") == "read-write"
+
+
 def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
     if profile is not None:
+        if profile.get("egress_allowlist") is not None:
+            if CFG.runner.get("type") != "container":
+                raise RuntimeError("egress allowlists need the container runner: set [runner].type = 'container' or remove egress_allowlist")
+            if profile.get("writable"):
+                raise RuntimeError("container egress profiles cannot add writable host paths")
+            return cmd
         backend = shutil.which("bwrap") if profile.get("backend") in (None, "auto", "bwrap") else None
         if not backend:
             raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: bubblewrap is unavailable or unsupported")
@@ -1973,6 +1986,12 @@ def _worker_git_root(path):
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
+def _model_auth_failed(rc, log_text):
+    """A failed model CLI whose output reads as a credential problem, including an expired or revoked OAuth token."""
+    return bool(rc and (re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|"
+                                  r"unauthorized|\b401\b)", log_text) or ESCALATION_AUTH_ERROR.search(log_text)))
+
+
 def _shared_agent_failure(role, model, pr, outdir, profile, message, *, auth=False, executable=False):
     text = str(message)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -2005,6 +2024,14 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         runner_config = dict(CFG.runner or {})
         runner_type = str(runner_config.get("type", "local"))
         host_runner = runner_type == "host"
+        egress_allowlist = profile.get("egress_allowlist") if profile else None
+        if egress_allowlist is not None and runner_type != "container":
+            raise WorkerIsolationError("sandbox profile egress_allowlist requires [runner].type = 'container'")
+        if egress_allowlist is not None and command_template(model) is None:
+            raise WorkerIsolationError(
+                f"sandbox profile {profile['name']} uses egress_allowlist, which carries no model credentials; "
+                "use it only for command stages"
+            )
         container_runtime = str(runner_config.get("runtime", "docker"))
         container_template = None
         if runner_type == "container":
@@ -2042,7 +2069,8 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if not Path(brief).expanduser().resolve().is_relative_to(Path(outdir).expanduser().resolve()):
             raise WorkerIsolationError("shared worker brief must be inside its staged output directory")
 
-        credential_names = () if host_runner else _shared_model_credentials(env, profile)
+        credential_names = (() if host_runner or egress_allowlist is not None
+                            else _shared_model_credentials(env, profile))
         command_template_value = command_template(model)
         if host_runner:
             cmd = agent_cmd(model, prompt, brief=brief)
@@ -2077,7 +2105,9 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             raise WorkerIsolationError("worker runtime unavailable: /usr/bin/python3 is required for stage commands")
         read_only_paths = [ROOT / "chain", *map(Path, worker_read_only_paths)]
         network = profile.get("network", True) if profile else True
-        if runner_type == "container" and network is False:
+        if runner_type == "container" and egress_allowlist is not None:
+            worker_network = container_template.network
+        elif runner_type == "container" and network is False:
             worker_network = "none"
         elif runner_type == "container":
             worker_network = container_template.network
@@ -2088,7 +2118,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         sandbox = isolated_command(
             cmd, workspace, env, writable_paths=(outdir,), read_only_paths=read_only_paths,
             cwd=cwd if not report_only else outdir,
-            workspace_writable=not report_only and role not in READ_ONLY_AGENT_ROLES,
+            workspace_writable=shared_workspace_writable(role, profile, report_only),
             network=worker_network, model_credentials=credential_names,
             backend=runner_type if runner_type in ("host", "container") else "bwrap",
             allow_untracked=checkpoint.get("allow_untracked", ()),
@@ -2143,6 +2173,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                         size=container_template.size,
                         tools=container_template.tools,
                         network=worker_network,
+                        egress_allowlist=egress_allowlist,
                         timeout=AGENT_TIMEOUT,
                         stdout=out,
                         stderr=err,
@@ -2206,11 +2237,14 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             sandbox.sync_back(writable_paths={outdir: image_outputs}, overwrite=False)
         log_text = "\n".join((outdir / name).read_text(errors="replace")
                               for name in ("err.txt", "out.jsonl") if (outdir / name).exists())
-        auth_error = bool(rc and re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|unauthorized|\b401\b)", log_text))
+        auth_error = _model_auth_failed(rc, log_text)
         if auth_error:
             sandbox_error = (
                 "provider auth unavailable in the host worker; check the configured CLI sign-in"
                 if host_runner else
+                f"sandbox profile {profile['name']} uses egress_allowlist, which carries no model credentials; "
+                "run a model CLI on a profile without egress_allowlist"
+                if profile and profile.get("egress_allowlist") is not None else
                 "provider auth unavailable inside the isolated worker; configure an explicit model credential for the worker"
             )
         else:
