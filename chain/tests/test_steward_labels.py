@@ -247,7 +247,7 @@ class StewardLabelsTest(unittest.TestCase):
                     runner=gh.run,
                     claim_reader=lambda _kind, _number: False,
                 )
-            except Exception as exc:  # surfaced in the assertion below
+            except (AssertionError, RuntimeError, ValueError) as exc:
                 errors.append(exc)
 
         threads = [threading.Thread(target=run_pass) for _ in range(2)]
