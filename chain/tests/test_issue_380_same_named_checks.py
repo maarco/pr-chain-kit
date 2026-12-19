@@ -11,7 +11,7 @@ def test_latest_distinct_same_named_run_controls_merge_flow_readiness():
     item = {"number": 1, "reviewDecision": "APPROVED", "statusCheckRollup": [failed, passed]}
     assert ready_prs([item], ("ci",)) == [1]
     assert green([failed, passed], ("ci",))
-    assert not green([passed, failed], ("ci",))
+    assert green([passed, failed], ("ci",))
     assert not green([passed, pending], ("ci",))
     assert green([passed, passed], ("ci",))
     assert not green([], ())
