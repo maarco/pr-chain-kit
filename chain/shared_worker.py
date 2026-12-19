@@ -46,11 +46,6 @@ _MODEL_AUTH_ENV = frozenset({
     "GEMINI_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "COHERE_API_KEY",
 })
 _SECRET_FILE = re.compile(r"(?i)(^|[/\\])(?:\.env(?:\.|$)|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)$|.*\.(?:pem|key|p12|pfx))")
-# A source module named secrets.py or credentials.ts holds code; a data file such as secrets.yaml does not (#539).
-_SOURCE_SUFFIXES = frozenset({
-    ".c", ".cc", ".cjs", ".cpp", ".cs", ".go", ".h", ".java", ".js", ".jsx", ".kt", ".mjs", ".php", ".py", ".pyi",
-    ".rb", ".rs", ".swift", ".ts", ".tsx",
-})
 _CONTROLLER_NAMES = frozenset({
     ".git", "control", "claim", "no-gh", "out.jsonl", "err.txt", "pid", "control-hold.json",
     "control-handoff.md", "shared-owner.json", "publisher.json", "worker-state.json", "checkpoint-state.json",
@@ -91,13 +86,18 @@ def _copy_file(source: Path, destination: Path) -> None:
 
 
 def _is_secret_file(path: str) -> bool:
-    """Whether a path's name marks a secret file, beyond the checkpoint's own private-path rules."""
-    name = Path(path).name.lower()
-    if _checkpoint_module()._is_env_template(name):
-        return False
-    if Path(name).suffix in _SOURCE_SUFFIXES and not name.startswith(".env"):
-        return False
-    return bool(_SECRET_FILE.search(path))
+    """Whether a tracked path's name marks a secret file, beyond the checkpoint's own private-path rules.
+
+    Only the final name of an env template or of a secrets.py-style module is exempt; its directories and any key
+    suffix inside the name still count (#539).
+    """
+    checkpoint = _checkpoint_module()
+    parent, _, name = path.rpartition("/")
+    if checkpoint._is_env_template(name):
+        name = ""
+    elif checkpoint._is_source_module(name):
+        name = re.sub(r"(?i)^(?:credentials?|secrets?)\.", "module.", name)
+    return bool(_SECRET_FILE.search(f"{parent}/{name}"))
 
 
 def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
@@ -107,7 +107,7 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
     destination.mkdir(parents=True, exist_ok=True)
     for child in source.iterdir():
         if ((ignore_git and child.name == ".git")
-                or _is_secret_file(child.name)
+                or _SECRET_FILE.search(child.name)
                 or (exclude_controller and child.name in _CONTROLLER_NAMES)):
             continue
         target = destination / child.name

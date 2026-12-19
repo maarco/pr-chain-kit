@@ -16,11 +16,14 @@ import shared_worker
 ORDINARY = (
     ".env.example", ".env.release.example", "web/.env.sample", ".env.template",
     "pkg/src/config/secrets.py", "web/lib/credentials.ts", "web/secrets.service.ts",
+    "web/app/api/secrets/route.ts", "web/components/secrets/secret-form.tsx", "lib/credentials/store.py",
 )
 PRIVATE = (
     ".env", ".env.local", ".env.production", ".envrc", "web/.env", ".env.example.local", ".env.py",
-    "secrets.json", "secrets.yaml", "secrets", "secrets/app.py", "credentials", "credentials.toml", "credentials/x.py",
-    "id_rsa", "certs/server.pem", "certs/server.key", "store.p12", ".ssh/config.py", ".aws/credentials",
+    "secrets.json", "secrets.yaml", "secrets", "secrets/prod.json", "secrets/token", "secrets/.env.py", "credentials",
+    "credentials.toml", "credentials/key.pem", "id_rsa", "certs/server.pem", "certs/server.key", "store.p12",
+    ".ssh/config.py", ".aws/credentials", ".aws/secrets/x.py",
+    "credentials.toml/.env.example", ".env.production/settings.py", "server.key.ts", "secrets.pem.py",
 )
 
 

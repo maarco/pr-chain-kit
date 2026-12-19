@@ -71,6 +71,12 @@ _PRIVATE_COMPONENTS = {
 _PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
 # Committed templates such as .env.example; their content is still scanned for secrets (#539).
 _ENV_TEMPLATE_SUFFIXES = {".example", ".sample", ".template"}
+# secrets.py, credentials.ts and app/secrets/route.ts hold code; a data file such as secrets.yaml does not (#539).
+_SOURCE_SUFFIXES = {
+    ".c", ".cc", ".cjs", ".cpp", ".cs", ".go", ".h", ".java", ".js", ".jsx", ".kt", ".mjs", ".php", ".py", ".pyi",
+    ".rb", ".rs", ".swift", ".ts", ".tsx",
+}
+_SOURCE_DIRECTORIES = {"secrets", "credentials"}
 _SECRET_PATTERNS = (
     # The whole block, so a key body swapped under an inherited header is a new match (#517).
     re.compile(
@@ -232,6 +238,11 @@ def _is_env_template(basename: str) -> bool:
     return name.startswith(".env.") and PurePosixPath(name).suffix in _ENV_TEMPLATE_SUFFIXES
 
 
+def _is_source_module(basename: str) -> bool:
+    name = basename.lower()
+    return PurePosixPath(name).suffix in _SOURCE_SUFFIXES and not name.startswith(".env")
+
+
 def _is_private_path(path: str) -> bool:
     parts = PurePosixPath(path).parts
     lower_parts = tuple(part.lower() for part in parts)
@@ -239,7 +250,8 @@ def _is_private_path(path: str) -> bool:
     joined = "/".join(lower_parts)
     if ".config/gcloud/" in f"/{joined}/":
         return True
-    if any(part in _PRIVATE_COMPONENTS for part in lower_parts):
+    private_parts = _PRIVATE_COMPONENTS.intersection(lower_parts)
+    if private_parts and not (private_parts <= _SOURCE_DIRECTORIES and _is_source_module(basename)):
         return True
     if (
         basename == ".env"
