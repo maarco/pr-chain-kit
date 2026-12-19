@@ -243,6 +243,7 @@ pr-chain path                 # where the kit's own files live
 The title map defaults to `fix` → `bug`, `feat` → `enhancement`, and `docs` → `documentation`. The pass skips excluded items, items with a type label already present, the `steward-hold` label, a blocked label, a live local or shared chain claim, and authors outside `[accounts].authors`. The target label must already exist in the repository. Job 1 uses no model calls; each `act` classification reserves two writes, up to ten writes per pass. The configured model caps (three calls per pass and twelve per day) apply when a later steward job uses a model. GitHub calls are restricted to listing and viewing, adding a label, commenting, closing an issue, and creating an issue.
 
 Configure the interval, caps, map, and each job's `off`, `report`, or `act` mode in `[steward]`. All three job modes default to `report`; this release implements only `type_labels`.
+Within `[steward]`, the `jobs` table selects each job mode; the `hold` key in `[steward.labels]` names the hold label, and the `types` table maps title prefixes to existing repository labels.
 
 ```toml
 [steward]
