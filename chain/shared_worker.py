@@ -1369,15 +1369,23 @@ class ContainerWorkerProcess:
 
 
 def _docker_stop(runtime: str, name: str, env: Mapping[str, str]) -> None:
-    subprocess.run([runtime, "stop", "--time", "1", name], env=dict(env), stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    # A Docker command that outlives its limit is one failed cleanup step: the steps after it still run,
+    # and it does not change the exit code the supervisor already decided.
+    try:
+        subprocess.run([runtime, "stop", "--time", "1", name], env=dict(env), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _docker_remove(runtime: str, name: str, env: Mapping[str, str]) -> bool:
-    result = subprocess.run(
-        [runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False, text=True,
-    )
+    try:
+        result = subprocess.run(
+            [runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False, text=True,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     # Some Docker versions silently return zero for a missing name. Only
     # an actual removal prints the name of the container.
     return result.returncode == 0 and name in result.stdout.splitlines()
@@ -1397,7 +1405,10 @@ def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            child.wait(timeout=3)
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass  # the container sweep below does not depend on reaping the Docker client
     # Docker may finish creating the named container after the CLI exits.
     # Give the daemon time to publish it before the final supervisor sweep.
     for delay in (0.1, 0.2, 0.4, 0.8, 1.6):
@@ -1472,7 +1483,11 @@ def _container_supervisor(spec_path: Path) -> int:
             # unusual daemon/client failure before acknowledging completion.
             _docker_remove(runtime, name, env)
         return result
-    except BaseException:  # noqa: BLE001 -- supervisor must clean up even on interrupts or cancellation
+    except BaseException as exc:  # noqa: BLE001 -- supervisor must clean up even on interrupts or cancellation
+        try:
+            print(f"container supervisor stopped on {type(exc).__name__}; exit 125", file=sys.stderr)
+        except BaseException:  # noqa: BLE001 -- a broken diagnostic stream must not prevent cleanup
+            pass
         if child is not None and child.poll() is None:
             _stop_container_child(child, runtime, name, env)
         else:
