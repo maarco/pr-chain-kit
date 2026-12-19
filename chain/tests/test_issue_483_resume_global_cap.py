@@ -6,6 +6,7 @@ import errno
 import importlib.machinery
 import importlib.util
 import json
+import multiprocessing
 import os
 import shutil
 import tempfile
@@ -35,6 +36,13 @@ def load(name, path):
 
 
 pc = load("prchain_cap_483", ROOT / "bin/pr-chain")
+
+
+def _acquire_slot_in_child(ready):
+    slot = pc.acquire_resume_worker_slot(pc.resume_worker_limit())
+    if slot is not None:
+        ready.set()
+        slot.close()
 
 
 class ResumeGlobalCap(unittest.TestCase):
@@ -144,6 +152,33 @@ class ResumeGlobalCap(unittest.TestCase):
                 item.stop()
         self.assertEqual(ran, [])
         self.assertEqual(results, [(441, "RECOVERY-RETRY"), (443, "RECOVERY-RETRY")])
+
+    def test_lowered_live_limit_counts_workers_holding_higher_slots(self):
+        WORK.mkdir(parents=True, exist_ok=True)
+        BOARD_CONFIG.write_text(json.dumps({"threads": 4}), encoding="utf-8")
+        old_slots = [pc.acquire_resume_worker_slot(4) for _ in range(4)]
+        old_slots[0].close()
+        old_slots[1].close()
+        BOARD_CONFIG.write_text(json.dumps({"threads": 2}), encoding="utf-8")
+        stop = TMP / "lowered-limit-stop"
+        context = multiprocessing.get_context("fork")
+        ready = context.Event()
+        with patch.object(pc, "STOPFILE", stop):
+            child = context.Process(target=_acquire_slot_in_child, args=(ready,))
+            try:
+                child.start()
+                self.assertFalse(
+                    ready.wait(0.3),
+                    "new child acquired a slot while two old workers exceeded the new limit of 2",
+                )
+            finally:
+                stop.touch()
+                child.join(3)
+                for slot in old_slots[2:]:
+                    slot.close()
+                if child.is_alive():
+                    child.terminate()
+        self.assertFalse(child.is_alive(), "child did not stop waiting after STOP")
 
     def test_a_failed_flock_closes_the_slot_handle(self):
         handles = []
