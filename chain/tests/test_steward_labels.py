@@ -191,6 +191,7 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(rows[0]["role"], "steward")
         self.assertEqual(rows[0]["pr"], "i10")
         self.assertEqual(rows[0]["issue"], 10)
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def test_dry_run_writes_no_github_or_local_state(self):
         gh = FakeGitHub(issues=[issue(11, "feat: preview")])

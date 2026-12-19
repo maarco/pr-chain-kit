@@ -41,6 +41,8 @@ class StewardSchedulingTest(unittest.TestCase):
         self.assertEqual(settings["max_writes_per_pass"], 10)
         self.assertEqual(settings["max_model_calls_per_pass"], 3)
         self.assertEqual(settings["max_model_calls_per_day"], 12)
+        self.assertEqual(settings["extra_retries"], 1)
+        self.assertEqual(settings["extra_rounds"], 2)
 
         configured = load_config({"jobs": {"type_labels": "act", "stuck": "off"}}).steward
         self.assertEqual(configured["jobs"], {
