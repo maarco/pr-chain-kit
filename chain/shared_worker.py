@@ -94,7 +94,7 @@ def _is_secret_file(path: str) -> bool:
     checkpoint = _checkpoint_module()
     parent, _, name = path.rpartition("/")
     if checkpoint._is_env_template(name):
-        name = name[len(".env"):]
+        name = ""
     elif checkpoint._is_source_module(name):
         name = re.sub(r"(?i)^(?:credentials?|secrets?)\.", "module.", name)
     return bool(_SECRET_FILE.search(f"{parent}/{name}"))

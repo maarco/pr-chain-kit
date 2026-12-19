@@ -233,14 +233,21 @@ def _safe_relative(value: str) -> str:
     return path.as_posix()
 
 
+def _has_key_suffix(basename: str) -> bool:
+    """Whether a key or keystore suffix appears anywhere in the name, as in .env.jks.example."""
+    return not _PRIVATE_SUFFIXES.isdisjoint(PurePosixPath(basename.lower()).suffixes)
+
+
 def _is_env_template(basename: str) -> bool:
     name = basename.lower()
-    return name.startswith(".env.") and PurePosixPath(name).suffix in _ENV_TEMPLATE_SUFFIXES
+    return (name.startswith(".env.") and PurePosixPath(name).suffix in _ENV_TEMPLATE_SUFFIXES
+            and not _has_key_suffix(name))
 
 
 def _is_source_module(basename: str) -> bool:
     name = basename.lower()
-    return PurePosixPath(name).suffix in _SOURCE_SUFFIXES and not name.startswith(".env")
+    return (PurePosixPath(name).suffix in _SOURCE_SUFFIXES and not name.startswith(".env")
+            and not _has_key_suffix(name))
 
 
 def _is_private_path(path: str) -> bool:
