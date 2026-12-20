@@ -594,6 +594,18 @@ def test_open_window_body_has_no_refs_when_landed_prs_link_no_issues(monkeypatch
     assert not any(line.startswith("Refs #") for line in body.splitlines())
 
 
+def test_open_window_ignores_issue_references_with_too_many_digits(monkeypatch: pytest.MonkeyPatch) -> None:
+    args = _open_window_call(
+        monkeypatch,
+        [1],
+        {1: {"closingIssuesReferences": [], "body": "Refs #" + "9" * 5000}},
+    )
+
+    assert args[:2] == ("pr", "create")
+    body = args[args.index("--body") + 1]
+    assert not any(line.startswith("Refs #") for line in body.splitlines())
+
+
 def test_land_parses_a_body_created_by_open_window(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from merge_flow import land_window
 
