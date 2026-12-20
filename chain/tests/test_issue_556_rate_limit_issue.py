@@ -1,11 +1,14 @@
 """Rate-limited issue recovery must reach claim without taking unrelated work."""
 import re
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import test_shared_intake
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_steps
+import test_shared_intake
 from shared_authority import ClaimLifecycle
 
 
@@ -19,7 +22,7 @@ class IssueRateLimitRecovery(unittest.TestCase):
         self.parked.record.wake_condition = 'status:RECOVERY-RETRY'
         self.parked.record.park_reason = 'GitHub rate limit: paused until 16:08:44 (graphql, secondary)'
         self.parked.record.linked_resources = ()
-        f.pc.LIMIT_WHY = re.compile(r'GitHub rate limit: paused', re.I)
+        f.pc.LIMIT_WHY = re.compile(r'GitHub rate limit: paused', re.IGNORECASE)
         f.ctx.external_entry = 'auto'
         f.ctx.external_context = {'environment_id': 'retry-host', 'run_id': 'retry-run'}
         f.ctx.shared.candidate_pr = None
@@ -55,6 +58,35 @@ class IssueRateLimitRecovery(unittest.TestCase):
         self.parked.record.lifecycle = ClaimLifecycle.WORKING
         self.assertEqual(self.run_selection_and_claim(), 'none')
         f.authority.acquire.assert_not_called()
+
+    def test_reconciliation_refuses_an_unbound_existing_branch(self):
+        f = self.fixture
+        self.assertEqual(self.run_selection_and_claim(), 'issue_acquired')
+        claimed = f.authority.acquire.return_value
+        claimed.record.owned_branch_ref = self.parked.record.owned_branch_ref
+        f.ctx.shared.owner = SimpleNamespace(kind='issue', number=34, snapshot=claimed)
+        f.ctx.shared.verified = True
+        f.pc.shared_existing_issue_pr = Mock(return_value=None)
+        f.pc.CHECKOUT = f.root
+        f.pc.sh = Mock(return_value=SimpleNamespace(
+            stdout='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/other/issue-34-foreign\n'
+        ))
+        self.assertEqual(shared_steps.shared_reconcile(f.ctx, {}), 'unknown')
+        self.assertIn('not bound', f.ctx.why)
+
+    def test_incompatible_checkpoint_remains_parked(self):
+        self.parked.record.checkpoint_oid = 'checkpoint'
+        with patch.object(shared_steps, '_read_remote_checkpoint', side_effect=RuntimeError('incompatible')):
+            self.assertEqual(self.run_selection_and_claim(), 'none')
+        self.fixture.authority.acquire.assert_not_called()
+
+    def test_pending_effect_and_unresolved_handoff_remain_parked(self):
+        for field in ('pending_effect', 'handoff_status'):
+            with self.subTest(field=field):
+                setattr(self.parked.record, field, 'pending')
+                self.assertEqual(self.run_selection_and_claim(), 'none')
+                setattr(self.parked.record, field, None)
+        self.fixture.authority.acquire.assert_not_called()
 
     def test_claim_changed_between_selection_and_claim_cannot_wake(self):
         f = self.fixture
