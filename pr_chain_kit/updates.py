@@ -185,6 +185,8 @@ def _pid_alive(pid: int) -> bool:
         return False
     try:
         os.kill(pid, 0)
+    except OverflowError:
+        return False
     except ProcessLookupError:
         return False
     except PermissionError:

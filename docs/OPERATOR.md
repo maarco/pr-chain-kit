@@ -535,6 +535,7 @@ An enabled managed loop checks the latest stable GitHub release at most every `[
 Invalid, non-positive, or excessively large intervals fall back to six hours; positive intervals below one minute use one minute.
 Even when `[updates] enabled = false`, managed loops and boards still perform check-only discovery (staging the release
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
+Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactive and pruned during managed update checks.
 
 - **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain across all
   loops sharing the managed installation, waits until in-flight chains finish (`active_chains == 0`), activates and
