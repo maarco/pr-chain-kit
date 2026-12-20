@@ -347,11 +347,14 @@ def github_issue_field_mappings(github):
 
 
 def check_github_issue_field_mappings(github, fields):
-    """Return mapping drift errors for the already schema-validated GitHub config."""
+    """Return errors for invalid mappings and mappings that drifted from GitHub fields."""
     by_id = {field["database_id"]: field for field in fields if field["database_id"] is not None}
     field_types = github.get("issue_field_types", {})
     errors = []
     for name, database_id in sorted(github_issue_field_mappings(github).items()):
+        if type(database_id) is not int or database_id < 1:
+            errors.append(f"github.{name}_field_id must be a positive integer")
+            continue
         field = by_id.get(database_id)
         if field is None:
             errors.append(f"github.{name}_field_id={database_id} is unavailable in the visible issue fields")
