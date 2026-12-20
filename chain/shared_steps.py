@@ -1395,16 +1395,25 @@ def _linked_issue_numbers(ctx, pr, *, require_repository=False):
     # GitHub's unqualified Fixes/#N and issue-N references are scoped to this
     # repository. The closingIssuesReferences path above requires an owner in
     # shared mode because it can point at an issue in another repository.
-    found.update(
-        int(value)
-        for value in re.findall(
-            r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)",
-            pr.get("body") or "",
-            re.IGNORECASE,
-        )
-    )
-    found.update(int(value) for value in re.findall(r"\(#(\d+)\)", pr.get("title") or ""))
-    found.update(int(value) for value in re.findall(r"issue-(\d+)", pr.get("headRefName") or ""))
+    for value in re.findall(
+        r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)",
+        pr.get("body") or "",
+        re.IGNORECASE,
+    ):
+        try:
+            found.add(int(value))
+        except ValueError:
+            continue
+    for value in re.findall(r"\(#(\d+)\)", pr.get("title") or ""):
+        try:
+            found.add(int(value))
+        except ValueError:
+            continue
+    for value in re.findall(r"issue-(\d+)", pr.get("headRefName") or ""):
+        try:
+            found.add(int(value))
+        except ValueError:
+            continue
     return found
 
 
