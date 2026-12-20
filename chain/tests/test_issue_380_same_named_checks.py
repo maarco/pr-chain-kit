@@ -49,20 +49,21 @@ def test_newest_check_run_wins_over_older_same_named_status_context():
             {
                 "__typename": "CheckRun",
                 "name": "ci",
-                "conclusion": "FAILURE",
+                "conclusion": "SUCCESS",
+                "createdAt": "2026-12-18T11:00:00Z",
                 "startedAt": "2026-12-18T11:00:00Z",
                 "databaseId": 42,
             },
             {
                 "__typename": "StatusContext",
                 "context": "ci",
-                "state": "SUCCESS",
+                "state": "FAILURE",
                 "createdAt": "2026-12-18T10:00:00Z",
             },
         ],
     }
 
-    assert ready_prs([item], ("ci",)) == []
+    assert ready_prs([item], ("ci",)) == [5]
 
 
 def test_latest_repeated_status_context_stays_newest_after_check_run():
@@ -120,8 +121,8 @@ def test_higher_database_id_breaks_same_timestamp_tie():
     assert ready_prs([item], ("ci",)) == [1]
 
 
-def test_newer_queued_run_uses_creation_time_before_older_run_start_time():
-    from merge_flow import ready_prs
+def test_newer_queued_run_uses_creation_time_over_older_status_context():
+    from merge_flow import latest_results, ready_prs
 
     item = {
         "number": 1,
@@ -129,23 +130,21 @@ def test_newer_queued_run_uses_creation_time_before_older_run_start_time():
         "statusCheckRollup": [
             {
                 "__typename": "CheckRun",
-                "databaseId": 101,
-                "name": "ci",
-                "conclusion": "SUCCESS",
-                "createdAt": "2026-12-18T10:00:00Z",
-                "startedAt": "2026-12-18T11:00:00Z",
-            },
-            {
-                "__typename": "CheckRun",
-                "databaseId": 102,
                 "name": "ci",
                 "conclusion": None,
                 "createdAt": "2026-12-18T10:30:00Z",
                 "startedAt": None,
             },
+            {
+                "__typename": "StatusContext",
+                "context": "ci",
+                "state": "FAILURE",
+                "createdAt": "2026-12-18T10:00:00Z",
+            },
         ],
     }
 
+    assert latest_results(item["statusCheckRollup"]) == {"ci": None}
     assert ready_prs([item], ("ci",)) == []
 
 
@@ -181,7 +180,7 @@ def test_older_queued_run_does_not_mask_newer_success():
 
 
 def test_untimed_run_cannot_override_newer_known_failure():
-    from merge_flow import ready_prs
+    from merge_flow import latest_results, ready_prs
 
     item = {
         "number": 2,
@@ -189,15 +188,13 @@ def test_untimed_run_cannot_override_newer_known_failure():
         "statusCheckRollup": [
             {
                 "__typename": "CheckRun",
-                "databaseId": 101,
                 "name": "ci",
                 "conclusion": "SUCCESS",
                 "createdAt": None,
-                "startedAt": None,
+                "startedAt": "2026-12-18T12:00:00Z",
             },
             {
                 "__typename": "CheckRun",
-                "databaseId": 102,
                 "name": "ci",
                 "conclusion": "FAILURE",
                 "createdAt": "2026-12-18T11:00:00Z",
@@ -206,6 +203,7 @@ def test_untimed_run_cannot_override_newer_known_failure():
         ],
     }
 
+    assert latest_results(item["statusCheckRollup"]) == {"ci": None}
     assert ready_prs([item], ("ci",)) == []
 
 
