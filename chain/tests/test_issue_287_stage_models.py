@@ -31,7 +31,7 @@ check("the escalation agent does not borrow the gate model", 'getattr(a, "gate_m
 check("the addendum agent does not borrow the gate model", '"addendum", a.gate_model' in SCRIPT, False)
 models = json.loads((KIT / "chain/models.json").read_text())
 check("chain/models.json sets every stage", set(models) >= script_roles, True)
-check("chain/models.json keeps the redesign model it had before", models["redesign"], "cmd:codex-sol-high")
+check("chain/models.json defaults every stage to cmd:codex-luna-max", set(models.values()), {"cmd:codex-luna-max"})
 check("the Per Stage page copy does not count six stages", "six stage" in CONFIG_PAGE, False)
 label_col = re.search(r"\.pf dl\{[^}]*grid-template-columns:(\d+)px", CONFIG_PAGE)
 check("profile stage labels fit the longest stage name (addendum)", int(label_col.group(1)) >= 64, True)
