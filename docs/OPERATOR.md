@@ -25,6 +25,8 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
 | Design history and known weak spots | `docs/design.md` |
 
+The `bin/pr-chain` and `bin/worktree-janitor` help options are available before `pr-chain init` creates a configuration.
+
 When `[ui] frontend_dir` is set, stage worktrees with the checkout's lockfile share a cached `npm ci` install.
 Stages with a different lockfile install their own dependencies. Shared installs are stored under the work folder
 and retained when the checkout lockfile changes, so stages already using an older install can finish safely.

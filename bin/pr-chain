@@ -85,7 +85,13 @@ from atomic import write_json_atomic  # noqa: E402  state JSON is written whole 
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
 _hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
-config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
+try:
+    config.ensure_standalone()                     # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
+except SystemExit as error:
+    if ("no configuration yet" not in str(error)
+            or not any(arg in {"-h", "--help"} for arg in sys.argv[1:])):
+        raise
+    config.SHARED_CONFIG = {"workflow": json.loads(config.FLOW_FILE.read_text(encoding="utf-8"))}
 if not _hosted:
     os.environ.setdefault("KIT_AGENT", "pr-chain")
     kit_env_defaults()                             # KIT_* env defaults from the toml, before kit reads them
@@ -1606,7 +1612,7 @@ MODELS_FILE = CFG.models_file  # [paths] models_file or env PR_CHAIN_MODELS_FILE
 def model_defaults():
     """Effective default model per role and where each came from."""
     cfg = {}
-    if MODELS_FILE.exists():
+    if config.CONFIGURED and MODELS_FILE.exists():
         try:
             cfg = json.loads(MODELS_FILE.read_text())
             cfg = cfg["role_models"]
