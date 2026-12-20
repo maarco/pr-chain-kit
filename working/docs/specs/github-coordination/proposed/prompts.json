@@ -1,0 +1,18 @@
+{
+  "templates": {
+    "addendum": "prompts/addendum.md",
+    "build": "prompts/build.md",
+    "escalate-dispute": "prompts/escalate-dispute.md",
+    "escalate": "prompts/escalate.md",
+    "field-guide": "prompts/field-guide.md",
+    "fix": "prompts/fix.md",
+    "redesign": "prompts/redesign.md",
+    "review-fix": "prompts/review-fix.md",
+    "review": "prompts/review.md",
+    "scout": "prompts/scout.md",
+    "ui-review": "prompts/ui-review.md",
+    "screenshot-approval": "prompts/screenshot-approval.md",
+    "issue-preflight": "prompts/issue-preflight.md"
+  },
+  "project_field_guide": "prompts/project-field-guide.md"
+}
