@@ -166,8 +166,9 @@ def main():
         models = json.loads((manifest.parent / "models.json").read_text())
         assert models["role_models"]["review"] == "custom"
         assert models["profiles"]["partial"] == {
-            "review": "custom", "fix": "custom-fix", "gate": "opus", "ui": "opus",
-            "build": "haiku", "scout": "haiku", "redesign": "opus", "escalate": "opus", "addendum": "opus",
+            "review": "custom", "fix": "custom-fix", "gate": "cmd:codex-luna-max", "ui": "cmd:codex-luna-max",
+            "build": "cmd:codex-luna-max", "scout": "cmd:codex-luna-max", "redesign": "cmd:codex-luna-max",
+            "escalate": "cmd:codex-luna-max", "addendum": "cmd:codex-luna-max",
         }, models
         print("partial model profile: ok")
         old.write_text("invalid TOML")

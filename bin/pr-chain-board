@@ -75,8 +75,9 @@ COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a
 PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 RATES_FILE = MODELS_FILE.with_name("rates.json")
 # keep in sync with MODEL_ROLES in bin/pr-chain
-BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
-                  "redesign": "opus", "escalate": "opus", "addendum": "opus"}
+BUILTIN_MODELS = {"review": "cmd:codex-luna-max", "fix": "cmd:codex-luna-max", "gate": "cmd:codex-luna-max",
+                  "ui": "cmd:codex-luna-max", "build": "cmd:codex-luna-max", "scout": "cmd:codex-luna-max",
+                  "redesign": "cmd:codex-luna-max", "escalate": "cmd:codex-luna-max", "addendum": "cmd:codex-luna-max"}
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
