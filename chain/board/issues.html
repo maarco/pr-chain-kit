@@ -207,6 +207,7 @@ function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det
  ${kv('Assignees',d.who.map(esc).join(', ')||'nobody')}
  ${kv('Milestone',esc(d.milestone||''))}
  ${kv('Chain Build',ch?`<span class="${vcls(ch.status||'')}">${low(ch.status)}</span>${ch.pr?` · <a class="link" href="/prs#${ch.pr}">PR #${ch.pr}</a>`:''}`:'never run')}
+ ${ch&&ch.verification?kv('Verification',`${esc(ch.verification.result||'INCONCLUSIVE')} · attempt ${Number(ch.verification.attempt)||0} · ${Number(ch.verification.runs)||0} runs (${Number(ch.verification.passed)||0} passed, ${Number(ch.verification.failed)||0} failed)`):''}
  </dl>${ch&&ch.why?`<dl class="one">${kv('Chain Note',chainNote(ch.why))}</dl>`:''}`;
  $('det').innerHTML=`<h2>Description</h2>${d.body?`<div class="md${bodyOpen?'':' clip'}" id="body">${md(d.body)}</div>`:'<div class="dim">No description.</div>'}
  <h2>Conversation <span><input id="cq" placeholder="Search Comments" value="${esc(cq)}" autocomplete="off" spellcheck="false"><a class="link" id="all">${openC.size?'Collapse All':'Expand All'}</a>${d.thread.length}</span></h2>
