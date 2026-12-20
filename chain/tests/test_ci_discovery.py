@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory(prefix='ci-discovery-') as tmp:
     assert issue_353_modules <= guard.PYTEST_MODULES, issue_353_modules - guard.PYTEST_MODULES
     assert 'test_validate_config_github.py' in guard.PYTEST_MODULES
     assert 'test_issue_379_merge_check_timeout.py' in guard.PYTEST_MODULES
+    assert 'test_issue_496_host_check_slots.py' in guard.PYTEST_MODULES
     lock_test = Path(guard.__file__).parent / 'tests' / 'test_issue_72_board_locks.py'
     assert guard.missing_tests(lock_test.read_text()) == set()
     issue_395_test = Path(guard.__file__).parent / 'tests' / 'test_issue_395_blank_ui_screenshots.py'

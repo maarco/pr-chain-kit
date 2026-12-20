@@ -17,6 +17,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+if __package__:
+    from .container_egress import DockerEgressNetwork
+else:
+    from container_egress import DockerEgressNetwork
+
 
 class RunnerLimitError(RuntimeError):
     """A configured host, instance, lifetime, or spend limit prevents a stage from starting."""
@@ -97,17 +102,29 @@ def _translate_bwrap_binds(command, remote_workspace, protect_workspace, writabl
     return translated
 
 
-def stage_environment(env):
+def stage_environment(env, *, strip_secrets=False):
     """Strip provider credentials before handing an agent environment to any remote machine."""
     blocked = ("AWS_", "AZURE_", "ARM_", "LINODE_", "LKE_", "CLOUD_")
-    return {key: value for key, value in env.items()
-            if key not in {"PR_CHAIN_RUNNER_BRIEF", "PR_CHAIN_RUNNER_OUTPUT_DIR"}
-            and not key.upper().startswith(blocked)
-            and key.upper() not in {"DO_TOKEN", "DO_ACCESS_TOKEN", "DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN",
-                                    "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR",
-                                    "TMPDIR", "TMP", "TEMP",
-                                    "MISE_GLOBAL_CONFIG_FILE", "MISE_CONFIG_DIR", "MISE_DATA_DIR", "MISE_STATE_DIR",
-                                    "MISE_CACHE_DIR"}}
+    result = {key: value for key, value in env.items()
+              if key not in {"PR_CHAIN_RUNNER_BRIEF", "PR_CHAIN_RUNNER_OUTPUT_DIR"}
+              and not key.upper().startswith(blocked)
+              and key.upper() not in {"DO_TOKEN", "DO_ACCESS_TOKEN", "DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN",
+                                     "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR",
+                                     "TMPDIR", "TMP", "TEMP",
+                                     "MISE_GLOBAL_CONFIG_FILE", "MISE_CONFIG_DIR", "MISE_DATA_DIR", "MISE_STATE_DIR",
+                                     "MISE_CACHE_DIR"}}
+    if strip_secrets:
+        secret_suffixes = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_PASS", "_CREDENTIAL")
+        token_prefixes = ("ghp_", "github_pat_", "gho_", "ghs_", "ghu_")
+        secret_names = {"TOKEN", "KEY", "SECRET", "PASSWORD", "PASS", "CREDENTIAL", "APIKEY", "ACCESSKEY",
+                        "AUTH", "AUTHORIZATION", "GIT_ASKPASS", "SSH_AUTH_SOCK"}
+        blocked_proxy = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+        result = {key: value for key, value in result.items()
+                  if not key.upper().endswith(secret_suffixes)
+                  and not str(value).startswith(token_prefixes)
+                  and key.upper() not in secret_names
+                  and key.upper() not in blocked_proxy}
+    return result
 
 
 class SSHTransport:
@@ -255,50 +272,67 @@ class ContainerRunner:
         self.template = template
         self.runtime = runtime
 
-    def run(self, command, workspace, env, timeout, stdout=None, stderr=None):
+    def run(self, command, workspace, env, timeout, stdout=None, stderr=None, *, egress_allowlist=None,
+            workspace_read_only=False):
         workspace = Path(workspace).resolve()
         output_dir = Path(env["PR_CHAIN_RUNNER_OUTPUT_DIR"]).resolve() if env.get("PR_CHAIN_RUNNER_OUTPUT_DIR") else None
         local_brief = Path(env["PR_CHAIN_RUNNER_BRIEF"]).resolve() if env.get("PR_CHAIN_RUNNER_BRIEF") else None
-        with tempfile.TemporaryDirectory() as temp_dir:
-            args = [self.runtime, "run", "--rm", "--network", self.template.network,
-                    "--volume", f"{workspace}:/workspace", "--workdir", "/workspace"]
-            if output_dir:
-                args.extend(["--volume", f"{output_dir}:/pr-chain-output"])
-            args.extend(["--tmpfs", "/tmp/pr-chain-home"])
-            brief_container_path = None
-            if local_brief and not local_brief.is_relative_to(workspace):
-                brief_copy = Path(temp_dir) / "brief.md"
-                brief_copy.write_text(local_brief.read_text().replace(
-                    str(output_dir), "/pr-chain-output") if output_dir else local_brief.read_text())
-                args.extend(["--volume", f"{brief_copy}:/pr-chain-brief:ro"])
-                brief_container_path = "/pr-chain-brief"
-            if self.template.size != "default":
-                args.extend(["--cpus", self.template.size])
-            remote_env = stage_environment(env)
-            if env.get("GH_CONFIG_DIR"):
-                remote_env["GH_CONFIG_DIR"] = "/tmp/pr-chain-no-gh"
-            for key, value in remote_env.items():
-                args.extend(["--env", f"{key}={value}"])
-            args.extend(["--env", "HOME=/tmp/pr-chain-home", "--env", "XDG_CONFIG_HOME=/tmp/pr-chain-home/.config",
-                         "--env", "XDG_DATA_HOME=/tmp/pr-chain-home/.local/share", "--env",
-                         "XDG_CACHE_HOME=/tmp/pr-chain-home/.cache"])
-            mapped = [part.replace(str(workspace), "/workspace") for part in command]
-            if output_dir:
-                mapped = [part.replace(str(output_dir), "/pr-chain-output") for part in mapped]
-            if local_brief and not local_brief.is_relative_to(workspace) and brief_container_path:
-                mapped = [part.replace(str(local_brief), brief_container_path) for part in mapped]
-            protect_workspace = _protects_workspace(command, workspace)
-            if mapped and Path(mapped[0]).name == "bwrap":
-                mapped = _translate_bwrap_binds(
-                    mapped, "/workspace", protect_workspace,
-                    writable_paths=("/pr-chain-output",) if output_dir else (),
-                )
-                mapped = _bind_writable_home(mapped, "/tmp/pr-chain-home")
-            if self.template.tools:
-                checks = "; ".join(f"command -v {shlex.quote(tool)} >/dev/null || exit 127" for tool in self.template.tools)
-                mapped = ["sh", "-lc", f"{checks}; exec \"$@\"", "pr-chain-tools", *mapped]
-            args.extend([self.template.image, *mapped])
-            return subprocess.run(args, timeout=timeout, check=False, stdout=stdout, stderr=stderr).returncode
+        egress = (DockerEgressNetwork(self.runtime, self.template.image, self.template.network, egress_allowlist)
+                  if egress_allowlist is not None else None)
+        worker_name = "pr-chain-stage-" + uuid.uuid4().hex[:20] if egress else None
+        try:
+            network = egress.start() if egress else self.template.network
+            with tempfile.TemporaryDirectory() as temp_dir:
+                args = [self.runtime, "run", "--rm", "--network", network,
+                        "--volume", f"{workspace}:/workspace{':ro' if workspace_read_only else ''}",
+                        "--workdir", "/workspace"]
+                if worker_name:
+                    args.extend(("--name", worker_name))
+                if egress:
+                    args.extend(("--dns", "127.0.0.1"))
+                if output_dir:
+                    args.extend(["--volume", f"{output_dir}:/pr-chain-output"])
+                args.extend(["--tmpfs", "/tmp/pr-chain-home"])
+                brief_container_path = None
+                if local_brief and not local_brief.is_relative_to(workspace):
+                    brief_copy = Path(temp_dir) / "brief.md"
+                    brief_copy.write_text(local_brief.read_text().replace(
+                        str(output_dir), "/pr-chain-output") if output_dir else local_brief.read_text())
+                    args.extend(["--volume", f"{brief_copy}:/pr-chain-brief:ro"])
+                    brief_container_path = "/pr-chain-brief"
+                if self.template.size != "default":
+                    args.extend(["--cpus", self.template.size])
+                remote_env = stage_environment(env, strip_secrets=egress is not None)
+                if env.get("GH_CONFIG_DIR"):
+                    remote_env["GH_CONFIG_DIR"] = "/tmp/pr-chain-no-gh"
+                for key, value in remote_env.items():
+                    args.extend(["--env", f"{key}={value}"])
+                if egress:
+                    egress.add_proxy_environment(args)
+                args.extend(["--env", "HOME=/tmp/pr-chain-home", "--env", "XDG_CONFIG_HOME=/tmp/pr-chain-home/.config",
+                             "--env", "XDG_DATA_HOME=/tmp/pr-chain-home/.local/share", "--env",
+                             "XDG_CACHE_HOME=/tmp/pr-chain-home/.cache"])
+                mapped = [part.replace(str(workspace), "/workspace") for part in command]
+                if output_dir:
+                    mapped = [part.replace(str(output_dir), "/pr-chain-output") for part in mapped]
+                if local_brief and not local_brief.is_relative_to(workspace) and brief_container_path:
+                    mapped = [part.replace(str(local_brief), brief_container_path) for part in mapped]
+                protect_workspace = _protects_workspace(command, workspace)
+                if mapped and Path(mapped[0]).name == "bwrap":
+                    mapped = _translate_bwrap_binds(
+                        mapped, "/workspace", protect_workspace,
+                        writable_paths=("/pr-chain-output",) if output_dir else (),
+                    )
+                    mapped = _bind_writable_home(mapped, "/tmp/pr-chain-home")
+                if self.template.tools:
+                    checks = "; ".join(f"command -v {shlex.quote(tool)} >/dev/null || exit 127" for tool in self.template.tools)
+                    mapped = ["sh", "-lc", f"{checks}; exec \"$@\"", "pr-chain-tools", *mapped]
+                args.extend([self.template.image, *mapped])
+                return subprocess.run(args, timeout=timeout, check=False, stdout=stdout, stderr=stderr).returncode
+        finally:
+            if egress:
+                egress.stop_worker(worker_name)
+                egress.close(stderr=stderr)
 
 
 class CloudProvider:

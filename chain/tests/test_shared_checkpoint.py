@@ -610,6 +610,32 @@ class SharedCheckpointTest(unittest.TestCase):
 
         self.assertEqual(restored.manifest["stage"], "BUILD")
 
+    def test_checkpoint_saved_before_the_formula_change_resumes_without_adoption(self):
+        """#540: the version formula dropped check names; an unchanged configuration must still match."""
+        manifest = {"settings": {"accounts": {"checks": ["test (3.11)"], "merger": "bot"}, "limits": {"rounds": 4}}}
+        changed = {"settings": {"accounts": {"checks": ["test (3.11)"], "merger": "other"}, "limits": {"rounds": 4}}}
+        old_version = hashlib.sha256(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        ).hexdigest()
+        self.assertNotEqual(old_version, shared_steps.checkpoint_config_version(manifest))
+        repo = make_repo(self.tmp / "formula-upgrade")
+        checkpoint = capture_checkpoint(
+            repo, repository=self.resource.repository, resource=self.resource, generation="generation-1",
+            run_id="run-1", stage="BUILD", config_version=old_version,
+        )
+
+        def restore(config):
+            ctx = SimpleNamespace(pc=SimpleNamespace(WORK=self.tmp), shared=SimpleNamespace(config=config))
+            return validate_checkpoint(
+                repo, checkpoint.commit_oid, repository=self.resource.repository, resource=self.resource,
+                generation="generation-1", run_id="run-1",
+                config_version=shared_steps._checkpoint_config_version_for_resource(ctx, self.resource),
+            )
+
+        self.assertEqual(restore(manifest).manifest["stage"], "BUILD")
+        with self.assertRaises(shared_checkpoint.CheckpointConfigurationMismatch):
+            restore(changed)
+
     def test_operator_adoption_restores_checkpoint_saved_with_legacy_fingerprint(self):
         repo = make_repo(self.tmp / "legacy-required-check-change")
         resource = self.resource

@@ -69,6 +69,14 @@ _PRIVATE_COMPONENTS = {
     "known_hosts",
 }
 _PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+# Committed templates such as .env.example; their content is still scanned for secrets (#539).
+_ENV_TEMPLATE_SUFFIXES = {".example", ".sample", ".template"}
+# secrets.py, credentials.ts and app/secrets/route.ts hold code; a data file such as secrets.yaml does not (#539).
+_SOURCE_SUFFIXES = {
+    ".c", ".cc", ".cjs", ".cpp", ".cs", ".go", ".h", ".java", ".js", ".jsx", ".kt", ".mjs", ".php", ".py", ".pyi",
+    ".rb", ".rs", ".swift", ".ts", ".tsx",
+}
+_SOURCE_DIRECTORIES = {"secrets", "credentials"}
 _SECRET_PATTERNS = (
     # The whole block, so a key body swapped under an inherited header is a new match (#517).
     re.compile(
@@ -225,6 +233,23 @@ def _safe_relative(value: str) -> str:
     return path.as_posix()
 
 
+def _has_key_suffix(basename: str) -> bool:
+    """Whether a key or keystore suffix appears anywhere in the name, as in .env.jks.example."""
+    return not _PRIVATE_SUFFIXES.isdisjoint(PurePosixPath(basename.lower()).suffixes)
+
+
+def _is_env_template(basename: str) -> bool:
+    name = basename.lower()
+    return (name.startswith(".env.") and PurePosixPath(name).suffix in _ENV_TEMPLATE_SUFFIXES
+            and not _has_key_suffix(name))
+
+
+def _is_source_module(basename: str) -> bool:
+    name = basename.lower()
+    return (PurePosixPath(name).suffix in _SOURCE_SUFFIXES and not name.startswith(".env")
+            and not _has_key_suffix(name))
+
+
 def _is_private_path(path: str) -> bool:
     parts = PurePosixPath(path).parts
     lower_parts = tuple(part.lower() for part in parts)
@@ -232,11 +257,12 @@ def _is_private_path(path: str) -> bool:
     joined = "/".join(lower_parts)
     if ".config/gcloud/" in f"/{joined}/":
         return True
-    if any(part in _PRIVATE_COMPONENTS for part in lower_parts):
+    private_parts = _PRIVATE_COMPONENTS.intersection(lower_parts)
+    if private_parts and not (private_parts <= _SOURCE_DIRECTORIES and _is_source_module(basename)):
         return True
     if (
         basename == ".env"
-        or basename.startswith(".env.")
+        or (basename.startswith(".env.") and not _is_env_template(basename))
         or basename in {".envrc", "env.secret"}
     ):
         return True
@@ -960,7 +986,7 @@ def _load_artifact(
     resource: Mapping[str, Any] | None,
     generation: str | None,
     run_id: str | None,
-    config_version: str | None,
+    config_version: str | tuple[str, ...] | None,
     exclusions: Iterable[str],
     max_file_bytes: int,
     max_total_bytes: int,
@@ -1050,7 +1076,8 @@ def _load_artifact(
         raise CheckpointIntegrityError(
             "checkpoint run ID does not match the confirmed record"
         )
-    if config_version is not None and manifest["config_version"] != config_version:
+    accepted = (config_version,) if isinstance(config_version, str) else config_version
+    if accepted is not None and manifest["config_version"] not in accepted:
         raise CheckpointConfigurationMismatch(
             "checkpoint configuration version does not match"
         )
@@ -1104,7 +1131,7 @@ def validate_checkpoint(
     resource: Any,
     generation: str,
     run_id: str,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1150,7 +1177,7 @@ def restore_checkpoint(
     resource: Any,
     generation: str,
     run_id: str,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1223,7 +1250,7 @@ def restore_for_resource(
     destination: str | Path,
     *,
     worktree_root: str | Path,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1351,7 +1378,7 @@ def read_checkpoint_manifest_for_resource(
     authority: Any,
     resource: Any,
     *,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,

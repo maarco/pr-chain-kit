@@ -66,6 +66,7 @@ def main():
         assert carried["profiles"]["partial"] == {**carried["role_models"], "fix": "profile-model"}
         settings = json.loads((new / "settings.json").read_text(encoding="utf-8"))
         assert settings["repo"]["slug"] == "fixture/example" and "models_file" not in settings["paths"]
+        assert settings.get("runner") == {"type": "host"}, settings.get("runner")
         result = run([*cli, "validate-config", str(manifest)], env)
         assert result.returncode == 0 and "Valid" in result.stdout, (result.stdout, result.stderr)
         assert old.is_file(), "the old file is left in place"

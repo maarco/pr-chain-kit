@@ -358,21 +358,31 @@ def test_ready_prs_without_names_require_every_reported_check() -> None:
 
 
 def test_a_rerun_that_failed_beats_an_earlier_success_with_the_same_name() -> None:
-    def run(state: str, at: str) -> dict[str, str]:
-        return {"__typename": "CheckRun", "name": "tests", "conclusion": state, "startedAt": at}
+    def run(state: str, at: str, run_id: int) -> dict[str, str | int]:
+        return {
+            "__typename": "CheckRun",
+            "name": "tests",
+            "conclusion": state,
+            "startedAt": at,
+            "databaseId": run_id,
+        }
 
     items = [
         {
             "number": 1,
             "isDraft": False,
             "reviewDecision": "APPROVED",
-            "statusCheckRollup": [run("SUCCESS", "2026-11-27T10:00:00Z"), run("FAILURE", "2026-11-27T11:00:00Z")],
+            "statusCheckRollup": [
+                run("SUCCESS", "2026-11-27T10:00:00Z", 101), run("FAILURE", "2026-11-27T11:00:00Z", 102)
+            ],
         },
         {
             "number": 2,
             "isDraft": False,
             "reviewDecision": "APPROVED",
-            "statusCheckRollup": [run("FAILURE", "2026-11-27T10:00:00Z"), run("SUCCESS", "2026-11-27T11:00:00Z")],
+            "statusCheckRollup": [
+                run("FAILURE", "2026-11-27T10:00:00Z", 201), run("SUCCESS", "2026-11-27T11:00:00Z", 202)
+            ],
         },
     ]
 
@@ -580,6 +590,18 @@ def test_open_window_body_lists_distinct_linked_issues_in_ascending_order(
 def test_open_window_body_has_no_refs_when_landed_prs_link_no_issues(monkeypatch: pytest.MonkeyPatch) -> None:
     args = _open_window_call(monkeypatch, [1, 2])
 
+    body = args[args.index("--body") + 1]
+    assert not any(line.startswith("Refs #") for line in body.splitlines())
+
+
+def test_open_window_ignores_issue_references_with_too_many_digits(monkeypatch: pytest.MonkeyPatch) -> None:
+    args = _open_window_call(
+        monkeypatch,
+        [1],
+        {1: {"closingIssuesReferences": [], "body": "Refs #" + "9" * 5000}},
+    )
+
+    assert args[:2] == ("pr", "create")
     body = args[args.index("--body") + 1]
     assert not any(line.startswith("Refs #") for line in body.splitlines())
 

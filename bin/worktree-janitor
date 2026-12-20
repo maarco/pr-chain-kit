@@ -33,6 +33,12 @@ try:
     from config import CFG as _CONF  # defaults come from pr-chain.toml; CLI flags still win
     config.ensure_standalone()
     SLUG = _CONF.slug
+except SystemExit as error:
+    if ("no configuration yet" not in str(error)
+            or not any(arg in {"-h", "--help"} for arg in sys.argv[1:])):
+        raise
+    _CONF = None
+    SLUG = os.environ.get("KIT_REPO", "owner/name")
 except Exception:
     _CONF = None
     SLUG = os.environ.get("KIT_REPO", "owner/name")

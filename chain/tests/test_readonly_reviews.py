@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import types
+from unittest.mock import patch
 
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="pr-chain-readonly-review-"))
@@ -150,6 +151,32 @@ try:
     check("dirty UI worktree is preserved", (pc.wt_for(ui_dir) / "unauthorized-ui.py").exists(), True)
     check("dirty UI verdict is preserved under an invalidated name", bool(list(ui_dir.glob("ui-verdict.rejected-*.md"))), True)
     check("dirty UI verdict has no reusable proof", pc.has_readonly_proof(ui_dir, ui_head), False)
+
+    # Egress profiles are container-only: any other runner must raise instead of dropping --unshare-net.
+    egress_profile = {"name": "egress", "writable": (), "network": False, "egress_allowlist": ("api.example.com",),
+                      "permission_mode": "read-only", "backend": "auto", "home": "inherit", "env_allowlist": None}
+    with patch.object(pc.CFG, "runner", {"type": "host"}):
+        try:
+            pc.readonly_agent_command("review", ["agent"], output, profile=egress_profile)
+            egress_error = None
+        except RuntimeError as exc:
+            egress_error = str(exc)
+    check("egress profile outside the container runner raises", "container" in (egress_error or ""), True)
+    with patch.object(pc.CFG, "runner", {"type": "container"}):
+        check("egress profile inside the container runner passes the command through",
+              pc.readonly_agent_command("review", ["agent"], output, profile=egress_profile), ["agent"])
+
+    # A sandbox profile decides shared-worker writes by its permission_mode; a profile-less stage keeps the role rule.
+    check("profile-less build stage has a writable workspace", pc.shared_workspace_writable("build", None, False), True)
+    check("profile-less reviewer workspace stays read-only", pc.shared_workspace_writable("review", None, False), False)
+    check("read-only profile makes a build workspace read-only",
+          pc.shared_workspace_writable("build", {"permission_mode": "read-only"}, False), False)
+    check("read-write profile makes a build workspace writable",
+          pc.shared_workspace_writable("build", {"permission_mode": "read-write"}, False), True)
+    check("read-write profile never makes a reviewer workspace writable",
+          pc.shared_workspace_writable("review", {"permission_mode": "read-write"}, False), False)
+    check("report-only stage workspace is never writable",
+          pc.shared_workspace_writable("build", {"permission_mode": "read-write"}, True), False)
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

@@ -1,6 +1,7 @@
 """Split configuration uses the same files in the CLI and board."""
 import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -93,6 +94,30 @@ class TestManifest(unittest.TestCase):
                 self.write("workflow", workflow)
                 with self.assertRaisesRegex(ValueError, key):
                     shared_config.load_manifest(self.manifest)
+
+    def test_large_workflow_limit_is_reported_without_traceback(self):
+        workflow = json.loads((self.dir / "workflow.json").read_text())
+        workflow["limits"]["max_rounds"]["value"] = 10**1000
+        self.write("workflow", workflow)
+
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "bin/pr-chain-check-config"), str(self.manifest)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Configuration check failed: workflow.limits.max_rounds", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_large_base_age_is_rejected_as_config_error(self):
+        settings = json.loads((self.dir / "settings.json").read_text())
+        settings.setdefault("land", {})["max_base_age_hours"] = 10**1000
+        self.write("settings", settings)
+
+        with self.assertRaisesRegex(SystemExit, r"settings \[land\] max_base_age_hours"):
+            config.configure_standalone()
 
     def test_environment_discovery_configuration_is_validated_before_git(self):
         supported = json.loads((ROOT / "docs/specs/github-coordination/proposed/environments.json").read_text())
@@ -245,6 +270,7 @@ class TestManifest(unittest.TestCase):
             settings["paths"] = {"work": "/another/installation"}
             settings["repo"]["checkout"] = "/another/checkout"
             settings["tools"] = {"gh": "/bin/gh"}
+            settings["runner"] = {"type": "host"}
             manifest["environments"]["records"] = [{"id": "new-worker"}]
             self.assertEqual(checkpoint_config_version(manifest), original)
             settings["repo"]["default_branch"] = "release"
@@ -344,6 +370,14 @@ class TestManifest(unittest.TestCase):
         models = shared_config.read_object(p)
         self.assertEqual(models["profiles"]["example"]["review"], "cmd:example")
         self.assertEqual(models["role_models"]["review"], "cmd:second")
+
+    def test_issue_field_mapping_rejects_boolean_id_before_matching_numeric_fields(self):
+        errors = shared_config.check_github_issue_field_mappings(
+            {"claim_field_id": True, "issue_field_types": {"claim": "text"}},
+            [{"database_id": 1, "type": "text"}],
+        )
+
+        self.assertEqual(errors, ["github.claim_field_id must be a positive integer"])
 
 
 if __name__ == "__main__":
