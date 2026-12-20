@@ -37,6 +37,7 @@ The `pr-chain init` prompt accepts comma-separated names or a JSON array (with o
 `chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
 entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.14)"]'`.
 `chain/merge_flow.py --prs` accepts a comma-separated list of positive PR numbers and reports malformed lists as a usage error.
+When opening a merge window, merge-flow ignores issue references from landed PR bodies that cannot be converted to issue numbers.
 
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
