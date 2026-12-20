@@ -117,3 +117,61 @@ def test_higher_database_id_breaks_same_timestamp_tie():
     item = {"number": 1, "reviewDecision": "APPROVED", "statusCheckRollup": [newer_success, older_failure]}
 
     assert ready_prs([item], ("ci",)) == [1]
+
+
+def test_newer_queued_run_uses_creation_time_before_older_run_start_time():
+    from merge_flow import ready_prs
+
+    item = {
+        "number": 1,
+        "reviewDecision": "APPROVED",
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "databaseId": 101,
+                "name": "ci",
+                "conclusion": "SUCCESS",
+                "createdAt": "2026-12-18T10:00:00Z",
+                "startedAt": "2026-12-18T11:00:00Z",
+            },
+            {
+                "__typename": "CheckRun",
+                "databaseId": 102,
+                "name": "ci",
+                "conclusion": None,
+                "createdAt": "2026-12-18T10:30:00Z",
+                "startedAt": None,
+            },
+        ],
+    }
+
+    assert ready_prs([item], ("ci",)) == []
+
+
+def test_untimed_run_cannot_override_newer_known_failure():
+    from merge_flow import ready_prs
+
+    item = {
+        "number": 2,
+        "reviewDecision": "APPROVED",
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "databaseId": 101,
+                "name": "ci",
+                "conclusion": "SUCCESS",
+                "createdAt": None,
+                "startedAt": None,
+            },
+            {
+                "__typename": "CheckRun",
+                "databaseId": 102,
+                "name": "ci",
+                "conclusion": "FAILURE",
+                "createdAt": "2026-12-18T11:00:00Z",
+                "startedAt": "2026-12-18T11:01:00Z",
+            },
+        ],
+    }
+
+    assert ready_prs([item], ("ci",)) == []
