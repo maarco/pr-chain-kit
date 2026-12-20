@@ -227,8 +227,6 @@ def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
 
         if all(check.get("createdAt") is not None for check in events):
             time_key = "createdAt"
-        elif is_check_runs and all(check.get("createdAt") is None and check.get("startedAt") is not None for check in events):
-            time_key = "startedAt"
         else:
             latest[name] = None
             continue
