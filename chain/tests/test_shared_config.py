@@ -370,6 +370,14 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(models["profiles"]["example"]["review"], "cmd:example")
         self.assertEqual(models["role_models"]["review"], "cmd:second")
 
+    def test_issue_field_mapping_rejects_boolean_id_before_matching_numeric_fields(self):
+        errors = shared_config.check_github_issue_field_mappings(
+            {"claim_field_id": True, "issue_field_types": {"claim": "text"}},
+            [{"database_id": 1, "type": "text"}],
+        )
+
+        self.assertEqual(errors, ["github.claim_field_id must be a positive integer"])
+
 
 if __name__ == "__main__":
     unittest.main()
