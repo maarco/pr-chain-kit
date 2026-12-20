@@ -85,6 +85,8 @@ def parse_required_checks(
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
+            if any(not check.strip() for check in parsed):
+                raise ValueError("Required CI check names must not be empty or whitespace-only.")
             return tuple(parsed)
         if strict_json:
             raise ValueError("Required CI checks must be a JSON array of check names (strings).")
@@ -242,8 +244,10 @@ class Cfg:
             self.checks = parse_required_checks(raw_checks)
         else:
             configured_checks = acc.get("checks", [])
-            if not isinstance(configured_checks, list) or any(not isinstance(check, str) for check in configured_checks):
-                raise SystemExit("settings accounts.checks must be an array of check names (strings)")
+            if not isinstance(configured_checks, list) or any(
+                not isinstance(check, str) or not check.strip() for check in configured_checks
+            ):
+                raise SystemExit("settings accounts.checks must be an array of non-blank check names (strings)")
             self.checks = tuple(configured_checks)
 
         if standalone:
