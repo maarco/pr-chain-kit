@@ -175,3 +175,20 @@ def test_untimed_run_cannot_override_newer_known_failure():
     }
 
     assert ready_prs([item], ("ci",)) == []
+
+
+def test_started_at_does_not_order_runs_without_ids_or_creation_times():
+    from merge_flow import ready_prs
+
+    item = {
+        "number": 77,
+        "reviewDecision": "APPROVED",
+        "statusCheckRollup": [
+            {"__typename": "CheckRun", "name": "ci", "conclusion": "FAILURE",
+             "createdAt": None, "startedAt": "2026-12-18T11:00:00Z"},
+            {"__typename": "CheckRun", "name": "ci", "conclusion": "SUCCESS",
+             "createdAt": None, "startedAt": "2026-12-18T12:00:00Z"},
+        ],
+    }
+
+    assert ready_prs([item], ("ci",)) == []
