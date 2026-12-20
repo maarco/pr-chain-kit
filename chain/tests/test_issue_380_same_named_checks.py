@@ -149,6 +149,37 @@ def test_newer_queued_run_uses_creation_time_before_older_run_start_time():
     assert ready_prs([item], ("ci",)) == []
 
 
+def test_older_queued_run_does_not_mask_newer_success():
+    from merge_flow import ready_prs
+
+    item = {
+        "number": 1,
+        "isDraft": False,
+        "reviewDecision": "APPROVED",
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "databaseId": 101,
+                "name": "tests",
+                "conclusion": None,
+                "status": "QUEUED",
+                "createdAt": "2026-12-18T10:00:00Z",
+                "startedAt": None,
+            },
+            {
+                "__typename": "CheckRun",
+                "databaseId": 102,
+                "name": "tests",
+                "conclusion": "SUCCESS",
+                "createdAt": "2026-12-18T11:00:00Z",
+                "startedAt": "2026-12-18T11:01:00Z",
+            },
+        ],
+    }
+
+    assert ready_prs([item], ("tests",)) == [1]
+
+
 def test_untimed_run_cannot_override_newer_known_failure():
     from merge_flow import ready_prs
 
