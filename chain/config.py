@@ -432,6 +432,8 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             raise ValueError(f"shared config destination already exists: {destination}")
+        # Legacy TOML setups executed agent CLIs directly on the host with host sign-ins.
+        settings.setdefault("runner", {"type": "host"})
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".legacy-config-") as scratch:
             manifest = shared_config.create_manifest(Path(scratch) / "config", ROOT, settings)
             target = manifest.parent / "models.json"
