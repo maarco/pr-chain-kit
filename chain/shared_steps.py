@@ -1191,6 +1191,8 @@ def _read_candidate_claim(ctx, kind, number):
             return "ready", snapshot, resource
         if _is_handoff_retry_park(snapshot):
             return "handoff_retry", snapshot, resource
+        if _limit_park(ctx, snapshot):
+            return "ready", snapshot, resource
         return "unavailable", snapshot, resource
     if lifecycle in ("complete", "transferring"):
         return "unavailable", snapshot, resource
@@ -1494,6 +1496,7 @@ def _first_available(ctx, kind, rows):
                     _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
                     and ctx.pc.local_issue_reconsiderable(row["number"])
                 )
+                or _issue_rate_limit_wakes(ctx, snapshot)
             ):
                 continue
         if snapshot and kind == "issue" and any(
@@ -1652,6 +1655,28 @@ def _limit_park(ctx, snapshot):
                 and limit.search(_record_value(snapshot, "park_reason") or ""))
 
 
+def _issue_rate_limit_wakes(ctx, snapshot):
+    """Recheck an issue's exact parked claim and GitHub before retrying a limit."""
+    if (snapshot is None or snapshot.record.resource.kind.value != "issue"
+            or _claim_lifecycle(snapshot) != "waiting" or not _limit_park(ctx, snapshot)
+            or _record_value(snapshot, "pending_effect") is not None
+            or _record_value(snapshot, "handoff_status") is not None):
+        return False
+    try:
+        current, _ = _confirmed_waiting_revision(
+            ctx, snapshot, "status:RECOVERY-RETRY", require_checkpoint=False
+        )
+        if current is None:
+            return False
+        issue = ctx.pc.gh_json(
+            "issue", "view", str(snapshot.record.resource.number), "-R", ctx.pc.REPO,
+            "--json", "number,state",
+        )
+        return issue.get("number") == snapshot.record.resource.number and issue.get("state") == "OPEN"
+    except Exception:  # noqa: BLE001 -- unavailable authority or GitHub keeps the claim parked
+        return False
+
+
 def _machine_park_wakes(ctx, selected, snapshot, state):
     """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
 
@@ -1684,6 +1709,9 @@ def _wake_satisfied(ctx, selected, snapshot):
     if lifecycle != "waiting":
         return False, False
     condition = _record_value(snapshot, "wake_condition")
+    if (_limit_park(ctx, snapshot) and snapshot.record.resource.kind.value == "issue"
+            and not _is_handoff_retry_park(snapshot)):
+        return True, _issue_rate_limit_wakes(ctx, snapshot)
     if not condition:
         return False, False
     cooldown = re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition)
@@ -2183,6 +2211,10 @@ def _acquire(ctx, kind, number):
         "claim_id_utc_ms": int(time.time() * 1000),
     }
     branch = selected.get("branch")
+    if kind == "issue" and old is not None and _limit_park(ctx, old):
+        bound = _record_value(old, "owned_branch_ref")
+        if bound and bound.startswith("refs/heads/"):
+            branch = selected["branch"] = bound.removeprefix("refs/heads/")
     if kind == "pr":
         info = ctx.pc.pr_info(number, fresh=True)
         if info.get("state") != "OPEN" or not ctx.pc.is_our_author((info.get("author") or {}).get("login")):
