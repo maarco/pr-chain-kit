@@ -175,3 +175,29 @@ def test_untimed_run_cannot_override_newer_known_failure():
     }
 
     assert ready_prs([item], ("ci",)) == []
+
+
+def test_started_at_alone_does_not_prove_which_run_is_newest():
+    from merge_flow import ready_prs
+
+    # A CheckRun can wait in the queue and start after a newer run.
+    item = {
+        "number": 77,
+        "reviewDecision": "APPROVED",
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "name": "ci",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-12-18T12:00:00Z",
+            },
+            {
+                "__typename": "CheckRun",
+                "name": "ci",
+                "conclusion": "FAILURE",
+                "startedAt": "2026-12-18T11:00:00Z",
+            },
+        ],
+    }
+
+    assert ready_prs([item], ("ci",)) == []
