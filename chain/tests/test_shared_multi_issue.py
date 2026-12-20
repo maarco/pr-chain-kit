@@ -221,6 +221,15 @@ class SharedMultiIssueTests(unittest.TestCase):
             _linked_issue_numbers(ctx, row, require_repository=True), {51, 54}
         )
 
+    def test_shared_links_ignore_issue_references_with_too_many_digits(self):
+        ctx = SimpleNamespace(pc=SimpleNamespace(REPO=self.repo))
+        row = {
+            "closingIssuesReferences": [],
+            "body": "Fixes #54 and Fixes #" + "9" * 5000,
+        }
+
+        self.assertEqual(_linked_issue_numbers(ctx, row, require_repository=True), {54})
+
     def _issue_handoff_context(self, issue_snapshot, pr, pr_snapshot, authority):
         owner = SimpleNamespace(
             authority=authority,
