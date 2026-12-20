@@ -2101,6 +2101,18 @@ def shared_select(ctx, args):
         and not _resting_claim_wake_satisfied(ctx, selected, snapshot)
     ):
         return "none"
+    if (
+        snapshot is not None
+        and _claim_lifecycle(snapshot) == "waiting"
+        and ctx.external_entry == "resume"
+        and not selected.get("requested")
+    ):
+        # A park whose wake is not due is not a failed claim; the claim step would only refuse it again.
+        wake = _wake_satisfied(ctx, selected, snapshot)
+        if not wake[1]:
+            ctx.why = f"PR #{number} waits for {_record_value(snapshot, 'wake_condition') or 'its wake condition'}"
+            return "build_disabled"
+        selected["wake"] = (snapshot, wake)
     return "pr"
 
 
@@ -2242,7 +2254,10 @@ def _acquire(ctx, kind, number):
     resource = selected.get("resource") or _resource(ctx, kind, number)
     authority = _authority(ctx)
     old = selected.get("snapshot")
-    allow_released, wake_satisfied = _wake_satisfied(ctx, selected, old)
+    cached = selected.get("wake")
+    allow_released, wake_satisfied = (
+        cached[1] if cached and cached[0] is old else _wake_satisfied(ctx, selected, old)
+    )
     env_id, run_id = _run_identity(ctx)
     kwargs = {
         "expected_oid": getattr(old, "oid", None),
