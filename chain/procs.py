@@ -43,7 +43,10 @@ def pid_alive(pid):
     if isinstance(pid, str):
         if not pid.isascii() or not pid.isdecimal():
             return False
-        pid = int(pid)
+        try:
+            pid = int(pid)
+        except ValueError:
+            return False
     elif isinstance(pid, bool) or not isinstance(pid, int):
         return False
     if pid <= 0:
