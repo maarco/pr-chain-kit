@@ -270,6 +270,7 @@ class TestManifest(unittest.TestCase):
             settings["paths"] = {"work": "/another/installation"}
             settings["repo"]["checkout"] = "/another/checkout"
             settings["tools"] = {"gh": "/bin/gh"}
+            settings["runner"] = {"type": "host"}
             manifest["environments"]["records"] = [{"id": "new-worker"}]
             self.assertEqual(checkpoint_config_version(manifest), original)
             settings["repo"]["default_branch"] = "release"

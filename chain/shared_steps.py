@@ -191,17 +191,21 @@ def _run_identity(ctx):
     return ctx.shared.run_identity
 
 
-def checkpoint_config_version(manifest, *, with_checks=False):
+def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False):
     """Fingerprint shared recovery policy independently of controller installation paths.
 
     with_checks gives the value v0.1.17 and earlier saved, which also counted the required check names.
+    with_runner gives the value v0.1.20 and earlier saved, which also counted the local runner backend.
     """
     data = deepcopy(manifest)
     environments = data.get("environments")
     if isinstance(environments, dict):
         environments.pop("records", None)
     settings = data.setdefault("settings", {})
-    for section in ("paths", "board", "notify", "updates", "compute"):
+    pop_sections = ("paths", "board", "notify", "updates", "compute")
+    if not with_runner:
+        pop_sections = (*pop_sections, "runner")
+    for section in pop_sections:
         settings.pop(section, None)
     for section, keys in {
         "repo": ("checkout", "python"),
@@ -277,6 +281,7 @@ def _safe_saved_state(ctx):
         "stuck_lifts",
         "stuck_head",
         "retries",
+        "chain_label",
         "land_tries",
         "land_fixes",
         "gate_at",
@@ -475,11 +480,11 @@ def _activate(ctx, kind, number, snapshot):
 
 def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
     if owner.kind == "repository" or ctx.pc.DRY:
-        return
+        return False
     try:
         from shared_visibility import Visibility
     except ImportError:
-        return
+        return False
     github = ctx.shared.config.get("github", {})
     heartbeat = event_id.startswith("heartbeat:")
     if heartbeat:
@@ -487,7 +492,7 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
         now = time.monotonic()
         if now - getattr(owner, "last_progress_comment", 0) < cadence:
             if not any(key.endswith("_field_id") and value is not None for key, value in github.items()):
-                return
+                return False
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
     try:
@@ -496,9 +501,10 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
         # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
         # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
         ctx.pc.log(f"visibility event {event_id[:60]} skipped: {exc}")
-        return
+        return False
     if heartbeat and message:
         owner.last_progress_comment = now
+    return True
 
 
 def _publish_checkpoint_from_worktree(ctx, owner, path, *, pinned_head=None):
@@ -917,8 +923,13 @@ def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
 
 
 def accepted_checkpoint_config_versions(manifest):
-    """Versions a saved checkpoint may carry under this configuration: today's formula, then v0.1.17's (#540)."""
-    return (checkpoint_config_version(manifest), checkpoint_config_version(manifest, with_checks=True))
+    """Versions a saved checkpoint may carry under this configuration: current plus legacy formulas (#540)."""
+    return tuple(dict.fromkeys((
+        checkpoint_config_version(manifest),
+        checkpoint_config_version(manifest, with_runner=True),
+        checkpoint_config_version(manifest, with_checks=True),
+        checkpoint_config_version(manifest, with_checks=True, with_runner=True),
+    )))
 
 
 def _checkpoint_config_version_for_resource(ctx, resource):
@@ -1532,8 +1543,12 @@ def preview_prs(pc):
             reason = "excluded by PR eligibility or saved workflow state"
         else:
             state, snap, _ = _read_candidate_claim(ctx, "pr", row["number"])
-            if snap and (state not in ("ready", "stale") or _claim_lifecycle(snap) == "waiting"):
+            if snap and state not in ("ready", "stale"):
                 reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
+            elif snap and _claim_lifecycle(snap) == "waiting":
+                selected = {"kind": "pr", "number": row["number"], "requested": False}
+                if not _resting_claim_wake_satisfied(ctx, selected, snap):
+                    reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
         row.update(owner=reason, size=row["additions"] + row["deletions"],
                    ui=any(pc.UI_RE.search(file["path"]) for file in row["files"]))
     return prs
@@ -1681,9 +1696,9 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
 
     A start by number or a moved head wakes a retryable state. A GitHub rate limit also ends by itself: a fresh PR read
-    that succeeds shows that it is over (#546).
+    that succeeds shows that it is over (#546). Other retryable states retry automatically at the same head up to
+    RETRY_CAP, then wait for a person to remove chain/needs-person or push a new head (#547).
     """
-    # ponytail: no automatic retry at the same head for the other states; claims mode keeps no retry count yet (#547).
     parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
     limited = _limit_park(ctx, snapshot)
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
@@ -1693,11 +1708,36 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     if selected.get("requested") is True:
         return True
     try:
-        current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
+        info = ctx.pc.pr_info(selected["number"], fresh=True)
+        current_head = ctx.pc.branch_head(info)
     except Exception:  # noqa: BLE001 -- GitHub does not answer yet
         return False
+    if limited:
+        return True
     saved_head = state.get("head")
-    return limited or (bool(saved_head and current_head) and current_head != saved_head)
+    if bool(saved_head and current_head) and current_head != saved_head:
+        return True
+    if parked == "STACK-DOWN" and not getattr(ctx.pc, "UI_STACK", None):
+        return False
+    limit = getattr(ctx.pc, "RETRY_CAP", None)
+    if type(limit) is not int or limit <= 0 or not isinstance(current_head, str) or not current_head:
+        return False
+    retries = state.get("retries")
+    tried = retries.get(current_head, 0) if isinstance(retries, dict) else 0
+    if type(tried) is not int or tried < 0:
+        tried = 0
+    if tried < limit:
+        return True
+    needs_label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", None)
+    if (
+        needs_label
+        and state.get("chain_label") == needs_label
+        and isinstance(info, dict)
+        and "labels" in info
+        and needs_label not in _label_names(info)
+    ):
+        return True
+    return False
 
 
 def _wake_satisfied(ctx, selected, snapshot):
@@ -2386,10 +2426,11 @@ def _restore(ctx, kind):
         ctx.shared.gate_evidence = dict(workflow_state.get("gate_evidence") or {})
         counts = workflow_state.get("counts")
         saved_state = workflow_state.get("saved_state")
+        restart_statuses = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
         if (
             kind == "pr"
             and isinstance(saved_state, dict)
-            and saved_state.get("status") == "RESTING"
+            and saved_state.get("status") in restart_statuses
         ):
             ctx.counts.clear()
         elif isinstance(counts, dict):
@@ -2986,12 +3027,13 @@ def shared_resume_dispatch(ctx, args):
         return "unknown"
     restored = getattr(ctx.shared, "restored_state", {}) or {}
     restored_saved = restored.get("saved_state")
+    restart_statuses = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
     if isinstance(restored_saved, dict) and (
-        not state or restored_saved.get("status") == "RESTING"
+        not state or restored_saved.get("status") in restart_statuses
     ):
         state = restored_saved
     counts = restored.get("counts")
-    if state.get("status") == "RESTING":
+    if state.get("status") in restart_statuses:
         ctx.counts.clear()
     elif isinstance(counts, dict):
         for name, value in counts.items():
@@ -3032,7 +3074,7 @@ def shared_resume_dispatch(ctx, args):
     ctx.prev = state
     ctx.shared.resume_status = state.get("status")
     status = state.get("status")
-    if status == "RESTING":
+    if status in restart_statuses:
         ctx.counts.clear()
         ctx.pc.set_state(ctx.pr, **state)
         return "new_pr"
@@ -3099,6 +3141,37 @@ def _land_stopped_state_fields(ctx):
         current = 0
     tries[head] = current + 1
     return {"head": head, "land_tries": tries}
+
+
+def _retryable_state_fields(ctx):
+    """Count a machine-caused shared end state against the per-head retry cap (#547)."""
+    state = {}
+    try:
+        state_path = ctx.pc.state_path(ctx.pr)
+        if state_path.exists():
+            value = json.loads(state_path.read_text())
+            if isinstance(value, dict):
+                state.update(value)
+    except (OSError, ValueError):
+        pass
+    restored = getattr(ctx.shared, "restored_state", {}) or {}
+    saved = restored.get("saved_state") if isinstance(restored, dict) else None
+    if isinstance(saved, dict):
+        state.update(saved)
+    previous = getattr(ctx, "prev", None)
+    if isinstance(previous, dict):
+        state.update(previous)
+    st0 = getattr(ctx, "st0", None)
+    if isinstance(st0, dict):
+        state.update(st0)
+    head = getattr(ctx, "head", None) or getattr(ctx, "first_head", None) or state.get("head")
+    if not isinstance(head, str) or not head:
+        return {}
+    retries = state.get("retries")
+    current = retries.get(head, 0) if isinstance(retries, dict) else 0
+    if type(current) is not int or current < 0:
+        current = 0
+    return {"head": head, "retries": {head: current + 1}}
 
 
 def _resting_state_fields(ctx):
@@ -3175,7 +3248,22 @@ def finish(ctx, status, end):
             )
             _deactivate(ctx)
             return "CLAIMED"
-        progress_stage = {
+        retryable = owner.kind == "pr" and status in getattr(ctx.pc, "RETRYABLE", ())
+        state_fields = {}
+        if owner.kind == "pr":
+            state_fields = (
+                _land_stopped_state_fields(ctx)
+                if status == "LAND-STOPPED"
+                else _resting_state_fields(ctx)
+                if status == "RESTING"
+                else _retryable_state_fields(ctx)
+                if retryable
+                else {}
+            )
+        retry_cap = getattr(ctx.pc, "RETRY_CAP", None)
+        tried = max((state_fields.get("retries") or {}).values(), default=0) if retryable else 0
+        retry_cap_hit = retryable and type(retry_cap) is int and retry_cap > 0 and tried >= retry_cap
+        progress_stage = "needs_person" if retry_cap_hit else {
             "AWAIT-HUMAN": "human_gate",
             "WAITING-CI": "ci",
             "WAITING-PR": "resting",
@@ -3189,23 +3277,19 @@ def finish(ctx, status, end):
             "CI-HEAD-MOVED": "ci",
             "LAND-STOPPED": "land",
         }.get(status, "complete")
-        _visibility(
+        vis_ok = _visibility(
             ctx,
             owner,
             f"complete:{owner.generation}:{status}",
             stage=progress_stage,
             message=f"shared run ended with {status}: {why[:200]}",
         )
+        if retryable:
+            needs_label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
+            state_fields["chain_label"] = needs_label if (retry_cap_hit and vis_ok) else ""
         # Existing local state and ledger remain useful on this host. The shared claim itself is the durable lifecycle
         # record; a publisher projection is a separate operation and must not be guessed on ambiguous responses.
         if owner.kind == "pr":
-            state_fields = (
-                _land_stopped_state_fields(ctx)
-                if status == "LAND-STOPPED"
-                else _resting_state_fields(ctx)
-                if status == "RESTING"
-                else {}
-            )
             ctx.pc.set_state(
                 owner.number,
                 status=status,
