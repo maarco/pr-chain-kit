@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "files": {
+    "settings": "settings.json",
+    "workflow": "workflow.json",
+    "models": "models.json",
+    "prompts": "prompts.json",
+    "github": "github.json",
+    "approval": "approval.json",
+    "environments": "environments.json",
+    "security": "security.json"
+  }
+}
