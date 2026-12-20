@@ -19,6 +19,7 @@ def _load_modules():
 def main():
     procs, updates = _load_modules()
     assert procs.pid_alive("9" * 100) is False
+    assert procs.pid_alive("9" * 5000) is False
 
     with tempfile.TemporaryDirectory(prefix="oversized-pid-") as work:
         root = pathlib.Path(work) / "managed"
