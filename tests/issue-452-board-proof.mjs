@@ -8,25 +8,26 @@ const boardRoot = resolve(root, 'chain/board');
 const pageHtml = await readFile(resolve(boardRoot, 'issues.html'), 'utf8');
 const now = new Date().toISOString().slice(0, 19);
 const cases = [
-  {n: 101, title: 'Cannot reproduce with fingerprint', why: 'builder said: BLOCKED cannot reproduce', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: null, retries_left: 2, cooldown_seconds: 0}},
+  {n: 101, title: 'Independently verified issue', why: 'independent verification did not reproduce the issue', labels: ['status/needs-repro'], retry: {on_issue_edit: false, on_main_change: false, auto_retry: false, retries_left: 0}, verification: {result: 'NOT REPRODUCED', attempt: 2, runs: 20, passed: 20, failed: 0}},
   {n: 102, title: 'Cannot reproduce without fingerprint', why: 'builder said: BLOCKED cannot reproduce', retry: {on_issue_edit: true, on_main_change: true, main_change_hours: 24, retries_left: 2, cooldown_seconds: 0}},
   {n: 103, title: 'Ruff failure', why: 'builder said: ruff check failed', retry: {on_issue_edit: false, on_main_change: false, main_change_hours: null, retries_left: 0, cooldown_seconds: 0}},
   {n: 104, title: 'Already built', why: '', retry: null},
 ];
 const issues = cases.map(item => ({
-  n: item.n, title: item.title, author: 'reporter', state: 'OPEN', reason: '', labels: [], who: [], at: now,
+  n: item.n, title: item.title, author: 'reporter', state: 'OPEN', reason: '', labels: item.labels || [], who: [], at: now,
   created: now, closed: null, prs: [], chain: item.n === 104 ? 'PR-OPENED' : 'BUILD-FAILED', chain_why: item.why,
-  detail: {n: item.n, title: item.title, author: 'reporter', state: 'OPEN', labels: [], who: [], at: now, created: now,
+  detail: {n: item.n, title: item.title, author: 'reporter', state: 'OPEN', labels: item.labels || [], who: [], at: now, created: now,
     url: `https://example.invalid/issues/${item.n}`, body: 'A seeded issue for the board proof.', thread: [], prs: [], tok: 0, usd: 0,
     milestone: '', chain: item.n === 104 ? {status: 'PR-OPENED', why: '', updated: now} : {
-      status: 'BUILD-FAILED', why: 'independent verification did not reproduce the issue', updated: now, retry: {on_issue_edit:false,on_main_change:false,auto_retry:false}, verification: {result:'NOT REPRODUCED', attempt:2, runs:20, passed:20, failed:0},
+      status: 'BUILD-FAILED', why: item.why, updated: now, retry: item.retry, verification: item.verification,
     }},
 }));
 const proofScript = `<script>
 const checkBoardProof=()=>{
- const rows=[...document.querySelectorAll('.row')],filter=document.querySelector('#tools a[data-f="failed"]'),box=document.querySelector('.at');
- const text=document.querySelector('#det')?.textContent||'';
- const ok=text.includes('NOT REPRODUCED')&&text.includes('20 runs')&&text.includes('20 passed');
+ const header=document.querySelector('#dh');
+ const verification=[...(header?.querySelectorAll('dl div')||[])].find(row=>row.querySelector('dt')?.textContent==='Verification');
+ const text=verification?.querySelector('dd')?.textContent||'';
+ const ok=header?.querySelector('h1 .num')?.textContent==='#101'&&text.includes('NOT REPRODUCED')&&text.includes('20 runs (20 passed, 0 failed)')&&header.textContent.includes('status/needs-repro')&&header.textContent.includes('will not retry this issue automatically');
  if(ok){document.body.dataset.proof='pass';clearInterval(boardProofTimer)}
 };
 const boardProofTimer=setInterval(checkBoardProof,50);
