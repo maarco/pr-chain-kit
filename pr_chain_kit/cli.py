@@ -124,7 +124,21 @@ def output(*argv):
         p = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    return (getattr(p, "stdout", None) or "").strip() if p.returncode == 0 else ""
+    return text_of(p)
+
+
+def text_of(p):
+    out = getattr(p, "stdout", None)
+    return out.strip() if getattr(p, "returncode", 1) == 0 and isinstance(out, str) else ""
+
+
+def gh_run(*argv):
+    """One gh call through the kit's runner (the rate-limit guard); None when it cannot start."""
+    import github  # chain/ is on sys.path by the time init calls this
+    try:
+        return github.run(argv, timeout=20)
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError, subprocess.SubprocessError, github.Limited):  # detection is best effort: a failed read is an empty value, never a crash
+        return None
 
 
 def parse_init(args):
@@ -159,21 +173,21 @@ def detect(opts):
     head = output(*git, "symbolic-ref", "refs/remotes/origin/HEAD") if git else ""
     branch = opts.default_branch or head.removeprefix("refs/remotes/origin/")
     if not branch and slug:
-        branch = output("gh", "api", f"repos/{slug}", "--jq", ".default_branch")
+        branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch"))
     branch = branch or "main"
-    author = opts.author or output("gh", "api", "user", "--jq", ".login")
-    status = output("gh", "auth", "status")
+    author = opts.author or text_of(gh_run("api", "user", "--jq", ".login"))
+    status = text_of(gh_run("auth", "status"))
     others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
     required, seen = [], []
     if slug:
         try:
-            rules = json.loads(output("gh", "api", f"repos/{slug}/rules/branches/{branch}") or "[]")
+            rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{branch}")) or "[]")
             required = [c["context"] for rule in rules if rule.get("type") == "required_status_checks"
                         for c in rule["parameters"]["required_status_checks"]]
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
         if not required:
-            names = output("gh", "api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name")
+            names = text_of(gh_run("api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name"))
             seen = sorted(set(names.splitlines()))
     return {"repo": slug, "checkout": checkout, "default_branch": branch, "author": author,
             "other_accounts": others, "checks": list(dict.fromkeys(required)), "seen_checks": seen}
