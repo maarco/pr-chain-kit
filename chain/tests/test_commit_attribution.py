@@ -15,7 +15,8 @@ TMP = Path(tempfile.mkdtemp(prefix="attribution-"))
 atexit.register(shutil.rmtree, TMP, True)
 os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(TMP / "work"))
 sys.path.insert(0, str(ROOT / "chain"))
-from ruff_gate import attribution, install_hook
+ruff_gate = importlib.import_module("ruff_gate")
+attribution, install_hook = ruff_gate.attribution, ruff_gate.install_hook
 
 loader = importlib.machinery.SourceFileLoader("chain_attribution", str(ROOT / "bin/pr-chain"))
 chain = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

@@ -65,7 +65,7 @@ def staged_findings(root, command):
 
 
 # Agent commits are public text and carry no co-author, generated-by or session footer.
-ATTRIBUTION = re.compile(r"(?im)^\W*(?:co-authored-by:|generated (?:with|by) \W*(?:claude|codex|copilot|cursor|gemini|\[)|claude-session:).*$")
+ATTRIBUTION = re.compile(r"(?im)^\W*(?:co-authored-by:|generated (?:with|by) .+|claude-session:).*$")
 
 
 def attribution(message):
