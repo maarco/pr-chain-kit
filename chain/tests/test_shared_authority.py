@@ -358,6 +358,7 @@ class SharedAuthorityTest(unittest.TestCase):
             self.auth_a.acquire(resource, "host-a", f"pr-run-{resource.number}")
         observer = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
         self.auth_b.missed_heartbeat_count = 3
+        observer.missed_heartbeat_count = 3
         initial = self.auth_b.observe_staleness(self.issue)
         for elapsed in (5, 10):
             self.clock_b.value = elapsed
