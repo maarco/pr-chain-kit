@@ -24,6 +24,14 @@ def main():
         assert path.is_file(), f"{name} is missing"
         text = path.read_text(encoding="utf-8")
         assert not [w for w in REQUIRED if w not in text], (name, [w for w in REQUIRED if w not in text])
+        if name == ".github/pull_request_template.md":
+            changes_fragment_rule = (
+                "A user-visible change adds `changes/<issue>.<added|changed|fixed>.md`; "
+                "`CHANGELOG.md` is not edited"
+            )
+            obsolete_changelog_rule = "`CHANGELOG.md` has a line under `## [Unreleased]`"
+            assert changes_fragment_rule in text, "kit template must require a changes/ fragment"
+            assert obsolete_changelog_rule not in text, "kit template still requires a CHANGELOG.md edit"
         # an unfilled template must not satisfy the gate; a filled one must
         assert not dod._has_fix_brief(text), f"{name}: the unfilled template passes the gate"
         assert not dod._linked_issue_numbers(text), f"{name}: the unfilled template links an issue"
