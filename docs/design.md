@@ -59,7 +59,7 @@ costs 10-20 minutes, an addendum 3.
   The prompts tell agents this: be right, not safe.
 - A verdict written before the newest prompt edit is retired and the head judged again
   (`judged_by_current_rules`): the rules it was judged by have changed.
-- Identical findings twice, or a fixer with nothing usable, rests the PR instead of burning rounds.
+- Identical findings twice, or a fixer that ran but produced nothing usable, rests the PR instead of burning rounds. A fixer worker that cannot start goes to `RECOVERY-RETRY` and does not spend a rest.
 - Red CI goes to the fixer BEFORE any review; a test the base also fails is rerun once
   (`main_flake_rerun`), not fixed.
 - Unrelated findings (defects on main the PR does not touch) never fail a verdict; they are filed as
