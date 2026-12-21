@@ -1,0 +1,1156 @@
+"""Shared intake chooses among available resources before starting workers."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_steps
+from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
+
+
+class SharedIntakeTest(unittest.TestCase):
+    def test_failed_issue_wakes_only_with_changed_evidence_and_same_claim(self):
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.linked_resources = ()
+        self.ctx.external_entry = "auto"
+        self.ctx.external_context = {}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34}
+        self.pc.local_issue_reconsiderable = Mock(return_value=False)
+        self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "unavailable")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+        self.pc.local_issue_reconsiderable.return_value = True
+        self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "ready")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, True))
+        self.assertEqual(shared_steps._first_available(self.ctx, "issue", [{"number": 34}]), {"number": 34})
+        parked.record.pending_effect = "unresolved"
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+
+    def test_build_error_cooldown_is_shared_and_wakes_automatically(self):
+        workflow = json.loads((Path(__file__).resolve().parents[2] / "docs/specs/github-coordination/proposed/workflow.json").read_text())
+        self.assertEqual(workflow["end_states"]["BUILD-ERROR"]["group"], "waiting")
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.wake_condition = "build-error-until:2000"
+        parked.record.linked_resources = ()
+        self.ctx.external_entry = "auto"
+        self.ctx.external_context = {}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34}
+        with patch("shared_steps.time.time", return_value=1999):
+            self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "unavailable")
+            self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+            self.assertIsNone(shared_steps._first_available(self.ctx, "issue", [{"number": 34}]))
+            self.ctx.shared.issue_snapshot = parked
+            self.assertEqual(shared_steps._explicit_issue_pick_outcome(self.ctx, 34, "unavailable"), "unavailable")
+            self.assertIn("retry cooldown", self.ctx.why)
+        with patch("shared_steps.time.time", return_value=2000):
+            self.assertEqual(shared_steps._read_candidate_claim(self.ctx, "issue", 34)[0], "ready")
+            self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, True))
+            self.assertEqual(shared_steps._first_available(self.ctx, "issue", [{"number": 34}]), {"number": 34})
+
+    def test_preflight_wait_wakes_only_after_related_pr_closes(self):
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.wake_condition = "preflight-pr:25"
+        self.pc.pr_info = Mock(return_value={"state": "OPEN"})
+        state, _, _ = shared_steps._read_candidate_claim(self.ctx, "issue", 34)
+        self.assertEqual(state, "unavailable")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, False))
+        self.pc.pr_info.return_value = {"state": "CLOSED"}
+        state, _, _ = shared_steps._read_candidate_claim(self.ctx, "issue", 34)
+        self.assertEqual(state, "ready")
+        self.assertEqual(shared_steps._wake_satisfied(self.ctx, self.ctx.shared.selected, parked), (True, True))
+
+    def test_automatic_selector_reconsiders_preflight_wait_after_pr_closes(self):
+        parked = self.explicit_parked_issue(checkpoint_oid=None)
+        parked.record.wake_condition = "preflight-pr:25"
+        parked.record.linked_resources = ()
+        self.ctx.external_entry = "auto"
+        self.ctx.external_context = {}
+        self.add_issue(34, "ready")
+        self.pc.pr_info = Mock(return_value={"state": "OPEN"})
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.pc.pr_info.return_value = {"state": "CLOSED"}
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 34)
+
+    def test_stale_deadline_requires_a_fresh_observation(self):
+        observation = SimpleNamespace(last_observed_monotonic=99, ready_at_monotonic=100)
+        self.assertFalse(shared_steps._is_stale(observation))
+        observation.last_observed_monotonic = 100
+        self.assertTrue(shared_steps._is_stale(observation))
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.prs, self.issues, self.claims = [], [], {}
+        self.pc = SimpleNamespace(
+            REPO="sample/example", BLOCK_LABELS=set(), CFG=SimpleNamespace(branch="main"),
+            is_our_author=lambda _: True, exclusion=lambda *_: None, batch_pr_reason=lambda *_: None, state_path=lambda n: self.root / str(n),
+            excluded_issues=dict, build_history=dict, local_issue_work=lambda *args, **kwargs: None,
+            local_issue_reconsiderable=lambda number: False,
+            linked_issues=lambda pr: pr.get("links", []), NO_BUILD=self.root / "NO-BUILD",
+            gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues),
+        )
+        self.pc.STOPFILE = self.root / "STOP"
+        self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
+                     "priority_order": ["high", "low"], "tie_breakers": ["oldest_issue_number"]}
+        self.select = {"urgent_issue_priorities": ["high"]}
+        nodes = {"shared_pick_issue": {"settings": self.pick}, "shared_select": {"settings": self.select},
+                 "shared_scout": {"settings": {}}}
+        self.authority = Mock()
+        self.authority.read.side_effect = self.claims.get
+        self.authority.observe_staleness.return_value = None
+        state = SimpleNamespace(enabled=True, workflow={"nodes": nodes}, authority=self.authority, selected=None,
+                                config={}, verification_delay=10)
+        self.ctx = SimpleNamespace(pc=self.pc, shared=state, external_entry="auto", external_context={}, node="shared_select")
+
+    def add_issue(self, n, *labels):
+        self.issues.append({"number": n, "labels": list(labels)})
+
+    def add_pr(self, n, *labels, links=()):
+        self.prs.append({
+            "number": n,
+            "baseRefName": self.pc.CFG.branch,
+            "isCrossRepository": False,
+            "labels": list(labels),
+            "author": {"login": "worker"},
+            "closingIssuesReferences": [
+                {"number": issue, "repository": {"nameWithOwner": self.pc.REPO}}
+                for issue in links
+            ],
+        })
+
+    def test_shared_picker_requires_affirmative_same_repository_and_base(self):
+        self.add_pr(12, "low")
+        row = self.prs[0]
+        self.assertTrue(shared_steps._pr_is_candidate(self.ctx, row))
+        for drift in ({"baseRefName": "release/other"}, {"baseRefName": None},
+                      {"isCrossRepository": True}, {"isCrossRepository": None}):
+            with self.subTest(drift=drift):
+                self.assertFalse(shared_steps._pr_is_candidate(self.ctx, {**row, **drift}))
+
+    def occupy(self, kind, n):
+        key = ResourceIdentity(self.pc.REPO, kind, n)
+        self.claims[key] = SimpleNamespace(record=SimpleNamespace(lifecycle=ClaimLifecycle.WORKING,
+                                                                  pending_effect=None, linked_resources=()))
+        return key
+
+    def test_reopened_pr_is_selectable_on_host_that_observed_its_closure(self):
+        self.add_pr(350)
+        head = "a" * 40
+        self.prs[0].update(state="OPEN", headRefOid=head)
+        state_path = self.pc.state_path(350)
+        state_path.write_text(json.dumps({"status": "CLOSED", "head": head}))
+        self.pc.NO_BUILD.touch()
+        selected = shared_steps._choose(self.ctx)
+        self.assertIsNotNone(selected)
+        self.assertEqual((selected["kind"], selected["number"]), ("pr", 350))
+
+        for state in ("CLOSED", "MERGED", None):
+            with self.subTest(state=state):
+                self.prs[0]["state"] = state
+                self.assertIsNone(shared_steps._choose(self.ctx))
+        self.prs[0]["state"] = "OPEN"
+        state_path.write_text('{"status":"CLOSED","operator_stopped":true}')
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        state_path.write_text('{"status":"CLOSED"}')
+        self.occupy(ResourceKind.PR, 350)
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+    def test_automatic_selector_claims_resting_pr_after_backoff(self):
+        self.add_pr(470, "low")
+        head = "a" * 40
+        self.prs[0].update(
+            state="OPEN", headRefOid=head, headRefName="feature"
+        )
+        self.pc.state_path(470).write_text(
+            json.dumps({"status": "RESTING", "head": head, "rest_until": 0})
+        )
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 470)
+        self.claims[resource] = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="resting-generation",
+                wake_condition="status:RESTING",
+                pending_effect=None,
+                checkpoint_oid="resting-checkpoint",
+            ),
+            oid="resting-oid",
+        )
+        self.pc.pr_info = Mock(
+            return_value={"state": "OPEN", "headRefOid": head}
+        )
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], 470)
+
+    def add_resting_pr(self, number, current_head, saved_head, rest_until):
+        self.add_pr(number, "low")
+        self.prs[-1].update(
+            state="OPEN", headRefOid=current_head, headRefName="feature"
+        )
+        self.pc.state_path(number).write_text(
+            json.dumps(
+                {"status": "RESTING", "head": saved_head, "rest_until": rest_until}
+            )
+        )
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        self.claims[resource] = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation=f"resting-generation-{number}",
+                wake_condition="status:RESTING",
+                pending_effect=None,
+                checkpoint_oid="resting-checkpoint",
+            ),
+            oid=f"resting-oid-{number}",
+        )
+        self.pc.pr_info = Mock(
+            return_value={"state": "OPEN", "headRefOid": current_head}
+        )
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+    def test_automatic_selector_leaves_resting_pr_inside_backoff_alone(self):
+        head = "b" * 40
+        self.add_resting_pr(471, head, head, 9_999_999_999)
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "none")
+
+    def test_automatic_selector_wakes_resting_pr_when_head_changes(self):
+        self.add_resting_pr(472, "c" * 40, "b" * 40, 9_999_999_999)
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], 472)
+
+    def test_auto_woken_resting_pr_is_claimed_with_satisfied_wake(self):
+        head = "e" * 40
+        self.add_resting_pr(474, head, head, 0)
+        self.pc.DRY = False
+        self.pc.pr_info.return_value.update(
+            {
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "author": {"login": "worker"},
+                "isCrossRepository": False,
+            }
+        )
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 474)
+        self.authority.acquire.return_value = SimpleNamespace(
+            record=SimpleNamespace(resource=resource, generation="new-generation"),
+            oid="new-oid",
+        )
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ), patch.object(shared_steps, "_run_identity", return_value=("host", "run")):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "pr_acquired")
+
+        self.assertTrue(self.authority.acquire.call_args.kwargs["wake_condition_satisfied"])
+        self.assertEqual(self.authority.acquire.call_args.kwargs["expected_oid"], "resting-oid-474")
+
+    def test_automatic_selector_wakes_remote_only_resting_checkpoint(self):
+        head = "f" * 40
+        self.add_resting_pr(475, head, head, 0)
+        state_path = self.pc.state_path(475)
+        state_path.unlink()
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 475)
+        snapshot = self.claims[resource]
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={
+                "workflow_state": {
+                    "saved_state": {
+                        "status": "RESTING",
+                        "head": head,
+                        "rest_until": 0,
+                    }
+                }
+            },
+        )
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=remote
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], 475)
+
+    def test_automatic_selector_leaves_person_waiting_states_untouched(self):
+        for number, status in enumerate(
+            ("NEEDS-PERSON", "STUCK", "POLICY-HOLD", "AWAIT-HUMAN"), start=473
+        ):
+            with self.subTest(status=status):
+                self.prs.clear()
+                self.issues.clear()
+                self.add_pr(number, "low")
+                self.prs[0].update(state="OPEN", headRefOid="d" * 40)
+                self.pc.state_path(number).write_text(
+                    json.dumps({"status": status, "head": "d" * 40})
+                )
+                with patch.object(shared_steps, "_register_environment"):
+                    self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
+
+    def test_automatic_selector_rechecks_config_park_after_capability_is_configured(self):
+        number = 578
+        head = "f" * 40
+        reason = "no escalation agent is set up"
+        self.add_pr(number, "low")
+        self.prs[0].update(state="OPEN", headRefOid=head, headRefName="feature")
+        saved_state = {
+            "status": "NEEDS-PERSON",
+            "head": head,
+            "why": reason,
+            "chain_label": "chain/needs-person",
+            "needs_person_config_version": "before-escalation-was-configured",
+        }
+        self.pc.state_path(number).write_text(json.dumps(saved_state))
+        self.pc.pr_info = Mock(return_value={"state": "OPEN", "headRefOid": head})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+        self.ctx.a = SimpleNamespace(escalate_model="configured-model")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="needs-person-generation",
+                wake_condition="status:NEEDS-PERSON",
+                park_reason=reason,
+                pending_effect=None,
+                checkpoint_oid="needs-person-checkpoint",
+            ),
+            oid="needs-person-oid",
+        )
+        self.claims[resource] = snapshot
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": saved_state}},
+        )
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=remote
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], number)
+
+    def explicit_parked_issue(self, *, checkpoint_oid="checkpoint-oid"):
+        self.pc.DRY = False
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)
+        record = SimpleNamespace(
+            resource=resource,
+            lifecycle=ClaimLifecycle.WAITING,
+            generation="previous-generation",
+            run_id="previous-run",
+            wake_condition="status:BUILD-FAILED",
+            pending_effect=None,
+            checkpoint_oid=checkpoint_oid,
+            owned_branch_ref="refs/heads/fix/issue-34-fixture",
+        )
+        parked = SimpleNamespace(record=record, oid="parked-oid")
+        self.claims[resource] = parked
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {
+            "requested_issue": 34,
+            "environment_id": "retry-host",
+            "run_id": "retry-run",
+        }
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.pc.gh_json = Mock(return_value={
+            "number": 34,
+            "title": "fixture",
+            "body": "",
+            "state": "OPEN",
+            "labels": [{"name": "ready"}],
+            "assignees": [],
+        })
+        self.authority.acquire.return_value = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.CLAIMED,
+                generation="retry-generation",
+                run_id="retry-run",
+                environment_id="retry-host",
+            ),
+            oid="retry-oid",
+        )
+        return parked
+
+    def handoff_parked_issue(self, *, checkpoint_issue=34):
+        self.pc.DRY = False
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)
+        record = SimpleNamespace(
+            resource=resource,
+            lifecycle=ClaimLifecycle.WAITING,
+            generation="handoff-generation",
+            run_id="handoff-run",
+            stage="shared_handoff",
+            wake_condition="status:RECOVERY-RETRY",
+            pending_effect=None,
+            handoff_status=None,
+            handoff_operation_id=None,
+            handoff_resource=None,
+            checkpoint_oid="handoff-checkpoint",
+            owned_branch_ref="refs/heads/fix/issue-34-fixture",
+            linked_resources=(),
+        )
+        parked = SimpleNamespace(record=record, oid="handoff-parked-oid")
+        self.claims[resource] = parked
+        self.ctx.external_entry = "auto"
+        self.ctx.external_context = {"environment_id": "retry-host", "run_id": "retry-run"}
+        self.pc.gh_json = Mock(return_value={
+            "number": 34,
+            "title": "fixture",
+            "body": "",
+            "state": "OPEN",
+            "labels": [{"name": "ready"}],
+            "assignees": [],
+        })
+        self.pc.shared_existing_issue_pr = Mock(return_value={
+            "number": 6,
+            "state": "OPEN",
+            "headRefName": "fix/issue-34-fixture",
+            "headRefOid": "a" * 40,
+            "baseRefName": "main",
+            "isCrossRepository": False,
+            "author": {"login": "worker"},
+            "body": "Fixes #34",
+        })
+        remote = SimpleNamespace(
+            claim_snapshot=parked,
+            manifest={
+                "workflow_state": {
+                    "node": "shared_build",
+                    "issue": {
+                        "number": checkpoint_issue,
+                        "branch": "fix/issue-34-fixture",
+                    },
+                    "saved_state": {"status": "PR-OPENED", "branch": "fix/issue-34-fixture"},
+                }
+            },
+        )
+        return parked, remote
+
+    def test_busy_urgent_issue_and_pr_do_not_starve_free_candidates(self):
+        self.add_pr(11, "low")
+        self.add_pr(12, "low")
+        self.add_issue(1, "ready", "high")
+        self.add_issue(2, "ready", "high")
+        self.occupy(ResourceKind.ISSUE, 1)
+        self.occupy(ResourceKind.PR, 11)
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 2)
+        self.assertEqual(self.ctx.shared.candidate_pr["number"], 12)
+        self.select["urgent_issue_priorities"] = []
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 12)
+        self.select["urgent_issue_priorities"] = ["high"]
+        self.select["urgent_issue_preempts_lower_priority_pr"] = False
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 12)
+
+    def test_auto_picker_skips_pending_effect_and_unrestorable_stale_issue(self):
+        cases = (
+            (ClaimLifecycle.WORKING, True, False),
+            (ClaimLifecycle.WORKING, False, True),
+            (ClaimLifecycle.STALE, False, True),
+        )
+        for lifecycle, pending, stale in cases:
+            with self.subTest(lifecycle=lifecycle.value, pending=pending, stale=stale):
+                self.issues.clear()
+                self.claims.clear()
+                self.add_issue(1, "ready", "high")
+                self.add_issue(2, "ready", "high")
+                key = self.occupy(ResourceKind.ISSUE, 1)
+                if pending:
+                    self.claims[key].record.pending_effect = {"kind": "github-timeline"}
+                    self.ctx.external_context = {"preview": True}
+                    restore = patch.object(shared_steps, "_reconcile_pending_effect", return_value=False)
+                else:
+                    self.claims[key].record.lifecycle = lifecycle
+                    self.claims[key].record.checkpoint_oid = "a" * 40
+                    self.authority.observe_staleness.return_value = SimpleNamespace(stale=True)
+                    restore = patch.object(shared_steps, "_can_restore_claim", return_value=False)
+                with restore:
+                    self.assertEqual(shared_steps._choose(self.ctx)["number"], 2)
+                self.ctx.external_context = {}
+                self.authority.observe_staleness.return_value = None
+
+    def test_issue_priority_and_tie_breaker_order_are_configurable(self):
+        self.add_issue(1, "ready", "low")
+        self.add_issue(2, "ready", "high")
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 2)
+        self.pick["priority_order"] = ["low", "high"]
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+
+        self.issues.clear()
+        self.add_issue(1, "ready", "high")
+        self.add_issue(2, "ready", "high", "bug")
+        self.pick["tie_breakers"] = ["bug", "oldest_issue_number"]
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 2)
+        self.pick["tie_breakers"] = ["oldest_issue_number", "bug"]
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+
+        self.issues.clear()
+        self.add_pr(3, "low")
+        self.add_issue(4, "ready", "high")
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
+        self.pick["priority_order"] = ["high", "low"]
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 4)
+
+    def test_equal_priority_issue_does_not_preempt_eligible_pr(self):
+        self.add_pr(3, "high")
+        self.add_issue(4, "ready", "high")
+        self.assertEqual(shared_steps._choose(self.ctx)["kind"], "pr")
+
+    def test_shared_scout_uses_workflow_issue_cap_without_mutating_cli_args(self):
+        self.ctx.node = "shared_scout"
+        self.ctx.a = SimpleNamespace(scout_max=17, scout_model="model")
+        self.ctx.shared.workflow["nodes"]["shared_scout"]["settings"] = {
+            "max_issues_per_run": 2,
+            "minimum_interval_seconds": 60,
+        }
+        self.pc.DRY = False
+        self.pc.scout = Mock(return_value="SCOUT-FOUND-NOTHING")
+        snapshot = SimpleNamespace(record=SimpleNamespace(generation="generation"))
+        authority = Mock()
+        authority.read.return_value = None
+        authority.acquire.return_value = snapshot
+        authority.verify_after_delay.return_value = True
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_resource", return_value=object()), \
+                patch.object(shared_steps, "_run_identity", return_value=("environment", "run")), \
+                patch.object(shared_steps, "_activate"):
+            self.assertEqual(shared_steps.shared_scout(self.ctx, {}), "finished")
+        received = self.pc.scout.call_args.args[0]
+        self.assertEqual(received.scout_max, 2)
+        self.assertEqual(self.ctx.a.scout_max, 17)
+
+    def test_explicit_scout_cap_can_narrow_workflow_cap(self):
+        self.ctx.node = "shared_scout"
+        self.ctx.a = SimpleNamespace(scout_max=2, scout_model="model")
+        self.ctx.shared.workflow["nodes"]["shared_scout"]["settings"] = {"max_issues_per_run": 5}
+        self.pc.DRY = False
+        self.pc.scout = Mock(return_value="SCOUT-FOUND-NOTHING")
+        snapshot = SimpleNamespace(record=SimpleNamespace(generation="generation"))
+        authority = Mock()
+        authority.read.return_value = None
+        authority.acquire.return_value = snapshot
+        authority.verify_after_delay.return_value = True
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_resource", return_value=object()), \
+                patch.object(shared_steps, "_run_identity", return_value=("environment", "run")), \
+                patch.object(shared_steps, "_activate"):
+            self.assertEqual(shared_steps.shared_scout(self.ctx, {}), "finished")
+        self.assertEqual(self.pc.scout.call_args.args[0].scout_max, 2)
+
+    def test_no_scout_cli_cap_uses_workflow_cap_above_legacy_default(self):
+        self.ctx.node = "shared_scout"
+        self.ctx.a = SimpleNamespace(scout_max=None, scout_model="model")
+        self.ctx.shared.workflow["nodes"]["shared_scout"]["settings"] = {"max_issues_per_run": 8}
+        self.pc.DRY = False
+        self.pc.scout = Mock(return_value="SCOUT-FOUND-NOTHING")
+        snapshot = SimpleNamespace(record=SimpleNamespace(generation="generation"))
+        authority = Mock()
+        authority.read.return_value = None
+        authority.acquire.return_value = snapshot
+        authority.verify_after_delay.return_value = True
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_resource", return_value=object()), \
+                patch.object(shared_steps, "_run_identity", return_value=("environment", "run")), \
+                patch.object(shared_steps, "_activate"):
+            self.assertEqual(shared_steps.shared_scout(self.ctx, {}), "finished")
+        self.assertEqual(self.pc.scout.call_args.args[0].scout_max, 8)
+
+    def test_shared_scout_interval_uses_configured_seconds(self):
+        self.ctx.node = "shared_scout"
+        self.ctx.a = SimpleNamespace(scout_max=5)
+        self.ctx.shared.workflow["nodes"]["shared_scout"]["settings"] = {
+            "max_issues_per_run": 5,
+            "minimum_interval_seconds": 60,
+        }
+        self.pc.DRY = False
+        self.pc.scout = Mock(return_value="SCOUT-FOUND-NOTHING")
+        prior = SimpleNamespace(
+            record=SimpleNamespace(lifecycle=ClaimLifecycle.RELEASED, stage="scout:880000")
+        )
+        authority = Mock()
+        authority.read.return_value = prior
+        snapshot = SimpleNamespace(record=SimpleNamespace(generation="generation"))
+        authority.acquire.return_value = snapshot
+        authority.verify_after_delay.return_value = True
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_resource", return_value=object()), \
+                patch.object(shared_steps, "_run_identity", return_value=("environment", "run")), \
+                patch.object(shared_steps.time, "time", return_value=1000), \
+                patch.object(shared_steps, "_activate"):
+            # The last recorded scout was 120 seconds ago, so a 60 second setting permits it.
+            self.assertEqual(shared_steps.shared_scout(self.ctx, {}), "finished")
+        authority.acquire.assert_called_once()
+
+    def test_zero_scout_cap_skips_without_claiming(self):
+        self.ctx.node = "shared_scout"
+        self.pc.DRY = False
+        self.pc.scout = Mock()
+        for requested, policy in ((5, 0), (0, 5), (-1, 5)):
+            with self.subTest(requested=requested, policy=policy):
+                self.ctx.a = SimpleNamespace(scout_max=requested)
+                self.ctx.shared.workflow["nodes"]["shared_scout"]["settings"] = {"max_issues_per_run": policy}
+                self.assertEqual(shared_steps.shared_scout(self.ctx, {}), "skipped")
+        self.authority.acquire.assert_not_called()
+        self.pc.scout.assert_not_called()
+
+    def test_no_build_flip_keeps_free_pr_and_enters_its_claim_path(self):
+        self.add_pr(12, "low")
+        self.add_issue(2, "ready", "high")
+        with patch.object(shared_steps, "_register_environment"):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "issue")
+            self.pc.NO_BUILD.touch()
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "pr_fallback")
+            self.assertEqual(shared_steps.shared_candidate_reconcile(self.ctx, {}), "ready")
+            self.assertEqual(self.ctx.shared.pr_number, 12)
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+            self.assertEqual(shared_steps.shared_candidate_reconcile(self.ctx, {}), "ready")
+
+    def test_pick_reports_remote_owner_and_never_finishes_pending_writes(self):
+        import re
+        self.add_pr(11, "low")
+        self.add_pr(12, "low")
+        self.add_pr(13, "low")
+        for pr in self.prs:
+            pr.update(additions=2, deletions=1, files=[])
+        self.pc.UI_RE = re.compile("ui")
+        first = self.occupy(ResourceKind.PR, 11)
+        self.claims[first].record.environment_id = "other-host"
+        self.claims[first].record.pending_effect = {"kind": "github-timeline"}
+        third = self.occupy(ResourceKind.PR, 13)
+        self.claims[third].record.environment_id = "other-host"
+        with patch.object(shared_steps.config, "SHARED_CONFIG", {"workflow": self.ctx.shared.workflow}), \
+                patch.object(shared_steps, "_new_authority", return_value=self.authority), \
+                patch.object(shared_steps, "_reconcile_pending_effect", side_effect=AssertionError):
+            rows = shared_steps.preview_prs(self.pc)
+        self.assertEqual([row["owner"] for row in rows], [
+            "shared working on other-host", None, "shared working on other-host"
+        ])
+        self.authority.observe_staleness.assert_not_called()
+
+    def test_paused_explicit_issue_never_writes_a_claim(self):
+        self.ctx.external_entry = "issue"
+        self.ctx.pr = 34
+        self.ctx.shared.candidate_pr = None
+        self.pc.NO_BUILD.touch()
+        self.assertEqual(shared_steps.shared_select(self.ctx, {}), "build_disabled")
+        selected = {"kind": "issue", "number": 34, "requested": True}
+        for step in (shared_steps.shared_pick_issue, shared_steps.shared_claim):
+            self.ctx.shared.selected = selected
+            self.assertEqual(step(self.ctx, {}), "build_disabled")
+        self.ctx.shared.selected = selected
+        self.ctx.shared.stale_observation = object()
+        self.assertEqual(shared_steps.shared_recover(self.ctx, {}), "unsafe_or_unavailable")
+        self.assertFalse(self.authority.method_calls)
+
+    def test_explicit_issue_with_live_owner_routes_to_claimed(self):
+        self.occupy(ResourceKind.ISSUE, 34)
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 34}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.pc.gh_json = Mock(return_value={
+            "number": 34, "title": "fixture", "body": "", "state": "OPEN"
+        })
+
+        self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "unavailable")
+        self.assertEqual(self.ctx.shared.selected["route"], "unavailable")
+        self.authority.acquire.assert_not_called()
+
+    def test_explicit_issue_with_pending_effect_routes_to_recovery_retry(self):
+        key = self.occupy(ResourceKind.ISSUE, 34)
+        self.claims[key].record.pending_effect = {"kind": "github-timeline"}
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 34}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.pc.gh_json = Mock(return_value={
+            "number": 34, "title": "fixture", "body": "", "state": "OPEN"
+        })
+
+        with patch.object(shared_steps, "_reconcile_pending_effect", return_value=False):
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "unresolved")
+        self.assertIn("pending provider effect", self.ctx.why)
+        self.authority.acquire.assert_not_called()
+
+    def test_explicit_issue_with_incompatible_stale_checkpoint_routes_to_recovery_retry(self):
+        for lifecycle in (ClaimLifecycle.WORKING, ClaimLifecycle.STALE):
+            with self.subTest(lifecycle=lifecycle.value):
+                self.claims.clear()
+                key = self.occupy(ResourceKind.ISSUE, 34)
+                self.claims[key].record.lifecycle = lifecycle
+                self.claims[key].record.checkpoint_oid = "a" * 40
+                self.authority.observe_staleness.return_value = SimpleNamespace(stale=True)
+                self.ctx.external_entry = "issue"
+                self.ctx.external_context = {"requested_issue": 34}
+                self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+                self.pc.gh_json = Mock(return_value={
+                    "number": 34, "title": "fixture", "body": "", "state": "OPEN"
+                })
+
+                with patch.object(shared_steps, "_can_restore_claim", return_value=False):
+                    self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "unresolved")
+                self.authority.acquire.assert_not_called()
+
+    def test_explicit_issue_with_unreadable_owner_routes_to_recovery_retry(self):
+        self.authority.read.side_effect = RuntimeError("remote ref unavailable")
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 34}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.pc.gh_json = Mock(return_value={
+            "number": 34, "title": "fixture", "body": "", "state": "OPEN"
+        })
+
+        self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "unresolved")
+        self.assertIn("cannot read shared issue ownership", self.ctx.why)
+        self.authority.acquire.assert_not_called()
+
+    def test_explicit_issue_with_completed_claim_keeps_error_terminal(self):
+        key = self.occupy(ResourceKind.ISSUE, 34)
+        self.claims[key].record.lifecycle = ClaimLifecycle.COMPLETE
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 34}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.pc.gh_json = Mock(return_value={
+            "number": 34, "title": "fixture", "body": "", "state": "OPEN"
+        })
+
+        self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "error")
+
+    def test_explicit_build_failed_retry_uses_confirmed_checkpoint_not_its_saved_status(self):
+        parked = self.explicit_parked_issue()
+        remote = SimpleNamespace(
+            claim_snapshot=parked,
+            manifest={"workflow_state": {"saved_state": {"status": "BUILDING"}}},
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote) as read_checkpoint:
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "picked")
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "issue_acquired")
+
+        read_checkpoint.assert_called_once()
+        self.assertEqual(
+            self.authority.acquire.call_args.kwargs["wake_condition_satisfied"], True
+        )
+        self.assertEqual(self.authority.acquire.call_args.kwargs["expected_oid"], "parked-oid")
+
+    def test_explicit_build_failed_retry_allows_authoritative_record_without_checkpoint(self):
+        self.explicit_parked_issue(checkpoint_oid=None)
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", side_effect=AssertionError):
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "picked")
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "issue_acquired")
+
+        self.assertTrue(self.authority.acquire.call_args.kwargs["wake_condition_satisfied"])
+
+    def test_explicit_build_failed_retry_needs_confirmed_checkpoint_when_claim_has_one(self):
+        self.explicit_parked_issue()
+        self.authority.acquire.side_effect = RuntimeError("wake must not proceed")
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=None):
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "picked")
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
+
+        self.assertFalse(self.authority.acquire.call_args.kwargs["wake_condition_satisfied"])
+
+    def test_automatic_issue_selection_cannot_wake_build_failed_park(self):
+        parked = self.explicit_parked_issue()
+        self.ctx.external_entry = "auto"
+        selected = {"kind": "issue", "number": 34, "requested": False}
+        remote = SimpleNamespace(
+            claim_snapshot=parked,
+            manifest={"workflow_state": {"saved_state": {"status": "BUILDING"}}},
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            allowed, satisfied = shared_steps._wake_satisfied(self.ctx, selected, parked)
+
+        self.assertTrue(allowed)
+        self.assertFalse(satisfied)
+
+    def test_handoff_recovery_auto_selects_linked_issue_and_claims_without_rebuilding(self):
+        parked, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready", "high")
+        self.authority.acquire.return_value = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=parked.record.resource,
+                lifecycle=ClaimLifecycle.CLAIMED,
+                generation="new-handoff-generation",
+                run_id="retry-run",
+                environment_id="retry-host",
+                owned_branch_ref=parked.record.owned_branch_ref,
+            ),
+            oid="new-handoff-oid",
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+            self.assertEqual(selected["kind"], "issue")
+            self.assertEqual(selected["number"], 34)
+            self.assertTrue(selected["handoff_retry"])
+            self.assertEqual(selected["handoff_pr"]["number"], 6)
+
+            self.ctx.shared.selected = selected
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "picked")
+            self.assertTrue(self.ctx.shared.handoff_retry)
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "issue_acquired")
+
+        self.assertTrue(self.authority.acquire.call_args.kwargs["wake_condition_satisfied"])
+        self.assertEqual(
+            self.authority.acquire.call_args.kwargs["owned_branch_ref"],
+            "refs/heads/fix/issue-34-fixture",
+        )
+
+        self.ctx.shared.owner = SimpleNamespace(
+            kind="issue", number=34, snapshot=parked, resource=parked.record.resource
+        )
+        self.ctx.shared.verified = True
+        self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "issue_with_pr")
+        self.assertEqual(self.ctx.shared.selected["number"], 6)
+
+        self.pc.shared_existing_issue_pr.return_value = None
+        self.pc.sh = Mock(side_effect=AssertionError("handoff retry must not rebuild"))
+        self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "unknown")
+        self.pc.sh.assert_not_called()
+
+    def test_handoff_recovery_rejects_changed_claim_checkpoint_or_pr_ownership(self):
+        parked, remote = self.handoff_parked_issue()
+        replacement = SimpleNamespace(record=parked.record, oid="newer-oid")
+        self.claims[parked.record.resource] = replacement
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertIsNone(shared_steps._confirmed_handoff_retry(self.ctx, parked, automatic=False))
+
+        self.claims[parked.record.resource] = parked
+        wrong_resource_state = SimpleNamespace(
+            claim_snapshot=parked,
+            manifest={"workflow_state": {"issue": {"number": 99}}},
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=wrong_resource_state):
+            self.assertIsNone(shared_steps._confirmed_handoff_retry(self.ctx, parked, automatic=False))
+
+        pr_resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 6)
+        self.claims[pr_resource] = SimpleNamespace(
+            record=SimpleNamespace(
+                lifecycle=ClaimLifecycle.WORKING,
+                pending_effect={"kind": "github-timeline"},
+                handoff_status=None,
+            )
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertIsNone(shared_steps._confirmed_handoff_retry(self.ctx, parked, automatic=False))
+
+    def test_explicit_issue_retry_respects_blocked_labels_and_stop(self):
+        self.explicit_parked_issue()
+        self.pc.gh_json.return_value["labels"] = [{"name": "blocked"}]
+        self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "error")
+        self.assertIn("blocked label", self.ctx.why)
+        self.authority.read.assert_not_called()
+        self.authority.acquire.assert_not_called()
+
+        self.pc.gh_json.reset_mock()
+        self.ctx.pc.STOPFILE.touch()
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "error")
+        self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
+        self.pc.gh_json.assert_not_called()
+        self.authority.read.assert_not_called()
+        self.authority.acquire.assert_not_called()
+
+    def test_stop_at_claim_boundary_keeps_existing_pr_error_route(self):
+        self.pc.DRY = False
+        self.ctx.external_entry = "run"
+        self.ctx.shared.selected = {"kind": "pr", "number": 12, "requested": True}
+        self.ctx.pc.STOPFILE.touch()
+
+        self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
+        self.authority.acquire.assert_not_called()
+
+    def test_pause_at_claim_boundary_retries_selection_and_finds_pr(self):
+        self.add_pr(12, "low")
+        self.add_issue(2, "ready", "high")
+        with patch.object(shared_steps, "_register_environment"):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "issue")
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "picked")
+        self.pc.NO_BUILD.touch()
+        self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "retry_selection")
+        with patch.object(shared_steps, "_register_environment"):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+        self.assertEqual(shared_steps.shared_candidate_reconcile(self.ctx, {}), "ready")
+        self.assertEqual(self.ctx.shared.pr_number, 12)
+        self.authority.acquire.assert_not_called()
+
+    def test_hidden_pr_link_and_operator_labels_exclude_issue_before_claim(self):
+        self.add_pr(44, links=[5])
+        self.prs[0]["baseRefName"] = "other"
+        self.add_issue(4, "ready", "blocked")
+        self.add_issue(5, "ready")
+        self.add_issue(6, "bug")
+        self.add_issue(7, "ready")
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 7)
+
+    def test_claimed_working_issue_enters_recovery_after_missed_beats(self):
+        key = self.occupy(ResourceKind.ISSUE, 34)
+        obs = SimpleNamespace(stale=True)
+        self.authority.observe_staleness.return_value = obs
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "branch": "fix/issue-34"}
+        self.assertEqual(shared_steps._route_candidate(self.ctx, "issue", 34), "stale")
+        self.assertIs(self.ctx.shared.stale_observation, obs)
+        self.assertEqual(self.ctx.shared.selected["branch"], "fix/issue-34")
+        self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "stale")
+        self.authority.observe_staleness.assert_called_once_with(key)
+        self.authority.acquire.assert_not_called()
+
+    def test_unavailable_runner_leaves_issue_for_another_host(self):
+        self.add_issue(34, "ready")
+        self.pc.DRY = False
+        self.pc.shared_validate_runner = Mock(side_effect=RuntimeError("container image missing"))
+        self.pc.log = Mock()
+        with patch.object(shared_steps, "_register_environment"):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "error")
+        self.assertIn("container image missing", self.ctx.why)
+        self.authority.acquire.assert_not_called()
+        self.authority.takeover.assert_not_called()
+
+    def test_incompatible_checkpoint_skips_issue_and_preserves_its_owner(self):
+        from unittest.mock import patch
+
+        from shared_checkpoint import CheckpointIntegrityError
+        key = self.occupy(ResourceKind.ISSUE, 34)
+        claim = self.claims[key]
+        claim.record.resource = key
+        claim.record.checkpoint_oid = "a" * 40
+        claim.record.generation = "first-generation"
+        self.pc.log = Mock()
+        self.ctx.shared.selected = {"kind": "issue", "number": 34}
+        self.ctx.pc.STOPFILE = self.root / "STOP"
+        self.ctx.pc.WORK = self.root
+        self.ctx.shared.stale_observation = SimpleNamespace(stale=True, generation="first-generation")
+        self.authority.observe_staleness.return_value = self.ctx.shared.stale_observation
+        with patch.object(shared_steps, "_read_remote_checkpoint",
+                          side_effect=CheckpointIntegrityError("checkpoint configuration version does not match")):
+            picked = shared_steps._first_available(self.ctx, "issue", [{"number": 34}, {"number": 35}])
+            self.assertEqual(picked["number"], 35)
+            self.assertEqual(shared_steps.shared_recover(self.ctx, {}), "unsafe_or_unavailable")
+        self.assertIn("configuration version", self.ctx.why)
+        self.authority.takeover.assert_not_called()
+
+    def test_checkpoint_configuration_mismatch_is_saved_for_status(self):
+        from unittest.mock import patch
+
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        key = self.occupy(ResourceKind.ISSUE, 34)
+        claim = self.claims[key]
+        claim.record.resource = key
+        claim.record.checkpoint_oid = "a" * 40
+        self.pc.log = Mock()
+        self.pc.issue_set = Mock()
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertFalse(shared_steps._can_restore_claim(self.ctx, claim))
+
+        self.assertIn("issue #34", self.ctx.why)
+        self.pc.issue_set.assert_called_once_with(34, why=self.ctx.why)
+
+    def test_issue_wake_saves_checkpoint_configuration_mismatch_for_status(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        parked = self.explicit_parked_issue()
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"why": "BUILD-FAILED: previous build failed"}),
+            encoding="utf-8",
+        )
+
+        def issue_set(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        self.pc.log = Mock()
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertEqual(
+                shared_steps._wake_satisfied(
+                    self.ctx, self.ctx.shared.selected, parked
+                ),
+                (True, False),
+            )
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn(
+            "checkpoint configuration version does not match",
+            saved.get("why", ""),
+        )
+
+    def test_explicit_handoff_retry_saves_checkpoint_configuration_mismatch(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        self.handoff_parked_issue()
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 34}
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text("{}", encoding="utf-8")
+
+        def issue_set(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        with patch.object(
+            shared_steps,
+            "_read_remote_checkpoint",
+            side_effect=CheckpointConfigurationMismatch(
+                "checkpoint configuration version does not match"
+            ),
+        ):
+            self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "unresolved")
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn(
+            "checkpoint configuration version does not match",
+            saved.get("why", ""),
+        )
+
+    def test_checkpoint_configuration_warning_clears_after_restore_succeeds(self):
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)
+        claim = SimpleNamespace(
+            record=SimpleNamespace(resource=resource, checkpoint_oid="a" * 40),
+            oid="claim-oid",
+        )
+        self.pc.WORK = self.root
+        state_path = self.root / "issues" / "34" / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({
+                "why": "cannot resume issue #34: checkpoint configuration version does not match"
+            }),
+            encoding="utf-8",
+        )
+
+        def issue_set(number, **fields):
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            saved.update(fields)
+            state_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        self.pc.issue_set = issue_set
+        self.pc.log = Mock()
+        remote = SimpleNamespace(claim_snapshot=SimpleNamespace(oid=claim.oid))
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertTrue(shared_steps._can_restore_claim(self.ctx, claim))
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["why"], "")
+
+    def test_resting_pr_checkpoint_configuration_mismatch_is_saved_for_status(self):
+        from shared_checkpoint import CheckpointConfigurationMismatch
+
+        number = 472
+        head = "a" * 40
+        self.add_resting_pr(number, head, head, 9_999_999_999)
+        self.pc.WORK = self.root
+        self.pc.log = Mock()
+        state_path = self.root / "prs" / str(number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(json.dumps({"why": ""}), encoding="utf-8")
+
+        def set_state(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.set_state = set_state
+        mismatch = CheckpointConfigurationMismatch(
+            "checkpoint configuration version does not match"
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", side_effect=mismatch):
+            self.assertIsNone(shared_steps._first_available(self.ctx, "pr", [{"number": number}]))
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertIn("checkpoint configuration version does not match", saved["why"])
+
+    def test_resting_pr_checkpoint_warning_clears_after_validation(self):
+        number = 473
+        head = "b" * 40
+        self.add_resting_pr(number, head, head, 9_999_999_999)
+        self.pc.WORK = self.root
+        state_path = self.root / "prs" / str(number) / "STATE.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps({"why": "cannot resume PR #473: checkpoint configuration version does not match"}),
+            encoding="utf-8",
+        )
+
+        def set_state(_number, **fields):
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(fields)
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        self.pc.set_state = set_state
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        parked = self.claims[resource]
+        remote = SimpleNamespace(
+            claim_snapshot=parked,
+            manifest={
+                "workflow_state": {
+                    "saved_state": {
+                        "status": "RESTING",
+                        "head": head,
+                        "rest_until": 9_999_999_999,
+                    }
+                }
+            },
+        )
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(
+                    self.ctx, {"kind": "pr", "number": number, "requested": False}, parked
+                ),
+                (True, False),
+            )
+
+        self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["why"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()
