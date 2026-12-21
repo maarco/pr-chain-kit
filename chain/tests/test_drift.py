@@ -91,7 +91,8 @@ def fake_sh(*a, **k):
     return real_sh(*a, **k)
 pc.sh = fake_sh
 fv = vd / "r9-ui" / "ui-verdict.md"; fv.parent.mkdir(parents=True, exist_ok=True)
-fv.write_text("FAIL\nhead x\nFindings:\n- P2 a.png: row - wrong - fix\nFollow-up:\n- P1 a.png: composer - stop button covers the draft - reserve room\n- P3 b.png: label - casing differs - match sibling\nSummary: ok\n")
+fv.write_text("FAIL\nhead x\nFindings:\n- P2 a.png: row - wrong - fix\nFollow-up:\n- P1 a.png: composer - stop button covers the draft - reserve room\n"
+              "  Repro: /chat, 390px, dark, type a long draft then press Send\n- P3 b.png: label - casing differs - match sibling\nSummary: ok\n")
 pc.file_followups(900, fv, area="area/webui")
 labels = [[a[i + 1] for i, x in enumerate(a) if x == "--label"] for a in calls]
 check("followups: one issue per item, on a FAIL verdict too", len(calls), 2)
@@ -103,9 +104,34 @@ check("followups: the body has every template section, in order",
       [ln for ln in body0.splitlines() if ln.startswith("### ")],
       ["### Summary", "### Steps to reproduce", "### Expected behavior", "### Actual behavior", "### Kollab version"])
 check("followups: what is wrong, the fix and the place fill their sections",
-      all(x in body0 for x in ("Actual behavior\n\nstop button covers the draft", "Expected behavior\n\nreserve room", "Open a.png: composer")), True)
+      all(x in body0 for x in ("Actual behavior\n\nstop button covers the draft", "Expected behavior\n\nreserve room")), True)
+check("followups: the reviewer's Repro line is the steps the builder reproduces from",
+      "Steps to reproduce\n\nOn `main`: /chat, 390px, dark, type a long draft then press Send" in body0, True)
+check("followups: a Repro line does not end the Follow-up list", len(calls), 2)
+code_body = pc.followup_body(9, "- P2 a.py:3 - drops the row - an empty name - pytest t.py::x fails at line 4",
+                             "P2 a.py:3 - drops the row - an empty name - pytest t.py::x fails at line 4".split(" - "),
+                             [("steps", "Steps"), ("expected", "Expected")])
+check("followups: a code-review bullet's trigger and command are the steps, not the expected behavior",
+      "an empty name" in code_body and "Shown by: pytest t.py::x" in code_body and "Expected\n\n_No response_" in code_body, True)
 pc.file_followups(900, fv, area="area/webui")
 check("followups: the same items are not filed twice", len(calls), 2)
+fd = vd / "r9-dup" / "verdict.md"; fd.parent.mkdir(parents=True, exist_ok=True)
+fd.write_text("PASS\nhead x\nFindings:\nnone\nFollow-up:\n- P2 c.py:4 - already reported - x - y\n  Dup: #77\n"
+              "- P2 d.py:5 - brand new gap - x - y\n  Repro: run d.py with no args\nSummary: ok\n")
+pc.file_followups(901, fd)
+check("followups: a bullet marked Dup: #N files nothing; the one after it is still filed",
+      [a[a.index("--title") + 1] for a in calls[2:]], ["[Bug]: Follow-up from #901: brand new gap"])
+real_client = pc.gh_client
+pc.gh_client = lambda: types.SimpleNamespace(issues=lambda **k: [{"number": 77, "title": "Old gap"}, {"number": 80, "title": "Other"}])
+od = vd / "r9-open"; od.mkdir(parents=True, exist_ok=True)
+pc.write_open_issues(od)
+check("open-issues.txt lists the open issues for a reviewer with no GitHub access", (od / "open-issues.txt").read_text(), "#77 Old gap\n#80 Other\n")
+def boom(**k): raise RuntimeError("rate limited")
+pc.gh_client = lambda: types.SimpleNamespace(issues=boom)
+pc.write_open_issues(od)
+check("a GitHub failure still writes open-issues.txt saying the list is missing",
+      (od / "open-issues.txt").read_text().startswith("(open issues could not be read: rate limited"), True)
+pc.gh_client = real_client
 pc.sh = real_sh
 
 # ---- A4. the loop check works from a child of the loop (macOS pgrep leaves a caller's ancestors out; the doctor runs inside resume)

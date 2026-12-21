@@ -105,6 +105,11 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    `Checked:` (one line per checklist item, ok or the problem), `Findings:` at most 6 bullets in this exact shape:
    `- P<0-3> <shot file>: <element> - <what is wrong> - <fix in one clause>`
    then `Earlier findings:` one line per earlier finding listed in the block about this PR (`confirmed in <shot>` or `not seen in <shot>`), or `Earlier findings: none listed`,
-   then `Follow-up:` with problems {{BASE_BRANCH}} already has, in the same bullet shape, or `Follow-up: none`,
+   then `Follow-up:` with problems {{BASE_BRANCH}} already has, in the same bullet shape, or `Follow-up: none`. Each
+   follow-up is filed as an issue and built by an agent that never saw your screenshots, so under each bullet put one line
+   indented two spaces: `  Repro: <page or route>, <viewport width>px, <light or dark>, <the clicks or commands that reach
+   the state>`. A follow-up with no Repro line is built blind and comes back "cannot reproduce". Before you list one,
+   read {{DIR}}/open-issues.txt (the open issues; you cannot reach GitHub yourself). When an open issue already covers
+   the same problem, keep the bullet and put `  Dup: #<number>` under it in place of the Repro line: nothing new is filed.
    then `Summary:` two plain sentences a person can read next to the screenshots. Plain sentences. No AI attribution. Do not quote any person.
 7. Your last output line: `UI VERDICT: ` and the same word as line 1, then a one-line reason.

@@ -2958,6 +2958,17 @@ def finding_key(text):
     return hashlib.sha1(raw.encode()).hexdigest()[:10]
 
 
+def write_open_issues(d):
+    """open-issues.txt in a reviewer's folder: reviewers have no GitHub access, so the script hands them the open issue
+    titles to check a Follow-up against before it becomes a new issue."""
+    try:
+        rows = gh_client().issues(state="open", max_pages=30, limit=400)
+        text = "".join(f"#{i['number']} {i['title']}\n" for i in rows) or "(no open issues)\n"
+    except Exception as e:  # noqa: BLE001 -- the review still runs; the agent is told the list is missing
+        text = f"(open issues could not be read: {str(e)[:120]})\n"
+    (d / "open-issues.txt").write_text(text)
+
+
 FOLLOWUP_PRIO = {"0": "priority/p1", "1": "priority/p1", "2": "priority/p2", "3": "priority/p3"}
 
 
@@ -2977,18 +2988,27 @@ def bug_template():
     return (m.group(1) if m else ""), fields
 
 
-def followup_body(pr, ln, parts, fields):
-    """A Follow-up bullet `- P<n> <where> - <what is wrong> - <fix>` laid out in the template's sections."""
+def followup_body(pr, ln, parts, fields, repro=""):
+    """A Follow-up bullet laid out in the template's sections. Two shapes: the UI review's
+    `- P<n> <shot>: <element> - <what is wrong> - <fix>` with an indented `Repro:` line under it, and the code review's
+    `- P<n> <path>:<line> - <what is wrong> - <trigger> - <command and its failing line>`. The steps are what the issue
+    builder reproduces from, so they come from the reviewer, not from the script."""
     note = f"Found while reviewing #{pr}. {CFG.branch} has the same problem and that PR does not cause it."
-    if not fields:
-        return f"{note}\n\n{ln}"
     where = re.sub(r"^P[0-3]\b\s*", "", parts[0].strip()) or "the place named below"
     wrong = parts[1].strip() if len(parts) > 1 else where
-    fill = {"summary": f"{note}\n\n{wrong}",
-            "steps": f"1. Check out `{CFG.branch}`.\n2. Open {where}.\n3. Look for: {wrong}",
-            "expected": parts[2].strip() if len(parts) > 2 else "_No response_",
+    code = len(parts) >= 4
+    if repro:
+        steps = f"On `{CFG.branch}`: {repro}"
+    elif code:
+        steps = f"On `{CFG.branch}`, at {where}: {parts[2].strip()}\n\nShown by: {' - '.join(parts[3:]).strip()}"
+    else:
+        steps = f"On `{CFG.branch}`, open {where} and look for: {wrong}"
+    if not fields:
+        return f"{note}\n\n{ln}" + (f"\n\nRepro: {repro}" if repro else "")
+    fill = {"summary": f"{note}\n\n{wrong}", "steps": steps,
+            "expected": "_No response_" if code or len(parts) < 3 else parts[2].strip(),
             "actual": wrong,
-            "logs": f"Reviewer finding on #{pr}:\n\n{ln}"}
+            "logs": f"Reviewer finding on #{pr}:\n\n{ln}" + (f"\nRepro: {repro}" if repro else "")}
     return "\n\n".join(f"### {label}\n\n{fill.get(fid) or '_No response_'}" for fid, label in fields)
 
 
@@ -3003,13 +3023,22 @@ def file_followups(pr, vp, area=None):
     if st.get("followup_issue") and "followups" not in st:
         return  # filed under the older one-issue-per-PR rule: do not file its items again
     filed, new, tpl = dict(st.get("followups") or {}), 0, None
+    items = []  # (bullet, its indented `Repro:` line or "")
     for ln in text.split("Follow-up:", 1)[1].splitlines()[1:]:
-        if not ln.startswith("- "):
-            if ln.strip():
-                break
-            continue
+        if ln.startswith("- "):
+            items.append([ln, ""])
+        elif items and ln[:1].isspace() and ln.strip().lower().startswith("repro:"):
+            items[-1][1] = ln.strip()[6:].strip()
+        elif items and ln[:1].isspace() and re.match(r"dup:\s*#\d+", ln.strip(), re.I):
+            items[-1][1] = None  # the reviewer found an open issue that already covers it: nothing new to file
+        elif ln.strip():
+            break
+    for ln, repro in items:
         key = re.sub(r":\d+", "", ln.strip())[:200]
         if key in filed or new >= 3:
+            continue
+        if repro is None:
+            ledger(pr=pr, stage="followup-dup", line=ln.strip()[:160])
             continue
         parts = ln[2:].split(" - ")
         lvl = re.match(r"P([0-3])\b", parts[0].strip())
@@ -3017,7 +3046,7 @@ def file_followups(pr, vp, area=None):
         if tpl is None:
             tpl = bug_template()
         title = f"{tpl[0]}Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120]
-        c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", scrub(followup_body(pr, ln, parts, tpl[1])),
+        c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", scrub(followup_body(pr, ln, parts, tpl[1], repro)),
                *[x for lb in labels for x in ("--label", lb)])
         m = re.search(r"/issues/(\d+)", c.stdout)
         ledger(pr=pr, stage="followup-issue", ok=bool(m), labels=labels, url=c.stdout.strip()[-80:], tail=(c.stderr or "")[-100:])
@@ -3168,6 +3197,7 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
             return None, vp, head
         (d / "pr.md").write_text(public_pr_body(info))
         (d / "issues.md").write_text(issues_text(info))
+        write_open_issues(d)
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
     kv = dict(PR=pr, KIND=kind, HEAD=head, MAIN=main, WT=wt, DIR=d, EXTRA=extra, CALLS=caps, CALLS_SOFT=caps - 8,
               SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py")
@@ -5086,6 +5116,7 @@ def ui_review(pr, rnd, head, a):
     try:
         (d / "pr.md").write_text(public_pr_body(info))
         (d / "issues.md").write_text(issues_text(info))
+        write_open_issues(d)
         if not UI_STACK:  # UI review is on but nothing can start the app: hold the PR, never merge it unreviewed
             (d / "ui-verdict.md").write_text("STACK-DOWN\nno [ui] stack_script is configured, so the app cannot start for screenshots\n")
             return "STACK-DOWN", vp, head
