@@ -853,7 +853,9 @@ def ledger_rows(n=400):
     rows = []
     for ln in tail(WORK / "ledger.jsonl", 200000).splitlines()[-n:]:
         try:
-            rows.append(json.loads(ln))
+            row = json.loads(ln)
+            if isinstance(row, dict):
+                rows.append(row)
         except ValueError:
             pass
     return rows
@@ -1119,6 +1121,8 @@ def spend_runs():
                 try:
                     r = json.loads(ln)
                 except ValueError:
+                    continue
+                if not isinstance(r, dict):
                     continue
                 if r.get("stage") == "agent":
                     runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
@@ -2677,7 +2681,9 @@ def _full_ledger():
     try:
         for ln in (WORK / "ledger.jsonl").read_text(errors="replace").splitlines():
             try:
-                rows.append(json.loads(ln))
+                row = json.loads(ln)
+                if isinstance(row, dict):
+                    rows.append(row)
             except ValueError:
                 pass
     except OSError:
