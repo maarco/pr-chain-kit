@@ -74,6 +74,40 @@ class SharedWakeResumeTest(unittest.TestCase):
             external_context={},
         )
 
+    def test_missing_capability_park_saves_its_configuration_version(self):
+        owner = SimpleNamespace(
+            kind="pr",
+            number=PR,
+            resource=ResourceIdentity(REPO, ResourceKind.PR, PR),
+            generation="needs-person-generation",
+            run_id="needs-person-run",
+            authority=SimpleNamespace(verify=Mock(return_value=True), release=Mock()),
+            supervisor=None,
+        )
+        pc = SimpleNamespace(
+            DRY=False,
+            log=Mock(),
+            set_state=Mock(),
+            ledger=Mock(),
+            set_shared_owner=Mock(),
+        )
+        ctx = SimpleNamespace(
+            pc=pc,
+            shared=SimpleNamespace(owner=owner, config={}, verified=True),
+            a=SimpleNamespace(escalate_model=None),
+            why="no escalation agent is set up",
+            node="agent_fix",
+        )
+
+        with patch.object(shared_steps, "_visibility", return_value=True):
+            result = shared_steps.finish(
+                ctx, "NEEDS-PERSON", {"group": "stopped", "means": "wait"}
+            )
+
+        state = pc.set_state.call_args.kwargs
+        self.assertEqual(result, "NEEDS-PERSON")
+        self.assertRegex(state["needs_person_config_version"], r"^[0-9a-f]{64}$")
+
     def remote_checkpoint(self, snapshot, saved_state):
         return SimpleNamespace(
             claim_snapshot=snapshot,
