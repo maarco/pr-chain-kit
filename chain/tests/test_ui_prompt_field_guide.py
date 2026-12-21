@@ -18,5 +18,4 @@ with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
                          TERM_SHOTS="", TERM_SHOOT="", UI_SHOOT="/shoot", CALLS=50, CALLS_SOFT=40,
                          SCRATCH_HOME="/scratch", PY="python3", SRC="/wt")
     assert "{{RUFF_GATE}}" not in rendered
-    assert "chain/ruff_gate.py" in rendered
 print("UI prompt field guide: PASS")

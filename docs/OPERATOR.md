@@ -325,7 +325,6 @@ and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This mani
 sections relative to the manifest. Model profiles define all nine roles, including
 escalation. The board and CLI load prompts from the same referenced Markdown files.
 Workflow limit values must be finite supported numbers (or `-1` where unlimited); oversized JSON integers are rejected as configuration errors.
-The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 
 For an isolated Codex worker, a ChatGPT workspace that supports Codex access
 tokens can supply `CODEX_ACCESS_TOKEN` through the controller's service
@@ -359,7 +358,7 @@ allowlist does not preserve the host environment.
 
 An isolated worker gets a brief in which every host path of a mounted folder is replaced with the path of its own copy, including a path followed by a comma, period, backtick or parenthesis.
 
-On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
+On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit.
 
 For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
 

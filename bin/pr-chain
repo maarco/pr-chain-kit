@@ -2929,7 +2929,7 @@ def _normalize_finding_text(text):
 
 def finding_key(text):
     """Same blocking findings two rounds running means the fix did not land (or the finding is wrong).
-    Ignores Follow-up items (review.md rule 5) and optional P3 notes when P0-P2 findings exist."""
+    Ignores Follow-up items (the Follow-up rule in review.md) and optional P3 notes when P0-P2 findings exist."""
     body = text.split("Findings:", 1)[-1].split("Follow-up:", 1)[0]
     blocking, minor = [], []
     for line in body.splitlines():

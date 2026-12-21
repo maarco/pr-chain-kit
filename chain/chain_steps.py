@@ -595,10 +595,10 @@ def agent_fix(ctx, args):
         ctx.why = f"PR-metadata-only findings cannot be fixed by a credential-less fixer: {note}"
         return "blocked_metadata"
     if new_head is None and (note or "").startswith("fixer said BLOCKED") and not ctx.src.startswith("review replaced"):
-        # The fixer says a model's finding cannot be fixed here (#1012). The next reviewer weighs that evidence under review.md rule 5.
+        # The fixer says a model's finding cannot be fixed here (#1012). The next reviewer weighs that evidence under the Follow-up rule in review.md.
         rep = (ctx.fixed_in or pc.WORK / "prs" / str(pr) / f"r{rnd}-fix") / "fix-report.md"
         ctx.extra = ("A previous fixer could not fix the earlier findings at this same head and gave the evidence below. "
-                     "Weigh it with rule 5's Follow-up test; a finding that still fits FAIL stays FAIL:\n"
+                     "Weigh it with the brief's Follow-up rule; a finding that still fits FAIL stays FAIL:\n"
                      + (rep.read_text()[-3000:] if rep.exists() else note))
         return "evidence"
     if new_head is None:

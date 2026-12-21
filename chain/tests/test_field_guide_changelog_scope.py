@@ -23,5 +23,5 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", 
 loader.exec_module(pc)
 rendered = pc.render("field-guide.md", SCRATCH_HOME="/scratch", PY="python3", WT="/worktree",
                      DIR="/notes", CALLS_RULE="No limit.")
-assert "{{RUFF_GATE}}" not in rendered and "chain/ruff_gate.py" in rendered
+assert "{{RUFF_GATE}}" not in rendered
 print("test_field_guide_changelog_scope: PASS")

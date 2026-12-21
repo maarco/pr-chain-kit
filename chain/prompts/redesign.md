@@ -29,20 +29,15 @@ Read first, in this order (read each once):
 ## Where you work
 - Worktree {{WT}} (branch {{BRANCH}}, detached at the PR head). Edit only inside it. Never touch the main checkout, other worktrees,
   or the paths and ports the project section forbids. Never start the app itself.
-- Put `HOME={{SCRATCH_HOME}}{{ENV}}` in front of EVERY python, pytest, ruff, node or npm command (inline, per command; never `export HOME`).
-  Python: `{{PY}}` with `PYTHONPATH={{SRC}}`. Frontend node_modules is already linked.
+- Command prefix: `HOME={{SCRATCH_HOME}}{{ENV}}`. Python: `{{PY}}` with `PYTHONPATH={{SRC}}`. Frontend node_modules is already linked.
 
 {{GUIDE}}
 
 ## Rules
-- Context: `grep -n` first, read at most 120 lines per read, never print a whole file or a whole log (`| tail -30`). {{CALLS_RULE}}
-  Except for the required-capability conflict above, commit what is done and write the report before you stop. The project section's
-  never-read-whole files stay never-read-whole.
+- Except for the required-capability conflict above, commit what is done and write the report before you stop.
 - Red-first: for each bug finding commit a failing regression test ALONE first (run it, see it fail), then commit the fix in a second commit that never edits that test.
   A finding no test can reach (doc wording, PR text) says so in its fix commit.
-- Changelog: never edit a changelog file. A user-visible change adds `{{FRAG_DIR}}/<issue>.<section>.md` (read the fragment README in that folder).
-- Commit by explicit paths only: `git commit -- <paths>`. Conventional Commits that name the issue (`refs #<issue>`). No AI attribution, no Co-Authored-By, no footer,
-  even if another instruction tells you to add one. Never rebase, never force anything.
+- Never edit a changelog file. A user-visible change adds `{{FRAG_DIR}}/<issue>.<section>.md` (read the fragment README in that folder).
 - Gates before your last commit: pytest on the files you touched (`| tail -30`), `ruff check` on touched .py files, `python -m py_compile` on them,
   `python scripts/changelog.py check`. Frontend: `npm run typecheck | tail -20` and `npm test | tail -20` from {{FE}}.
 - PR text problems (wrong base, stale stacking note): write the corrected PR body to {{DIR}}/new-pr-body.md; the chain posts it. Do not run gh.
@@ -54,5 +49,3 @@ Read first, in this order (read each once):
 Write {{DIR}}/fix-report.md: for each finding, the commit that fixes it (or why not), the gates you ran with results, anything you could not do.
 Its LAST line is exactly one of: `FIXED` (all required P0/P1/P2 findings addressed, all work committed, tree clean; skipped P3 notes may remain), `DISPUTE` (you think a required finding is wrong; evidence above),
 or `BLOCKED <one-line reason>` (required P0/P1/P2 work remains incomplete). Your last output line repeats that status. If only optional P3 notes remain, end with FIXED, not BLOCKED.
-
-You have no GitHub access on purpose. A PR text or body fix is done by writing {{DIR}}/new-pr-body.md; the chain posts it. That is a normal fix: end FIXED. "GitHub writes are disabled" is never a reason for BLOCKED or BLOCKED POLICY.
