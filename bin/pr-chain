@@ -4144,6 +4144,31 @@ def issue_end(n, status, why, **kw):
     return status
 
 
+def report_section(text, name):
+    """The body of one `## <name>` section of an agent report, or ""."""
+    m = re.search(rf"^## {re.escape(name)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1).strip() if m else ""
+
+
+def close_unreproduced(n, report):
+    """The builder followed the issue and could not make the problem happen: close the issue as not reproducible with
+    what it tried, so it stops coming back to the queue. A person reopens it with more detail, and a reopened issue is
+    picked again."""
+    if DRY:
+        return
+    tried = report_section(report, "Checks run") or "No attempts were listed."
+    left = report_section(report, "Not done")
+    body = (f"Closing as not reproducible. The issue builder followed this issue on `{CFG.branch}` and could not make "
+            f"the problem happen.\n\nWhat it tried:\n\n{tried[:2500]}\n\n"
+            + (f"Not tried:\n\n{left[:800]}\n\n" if left else "")
+            + "Reopen with the exact steps, viewport and device if it still happens.")
+    try:
+        res = sh("gh", "issue", "close", str(n), "-R", REPO, "--reason", "not planned", "--comment", scrub(body))
+        ledger(issue=n, stage="issue-closed-unreproduced", ok=res.returncode == 0, tail=(res.stderr or "")[-120:])
+    except Exception as e:  # noqa: BLE001 -- a failed close leaves the issue BUILD-FAILED as before
+        log(f"issue #{n} close failed: {str(e)[:120]}")
+
+
 def excluded_issues():
     out = {}
     if EXCLUDE_ISSUES.exists():
@@ -4672,7 +4697,12 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
                 if no_commits and ((quick and res.get("rc") not in (None, 0)) or early_error):
                     return issue_end(n, "BUILD-ERROR", "builder said: NO-REPORT",
                                      retry_at=time.time() + BUILD_ERROR_COOLDOWN, agent_error=agent_error(d))
-            return issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
+            end = issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
+            # a generated main-red report stays open: the loop retries it when main moves (OPERATOR.md, issue retries)
+            if (status.casefold().startswith("blocked cannot reproduce")
+                    and not re.search(r"(?m)^<!-- main-red:[0-9a-f]{40} -->", info.get("body") or "")):
+                close_unreproduced(n, text)
+            return end
         head = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
         if sh("git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no").stdout.strip():
             return issue_end(n, "BUILD-FAILED", "builder left uncommitted changes")

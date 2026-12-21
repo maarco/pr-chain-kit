@@ -669,6 +669,10 @@ To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml
 When an issue build ends `BUILD-FAILED` or `BLOCKED`, the chain posts a comment on the issue with the state, the reason,
 the branch if there is one, and how to retry. It posts once for each distinct state and reason. A dry run posts nothing.
 
+A build that ends `BLOCKED cannot reproduce` also closes the issue as not planned. The closing comment lists what the
+builder tried (its `Checks run`) and what it could not try (its `Not done`). Reopening the issue puts it back in the queue.
+A generated main-red report is the exception: it stays open for the retry described below.
+
 The loop does not pick a `BUILD-FAILED` or `BLOCKED` issue again, with one exception described below. To retry any such
 issue by hand, fix or clarify what the reason names, then run `pr-chain issue <N>`. Issue building must be on
 (no `NO-BUILD` file in the work folder).

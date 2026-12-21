@@ -93,6 +93,12 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    {{FE}}/tests/ or a tmux spec with capture steps in the specs folder the project section names, that stages <the behavior>`.
    The fixer adds it and the next UI review runs it. Never PASS without THE shot.
 
+   Cut off or out of reach? A still shot shows that content is clipped, never that it cannot be reached. Before you write
+   that something cannot scroll or cannot be reached, in a finding or a follow-up, scroll it for real at that viewport: wheel
+   over the region, and a touch drag with a coarse pointer, then read the scroll container's scrollTop and whether the hidden
+   element's getBoundingClientRect() comes inside the viewport. Name the container and both readings in the bullet. Content
+   that comes into view by wheel or by touch is no finding.
+
    Whose defect is it? `git -C {{WT}} diff --name-only {{MAIN}}...{{HEAD}}` lists what this PR touches. A problem in markup or
    styles the PR does not touch is on {{BASE_BRANCH}} too: it is NOT this PR's defect and never makes the verdict FAIL. Put it under
    `Follow-up:` with its P level (P0 or P1 when it stops a person from reading or doing something); the script files each one as its own issue and harmful ones are built first. For a Kind B PR that covers every layout, clipping and contrast
