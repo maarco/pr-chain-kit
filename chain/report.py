@@ -385,6 +385,9 @@ def project_rows(rows):
         issue_key = raw_pr[1:] if isinstance(raw_pr, str) and raw_pr.startswith("i") else None
         valid_issue_key = issue_key is not None and issue_key.isascii() and issue_key.isdigit() and len(issue_key) <= 18
         issue = row.get("issue")
+        if row.get("stage") == "issue-end" and isinstance(issue, int) and not isinstance(issue, bool):
+            for agent_index in pending_issue_agents.pop(issue, []):
+                issue_agent_prs[agent_index] = None
         if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
             if pr is not None:
                 issues_by_pr[pr] = issue
@@ -413,7 +416,7 @@ def project_rows(rows):
         issue = issues_by_pr.get(key, "unknown")
         if pr is None and isinstance(issue, int) and not isinstance(issue, bool):
             pr = issue_agent_prs.get(row_index)
-            if pr is None:
+            if row_index not in issue_agent_prs:
                 linked_prs = prs_by_issue.get(issue, set())
                 if len(linked_prs) == 1:
                     pr = next(iter(linked_prs))
