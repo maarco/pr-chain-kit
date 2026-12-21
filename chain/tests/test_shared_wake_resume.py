@@ -174,6 +174,69 @@ class SharedWakeResumeTest(unittest.TestCase):
             },
         )
 
+    def resume_select(self, satisfied, *, requested=False):
+        """shared_select in a resume pass for a PR whose claim is parked on a person's approval."""
+        parked, _saved_state = parked_snapshot()
+        parked.record.wake_condition = "status:AWAIT-HUMAN"
+        selected = {"kind": "pr", "number": PR, "requested": requested}
+        self.pc.STOPFILE = self.root / "STOP"
+        self.pc.DRY = False
+        self.ctx.shared.pr_snapshot = parked
+        wake = Mock(return_value=(True, satisfied))
+        with (
+            patch.object(shared_steps, "_register_environment"),
+            patch.object(shared_steps, "_choose", return_value=selected),
+            patch.object(shared_steps, "_route_candidate", return_value="ready"),
+            patch.object(shared_steps, "_wake_satisfied", wake),
+        ):
+            return shared_steps.shared_select(self.ctx, {}), wake
+
+    def test_resume_leaves_a_park_whose_wake_is_not_due_without_a_claim_error(self):
+        """#574: a PR waiting on a person is not a failed claim on every resume pass."""
+        route, wake = self.resume_select(False)
+        self.assertEqual(route, "build_disabled")
+        wake.assert_called_once()
+        self.assertIn("AWAIT-HUMAN", self.ctx.why)
+        self.assertEqual(self.resume_select(True)[0], "pr")
+        route, wake = self.resume_select(False, requested=True)
+        self.assertEqual(route, "pr")
+        wake.assert_not_called()
+
+    def test_resume_reuses_satisfied_wake_result_for_claim(self):
+        parked, _saved_state = parked_snapshot()
+        parked.record.wake_condition = "status:AWAIT-HUMAN"
+        selected = {"kind": "pr", "number": PR, "requested": False}
+        self.pc.STOPFILE = self.root / "STOP"
+        self.pc.DRY = False
+        self.pc.CFG = SimpleNamespace(branch="main")
+        self.info.update(
+            {
+                "author": {"login": "owner"},
+                "baseRefName": "main",
+                "isCrossRepository": False,
+                "headRefName": "topic",
+            }
+        )
+        self.pc.is_our_author = Mock(return_value=True)
+        authority = Mock()
+        authority.acquire.return_value = parked
+        wake = Mock(return_value=(True, True))
+        with (
+            patch.object(shared_steps, "_register_environment"),
+            patch.object(shared_steps, "_choose", return_value=selected),
+            patch.object(
+                shared_steps,
+                "_read_candidate_claim",
+                return_value=("ready", parked, parked.record.resource),
+            ),
+            patch.object(shared_steps, "_wake_satisfied", wake),
+            patch.object(shared_steps, "_authority", return_value=authority),
+            patch.object(shared_steps, "_run_identity", return_value=("env", "run")),
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "pr_acquired")
+        wake.assert_called_once()
+
     def test_checkpointless_issue_wake_does_not_require_checkpoint_service(self):
         resource = ResourceIdentity(REPO, ResourceKind.ISSUE, 34)
         snapshot = SimpleNamespace(
