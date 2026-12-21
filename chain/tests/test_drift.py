@@ -80,6 +80,14 @@ calls, real_sh = [], pc.sh
 def fake_sh(*a, **k):
     if a[:3] == ("gh", "issue", "create"):
         calls.append(a); return types.SimpleNamespace(returncode=0, stdout=f"https://github.com/x/y/issues/{500 + len(calls)}\n", stderr="")
+    if a[:2] == ("gh", "api") and "ISSUE_TEMPLATE" in a[2]:
+        return types.SimpleNamespace(returncode=0, stderr="", stdout=(
+            'name: Bug report\ntitle: "[Bug]: "\nbody:\n  - type: markdown\n    attributes:\n      value: hi\n'
+            "  - type: textarea\n    id: summary\n    attributes:\n      label: Summary\n"
+            "  - type: textarea\n    id: steps\n    attributes:\n      label: Steps to reproduce\n"
+            "  - type: textarea\n    id: expected\n    attributes:\n      label: Expected behavior\n"
+            "  - type: textarea\n    id: actual\n    attributes:\n      label: Actual behavior\n"
+            '  - type: input\n    id: version\n    attributes:\n      label: Kollab version\n'))
     return real_sh(*a, **k)
 pc.sh = fake_sh
 fv = vd / "r9-ui" / "ui-verdict.md"; fv.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +97,13 @@ labels = [[a[i + 1] for i, x in enumerate(a) if x == "--label"] for a in calls]
 check("followups: one issue per item, on a FAIL verdict too", len(calls), 2)
 check("followups: a P1 item gets priority/p1 and the area label", labels[0] if labels else None, ["bug", "priority/p1", "area/webui"])
 check("followups: a P3 item gets priority/p3", labels[1][1] if len(labels) > 1 else None, "priority/p3")
+body0 = calls[0][calls[0].index("--body") + 1] if calls else ""
+check("followups: the title carries the bug template's prefix", calls[0][calls[0].index("--title") + 1].startswith("[Bug]: Follow-up from #900: ") if calls else None, True)
+check("followups: the body has every template section, in order",
+      [ln for ln in body0.splitlines() if ln.startswith("### ")],
+      ["### Summary", "### Steps to reproduce", "### Expected behavior", "### Actual behavior", "### Kollab version"])
+check("followups: what is wrong, the fix and the place fill their sections",
+      all(x in body0 for x in ("Actual behavior\n\nstop button covers the draft", "Expected behavior\n\nreserve room", "Open a.png: composer")), True)
 pc.file_followups(900, fv, area="area/webui")
 check("followups: the same items are not filed twice", len(calls), 2)
 pc.sh = real_sh

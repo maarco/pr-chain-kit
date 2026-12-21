@@ -2961,6 +2961,37 @@ def finding_key(text):
 FOLLOWUP_PRIO = {"0": "priority/p1", "1": "priority/p1", "2": "priority/p2", "3": "priority/p3"}
 
 
+def bug_template():
+    """(title prefix, [(id, label), ...]) of the repo's bug_report.yml form, so a filed issue has the sections a person
+    filing through GitHub would get. No template or no access: ("", []) and the issue keeps the plain body."""
+    p = sh("gh", "api", f"repos/{REPO}/contents/.github/ISSUE_TEMPLATE/bug_report.yml", "-H", "Accept: application/vnd.github.raw")
+    if p.returncode:
+        return "", []
+    m = re.search(r'^title:\s*["\']?(.*?)["\']?\s*$', p.stdout, re.M)
+    fields = []
+    for block in re.split(r"^\s*-\s*type:\s*", p.stdout, flags=re.M)[1:]:
+        if re.match(r"(textarea|input)\b", block):
+            i, lb = re.search(r"^\s*id:\s*(\S+)", block, re.M), re.search(r"^\s*label:\s*[\"']?(.*?)[\"']?\s*$", block, re.M)
+            if i and lb:
+                fields.append((i.group(1), lb.group(1)))
+    return (m.group(1) if m else ""), fields
+
+
+def followup_body(pr, ln, parts, fields):
+    """A Follow-up bullet `- P<n> <where> - <what is wrong> - <fix>` laid out in the template's sections."""
+    note = f"Found while reviewing #{pr}. {CFG.branch} has the same problem and that PR does not cause it."
+    if not fields:
+        return f"{note}\n\n{ln}"
+    where = re.sub(r"^P[0-3]\b\s*", "", parts[0].strip()) or "the place named below"
+    wrong = parts[1].strip() if len(parts) > 1 else where
+    fill = {"summary": f"{note}\n\n{wrong}",
+            "steps": f"1. Check out `{CFG.branch}`.\n2. Open {where}.\n3. Look for: {wrong}",
+            "expected": parts[2].strip() if len(parts) > 2 else "_No response_",
+            "actual": wrong,
+            "logs": f"Reviewer finding on #{pr}:\n\n{ln}"}
+    return "\n\n".join(f"### {label}\n\n{fill.get(fid) or '_No response_'}" for fid, label in fields)
+
+
 def file_followups(pr, vp, area=None):
     """Every `Follow-up:` bullet in a verdict is a problem main already has that the PR does not cause. Each distinct one
     becomes its own issue (at most 3 per verdict), labelled by its P level so pick_issue() takes the harmful ones first.
@@ -2971,7 +3002,7 @@ def file_followups(pr, vp, area=None):
     st = json.loads(sp.read_text()) if sp.exists() else {}
     if st.get("followup_issue") and "followups" not in st:
         return  # filed under the older one-issue-per-PR rule: do not file its items again
-    filed, new = dict(st.get("followups") or {}), 0
+    filed, new, tpl = dict(st.get("followups") or {}), 0, None
     for ln in text.split("Follow-up:", 1)[1].splitlines()[1:]:
         if not ln.startswith("- "):
             if ln.strip():
@@ -2983,8 +3014,10 @@ def file_followups(pr, vp, area=None):
         parts = ln[2:].split(" - ")
         lvl = re.match(r"P([0-3])\b", parts[0].strip())
         labels = ["bug", FOLLOWUP_PRIO[lvl.group(1)] if lvl else "priority/p3"] + ([area] if area else [])
-        c = sh("gh", "issue", "create", "-R", REPO, "--title", f"Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120],
-               "--body", scrub(f"Found while reviewing #{pr}. {CFG.branch} has the same problem and that PR does not cause it.\n\n{ln}"),
+        if tpl is None:
+            tpl = bug_template()
+        title = f"{tpl[0]}Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120]
+        c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", scrub(followup_body(pr, ln, parts, tpl[1])),
                *[x for lb in labels for x in ("--label", lb)])
         m = re.search(r"/issues/(\d+)", c.stdout)
         ledger(pr=pr, stage="followup-issue", ok=bool(m), labels=labels, url=c.stdout.strip()[-80:], tail=(c.stderr or "")[-100:])
