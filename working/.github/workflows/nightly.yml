@@ -1,0 +1,74 @@
+name: nightly release
+
+# Every night: when main moved since the last release and its full test suite passes, publish the next vX.Y.Z as a
+# GitHub release. Managed installs (`pr-chain updates`) pick it up from releases/latest. Plan: chain/nightly_release.py.
+# The token cannot push to the protected main branch, so the release is a commit on top of main that only bumps
+# pr_chain_kit/__init__.py; only the tag is pushed. PyPI is not part of the nightly.
+on:
+  schedule:
+    - cron: "0 9 * * *"  # 02:00 Mountain standard time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: |
+          python3 chain/nightly_release.py plan > plan.json
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, sys
+          p = json.load(open("plan.json"))
+          print("skip=" + str(p["skip"]).lower())
+          print("tag=" + p.get("tag", ""))
+          print(("Skipped: " + p["why"]) if p["skip"] else f"Releasing {p['tag']} (previous {p.get('previous') or 'none'})", file=sys.stderr)
+          EOF
+
+  ci:
+    needs: plan
+    if: needs.plan.outputs.skip == 'false'
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: [plan, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Release commit and tag
+        run: |
+          python3 chain/nightly_release.py prepare > plan.json
+          tag=$(python3 -c "import json; print(json.load(open('plan.json'))['tag'])")
+          test "$tag" = "${{ needs.plan.outputs.tag }}" || { echo "plan changed between jobs: $tag"; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "chore(release): $tag" -m "Pr-Chain-Release: nightly" pr_chain_kit/__init__.py
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - run: uv build && uvx twine check dist/*
+      - name: Publish
+        run: |
+          RELEASE_COMMIT=$(git rev-parse HEAD)
+          RELEASE_REF="nightly-release-$TAG-$GITHUB_RUN_ID"
+          trap 'git push origin --delete "$RELEASE_REF" || true' EXIT
+          git push origin "$RELEASE_COMMIT:refs/heads/$RELEASE_REF"
+          gh release create "$TAG" --target "$RELEASE_COMMIT" --title "$TAG" --notes-file notes.md --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
