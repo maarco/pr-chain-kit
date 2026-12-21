@@ -1,0 +1,9 @@
+{
+  "$schema": "https://www.schemastore.org/claude-code-marketplace.json",
+  "name": "pr-chain-kit",
+  "description": "Guided setup for pr-chain: pull requests reviewed, fixed, audited and merged by fresh agents.",
+  "owner": { "name": "pr-chain-kit maintainers" },
+  "plugins": [
+    { "name": "pr-chain", "description": "Set up pr-chain on a repository, one step at a time.", "source": "./plugin" }
+  ]
+}

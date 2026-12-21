@@ -223,7 +223,7 @@ current working directory and saved as an absolute path.
 
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
-pr-chain init --dry-run       # preview setup without writing files
+pr-chain init --dry-run       # preview setup without writing files (or let an agent do setup: /pr-chain:setup, see README "Guided setup")
 pr-chain init --detect        # print the detected repo, accounts and checks as JSON; writes nothing
 pr-chain init --yes --approver NAME --ui off  # never asks; fails naming what is missing (see init --help)
 pr-chain init DIR             # write the configuration folder somewhere else; select it with PR_CHAIN_CONFIG=DIR/config.json

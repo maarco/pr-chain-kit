@@ -22,6 +22,27 @@ Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, 
 
 ## Setup
 
+### Guided setup
+
+Open your repository in Claude Code (2.1.275 or later) and type:
+
+```text
+/plugin install pr-chain --marketplace maarco/pr-chain-kit
+/pr-chain:setup
+```
+
+The agent checks the requirements, installs the command, detects your repository, asks only what it cannot detect,
+writes the configuration, puts any missing repository files in a pull request, and stops after a dry run. Nothing is
+merged until you say so.
+
+With Codex or another agent, give it this instruction:
+
+```text
+Read https://raw.githubusercontent.com/maarco/pr-chain-kit/main/plugin/skills/setup/SKILL.md and follow it to set up pr-chain on this repository.
+```
+
+The manual steps follow.
+
 ### 1. Prepare the target repository and accounts
 
 Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.14+, Git,

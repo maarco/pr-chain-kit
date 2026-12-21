@@ -29,9 +29,10 @@ def main():
     for line in re.findall(r"(?m)^pr-chain init(.*)$", code):
         for flag in re.findall(r"--[a-z-]+", line):
             assert flag in helped, f"pr-chain init has no {flag}"
-    assert not re.search(r"(?m)^(nohup )?pr-chain loop|^pr-chain run \S+ --land", code.split("## Go live")[0]), "go-live in setup"
+    assert not re.search(r"(?m)^(nohup )?pr-chain loop|^pr-chain run \S+ --land", "\n".join(re.findall(r"```bash\n(.*?)```", skill.split("## Go live")[0], re.S))), "go-live in setup"
     for rule in ("Do not run `--land` or `pr-chain loop` until the user says so", "Never ask for a password or token", "NO-BUILD"):
         assert rule in skill, f"the skill lost a safety rule: {rule}"
+    assert "/plugin install pr-chain --marketplace maarco/pr-chain-kit" in (ROOT / "README.md").read_text()
     print("setup plugin: manifests load, commands and options exist, safety rules present: ok")
 
 
