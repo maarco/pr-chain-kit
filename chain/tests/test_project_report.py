@@ -153,3 +153,42 @@ def test_rework_requires_a_shared_identifier():
         ("missing", "false"), ("null", "false"), ("empty", "false"),
         ("pr", "true"), ("issue", "true"),
     ]
+
+
+def test_csv_export_treats_unicode_digit_issue_keys_as_unknown(tmp_path):
+    entries = [
+        {"stage": "build", "pr": "i²", "issue": 7},
+        {"stage": "agent", "pr": "i²", "role": "build", "model": "model-x", "secs": 9, "cost": 0.5},
+        {"stage": "end", "pr": "i²", "status": "BLOCKED"},
+    ]
+    (tmp_path / "ledger.jsonl").write_text("\n".join(json.dumps(row) for row in entries) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, use_git=False, export="csv", out=output) == 0
+
+    rows = list(csv.DictReader(io.StringIO(output.getvalue())))
+    assert rows == [{
+        "issue": "unknown", "pr": "unknown", "size": "unknown", "model": "model-x", "role": "build",
+        "effort_actual_seconds": "9", "effort_estimate_seconds": "unknown", "cost_actual_usd": "0.5",
+        "cost_estimate_usd": "unknown", "cost_status": "known", "outcome": "unknown", "rework": "false",
+    }]
+
+
+def test_csv_export_treats_overlong_ascii_issue_keys_as_unknown(tmp_path):
+    issue_key = "i" + "7" * 5000
+    entries = [
+        {"stage": "build", "pr": issue_key, "issue": 7},
+        {"stage": "agent", "pr": issue_key, "role": "build", "model": "model-x", "secs": 9, "cost": 0.5},
+        {"stage": "end", "pr": issue_key, "status": "BLOCKED"},
+    ]
+    (tmp_path / "ledger.jsonl").write_text("\n".join(json.dumps(row) for row in entries) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, use_git=False, export="csv", out=output) == 0
+
+    rows = list(csv.DictReader(io.StringIO(output.getvalue())))
+    assert rows == [{
+        "issue": "unknown", "pr": "unknown", "size": "unknown", "model": "model-x", "role": "build",
+        "effort_actual_seconds": "9", "effort_estimate_seconds": "unknown", "cost_actual_usd": "0.5",
+        "cost_estimate_usd": "unknown", "cost_status": "known", "outcome": "unknown", "rework": "false",
+    }]

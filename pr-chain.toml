@@ -2,6 +2,8 @@
 # pr-chain.toml — every project-specific value the chain uses, in one file.
 # Env vars always win over this file (KIT_REPO, KIT_CHECKOUT, KIT_WORK, PR_CHAIN_WT_ROOT,
 # PR_CHAIN_MODELS_FILE, PR_CHAIN_FLOW, PR_CHAIN_CONFIG — the same names the scripts already read).
+# Fold checks share host slots: PR_CHAIN_CHECK_SLOTS defaults to 1 and PR_CHAIN_CHECK_SLOT_DIR defaults to
+# /tmp/pr-chain-check-slots. Set the slot count consistently for all loops sharing a host.
 # `pr-chain init` writes a filled-in copy to ~/.config/pr-chain/pr-chain.toml. ~ expands; a relative path
 # resolves next to the config file when it exists there, else inside the kit (e.g. examples/kit_ui_stack.py).
 
@@ -37,11 +39,12 @@ models_file = ""                     # models.json (commands.json, profiles.json
 # match = ["*.rs", "Cargo.toml"]
 # cmd = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
 # timeout = 900
-# For a suite of standalone Python test files, identify silent failures as well:
+# `python-suite` locally runs only changed standalone test scripts; required CI runs the full suite.
+# `{files}` expands to each changed test file, and a failed or timed-out file is retried by itself once.
 # [[merge_checks]]
 # name = "python-suite"
 # match = ["*.py"]
-# cmd = ["sh", "-c", 'for t in chain/tests/test_*.py; do python -B "$t" || { rc=$?; echo "FAILED $t exit $rc"; exit $rc; }; done']
+# cmd = ["python", "-B", "{files}"]
 # timeout = 900
 
 [labels]
@@ -121,6 +124,7 @@ require_sandbox = true
 # writable = ["/tmp/pr-chain-output"]
 # network = false
 # env_allowlist = ["PATH", "LANG", "TERM"]
+# egress_allowlist = ["api.example.com"] # container runner only; empty list denies all egress
 # home = "per-stage" # or "inherit"
 # permission_mode = "read-only" # or "read-write"
 # backend = "auto" # bubblewrap only; unsupported backends stop the stage before launch

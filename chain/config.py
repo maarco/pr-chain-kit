@@ -15,8 +15,8 @@ from __future__ import annotations
 import atexit
 import fcntl
 import json
+import ipaddress
 import logging
-import math
 import os
 import re
 import shutil
@@ -85,6 +85,8 @@ def parse_required_checks(
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
+            if any(not check.strip() for check in parsed):
+                raise ValueError("Required CI check names must not be empty or whitespace-only.")
             return tuple(parsed)
         if strict_json:
             raise ValueError("Required CI checks must be a JSON array of check names (strings).")
@@ -94,12 +96,13 @@ def parse_required_checks(
     return tuple(filter(None, checks))
 
 
-def _sandbox_profiles(raw):
+def _sandbox_profiles(raw, *, runner_type=None):
     """Validate the deliberately small, fail-closed profile format."""
     if not isinstance(raw, dict):
         raise SystemExit("settings [agent].sandbox_profiles must be a table")
     profiles = {}
-    fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend"}
+    fields = {"writable", "network", "env_allowlist", "home", "permission_mode", "backend",
+              "egress_allowlist"}
     for name, values in raw.items():
         if not isinstance(name, str) or not name or not isinstance(values, dict):
             raise SystemExit(f"settings sandbox profile {name!r} must be a named table")
@@ -108,18 +111,59 @@ def _sandbox_profiles(raw):
             raise SystemExit(f"settings sandbox profile {name!r} has unknown fields: {', '.join(sorted(unknown))}")
         writable = values.get("writable", [])
         allowlist = values.get("env_allowlist")
+        egress_allowlist = values.get("egress_allowlist")
         if not isinstance(writable, list) or not all(isinstance(path, str) and path for path in writable):
             raise SystemExit(f"sandbox profile {name!r} writable must be a list of paths")
         if any(not Path(path).expanduser().is_absolute() for path in writable):
             raise SystemExit(f"sandbox profile {name!r} writable paths must be absolute")
         if allowlist is not None and (not isinstance(allowlist, list) or not all(isinstance(key, str) for key in allowlist)):
             raise SystemExit(f"sandbox profile {name!r} env_allowlist must be a list of names")
+        if egress_allowlist is not None:
+            if not isinstance(egress_allowlist, list) or not all(
+                isinstance(host, str) and host for host in egress_allowlist
+            ):
+                raise SystemExit(f"sandbox profile {name!r} egress_allowlist must be a list of public hosts")
+            normalized_hosts = []
+            for raw_host in egress_allowlist:
+                try:
+                    host = raw_host.rstrip(".").encode("idna").decode("ascii").lower()
+                except UnicodeError as exc:
+                    raise SystemExit(
+                        f"sandbox profile {name!r} egress_allowlist entries must be public IPs or DNS hosts"
+                    ) from exc
+                try:
+                    address = ipaddress.ip_address(host)
+                except ValueError:
+                    if (not host or len(host) > 253 or "." not in host
+                            or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                   for label in host.split("."))
+                            or host.endswith((".local", ".localhost", ".internal"))):
+                        raise SystemExit(
+                            f"sandbox profile {name!r} egress_allowlist entries must be public IPs or DNS hosts"
+                        )
+                else:
+                    if not address.is_global or address.is_reserved:
+                        raise SystemExit(
+                            f"sandbox profile {name!r} egress_allowlist cannot include private or reserved addresses"
+                        )
+                if host not in normalized_hosts:
+                    normalized_hosts.append(host)
+            if runner_type is not None and runner_type != "container":
+                raise SystemExit(
+                    f"sandbox profile {name!r} egress_allowlist needs [runner].type = \"container\"; "
+                    "set [runner].type to \"container\" or remove egress_allowlist from this profile"
+                )
         network = values.get("network", True)
         home = values.get("home", "inherit")
         permission = values.get("permission_mode", "read-only")
         backend = values.get("backend", "auto")
         if type(network) is not bool:
             raise SystemExit(f"sandbox profile {name!r} network must be true or false")
+        if network is False and egress_allowlist:
+            raise SystemExit(
+                f"sandbox profile {name!r} sets network = false with a non-empty egress_allowlist; "
+                "remove network = false (the allowlist already limits egress) or set egress_allowlist = [] to deny everything"
+            )
         if home not in ("inherit", "per-stage"):
             raise SystemExit(f"sandbox profile {name!r} home must be inherit or per-stage")
         if permission not in ("read-only", "read-write"):
@@ -128,7 +172,8 @@ def _sandbox_profiles(raw):
             raise SystemExit(f"sandbox profile {name!r} backend {backend!r} cannot be applied")
         profiles[name] = {"writable": tuple(str(Path(path).expanduser()) for path in writable),
                           "network": network, "env_allowlist": tuple(allowlist) if allowlist is not None else None,
-                          "home": home, "permission_mode": permission, "backend": backend}
+                          "home": home, "permission_mode": permission, "backend": backend,
+                          "egress_allowlist": tuple(normalized_hosts) if egress_allowlist is not None else None}
     return profiles
 
 
@@ -242,8 +287,10 @@ class Cfg:
             self.checks = parse_required_checks(raw_checks)
         else:
             configured_checks = acc.get("checks", [])
-            if not isinstance(configured_checks, list) or any(not isinstance(check, str) for check in configured_checks):
-                raise SystemExit("settings accounts.checks must be an array of check names (strings)")
+            if not isinstance(configured_checks, list) or any(
+                not isinstance(check, str) or not check.strip() for check in configured_checks
+            ):
+                raise SystemExit("settings accounts.checks must be an array of non-blank check names (strings)")
             self.checks = tuple(configured_checks)
 
         if standalone:
@@ -289,7 +336,7 @@ class Cfg:
             logging.getLogger(__name__).warning('settings [land] mode = %r is not "pr" or "batch"; using "pr"', self.land_mode)
             self.land_mode = "pr"
         age = land.get("max_base_age_hours", 48)
-        if type(age) not in (int, float) or not (math.isfinite(age) and age >= 0):
+        if not shared_config.is_finite_number(age) or age < 0:
             raise SystemExit(f"settings [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
         self.max_base_age_hours = float(age)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
@@ -319,7 +366,8 @@ class Cfg:
         self.supervised_controls = controls
         self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
-        self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}))
+        self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}),
+                                                  runner_type=self.runner.get("type", "local"))
         self.stage_profiles = dict(agent.get("stage_profiles", {}))
         for role, name in self.stage_profiles.items():
             if not isinstance(role, str) or not isinstance(name, str) or name not in self.sandbox_profiles:
@@ -431,20 +479,27 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             raise ValueError(f"shared config destination already exists: {destination}")
+        # Legacy TOML setups executed agent CLIs directly on the host with host sign-ins.
+        settings.setdefault("runner", {"type": "host"})
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".legacy-config-") as scratch:
             manifest = shared_config.create_manifest(Path(scratch) / "config", ROOT, settings)
             target = manifest.parent / "models.json"
             data = shared_config.read_object(target)
-            # v0.1.13 model_defaults uses these built-ins for missing/empty roles.
-            defaults = dict.fromkeys(("review", "fix", "build", "scout"), "haiku")
-            defaults.update(dict.fromkeys(("gate", "ui", "redesign", "escalate", "addendum"), "opus"))
+            # Missing/empty roles default to cmd:codex-luna-max.
+            defaults = dict.fromkeys(
+                ("review", "fix", "build", "scout", "gate", "ui", "redesign", "escalate", "addendum"),
+                "cmd:codex-luna-max",
+            )
             roles = shared_config.read_object(source) if source.is_file() else {}
             if unknown := roles.keys() - defaults.keys():
                 raise ValueError(f"models.role_models: unknown roles {', '.join(sorted(unknown))}")
             data["role_models"] = {role: roles.get(role) or builtin for role, builtin in defaults.items()}
+            stock_commands = shared_config.read_object(ROOT / "chain" / "commands.json")
             for key in ("commands", "profiles"):
                 file = source.with_name(key + ".json")
                 data[key] = shared_config.read_object(file) if file.is_file() else {}
+            if "codex-luna-max" in stock_commands:
+                data["commands"].setdefault("codex-luna-max", stock_commands["codex-luna-max"])
             for name, profile in data["profiles"].items():
                 if not isinstance(profile, dict) or profile.keys() - defaults.keys():
                     raise ValueError(f"models.{name}: expected a mapping of known roles")
@@ -616,7 +671,7 @@ def _load_flow(path, cfg):
 
 def agent_limit(value, name):
     """Reject values that could silently disable a timeout or advisory call budget."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or (value < 0 and value != -1):
+    if not shared_config.is_finite_number(value) or (value < 0 and value != -1):
         raise SystemExit(f"{name}: expected -1 (unlimited) or a finite nonnegative number; got {value!r}")
     return value
 

@@ -31,5 +31,16 @@
     "redesign": "cmd:codex-luna-max",
     "addendum": "cmd:claude-opus-max",
     "escalate": "cmd:claude-opus-max"
+  },
+  "all-luna-max": {
+    "build": "cmd:codex-luna-max",
+    "fix": "cmd:codex-luna-max",
+    "gate": "cmd:codex-luna-max",
+    "review": "cmd:codex-luna-max",
+    "scout": "cmd:codex-luna-max",
+    "ui": "cmd:codex-luna-max",
+    "redesign": "cmd:codex-luna-max",
+    "addendum": "cmd:codex-luna-max",
+    "escalate": "cmd:codex-luna-max"
   }
 }

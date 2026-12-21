@@ -79,7 +79,11 @@ starting at the left edge with no leading spaces:
 `Not read:` anything you skipped, or none
 `Findings:` then one bullet per finding in this exact shape:
 `- P<0-3> <path>:<line> - <what is wrong> - <the exact input or state that triggers it> - <the command that shows it and its failing line>`
-`Follow-up:` items in the same bullet shape, or `Follow-up: none`
+`Follow-up:` items in the same bullet shape, or `Follow-up: none`. Each one is filed as an issue and built by an agent
+that never saw this review, so under each bullet put one line indented two spaces: `  Repro: <the exact command, input
+or steps that show it on {{BASE_BRANCH}}>`. Before you list one, read {{DIR}}/open-issues.txt (the open issues; you cannot
+reach GitHub yourself). When an open issue already covers the same problem, put `  Dup: #<number>` under the bullet in
+place of the Repro line: nothing new is filed.
 
 At most 5 findings, most severe first. A finding a fixer can act on names the file and line, the trigger and the proof; a
 fixer who cannot reproduce your finding will dispute it and the round is lost. Plain sentences. No AI attribution. Do not quote any person.

@@ -14,6 +14,16 @@ ROLES = {"build", "fix", "gate", "review", "scout", "ui", "redesign", "escalate"
 AGENT_CALL_ROLES = ROLES | {"steward"}
 
 
+def is_finite_number(value):
+    """Return whether value is a supported finite JSON number."""
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
@@ -168,7 +178,7 @@ def load_manifest(path):
     if type(file_limit) is not int or type(total_limit) is not int or not (0 < file_limit <= total_limit):
         raise ValueError("checkpoint byte limits must be positive integers and total must cover one file")
     delay = flow.get("ownership_verification", {}).get("wait_seconds")
-    if type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0:
+    if not is_finite_number(delay) or delay < 0:
         raise ValueError("workflow.ownership_verification.wait_seconds must be finite and nonnegative")
     limits = flow.get("limits")
     if not isinstance(limits, dict):
@@ -178,7 +188,7 @@ def load_manifest(path):
         raise ValueError(f"workflow.limits is missing: {', '.join(sorted(missing))}")
     for name, entry in limits.items():
         value = entry.get("value") if isinstance(entry, dict) else None
-        if type(value) not in (int, float) or not math.isfinite(value) or (value < 0 and value != -1):
+        if not is_finite_number(value) or (value < 0 and value != -1):
             raise ValueError(f"workflow.limits.{name} must be an object with a finite nonnegative value or -1")
     if set(flow.get("agent_calls", {})) != AGENT_CALL_ROLES:
         raise ValueError("workflow.agent_calls must specify all nine stage budgets and the steward budget")
@@ -346,11 +356,14 @@ def github_issue_field_mappings(github):
 
 
 def check_github_issue_field_mappings(github, fields):
-    """Return mapping drift errors for the already schema-validated GitHub config."""
+    """Return errors for invalid mappings and mappings that drifted from GitHub fields."""
     by_id = {field["database_id"]: field for field in fields if field["database_id"] is not None}
     field_types = github.get("issue_field_types", {})
     errors = []
     for name, database_id in sorted(github_issue_field_mappings(github).items()):
+        if type(database_id) is not int or database_id < 1:
+            errors.append(f"github.{name}_field_id must be a positive integer")
+            continue
         field = by_id.get(database_id)
         if field is None:
             errors.append(f"github.{name}_field_id={database_id} is unavailable in the visible issue fields")
@@ -565,10 +578,7 @@ def validate_workflow(flow):
         if type(max_issues) is not int or max_issues < 0:
             errors.append("shared_scout.max_issues_per_run must be a nonnegative integer")
         interval = scout.get("minimum_interval_seconds", 6 * 3600)
-        try:
-            valid_interval = type(interval) in (int, float) and math.isfinite(interval) and interval >= 0
-        except OverflowError:
-            valid_interval = False
+        valid_interval = is_finite_number(interval) and interval >= 0
         if not valid_interval:
             errors.append("shared_scout.minimum_interval_seconds must be finite and nonnegative")
         labels = label_list(scout, "shared_scout", "new_issue_labels", ["bug", "status/ready-for-agent"], nonempty=True)

@@ -10,6 +10,8 @@ PYTEST_MODULES = {
     "test_issue_353_limit_status.py",
     "test_issue_353_merge_flow_client.py",
     "test_issue_379_merge_check_timeout.py",
+    "test_issue_496_host_check_slots.py",
+    "test_issue_538_empty_check_names.py",
     "test_issue_380_same_named_checks.py",
     "test_issue_81_remote_home.py",
     "test_issue_81_remote_output.py",

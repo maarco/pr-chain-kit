@@ -185,6 +185,8 @@ def _pid_alive(pid: int) -> bool:
         return False
     try:
         os.kill(pid, 0)
+    except OverflowError:
+        return False
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -274,11 +276,13 @@ def active_loops(root: Path, *, stale_after: int = LOOP_HEARTBEAT_TTL, now: floa
         rec = _read_json(path)
         pid = rec.get("pid") if rec else None
         updated_at = rec.get("updated_at") if rec else None
-        stale = (
-            isinstance(updated_at, bool)
-            or not isinstance(updated_at, (int, float))
-            or (current_time - float(updated_at)) > stale_after
-        )
+        if isinstance(updated_at, bool) or not isinstance(updated_at, (int, float)):
+            stale = True
+        else:
+            try:
+                stale = (current_time - float(updated_at)) > stale_after
+            except OverflowError:
+                stale = True
         pid_live = _pid_alive(pid)
         recorded_start = rec.get("process_start_time") if rec else None
         live_start = (

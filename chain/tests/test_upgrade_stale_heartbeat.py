@@ -55,7 +55,18 @@ def main():
         assert updates.active_loops(managed) == [], "heartbeat without numeric updated_at must be pruned"
         assert not hb_path.exists()
 
-        # 3. Immediate PID reuse (fresh timestamp, mismatched process start time) must be pruned.
+        # 3. An unsupported oversized timestamp must be pruned without aborting status.
+        hb_path.write_text(json.dumps({
+            "pid": pid,
+            "slug": "org/oversized-timestamp",
+            "release": "v0.1.0",
+            "active_chains": 3,
+            "updated_at": 10**1000,
+        }), encoding="utf-8")
+        assert updates.active_loops(managed) == [], "oversized heartbeat timestamp must be pruned"
+        assert not hb_path.exists()
+
+        # 4. Immediate PID reuse (fresh timestamp, mismatched process start time) must be pruned.
         hb_path.write_text(json.dumps({
             "pid": pid,
             "slug": "org/reused",
@@ -74,7 +85,7 @@ def main():
         finally:
             updates._process_identity = orig_ident
 
-        # 4. A stale heartbeat from the same live process still blocks upgrade drain.
+        # 5. A stale heartbeat from the same live process still blocks upgrade drain.
         process_start = updates._process_identity(pid)
         assert process_start, "live process identity must be available for stale-heartbeat check"
         now = time.time()
@@ -91,7 +102,7 @@ def main():
         assert len(live) == 1 and live[0]["active_chains"] == 2, live
         assert updates.total_active_chains(managed) == 2
 
-        # 5. A freshly registered live loop heartbeat stays active.
+        # 6. A freshly registered live loop heartbeat stays active.
         updates.register_loop(managed, pid=pid, slug="org/live", release="v0.1.0", active_chains=2, draining=True)
         live = updates.active_loops(managed)
         assert len(live) == 1 and live[0]["slug"] == "org/live" and live[0]["active_chains"] == 2, live

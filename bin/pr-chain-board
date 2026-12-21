@@ -75,8 +75,9 @@ COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a
 PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 RATES_FILE = MODELS_FILE.with_name("rates.json")
 # keep in sync with MODEL_ROLES in bin/pr-chain
-BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
-                  "redesign": "opus", "escalate": "opus", "addendum": "opus"}
+BUILTIN_MODELS = {"review": "cmd:codex-luna-max", "fix": "cmd:codex-luna-max", "gate": "cmd:codex-luna-max",
+                  "ui": "cmd:codex-luna-max", "build": "cmd:codex-luna-max", "scout": "cmd:codex-luna-max",
+                  "redesign": "cmd:codex-luna-max", "escalate": "cmd:codex-luna-max", "addendum": "cmd:codex-luna-max"}
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
@@ -852,7 +853,9 @@ def ledger_rows(n=400):
     rows = []
     for ln in tail(WORK / "ledger.jsonl", 200000).splitlines()[-n:]:
         try:
-            rows.append(json.loads(ln))
+            row = json.loads(ln)
+            if isinstance(row, dict):
+                rows.append(row)
         except ValueError:
             pass
     return rows
@@ -1118,6 +1121,8 @@ def spend_runs():
                 try:
                     r = json.loads(ln)
                 except ValueError:
+                    continue
+                if not isinstance(r, dict):
                     continue
                 if r.get("stage") == "agent":
                     runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
@@ -2260,14 +2265,21 @@ def issue_chain(n):
     """What pr-chain recorded when it built this issue into a pull request (None: never tried)."""
     try:
         st = json.loads((WORK / "issues" / str(n) / "STATE.json").read_text())
+        try:
+            mod = _chain_mod()
+            retry = mod.issue_retry_policy(st, time.time(), issue=n) if mod and hasattr(mod, "issue_retry_policy") else None
+        except Exception:  # noqa: BLE001 -- a retry-policy error must not hide the recorded build status
+            retry = None
         return {
             "status": str(st.get("status") or ""),
             "why": str(st.get("why") or "")[:300],
+            "search_why": str(st.get("why") or ""),
             "pr": st.get("pr"),
             "updated": st.get("updated") or "",
             "branch": str(st.get("branch") or ""),
             "base": str(st.get("base") or ""),
             "handoff_event": st.get("handoff_event") if isinstance(st.get("handoff_event"), dict) else None,
+            "retry": retry,
         }
     except Exception:
         return None
@@ -2315,7 +2327,7 @@ def issue_row(r, referenced_prs=()):
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
-                chain=build.get("status", ""))
+                chain=build.get("status", ""), chain_why=build.get("search_why", build.get("why", "")))
 
 
 def issue_rows(which):
@@ -2669,7 +2681,9 @@ def _full_ledger():
     try:
         for ln in (WORK / "ledger.jsonl").read_text(errors="replace").splitlines():
             try:
-                rows.append(json.loads(ln))
+                row = json.loads(ln)
+                if isinstance(row, dict):
+                    rows.append(row)
             except ValueError:
                 pass
     except OSError:
