@@ -64,6 +64,15 @@ def staged_findings(root, command):
     return bad
 
 
+# Agent commits are public text and carry no co-author, generated-by or session footer.
+ATTRIBUTION = re.compile(r"(?im)^\W*(?:co-authored-by:|generated (?:with|by) \W*(?:claude|codex|copilot|cursor|gemini|\[)|claude-session:).*$")
+
+
+def attribution(message):
+    """The footer lines a commit message may not have. Git drops lines that start with #."""
+    return [m.group(0).strip() for m in ATTRIBUTION.finditer(re.sub(r"(?m)^#.*$", "", message))]
+
+
 def install_hook(root, python, script):
     subprocess.run(["git", "config", "extensions.worktreeConfig", "true"], cwd=root, check=True)
     git_dir = subprocess.run(
@@ -79,9 +88,16 @@ def install_hook(root, python, script):
         f'exec "{python}" -B "{script}" --staged -- "{python}" -m ruff\n'
     )
     hook.chmod(0o755)
+    message_hook = hooks_dir / "commit-msg"
+    message_hook.write_text(f'#!/bin/sh\nexec "{python}" -B "{script}" --commit-msg "$1"\n')
+    message_hook.chmod(0o755)
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--commit-msg":
+        if found := attribution(Path(sys.argv[2]).read_text(errors="replace")):
+            raise SystemExit("commit message has an attribution footer; remove it and commit again:\n" + "\n".join(found))
+        return
     if len(sys.argv) < 3 or sys.argv[1] != "--staged" or "--" not in sys.argv:
         raise SystemExit("usage: ruff_gate.py --staged -- <python> -m ruff")
     separator = sys.argv.index("--")
