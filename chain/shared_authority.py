@@ -115,7 +115,7 @@ class ResourceIdentity:
         return cls(
             str(value["repository"]),
             ResourceKind(value["kind"]),
-            None if number is None else int(number),
+            number,
         )
 
     @property
