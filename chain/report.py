@@ -383,9 +383,9 @@ def project_rows(rows):
         if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
             if pr is not None:
                 issues_by_pr[pr] = issue
-            elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isdigit():
+            elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isascii() and raw_pr[1:].isdigit():
                 issues_by_pr[raw_pr] = issue
-        elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isdigit():
+        elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isascii() and raw_pr[1:].isdigit():
             issues_by_pr[raw_pr] = int(raw_pr[1:])
         if row.get("stage") == "end" and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
