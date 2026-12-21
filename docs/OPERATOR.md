@@ -249,6 +249,8 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
+The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
+
 ### Upgrading from a pr-chain.toml
 
 An install that still has a `pr-chain.toml` upgrades with no manual step, from the board's **Upgrade** button or
