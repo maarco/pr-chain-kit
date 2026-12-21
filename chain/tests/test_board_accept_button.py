@@ -1,5 +1,5 @@
 """The board's Accept button adds status/accepted so the background loop builds the issue."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import os
@@ -55,7 +55,7 @@ def main():
         views[9] = {"number": 9, "state": "CLOSED", "labels": []}
         assert mod.cmd_accept(type("A", (), {"issue": 9})()) == 1 and not calls, calls  # closed: refused
 
-        blocked = sorted(mod.BLOCK_LABELS)[0]
+        blocked = min(mod.BLOCK_LABELS)
         views[10] = {"number": 10, "state": "OPEN", "labels": [{"name": blocked}]}
         assert mod.cmd_accept(type("A", (), {"issue": 10})()) == 1 and not calls, calls  # blocked label: refused
 
