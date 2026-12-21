@@ -122,7 +122,7 @@ the first push, and create a DRAFT PR:
 git status --short --branch
 git commit -m "fix(cli): correct version display" -- path/to/file.py
 git push -u origin HEAD:refs/heads/issue-8-version-display
-gh pr create --draft --head issue-8-version-display --title "fix(cli): correct version display" --body "Fixes #8"
+gh pr create --draft --head issue-8-version-display --title "fix(cli): correct version display" --body-file pr-body.md
 ```
 
 ## Commits and PRs
@@ -313,6 +313,18 @@ git commit -m "feat(webui): copy a profile and pin its reasoning effort"
 
 - Types: feat, fix, docs, chore, refactor, test, ci, build, perf.
 - Reference issues in the body: `Fixes #N`.
+- Every PR body has these sections before it is opened, or review fails it:
+
+```markdown
+Fixes #N
+
+## Fix brief
+Root cause: where the wrong behavior is produced and why (for a feature, what is missing)
+Regression test: the test file and what it asserts
+
+## How to see it
+The exact steps or command that shows the change.
+```
 - Small, atomic commits. Imperative mood. Explain why when it is not obvious.
 
 ## Pull requests
