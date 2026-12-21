@@ -44,8 +44,8 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
    d. `git commit -m "fix(<scope>): <what changed> (refs #<issue>)" -- <source paths>`.
    Never weaken, skip, xfail or delete an existing assertion to get green; a test that guards real behavior and now fails
    means your fix is wrong. A finding no test can reach (doc wording, PR text) says so in its commit message.
-4. A UI finding: the fix is in the component or style the shot shows. Reuse the project's own components and design
-   tokens; no pills, accent bars or decorative borders. You cannot take screenshots; the next
+4. A UI finding: the fix is in the component or style the shot shows. Reuse what is in `src/components/ui/` and the design
+   tokens; plain text and lucide icons; no pills, accent bars or decorative borders. You cannot take screenshots; the next
    UI reviewer does. Say in the report exactly which element changed and which shot should now look different.
 5. PR text: when a finding is about the PR body, or your change makes the body wrong, or the body lacks `Fixes #N`, a
    `## Fix brief` section with `Root cause:` and `Regression test:` lines, or a `## How to see it` section, write the complete
@@ -58,7 +58,8 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
 7. Conflicts with {{BASE_BRANCH}} (see "Merge state"): resolve them first, keep both sides' intent, `git commit --no-edit`, rerun the tests
    of every conflicted file.
 
-Never edit a changelog file; a user-visible change adds `{{FRAG_DIR}}/<issue>.<section>.md`. The order of commits that already exist cannot be fixed and is never BLOCKED: skip it and say so.
+Rules that never bend: commit by explicit paths; never edit a changelog file (the project section names them); no AI
+attribution; never rebase or force; the order of commits that already exist cannot be fixed and is never BLOCKED: skip it and say so.
 
 ## Finish
 {{DIR}}/fix-report.md holds, per finding: its triage result, the commit that fixes it or the evidence for why not, then the
@@ -74,3 +75,4 @@ output line repeats it:
 
 Mixed result (some fixed, some disputed): commit the fixes, explain the disputed ones in the report, end `FIXED`.
 Having no GitHub access is never a reason for BLOCKED or BLOCKED POLICY: every GitHub action has a file in the field guide.
+A safety-rule slip of your own (a command run without the scratch `HOME=` prefix and the project section's extra variables) is never a reason either: rerun it correctly and go on.

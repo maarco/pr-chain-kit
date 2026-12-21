@@ -32,7 +32,7 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
    in {{DIR}}/probes (a pytest file, or a node script for frontend code) and run it:
    empty or missing input; the same event twice; events out of order; two calls at once; a restart or reconnect in the middle;
    very long input; non-ASCII text; a Windows path; a missing file or denied permission; a timeout; the old data shape still on disk.
-   Run probes like this: `cd {{WT}} && HOME={{SCRATCH_HOME}}{{ENV}} PYTHONPATH={{SRC}} {{PY}} -m pytest -q -x -p no:cacheprovider {{DIR}}/probes/<file> 2>&1 | tail -30`
+   You start in the worktree. Run probes like this: `HOME={{SCRATCH_HOME}}{{ENV}} PYTHONPATH={{SRC}} {{PY}} -m pytest -q -x -p no:cacheprovider {{DIR}}/probes/<file> 2>&1 | tail -30`
    A node probe runs as `cd {{WT}}/{{FE}} && HOME={{SCRATCH_HOME}}{{ENV}} node {{DIR}}/probes/<file>.mjs 2>&1 | tail -30`.
    A probe that fails on the head and shows wrong behavior is a finding: quote its failing line. A suspicion your probe did
    not confirm is dropped, or listed as a P3 note marked `not reproduced`. You never write a P0, P1 or P2 from reading alone.
