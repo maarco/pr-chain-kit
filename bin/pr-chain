@@ -2984,9 +2984,11 @@ def followup_body(pr, ln, parts, fields):
         return f"{note}\n\n{ln}"
     where = re.sub(r"^P[0-3]\b\s*", "", parts[0].strip()) or "the place named below"
     wrong = parts[1].strip() if len(parts) > 1 else where
+    trigger = parts[2].strip() if len(parts) > 3 else ""
     fill = {"summary": f"{note}\n\n{wrong}",
-            "steps": f"1. Check out `{CFG.branch}`.\n2. Open {where}.\n3. Look for: {wrong}",
-            "expected": parts[2].strip() if len(parts) > 2 else "_No response_",
+            "steps": f"1. Check out `{CFG.branch}`.\n2. Open {where}.\n3. Look for: {wrong}"
+                     + (f"\n4. Trigger: {trigger}" if trigger else ""),
+            "expected": parts[2].strip() if len(parts) == 3 else "_No response_",
             "actual": wrong,
             "logs": f"Reviewer finding on #{pr}:\n\n{ln}"}
     return "\n\n".join(f"### {label}\n\n{fill.get(fid) or '_No response_'}" for fid, label in fields)
