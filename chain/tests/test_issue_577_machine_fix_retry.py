@@ -96,11 +96,108 @@ class MachineFixRetryTest(unittest.TestCase):
 
         self.assertEqual(chain_steps.agent_fix(ctx, {"role": "fix"}), "machine_failure")
 
+    def test_ui_fix_step_routes_worker_start_failure_to_machine_retry(self):
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                fix=lambda *_args, **_kwargs: (None, "fixer did not run: isolated worker unavailable"),
+                log=lambda *_args: None,
+                ledger=lambda **_fields: None,
+            ),
+            pr=PR,
+            counts=defaultdict(int, rounds=1, ui_fails=1),
+            a=SimpleNamespace(fix_model="fixture-model"),
+            uvp=Path("ui-verdict.md"),
+            uhead=HEAD,
+            head=HEAD,
+            why="",
+        )
+
+        self.assertEqual(chain_steps.agent_ui_fix(ctx, {}), "machine_failure")
+
+    def test_redesign_worker_start_failure_does_not_consume_redesign_attempt(self):
+        updates = []
+        prs = self.pc.WORK / "prs" / str(PR)
+        prs.mkdir(parents=True, exist_ok=True)
+
+        def set_state(_pr, **fields):
+            updates.append(fields)
+
+        self.pc.set_state = set_state
+        self.pc.finding_history = lambda *_args: []
+        self.pc.log = lambda *_args: None
+        self.pc.resolve_cmd = lambda model: model
+        self.pc.fix = lambda *_args, **_kwargs: (None, "fixer did not run: isolated worker unavailable")
+        ctx = SimpleNamespace(
+            pc=self.pc,
+            pr=PR,
+            st0={"redesigns": 0},
+            first_head=HEAD,
+            head=HEAD,
+            rested=self.pc.REST_STOP,
+            a=SimpleNamespace(redesign_model="fixture-model"),
+            why="",
+        )
+
+        self.assertEqual(chain_steps.agent_redesign(ctx, {}), "machine_failure")
+        self.assertFalse(any("redesigns" in fields for fields in updates), updates)
+
+    def test_landing_worker_start_failure_does_not_consume_landing_attempt(self):
+        state_path = self.root / "state.json"
+        state_path.write_text(json.dumps({"land_fixes": {}}), encoding="utf-8")
+        updates = []
+
+        def set_state(_pr, **fields):
+            updates.append(fields)
+
+        pc = SimpleNamespace(
+            LAND_FIX_CAP=2,
+            DRY=False,
+            state_path=lambda _pr: state_path,
+            set_state=set_state,
+            fix=lambda *_args, **_kwargs: (None, "fixer did not run: isolated worker unavailable"),
+            log=lambda *_args: None,
+            ledger=lambda **_fields: None,
+        )
+        ctx = SimpleNamespace(
+            pc=pc,
+            pr=PR,
+            cur=HEAD,
+            counts=defaultdict(int, land_laps=1),
+            a=SimpleNamespace(fix_model="fixture-model"),
+            gp=Path("gate.md"),
+            how="landing audit",
+            why="",
+        )
+
+        self.assertEqual(chain_steps.agent_land_fix(ctx, {}), "machine_failure")
+        self.assertFalse(any("land_fixes" in fields for fields in updates), updates)
+
+    def test_agent_no_report_still_takes_the_counted_rest_path(self):
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                fix=lambda *_args, **_kwargs: (None, "fixer said NO-REPORT"),
+                log=lambda *_args: None,
+            ),
+            pr=PR,
+            counts=defaultdict(int, rounds=1),
+            a=SimpleNamespace(fix_model="fixture-model"),
+            fixed_in=None,
+            vp=Path("verdict.md"),
+            head=HEAD,
+            why="",
+            src="",
+            extra="",
+            red_bad=None,
+        )
+
+        self.assertEqual(chain_steps.agent_fix(ctx, {"role": "fix"}), "nothing")
+
     def test_fix_step_machine_failure_edge_is_retryable(self):
         flow = json.loads((ROOT / "chain/flow.json").read_text(encoding="utf-8"))
 
-        self.assertIn("machine_failure", flow["nodes"]["fix"]["next"])
-        self.assertEqual(flow["nodes"]["fix"]["next"]["machine_failure"], "RECOVERY-RETRY")
+        for node in ("fix", "ui_fix", "redesign", "land_fix"):
+            self.assertEqual(flow["nodes"][node]["next"]["machine_failure"], "RECOVERY-RETRY", node)
+        self.assertEqual(flow["nodes"]["fix"]["next"]["nothing"], "RESTING")
         self.assertTrue(flow["end_states"]["RECOVERY-RETRY"]["retryable"])
 
 
