@@ -39,6 +39,8 @@ pr-chain init --detect
 `--detect` prints JSON: repo, checkout, default branch, accounts, required checks, and the check names seen.
 If `pr-chain init --help` has no `--detect`, the installed version is too old for this guide: say so and stop.
 
+Confirm the detected repository is real and reachable with `gh repo view OWNER/NAME` before writing it into settings.
+
 ## 3. Choose
 
 Show what was detected and ask, one at a time, only what is missing or a real choice:
@@ -66,11 +68,12 @@ Use full paths.
 
 - `paths.work` and `paths.worktree_root`: give this repository its own folders, such as
   `/home/them/.local/state/pr-chain/REPO/work` and `.../REPO/wt`. The shared default collides when a second
-  repository uses pr-chain on the same machine.
+  repository uses pr-chain on the same machine. Create both folders with `mkdir -p`.
 - `repo.rules_doc`: the file that states the repository's rules. The default is `CONTRIBUTING.md`; change it
   when that file does not exist.
 - `repo.python`: the path of the interpreter that has the project's test dependencies. Empty means
-  `<checkout>/.venv/bin/python`.
+  `<checkout>/.venv/bin/python`; when that file does not exist, give the path of the interpreter that does run
+  the tests.
 - `repo.src_globs`: folders put on `PYTHONPATH`, such as `["src"]`.
 - `repo.run_prefix`: words put in front of each merge check, such as `["uv", "run", "--project", "{wt}", "--"]`
   (`{wt}` is the worktree). Leave it empty when the commands run as they are.
@@ -83,8 +86,9 @@ Use full paths.
 - `project.field_guide`: write a short guide next to the settings (where things live, how to test, what agents
   must not touch) and put its full path here.
 
-Run every test command you wrote once. When one fails, fix the command or the settings and run it again; if the
-project's own tests are broken, say so. Then validate the configuration again. If a configuration already exists,
+Run every test command you wrote once. The chain puts `repo.src_globs` on `PYTHONPATH`, so test with it set the
+same way (`PYTHONPATH=src ...`). The project's own documented command may fail without it: fix the command or the
+settings and run it again. If the tests themselves are broken, say so. Then validate the configuration again. If a configuration already exists,
 do not overwrite it: show it and ask what to change.
 
 ## 5. Repository files
@@ -109,7 +113,15 @@ If any of these is missing, add it on a new branch and open one pull request for
   ```
 
 Open the pull request from the author account (`gh auth status` shows the active one), with a body in that shape.
-If pushing or opening it is refused, give the person the branch name and the two commands, and carry on. Show the
+Check that the branch name is unused first. If pushing or opening it is refused, give the person these two
+commands with the real names filled in, and the PR body as a file, and carry on:
+
+```text
+git push -u origin BRANCH
+gh pr create --base DEFAULT_BRANCH --head BRANCH --title TITLE --body-file BODY_FILE
+```
+
+ Show the
 starter pack's review gates and branch protection (`pr-chain path` shows where `starter-pack/` is) as options; do
 not change GitHub settings without being asked.
 
@@ -126,7 +138,8 @@ pr-chain pick
 ```
 
 `permissions` naming a missing permission is a failure to fix. `cannot verify` means it could not tell: say which
-item, and carry on.
+item, and carry on. If `pick` stops with a GitHub error, check the repository name and `gh auth status`, show the
+last line of the error, and do not go further until it runs.
 
 With an open pull request from a configured author (the setup pull request counts once it is open):
 
