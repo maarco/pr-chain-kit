@@ -74,6 +74,181 @@ class SharedWakeResumeTest(unittest.TestCase):
             external_context={},
         )
 
+    def test_missing_capability_park_saves_its_configuration_version(self):
+        owner = SimpleNamespace(
+            kind="pr",
+            number=PR,
+            resource=ResourceIdentity(REPO, ResourceKind.PR, PR),
+            generation="needs-person-generation",
+            run_id="needs-person-run",
+            authority=SimpleNamespace(verify=Mock(return_value=True), release=Mock()),
+            supervisor=None,
+        )
+        pc = SimpleNamespace(
+            DRY=False,
+            log=Mock(),
+            set_state=Mock(),
+            ledger=Mock(),
+            set_shared_owner=Mock(),
+        )
+        ctx = SimpleNamespace(
+            pc=pc,
+            shared=SimpleNamespace(owner=owner, config={}, verified=True),
+            a=SimpleNamespace(escalate_model=None),
+            why="no escalation agent is set up",
+            node="agent_fix",
+        )
+
+        with patch.object(shared_steps, "_visibility", return_value=True):
+            result = shared_steps.finish(
+                ctx, "NEEDS-PERSON", {"group": "stopped", "means": "wait"}
+            )
+
+        state = pc.set_state.call_args.kwargs
+        self.assertEqual(result, "NEEDS-PERSON")
+        self.assertRegex(state["needs_person_config_version"], r"^[0-9a-f]{64}$")
+
+    def test_configuration_park_waits_for_a_change_then_wakes(self):
+        snapshot, saved_state = parked_snapshot()
+        reason = "no escalation agent is set up"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        saved_state.update(status="NEEDS-PERSON", why=reason)
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model=None)
+        saved_state["needs_person_config_version"] = (
+            shared_steps._needs_person_configuration_version(self.ctx)
+        )
+        remote = self.remote_checkpoint(snapshot, saved_state)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                (True, False),
+            )
+            self.ctx.a.escalate_model = "configured-model"
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                (True, True),
+            )
+
+    def test_configuration_park_wakes_when_chain_version_changes(self):
+        snapshot, saved_state = parked_snapshot()
+        reason = "no escalation agent is set up"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        saved_state.update(status="NEEDS-PERSON", why=reason)
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model=None)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        package = SimpleNamespace(__version__="1.2.3")
+        with patch.dict(sys.modules, {"pr_chain_kit": package}):
+            saved_state["needs_person_config_version"] = (
+                shared_steps._needs_person_configuration_version(self.ctx)
+            )
+            remote = self.remote_checkpoint(snapshot, saved_state)
+            with patch.object(
+                shared_steps, "_read_remote_checkpoint", return_value=remote
+            ):
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, False),
+                )
+                with patch.object(package, "__version__", "1.2.4"):
+                    self.assertEqual(
+                        shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                        (True, True),
+                    )
+
+    def test_configuration_park_wakes_when_allowed_provider_credential_appears(self):
+        snapshot, saved_state = parked_snapshot()
+        reason = "provider auth unavailable for Codex"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        saved_state.update(status="NEEDS-PERSON", why=reason)
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model="configured-model")
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": ""}, clear=False):
+            saved_state["needs_person_config_version"] = (
+                shared_steps._needs_person_configuration_version(self.ctx)
+            )
+            remote = self.remote_checkpoint(snapshot, saved_state)
+            with patch.object(
+                shared_steps, "_read_remote_checkpoint", return_value=remote
+            ):
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, False),
+                )
+                os.environ["OPENAI_API_KEY"] = "test-only-credential"
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, True),
+                )
+
+    def test_configuration_park_wakes_when_provider_credential_is_replaced(self):
+        snapshot, saved_state = parked_snapshot()
+        reason = "provider auth unavailable for Codex"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        saved_state.update(status="NEEDS-PERSON", why=reason)
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model="configured-model")
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "old-invalid-credential"}, clear=False):
+            saved_state["needs_person_config_version"] = (
+                shared_steps._needs_person_configuration_version(self.ctx)
+            )
+            remote = self.remote_checkpoint(snapshot, saved_state)
+            with patch.object(
+                shared_steps, "_read_remote_checkpoint", return_value=remote
+            ):
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, False),
+                )
+                os.environ["OPENAI_API_KEY"] = "new-valid-credential"
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, True),
+                )
+
+    def test_configuration_park_fingerprint_survives_checkpoint_restore(self):
+        snapshot, _saved_state = parked_snapshot()
+        reason = "no escalation agent is set up"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        self.ctx.pr = PR
+        self.ctx.shared.owner = SimpleNamespace(kind="pr")
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model=None)
+        version = shared_steps._needs_person_configuration_version(self.ctx)
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(
+            json.dumps(
+                {
+                    "status": "NEEDS-PERSON",
+                    "why": reason,
+                    "needs_person_config_version": version,
+                }
+            )
+        )
+
+        saved_state = shared_steps._safe_saved_state(self.ctx)
+        remote = self.remote_checkpoint(snapshot, saved_state)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                (True, False),
+            )
+
     def remote_checkpoint(self, snapshot, saved_state):
         return SimpleNamespace(
             claim_snapshot=snapshot,

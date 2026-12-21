@@ -282,6 +282,7 @@ def _safe_saved_state(ctx):
         "stuck_head",
         "retries",
         "chain_label",
+        "needs_person_config_version",
         "land_tries",
         "land_fixes",
         "gate_at",
@@ -1243,6 +1244,95 @@ def _targets_configured_base(ctx, pr):
     return pr.get("baseRefName") == ctx.pc.CFG.branch and pr.get("isCrossRepository") is False
 
 
+def _missing_capability_reason(reason):
+    if not isinstance(reason, str):
+        return False
+    reason = " ".join(reason.casefold().split())
+    names_capability = re.search(
+        r"\b(?:config(?:uration)?|capabilit(?:y|ies)|runner|model|agent|provider|runtime|command|tool|role|credential|token)\b",
+        reason,
+    )
+    names_missing = re.search(
+        r"\b(?:missing|unavailable|unconfigured|not configured|not set up|not available)\b"
+        r"|\bno\b.{0,160}\b(?:configured|set up|available)\b"
+        r"|\brequires? (?:a|an) configured\b",
+        reason,
+    )
+    return bool(names_capability and names_missing)
+
+
+def _needs_person_configuration_version(ctx):
+    manifest = getattr(ctx.shared, "config", {})
+    try:
+        shared_config = checkpoint_config_version(
+            manifest, with_checks=True, with_runner=True
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, SharedStepError):
+        shared_config = hashlib.sha256(
+            json.dumps(manifest, sort_keys=True, default=str).encode()
+        ).hexdigest()
+    arguments = getattr(ctx, "a", None)
+    models = {
+        name: value
+        for name, value in vars(arguments).items()
+        if name.endswith("_model")
+    } if arguments is not None and hasattr(arguments, "__dict__") else {}
+    model_files = {}
+    for name in ("MODELS_FILE", "PROVIDERS_FILE", "COMMANDS_FILE"):
+        path = getattr(ctx.pc, name, None)
+        if path is None:
+            continue
+        try:
+            model_files[name] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except (OSError, TypeError, ValueError):
+            model_files[name] = None
+    try:
+        from shared_worker import _MODEL_AUTH_ENV
+    except ImportError:
+        _MODEL_AUTH_ENV = ()
+    local_config = getattr(ctx.pc, "CFG", None)
+    agent_env = getattr(local_config, "agent_env", {})
+    if not isinstance(agent_env, dict):
+        agent_env = {}
+    allowlist = getattr(local_config, "env_allowlist", None)
+    allowed_env = set(agent_env)
+    if allowlist is not None:
+        allowed_env.update(allowlist)
+    credential_environment = {}
+    for name in sorted(_MODEL_AUTH_ENV):
+        credential = agent_env[name] if name in agent_env else os.environ.get(name)
+        credential_environment[name] = (
+            name in allowed_env,
+            bool(credential),
+            hashlib.sha256(str(credential).encode()).hexdigest() if credential else "",
+        )
+    try:
+        from pr_chain_kit import __version__
+    except (ImportError, AttributeError):
+        __version__ = ""
+    payload = json.dumps(
+        {
+            "shared_config": shared_config,
+            "models": models,
+            "model_files": model_files,
+            "credential_environment": credential_environment,
+            "chain_version": __version__,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _is_configuration_park(ctx, state, reason=None):
+    if state.get("status") != "NEEDS-PERSON" or not _missing_capability_reason(
+        reason or state.get("why")
+    ):
+        return False
+    saved_version = state.get("needs_person_config_version")
+    return not isinstance(saved_version, str) or saved_version != _needs_person_configuration_version(ctx)
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1266,10 +1356,11 @@ def _pr_is_candidate(ctx, pr):
         return False
     if state.get("operator_stopped") or state.get("status") in (
         "STUCK",
-        "NEEDS-PERSON",
         "POLICY-HOLD",
         "MERGED",
     ):
+        return False
+    if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
         return False
     if (
         state.get("status") == "RESTING"
@@ -1660,7 +1751,7 @@ def _reserved_branch(name):
     ))
 
 
-_HELD = ("POLICY-HOLD", "NEEDS-PERSON", "AWAIT-HUMAN", "STUCK")  # only a person or the existing rule lifts these
+_HELD = ("POLICY-HOLD", "NEEDS-PERSON", "AWAIT-HUMAN", "STUCK")  # only a matching status-specific wake rule lifts these
 
 
 def _limit_park(ctx, snapshot):
@@ -1696,11 +1787,19 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
 
     A start by number or a moved head wakes a retryable state. A GitHub rate limit also ends by itself: a fresh PR read
-    that succeeds shows that it is over (#546). Other retryable states retry automatically at the same head up to
-    RETRY_CAP, then wait for a person to remove chain/needs-person or push a new head (#547).
+    that succeeds shows that it is over (#546). Configuration-related NEEDS-PERSON parks wake once when the saved
+    configuration or chain version changes. Other retryable states retry automatically at the same head up to RETRY_CAP,
+    then wait for a person to remove chain/needs-person or push a new head (#547).
     """
     parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
     limited = _limit_park(ctx, snapshot)
+    if (
+        parked == "NEEDS-PERSON"
+        and state.get("status") == "NEEDS-PERSON"
+    ):
+        return _is_configuration_park(
+            ctx, state, _record_value(snapshot, "park_reason") or state.get("why")
+        )
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
         return None
     if state.get("status") in _HELD:
@@ -1975,11 +2074,17 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
     wakes = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
+    condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
+        "status:"
+    )
+    config_park = condition == "NEEDS-PERSON" and _missing_capability_reason(
+        _record_value(snapshot, "park_reason")
+    )
     if (
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (_record_value(snapshot, "wake_condition") or "").removeprefix("status:") not in wakes
+        or (condition not in wakes and not config_park)
         or _record_value(snapshot, "pending_effect")
     ):
         return False
@@ -3275,6 +3380,10 @@ def finish(ctx, status, end):
                 if retryable
                 else {}
             )
+            if status == "NEEDS-PERSON" and _missing_capability_reason(why):
+                state_fields["needs_person_config_version"] = (
+                    _needs_person_configuration_version(ctx)
+                )
         retry_cap = getattr(ctx.pc, "RETRY_CAP", None)
         tried = max((state_fields.get("retries") or {}).values(), default=0) if retryable else 0
         retry_cap_hit = retryable and type(retry_cap) is int and retry_cap > 0 and tried >= retry_cap
