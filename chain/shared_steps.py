@@ -282,6 +282,7 @@ def _safe_saved_state(ctx):
         "stuck_head",
         "retries",
         "chain_label",
+        "needs_person_config_version",
         "land_tries",
         "land_fixes",
         "gate_at",
