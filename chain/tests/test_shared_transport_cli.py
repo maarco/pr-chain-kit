@@ -17,8 +17,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from template_config import copy_template
+
 ROOT = Path(__file__).resolve().parents[2]
-PROPOSED = ROOT / "docs" / "specs" / "github-coordination" / "proposed"
 REPO = "example-org/example-repo"
 ISSUE = 17
 PR = 71
@@ -92,7 +93,7 @@ def fixture(root: Path, mode: str):
     git(checkout, "remote", "set-url", "origin", "git@github.com:example-org/example-repo.git")
 
     config = root / "config"
-    shutil.copytree(PROPOSED, config)
+    copy_template(config)
     settings_path = config / "settings.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
     settings["repo"].update(slug=REPO, checkout=str(checkout), default_branch=target, python=sys.executable)
