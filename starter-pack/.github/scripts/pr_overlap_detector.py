@@ -10,7 +10,7 @@ import sys
 from typing import Any, Iterable
 
 _ISSUE_REF = re.compile(
-    r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?)\s+#(\d+)\b", re.IGNORECASE
+    r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?)\s+#(\d{1,18})\b", re.IGNORECASE
 )
 _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _GH_TIMEOUT_SECONDS = 30

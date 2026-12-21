@@ -1500,7 +1500,7 @@ def _linked_issue_numbers(ctx, pr, *, require_repository=False):
     # repository. The closingIssuesReferences path above requires an owner in
     # shared mode because it can point at an issue in another repository.
     for value in re.findall(
-        r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)",
+        r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d{1,18})(?!\d)",
         pr.get("body") or "",
         re.IGNORECASE,
     ):
@@ -1508,12 +1508,12 @@ def _linked_issue_numbers(ctx, pr, *, require_repository=False):
             found.add(int(value))
         except ValueError:
             continue
-    for value in re.findall(r"\(#(\d+)\)", pr.get("title") or ""):
+    for value in re.findall(r"\(#(\d{1,18})(?!\d)\)", pr.get("title") or ""):
         try:
             found.add(int(value))
         except ValueError:
             continue
-    for value in re.findall(r"issue-(\d+)", pr.get("headRefName") or ""):
+    for value in re.findall(r"issue-(\d{1,18})(?!\d)", pr.get("headRefName") or ""):
         try:
             found.add(int(value))
         except ValueError:
