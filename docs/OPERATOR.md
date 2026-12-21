@@ -200,7 +200,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
 | `CI-TIMEOUT` / `CI-RED` | required checks did not go green (a base flake was already rerun once) | nothing: the loop runs it again (3 per head); red required checks go to the fixer before any review |
 | `STACK-DOWN` | the scratch UI stack did not start, the UI reviewer answered `STACK-BROKEN`, or no `[ui] stack_script` is configured | the loop retries (3 per head); with no `[ui] stack_script` it does not retry until one is configured. `BUILD-FAILED` is a state of an issue, not a PR: see [Failed and Blocked Issue Builds](#failed-and-blocked-issue-builds) |
-| `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state | after a GitHub rate limit: nothing, `resume` takes it up once the limit ends. Otherwise run `pr-chain run <n>` to restart it explicitly; the loop starts a fresh review when the PR head changes |
+| `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state, or an isolated fixer worker could not start | the loop retries at the same head up to 3 times; after that, read `why` and use **Reset Retries** on the `/prs` page. A GitHub rate limit still wakes when the limit ends |
 | `LAND-STOPPED` | merge refused; `why` holds the reason (example: PR body has no `Fixes #N` link) | fix the named thing on the PR; `resume` lands it again once the PR changed, 3 times per head |
 | `MAIN-MOVING` | still behind base after 3 folds | run it again later |
 | `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail. A GitHub rate limit, an HTTP 5xx or a timeout is marked `transient, not counted` and uses none of the 3, up to 10 times per head |
@@ -469,6 +469,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
+  It skips valid JSON ledger lines whose top-level value is not an object, then continues reading later rows.
   The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.
   The Board page shows the repository's open issue and pull request totals in its title.
   The Config page reports failed configuration requests and offers Retry; it also retries on its normal refresh.

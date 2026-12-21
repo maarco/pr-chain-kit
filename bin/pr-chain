@@ -3260,6 +3260,8 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         e = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--body-file", str(nb))
         ledger(pr=pr, stage="pr-body", rc=e.returncode, tail=(e.stderr or e.stdout)[-160:])
     try:
+        if res.get("sandbox_error"):
+            return None, "fixer did not run: shared worker setup failed"
         if status.startswith("BLOCKED") or status == "NO-REPORT":
             return None, f"fixer said {status}"
         if status == "DISPUTE":
