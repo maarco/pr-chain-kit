@@ -2112,7 +2112,7 @@ def shared_select(ctx, args):
         if not wake[1]:
             ctx.why = f"PR #{number} waits for {_record_value(snapshot, 'wake_condition') or 'its wake condition'}"
             return "build_disabled"
-        selected["wake"] = (snapshot, wake)
+        ctx.shared.selected["wake"] = (snapshot, wake)
     return "pr"
 
 
