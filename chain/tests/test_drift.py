@@ -132,6 +132,17 @@ pc.write_open_issues(od)
 check("a GitHub failure still writes open-issues.txt saying the list is missing",
       (od / "open-issues.txt").read_text().startswith("(open issues could not be read: rate limited"), True)
 pc.gh_client = real_client
+trigger_fv = vd / "r9-ui" / "trigger-verdict.md"
+trigger_fv.write_text(
+    "FAIL\nFollow-up:\n"
+    "- P2 src/foo.py:12 - wrong output - input has timeout=0 - pytest shows actual false\n"
+)
+pc.file_followups(902, trigger_fv)
+trigger_body = calls[-1][calls[-1].index("--body") + 1]
+steps = trigger_body.split("### Steps to reproduce\n\n", 1)[1].split("\n\n### ", 1)[0]
+expected = trigger_body.split("### Expected behavior\n\n", 1)[1].split("\n\n### ", 1)[0]
+check("followups: trigger goes into steps and not expected behavior",
+      ("input has timeout=0" in steps, expected), (True, "_No response_"))
 pc.sh = real_sh
 
 # ---- A4. the loop check works from a child of the loop (macOS pgrep leaves a caller's ancestors out; the doctor runs inside resume)
