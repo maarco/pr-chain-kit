@@ -372,11 +372,13 @@ def project_rows(rows):
 
     issues_by_pr = {}
     prs_by_issue = {}
+    issue_agent_prs = {}
+    pending_issue_agents = {}
     outcomes = {}
     review_fails = set()
     fixes = set()
     agents = []
-    for row in rows:
+    for row_index, row in enumerate(rows):
         raw_pr = row.get("pr")
         pr = _pr(raw_pr)
         key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
@@ -386,7 +388,9 @@ def project_rows(rows):
         if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
             if pr is not None:
                 issues_by_pr[pr] = issue
-                prs_by_issue[issue] = pr
+                prs_by_issue.setdefault(issue, set()).add(pr)
+                for agent_index in pending_issue_agents.pop(issue, []):
+                    issue_agent_prs[agent_index] = pr
             elif valid_issue_key:
                 issues_by_pr[raw_pr] = issue
         elif valid_issue_key:
@@ -398,15 +402,21 @@ def project_rows(rows):
         if key and row.get("stage") in ("fix", "ui-fix", "land-fix"):
             fixes.add(key)
         if row.get("stage") == "agent":
-            agents.append(row)
+            agents.append((row_index, row))
+            if valid_issue_key:
+                pending_issue_agents.setdefault(int(issue_key), []).append(row_index)
     result = []
-    for row in agents:
+    for row_index, row in agents:
         raw_pr = row.get("pr")
         pr = _pr(raw_pr)
         key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
         issue = issues_by_pr.get(key, "unknown")
         if pr is None and isinstance(issue, int) and not isinstance(issue, bool):
-            pr = prs_by_issue.get(issue)
+            pr = issue_agent_prs.get(row_index)
+            if pr is None:
+                linked_prs = prs_by_issue.get(issue, set())
+                if len(linked_prs) == 1:
+                    pr = next(iter(linked_prs))
             if pr is not None:
                 key = pr
                 issue = issues_by_pr.get(pr, issue)
