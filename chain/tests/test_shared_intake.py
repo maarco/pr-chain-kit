@@ -85,13 +85,15 @@ class SharedIntakeTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.prs, self.issues, self.claims = [], [], {}
+        self.bodies = {}
         self.pc = SimpleNamespace(
             REPO="sample/example", BLOCK_LABELS=set(), CFG=SimpleNamespace(branch="main"),
             is_our_author=lambda _: True, exclusion=lambda *_: None, batch_pr_reason=lambda *_: None, state_path=lambda n: self.root / str(n),
             excluded_issues=dict, build_history=dict, local_issue_work=lambda *args, **kwargs: None,
             local_issue_reconsiderable=lambda number: False,
             linked_issues=lambda pr: pr.get("links", []), NO_BUILD=self.root / "NO-BUILD",
-            gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues),
+            gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues, get=self.get_issue),
+            log=lambda message: None,
         )
         self.pc.STOPFILE = self.root / "STOP"
         self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
@@ -105,6 +107,32 @@ class SharedIntakeTest(unittest.TestCase):
         state = SimpleNamespace(enabled=True, workflow={"nodes": nodes}, authority=self.authority, selected=None,
                                 config={}, verification_delay=10)
         self.ctx = SimpleNamespace(pc=self.pc, shared=state, external_entry="auto", external_context={}, node="shared_select")
+
+    def get_issue(self, path, **kw):
+        return {"body": self.bodies.get(int(path.rsplit("/", 1)[1]), "## Steps to reproduce\n1. run it")}
+
+    def test_bug_without_reproduction_steps_is_passed_over_until_it_has_them(self):
+        self.add_issue(1, "ready", "bug")
+        self.add_issue(2, "ready", "bug")
+        self.bodies[1] = "It breaks sometimes. ## Evidence\nA log line."
+        for body in ("## Steps to reproduce\n1. x", "### Reproduce\n`cmd`", "Repro: run `cmd`",
+                     "- Exact reproduction: run `cmd`", "<!-- main-red:" + "a" * 40 + " -->"):
+            self.bodies[2] = body
+            self.assertEqual(shared_steps._choose(self.ctx)["number"], 2, body)
+        self.bodies[1] = "Repro: run `cmd`"
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+
+    def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
+        self.add_issue(1, "ready")
+        self.bodies[1] = "Add concurrency tests."
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.issues.clear()
+        self.add_issue(3, "ready", "bug")
+        self.bodies[3] = "no steps"
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.ctx.external_entry, self.ctx.external_context = "issue", {"requested_issue": 3}
+        self.ctx.pr = None
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
 
     def add_issue(self, n, *labels):
         self.issues.append({"number": n, "labels": list(labels)})
