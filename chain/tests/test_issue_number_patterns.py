@@ -22,6 +22,11 @@ found = [f"{f}:{n}" for f in files if "tests/" not in f
          for n, line in enumerate((ROOT / f).read_text(errors="replace").splitlines(), 1) if UNBOUNDED.search(line)]
 check(r"no unbounded issue number pattern; write (\d{1,18})(?!\d)", found, [])
 
+# json.loads raises a plain ValueError for such a number, which `except json.JSONDecodeError` lets through (#586).
+narrow = [f"{f}:{n}" for f in files if "tests/" not in f
+          for n, line in enumerate((ROOT / f).read_text(errors="replace").splitlines(), 1) if re.search(r"except\b.*JSONDecodeError", line)]
+check("no handler catches only JSONDecodeError; catch ValueError", narrow, [])
+
 bounded = re.compile(r"#(\d{1,18})(?!\d)")
 check("a normal number still matches", bounded.findall("Fixes #54, refs #7."), ["54", "7"])
 check("an oversized number is skipped, not cut short", bounded.findall("Fixes #54 and #" + "9" * 5000), ["54"])
