@@ -58,6 +58,9 @@ def main():
         blocked = sorted(mod.BLOCK_LABELS)[0]
         views[10] = {"number": 10, "state": "OPEN", "labels": [{"name": blocked}]}
         assert mod.cmd_accept(type("A", (), {"issue": 10})()) == 1 and not calls, calls  # blocked label: refused
+
+        views[11] = {"number": 11, "state": "OPEN", "labels": [{"name": "status/accepted"}, {"name": blocked}]}
+        assert mod.cmd_accept(type("A", (), {"issue": 11})()) == 1 and not calls, calls  # accepted and blocked: refused
     print("board accept button: adds status/accepted, skips accepted, refuses closed and blocked: ok")
 
 
