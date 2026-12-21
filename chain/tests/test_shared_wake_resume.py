@@ -161,6 +161,34 @@ class SharedWakeResumeTest(unittest.TestCase):
                     (True, True),
                 )
 
+    def test_configuration_park_wakes_when_provider_credential_is_replaced(self):
+        snapshot, saved_state = parked_snapshot()
+        reason = "provider auth unavailable for Codex"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        saved_state.update(status="NEEDS-PERSON", why=reason)
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model="configured-model")
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "old-invalid-credential"}, clear=False):
+            saved_state["needs_person_config_version"] = (
+                shared_steps._needs_person_configuration_version(self.ctx)
+            )
+            remote = self.remote_checkpoint(snapshot, saved_state)
+            with patch.object(
+                shared_steps, "_read_remote_checkpoint", return_value=remote
+            ):
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, False),
+                )
+                os.environ["OPENAI_API_KEY"] = "new-valid-credential"
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, True),
+                )
+
     def test_configuration_park_fingerprint_survives_checkpoint_restore(self):
         snapshot, _saved_state = parked_snapshot()
         reason = "no escalation agent is set up"
