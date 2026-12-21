@@ -374,6 +374,7 @@ def project_rows(rows):
     prs_by_issue = {}
     issue_agent_prs = {}
     pending_issue_agents = {}
+    ended_issue_agents = set()
     outcomes = {}
     review_fails = set()
     fixes = set()
@@ -395,6 +396,8 @@ def project_rows(rows):
                 issues_by_pr[raw_pr] = issue
         elif valid_issue_key:
             issues_by_pr[raw_pr] = int(issue_key)
+        if row.get("stage") == "issue-end" and isinstance(issue, int) and not isinstance(issue, bool):
+            ended_issue_agents.update(pending_issue_agents.pop(issue, []))
         if row.get("stage") == "end" and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
         if key and row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
@@ -413,7 +416,7 @@ def project_rows(rows):
         issue = issues_by_pr.get(key, "unknown")
         if pr is None and isinstance(issue, int) and not isinstance(issue, bool):
             pr = issue_agent_prs.get(row_index)
-            if pr is None:
+            if pr is None and row_index not in ended_issue_agents:
                 linked_prs = prs_by_issue.get(issue, set())
                 if len(linked_prs) == 1:
                     pr = next(iter(linked_prs))
