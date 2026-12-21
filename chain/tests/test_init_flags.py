@@ -33,7 +33,7 @@ def setup(tmp, rules=RULES):
         (tools / name).chmod(0o755)
     (tmp / "rules.json").write_text(json.dumps(rules))
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), PYTHONPATH=str(ROOT),
-               PATH=f"{tools}:/bin:/usr/bin" if not (pathlib.Path("/usr/bin") / "gh").exists() else str(tools) + ":/bin",
+               PATH=f"{tools}:/bin:/usr/bin",
                RULES=str(tmp / "rules.json"), GIT_CONFIG_GLOBAL="/dev/null")
     for args in (("init", "-q", "-b", "work", str(repo)), ("-C", str(repo), "remote", "add", "origin", "git@github.com:owner/project.git"),
                  ("-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")):

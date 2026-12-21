@@ -1,6 +1,8 @@
 """`pr-chain` entry point: init, board, loop, janitor, path; anything else goes to bin/pr-chain."""
+import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -12,7 +14,7 @@ KIT = HERE / "kit" if (HERE / "kit" / "bin").is_dir() else HERE.parent  # instal
 SCRIPTS = {"board": "pr-chain-board", "loop": "pr-chain-loop", "janitor": "worktree-janitor"}
 USAGE = """usage: pr-chain <command> [args]
 
-  init [--dry-run] [DIR]   write the configuration (default ~/.config/pr-chain/config) and check setup requirements
+  init [options] [DIR]     write the configuration (default ~/.config/pr-chain/config); --detect, --yes; see init --help
   migrate-config OLD.toml NEW_DIR   one-time: turn an old pr-chain.toml into a configuration folder
   validate-config FILE [--github-fields]   validate a configuration; optionally check its GitHub issue fields
   pick                 read-only: which PR would run next
@@ -116,33 +118,116 @@ def ask(label, default=""):
     return v or default
 
 
+def output(*argv):
+    """stdout of a read-only command, or "" when it is absent, fails or hangs."""
+    try:
+        p = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (getattr(p, "stdout", None) or "").strip() if p.returncode == 0 else ""
+
+
+def parse_init(args):
+    ap = argparse.ArgumentParser(prog="pr-chain init", description="Write the configuration. Every question has an option; "
+                                 "what is not given is detected from the checkout and GitHub.")
+    ap.add_argument("directory", nargs="?", metavar="DIR")
+    ap.add_argument("--dry-run", action="store_true", help="check and preview, write nothing")
+    ap.add_argument("--detect", action="store_true", help="print what was found as JSON, write nothing")
+    ap.add_argument("--yes", action="store_true", help="never ask; fail and name whatever is missing")
+    ap.add_argument("--repo", help="owner/name")
+    ap.add_argument("--checkout", help="local clone of the repo")
+    ap.add_argument("--default-branch")
+    ap.add_argument("--author", help="account that opens PRs")
+    ap.add_argument("--approver", help="second account that approves and merges")
+    ap.add_argument("--checks", help="required CI checks, comma-separated or a JSON array")
+    ap.add_argument("--landing", choices=("pr", "batch"), help="land PRs one at a time, or in batches")
+    ap.add_argument("--ui", choices=("on", "off"), help="screenshot review of UI changes")
+    ap.add_argument("--shared", action="store_true", help=argparse.SUPPRESS)  # old spelling of DIR
+    opts = ap.parse_args(args)
+    if opts.shared and not opts.directory:
+        ap.error("--shared needs a folder")
+    return opts
+
+
+def detect(opts):
+    """What this machine already knows. Every value may be empty; nothing is written."""
+    checkout = opts.checkout or output("git", "rev-parse", "--show-toplevel")
+    git = ("git", "-C", str(Path(checkout).expanduser())) if checkout else None
+    remote = output(*git, "remote", "get-url", "origin") if git else ""
+    found = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", remote)
+    slug = opts.repo or (found[1] if found else "")
+    head = output(*git, "symbolic-ref", "refs/remotes/origin/HEAD") if git else ""
+    branch = opts.default_branch or head.removeprefix("refs/remotes/origin/")
+    if not branch and slug:
+        branch = output("gh", "api", f"repos/{slug}", "--jq", ".default_branch")
+    branch = branch or "main"
+    author = opts.author or output("gh", "api", "user", "--jq", ".login")
+    status = output("gh", "auth", "status")
+    others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
+    required, seen = [], []
+    if slug:
+        try:
+            rules = json.loads(output("gh", "api", f"repos/{slug}/rules/branches/{branch}") or "[]")
+            required = [c["context"] for rule in rules if rule.get("type") == "required_status_checks"
+                        for c in rule["parameters"]["required_status_checks"]]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
+        if not required:
+            names = output("gh", "api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name")
+            seen = sorted(set(names.splitlines()))
+    return {"repo": slug, "checkout": checkout, "default_branch": branch, "author": author,
+            "other_accounts": others, "checks": list(dict.fromkeys(required)), "seen_checks": seen}
+
+
 def init(args):
     sys.path.insert(0, str(KIT / "chain"))
     from config import user_config_path
     config = sys.modules["config"]
     USER_CFG = user_config_path()
-    dry_run = "--dry-run" in args
     if "--force" in args:
         sys.exit("--force replaced a pr-chain.toml, which pr-chain no longer writes (#458); pass a new folder instead")
     # one kind of configuration (#458): a folder holding config.json. `--shared DIR` is the old spelling of `DIR`.
-    rest = [arg for arg in args if arg not in ("--dry-run", "--shared")]
-    if len(rest) > 1 or (rest and rest[0].startswith("-")) or ("--shared" in args and not rest):
-        sys.exit("usage: pr-chain init [--dry-run] [DIR]")
-    shared = (Path(rest[0]).expanduser() if rest else config.user_manifest_path().parent).resolve()
+    opts = parse_init(args)
+    dry_run = opts.dry_run
+    if opts.detect:
+        print(json.dumps(detect(opts), indent=2))
+        return
+    shared = (Path(opts.directory).expanduser() if opts.directory else config.user_manifest_path().parent).resolve()
     if shared.exists() and not dry_run:
         sys.exit(f"{shared} already exists; edit the files in it, or pass a new folder: pr-chain init DIR")
     if shared.exists() and dry_run:
         print(f"dry run: {shared} already exists; a real run needs a new folder")
-    print("pr-chain needs two GitHub accounts: one opens PRs, the other approves and merges them.")
-    while True:
-        slug = ask("GitHub repo (owner/name)")
-        if config.SLUG_RE.fullmatch(slug) and slug != config.TEMPLATE_SLUG:
-            break
-        print("Enter a valid GitHub repo as owner/name (the placeholder owner/name is not allowed).")
-    checkout = ask("Local checkout of that repo", f"~/dev/{slug.split('/')[-1]}" if "/" in slug else "")
-    author = ask("Account that opens PRs (you)")
-    merger = ask("Account that approves and merges (a bot or second account)")
-    check_input = ask("Required CI checks (comma-separated or a JSON array for names containing commas)", "ci/tests")
+    found = detect(opts)
+    default_checks = json.dumps(found["checks"]) if found["checks"] else ""
+    if opts.yes:
+        slug, checkout, author = found["repo"], found["checkout"], found["author"]
+        merger, check_input = opts.approver or "", opts.checks if opts.checks is not None else default_checks
+        need = [flag for flag, value in (("--repo owner/name", slug), ("--checkout PATH", checkout), ("--author ACCOUNT", author),
+                                         ("--approver ACCOUNT", merger), ("--checks NAMES", check_input)) if not value]
+        if need:
+            print("missing answers: " + ", ".join(need))
+            if not merger:
+                print("other logged-in accounts: " + (", ".join(found["other_accounts"]) or "none (run gh auth login)"))
+            if not check_input:
+                print(f"checks seen on {found['default_branch']}: " + (", ".join(found["seen_checks"]) or "none"))
+            sys.exit(1)
+        if not config.SLUG_RE.fullmatch(slug) or slug == config.TEMPLATE_SLUG:
+            sys.exit(f"--repo must be owner/name, not {slug!r}")
+    else:
+        print("pr-chain needs two GitHub accounts: one opens PRs, the other approves and merges them.")
+        while True:
+            slug = opts.repo or ask("GitHub repo (owner/name)", found["repo"])
+            if config.SLUG_RE.fullmatch(slug) and slug != config.TEMPLATE_SLUG:
+                break
+            if opts.repo:
+                sys.exit(f"--repo must be owner/name, not {slug!r}")
+            print("Enter a valid GitHub repo as owner/name (the placeholder owner/name is not allowed).")
+        checkout = opts.checkout or ask("Local checkout of that repo",
+                                        found["checkout"] or (f"~/dev/{slug.split('/')[-1]}" if "/" in slug else ""))
+        author = opts.author or ask("Account that opens PRs (you)", found["author"])
+        merger = opts.approver or ask("Account that approves and merges (a bot or second account)")
+        check_input = opts.checks if opts.checks is not None else ask(
+            "Required CI checks (comma-separated or a JSON array for names containing commas)", default_checks or "ci/tests")
     if check_input.startswith("["):
         check_input = "json:" + check_input
     try:
@@ -151,6 +236,8 @@ def init(args):
         sys.exit(str(error))
     if not (checkout and author and merger):
         sys.exit("repo, checkout and both accounts are required")
+    if author.casefold() == merger.casefold():
+        sys.exit("the approver must be a different account: GitHub does not let an author approve their own PR")
     if not Path(checkout).expanduser().is_absolute():
         checkout = str(Path(checkout).absolute())
     text = (KIT / "pr-chain.toml").read_text()
@@ -181,6 +268,9 @@ def init(args):
         missing.append("GitHub CLI (install gh)")
     elif subprocess.run([gh, "auth", "status"], check=False, capture_output=True).returncode:
         missing.append("GitHub login (run gh auth login)")
+    else:
+        missing += [f"GitHub login for {account} (run gh auth login)" for account in (author, merger)
+                    if subprocess.run([gh, "auth", "token", "--user", account], check=False, capture_output=True).returncode]
     if not (shutil.which("claude") or shutil.which("codex")):
         missing.append("claude or codex CLI (install an agent CLI)")
     if not Path(checkout).expanduser().is_dir():
@@ -198,6 +288,11 @@ def init(args):
         import tomllib
         settings = tomllib.loads(text)
         settings.get("paths", {}).pop("models_file", None)
+        settings["repo"]["default_branch"] = found["default_branch"]
+        if opts.landing:
+            settings.setdefault("land", {})["mode"] = opts.landing
+        if opts.ui:
+            settings.setdefault("ui", {})["enabled"] = opts.ui == "on"
         manifest = shared_config_module().create_manifest(shared, KIT, settings)
         print(f"wrote {manifest}")
         if manifest != config.user_manifest_path().resolve():
