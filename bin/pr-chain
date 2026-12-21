@@ -7145,6 +7145,32 @@ def cmd_clean(a):
     cleanup_pr(a.pr, force=pr_state(a.pr) in ("MERGED", "CLOSED"))
 
 
+ACCEPT_LABEL = "status/accepted"
+
+
+def cmd_accept(a):
+    """Queue an open issue for the background loop: the issue builder picks any open issue that carries this label."""
+    n = a.issue
+    info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,state,labels")
+    if info["state"] != "OPEN":
+        print(f"issue #{n} is {info['state']}; only an open issue can be accepted")
+        return 1
+    names = {lb["name"] for lb in info.get("labels", [])}
+    stopped = sorted(names & BLOCK_LABELS)
+    if stopped:
+        print(f"issue #{n} has {', '.join(stopped)}, which blocks the issue builder; remove it first")
+        return 1
+    if ACCEPT_LABEL in names:
+        print(f"issue #{n} already has {ACCEPT_LABEL}; the background loop will build it in its turn")
+        return 0
+    if DRY:
+        print(f"dry run: would add {ACCEPT_LABEL} to issue #{n}")
+        return 0
+    github.run(["issue", "edit", str(n), "-R", REPO, "--add-label", ACCEPT_LABEL], check=True)
+    print(f"issue #{n}: added {ACCEPT_LABEL}; the background loop builds it in its normal order")
+    return 0
+
+
 def nonnegative_days(value):
     """Parse a nonnegative day count for report lookbacks."""
     try:
@@ -7211,6 +7237,9 @@ def main():
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
     sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
+    ac = sub.add_parser("accept", help=f"add {ACCEPT_LABEL} to an open issue so the background loop builds it")
+    ac.add_argument("issue", type=int)
+    ac.add_argument("--dry-run", action="store_true")
     cl = sub.add_parser("clean")
     cl.add_argument("pr", type=int)
     cp = sub.add_parser("compare", help="run one issue brief against model/effort commands on local branches")
@@ -7263,6 +7292,8 @@ def main():
         print("STOP file written; the chain stops after its current stage. Remove it with: rm", STOPFILE)
     elif a.cmd == "clean":
         cmd_clean(a)
+    elif a.cmd == "accept":
+        raise SystemExit(cmd_accept(a))
     elif a.cmd == "compare":
         import compare_runs
         try:

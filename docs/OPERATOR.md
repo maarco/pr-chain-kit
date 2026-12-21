@@ -112,7 +112,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
 3. FAIL → FIX (new agent, red-first, commits locally; the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
    When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
-   the pinned base in its private checkout. The controller verifies that the fix includes that base before publishing the branch.
+   the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
+   content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
 4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
@@ -230,6 +231,7 @@ pr-chain run 970 --land       # the loop: review/fix/audit/UI/CI/merge
 pr-chain land 970 --land      # skip review/fix: gate + land at the current head
 pr-chain auto --land          # first free PR; none free: build an issue; none: scout (what the loop starts)
 pr-chain issue 54             # build issue 54 into a DRAFT PR with one fresh builder
+pr-chain accept 54            # add status/accepted to open issue 54 so the background loop builds it in its normal order
 pr-chain scout                # one scout reads the code and files up to --scout-max well-evidenced issues; removes its worktree, also when the issue-list read fails
 pr-chain resume               # PRs waiting on a person
 pr-chain status               # one line per PR the chain has touched
@@ -475,6 +477,7 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   The Config page reports failed configuration requests and offers Retry; it also retries on its normal refresh.
   Pull request details include closing links and issue references in the description. A missing issue is flagged only when the definition-of-done gate exists on `origin/main`.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
+  On `/issues`, Accept issue (next to Build issue) runs `pr-chain accept N`: it adds `status/accepted` so the background loop builds the issue in its turn, instead of building it at once.
   On `/issues`, Build Failed filters failed builds, and search includes chain build status and its reason. Failed-build details explain the automatic retry triggers, retries remaining, and the `pr-chain issue N` manual command.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.

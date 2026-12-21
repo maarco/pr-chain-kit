@@ -6,6 +6,7 @@ BUILTINS = (
     {'id': 'run', 'label': 'Run chain', 'scope': 'pr', 'help': 'Review and fix this PR; do not request landing.'},
     {'id': 'land', 'label': 'Land PR', 'scope': 'pr', 'help': 'Skip the initial review and run the landing audit; it can approve and merge this PR.'},
     {'id': 'build', 'label': 'Build issue', 'scope': 'issue', 'help': 'Build this issue and open a draft PR.'},
+    {'id': 'accept', 'label': 'Accept issue', 'scope': 'issue', 'help': 'Add the status/accepted label so the background loop builds this issue in its normal order.'},
 )
 
 
@@ -48,6 +49,8 @@ def command(configured, name, number, chain, python):
             argv.append('--land')
     elif name == 'build':
         argv = [python, '-B', chain, 'issue', str(number)]
+    elif name == 'accept':
+        argv = [python, '-B', chain, 'accept', str(number)]
     else:
         argv = [str(number) if x in ('{pr}', '{issue}') else x for x in action['argv']]
     return action, argv
