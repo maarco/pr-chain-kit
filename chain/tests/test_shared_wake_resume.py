@@ -133,6 +133,37 @@ class SharedWakeResumeTest(unittest.TestCase):
                 (True, True),
             )
 
+    def test_configuration_park_fingerprint_survives_checkpoint_restore(self):
+        snapshot, _saved_state = parked_snapshot()
+        reason = "no escalation agent is set up"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        self.ctx.pr = PR
+        self.ctx.shared.owner = SimpleNamespace(kind="pr")
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model=None)
+        version = shared_steps._needs_person_configuration_version(self.ctx)
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(
+            json.dumps(
+                {
+                    "status": "NEEDS-PERSON",
+                    "why": reason,
+                    "needs_person_config_version": version,
+                }
+            )
+        )
+
+        saved_state = shared_steps._safe_saved_state(self.ctx)
+        remote = self.remote_checkpoint(snapshot, saved_state)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                (True, False),
+            )
+
     def remote_checkpoint(self, snapshot, saved_state):
         return SimpleNamespace(
             claim_snapshot=snapshot,
