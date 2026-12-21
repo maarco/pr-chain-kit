@@ -379,14 +379,16 @@ def project_rows(rows):
         raw_pr = row.get("pr")
         pr = _pr(raw_pr)
         key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
+        issue_key = raw_pr[1:] if isinstance(raw_pr, str) and raw_pr.startswith("i") else None
+        valid_issue_key = issue_key is not None and issue_key.isascii() and issue_key.isdigit() and len(issue_key) <= 18
         issue = row.get("issue")
         if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
             if pr is not None:
                 issues_by_pr[pr] = issue
-            elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isascii() and raw_pr[1:].isdigit():
+            elif valid_issue_key:
                 issues_by_pr[raw_pr] = issue
-        elif isinstance(raw_pr, str) and raw_pr.startswith("i") and raw_pr[1:].isascii() and raw_pr[1:].isdigit():
-            issues_by_pr[raw_pr] = int(raw_pr[1:])
+        elif valid_issue_key:
+            issues_by_pr[raw_pr] = int(issue_key)
         if row.get("stage") == "end" and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
         if key and row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
