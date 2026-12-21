@@ -87,6 +87,19 @@ def test_issue_builder_agent_rows_resolve_linked_pr_outcomes():
     assert rows[0]["outcome"] == "MERGED"
 
 
+def test_failed_issue_builder_attempt_does_not_inherit_retry_pr():
+    rows = report.project_rows([
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "issue-end", "status": "BUILD-FAILED"},
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+    ])
+
+    assert (rows[0]["pr"], rows[0]["outcome"]) == ("unknown", "unknown")
+    assert (rows[1]["pr"], rows[1]["outcome"]) == (70, "MERGED")
+
+
 def test_repeated_issue_builds_keep_agent_rows_with_each_linked_pr():
     rows = report.project_rows([
         {"pr": "i7", "stage": "agent", "role": "build", "cost": 0.5},
