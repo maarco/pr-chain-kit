@@ -115,13 +115,24 @@ Keep existing branch names unchanged. Check the new worktree's status
 before editing. Do not copy uncommitted files from the integration checkout
 into a lane without its owner's authorization.
 
-From the owning worktree, commit only owned paths, set the PR branch upstream on
-the first push, and create a DRAFT PR:
+From the owning worktree, commit only owned paths and set the PR branch upstream
+on the first push:
 
 ```bash
 git status --short --branch
 git commit -m "fix(cli): correct version display" -- path/to/file.py
 git push -u origin HEAD:refs/heads/issue-8-version-display
+```
+
+Copy the template into a body file:
+
+```bash
+cp .github/pull_request_template.md pr-body.md
+```
+
+Fill in the required sections in `pr-body.md` before running the creation command:
+
+```bash
 gh pr create --draft --head issue-8-version-display --title "fix(cli): correct version display" --body-file pr-body.md
 ```
 
