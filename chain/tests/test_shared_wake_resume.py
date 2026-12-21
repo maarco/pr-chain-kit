@@ -108,6 +108,31 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.assertEqual(result, "NEEDS-PERSON")
         self.assertRegex(state["needs_person_config_version"], r"^[0-9a-f]{64}$")
 
+    def test_configuration_park_waits_for_a_change_then_wakes(self):
+        snapshot, saved_state = parked_snapshot()
+        reason = "no escalation agent is set up"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        saved_state.update(status="NEEDS-PERSON", why=reason)
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model=None)
+        saved_state["needs_person_config_version"] = (
+            shared_steps._needs_person_configuration_version(self.ctx)
+        )
+        remote = self.remote_checkpoint(snapshot, saved_state)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                (True, False),
+            )
+            self.ctx.a.escalate_model = "configured-model"
+            self.assertEqual(
+                shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                (True, True),
+            )
+
     def remote_checkpoint(self, snapshot, saved_state):
         return SimpleNamespace(
             claim_snapshot=snapshot,
