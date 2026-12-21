@@ -177,7 +177,6 @@ def agent_redesign(ctx, args):
     # whack-a-mole that the class note did not end: one strong agent redesigns the whole class before the PR is called STUCK
     pc, pr = ctx.pc, ctx.pr
     tries = (ctx.st0.get("redesigns") or 0) + 1
-    pc.set_state(pr, redesigns=tries)
     hv = pc.WORK / "prs" / str(pr) / f"rd{tries}-history.md"
     hv.write_text(f"FAIL\nhead {ctx.first_head}\nFindings:\n" + "\n".join(pc.finding_history(pr, 25)) + "\n")
     selected = getattr(ctx.a, "redesign_model", None) or pc.REDESIGN_MODEL
@@ -190,6 +189,7 @@ def agent_redesign(ctx, args):
         return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.first_head, note)
+    pc.set_state(pr, redesigns=tries)
     if new_head and new_head != "DISPUTE":
         pc.set_state(pr, rest_total=0, rests={}, head=new_head)
         ctx.rested, ctx.first_head, ctx.head = 0, new_head, new_head
@@ -672,7 +672,6 @@ def agent_land_fix(ctx, args):
         pc.set_state(pr, head=cur)
         ctx.why = f"{ctx.how} of the moved head failed after {nfix} landing fixes at {cur[:8]}; see {ctx.gp}"
         return "cap"
-    pc.set_state(pr, land_fixes={cur: nfix + 1}, head=cur)
     new_head, note = pc.fix(pr, f"land{tries}", _model(ctx, args), ctx.gp, cur, None)
     pc.log(f"#{pr} landing fix {nfix + 1} of {pc.LAND_FIX_CAP}: {new_head or 'none'} ({note})")
     pc.ledger(pr=pr, stage="land-fix", n=nfix + 1, head=new_head, note=(note or "")[:160])
@@ -681,6 +680,7 @@ def agent_land_fix(ctx, args):
         return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, cur, note)
+    pc.set_state(pr, land_fixes={cur: nfix + 1}, head=cur)
     if new_head is None or new_head == "DISPUTE":
         ctx.why = (f"{ctx.how} of the moved head: FAIL; the landing fixer "
                    + (f"disputed the findings; see {ctx.gp}" if new_head else f"produced nothing usable: {note}"))
