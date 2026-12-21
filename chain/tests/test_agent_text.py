@@ -5,7 +5,8 @@
 3. No second copy of a prompt is tracked.
 4. The kit's prompts name no issue number or instruction file of one project.
 5. A prompt that embeds the field guide does not repeat its sentences.
-6. Each brief stays under a size limit. A test of three text sets on two real tasks found no gain from the longer briefs.
+6. Each brief stays under a size limit. Measured on two real tasks: longer build briefs changed nothing, while the review steps
+   found real defects that a short review brief missed, so the review limit is higher.
 """
 import re
 import subprocess
@@ -72,7 +73,7 @@ check("no prompt repeats the field guide it embeds", {n: sorted(runs(t) & guide)
                                                       if "{{GUIDE}}" in t and runs(t) & guide}, {})
 
 # 6. Bytes before the project's own section is added. Raise a limit only with a measurement that the text helps.
-LIMITS = {"build.md": 5500, "review.md": 8000, "fix.md": 9500, "redesign.md": 8500, "ui-review.md": 15500}
+LIMITS = {"build.md": 5500, "review.md": 11800, "fix.md": 9500, "redesign.md": 8500, "ui-review.md": 15500}
 sizes = {n: len(prompts[n].replace("{{GUIDE}}", prompts["field-guide.md"]).encode()) for n in LIMITS}
 check("each brief is under its size limit", {n: s for n, s in sizes.items() if s > LIMITS[n]}, {})
 
