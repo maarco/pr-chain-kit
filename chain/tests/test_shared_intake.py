@@ -116,7 +116,8 @@ class SharedIntakeTest(unittest.TestCase):
         self.add_issue(2, "ready", "bug")
         self.bodies[1] = "It breaks sometimes. ## Evidence\nA log line."
         for body in ("## Steps to reproduce\n1. x", "### Reproduce\n`cmd`", "Repro: run `cmd`",
-                     "- Exact reproduction: run `cmd`", "<!-- main-red:" + "a" * 40 + " -->"):
+                     "- Exact reproduction: run `cmd`", "<!-- main-red:" + "a" * 40 + " -->",
+                     "## Root cause\nThe lock is read twice.", "## Cause\nx", "Root cause: x"):
             self.bodies[2] = body
             self.assertEqual(shared_steps._choose(self.ctx)["number"], 2, body)
         self.bodies[1] = "Repro: run `cmd`"
