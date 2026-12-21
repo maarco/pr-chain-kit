@@ -14,6 +14,7 @@ FOLD_BUDGET_NOT_RUN = "not run: fold time budget used up"
 # The tail agent-kit/land/fold.py adds to a rerun's "timed out after N s" marker when the fold time budget, not the test's
 # own timeout, stopped that rerun.
 FOLD_BUDGET_CUT = "cut short by the fold time budget"
+FIXER_DID_NOT_RUN = "fixer did not run:"
 
 
 def init(ctx):
@@ -184,6 +185,9 @@ def agent_redesign(ctx, args):
     model = pc.resolve_cmd(selected) if not pc.DRY else selected
     new_head, note = pc.fix(pr, f"rd{tries}", model, hv, ctx.first_head, None, prompt="redesign.md")
     pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.first_head, note)
     if new_head and new_head != "DISPUTE":
@@ -493,6 +497,9 @@ def agent_ui_fix(ctx, args):
     new_head, note = pc.fix(pr, tag, _model(ctx, args), ctx.uvp, ctx.uhead or ctx.head, None)
     pc.log(f"#{pr} UI fix {n}: {new_head or 'none'} ({note})")
     pc.ledger(pr=pr, stage="ui-fix", n=n, head=new_head, note=note[:160])
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.uhead or ctx.head, note)
     if new_head is None or new_head == "DISPUTE":
@@ -547,7 +554,7 @@ def agent_fix(ctx, args):
     pc, pr, rnd, model = ctx.pc, ctx.pr, _rnd(ctx), _model(ctx, args)
     if ctx.fixed_in:
         new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, done_in=ctx.fixed_in)
-        if new_head is None and not (note or "").startswith("fixer said BLOCKED"):
+        if new_head is None and not (note or "").startswith(("fixer said BLOCKED", FIXER_DID_NOT_RUN)):
             pc.log(f"#{pr} round {rnd} review-fix gave nothing usable ({note}); the plain fixer takes it")
             new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
     else:
@@ -555,6 +562,9 @@ def agent_fix(ctx, args):
     pc.log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "DISPUTE":
         if ctx.src == "human feedback":
             pc.dismiss_human_feedback(pr, ctx.vp)
@@ -666,6 +676,9 @@ def agent_land_fix(ctx, args):
     new_head, note = pc.fix(pr, f"land{tries}", _model(ctx, args), ctx.gp, cur, None)
     pc.log(f"#{pr} landing fix {nfix + 1} of {pc.LAND_FIX_CAP}: {new_head or 'none'} ({note})")
     pc.ledger(pr=pr, stage="land-fix", n=nfix + 1, head=new_head, note=(note or "")[:160])
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, cur, note)
     if new_head is None or new_head == "DISPUTE":
