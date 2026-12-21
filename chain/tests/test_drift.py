@@ -117,6 +117,32 @@ steps = trigger_body.split("### Steps to reproduce\n\n", 1)[1].split("\n\n### ",
 expected = trigger_body.split("### Expected behavior\n\n", 1)[1].split("\n\n### ", 1)[0]
 check("followups: trigger goes into steps and not expected behavior",
       ("input has timeout=0" in steps, expected), (True, "_No response_"))
+alt_template = (
+    'title: "[Bug]: "\nbody:\n'
+    "  - type: textarea\n    id: report_summary\n    attributes:\n      label: Summary\n"
+    "  - type: textarea\n    id: reproduce\n    attributes:\n      label: Steps to reproduce\n"
+    "  - type: textarea\n    id: expected_behavior\n    attributes:\n      label: Expected behavior\n"
+    "  - type: textarea\n    id: observed_behavior\n    attributes:\n      label: Actual behavior\n"
+    "  - type: input\n    id: release\n    attributes:\n      label: Version\n"
+)
+def alternate_sh(*a, **k):
+    if a[:2] == ("gh", "api") and "ISSUE_TEMPLATE" in a[2]:
+        return types.SimpleNamespace(returncode=0, stdout=alt_template, stderr="")
+    return fake_sh(*a, **k)
+pc.sh = alternate_sh
+alt_fv = vd / "r9-ui" / "dynamic-template-verdict.md"
+alt_fv.write_text(
+    "FAIL\nFollow-up:\n"
+    "- P2 src/foo.py:12 - wrong output - input has timeout=0 - pytest shows actual false\n"
+)
+pc.file_followups(902, alt_fv)
+alt_body = calls[-1][calls[-1].index("--body") + 1]
+alt_steps = alt_body.split("### Steps to reproduce\n\n", 1)[1].split("\n\n### ", 1)[0]
+alt_expected = alt_body.split("### Expected behavior\n\n", 1)[1].split("\n\n### ", 1)[0]
+check("followups: field labels work with noncanonical IDs",
+      ("input has timeout=0" in alt_steps, "wrong output" in alt_body, alt_expected),
+      (True, True, "_No response_"))
+check("followups: proof stays in steps without a Logs field", "pytest shows actual false" in alt_steps, True)
 pc.sh = real_sh
 
 # ---- A4. the loop check works from a child of the loop (macOS pgrep leaves a caller's ancestors out; the doctor runs inside resume)
