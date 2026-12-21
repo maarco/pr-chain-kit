@@ -1298,13 +1298,14 @@ def _needs_person_configuration_version(ctx):
     allowed_env = set(agent_env)
     if allowlist is not None:
         allowed_env.update(allowlist)
-    credential_environment = {
-        name: (
+    credential_environment = {}
+    for name in sorted(_MODEL_AUTH_ENV):
+        credential = agent_env[name] if name in agent_env else os.environ.get(name)
+        credential_environment[name] = (
             name in allowed_env,
-            bool(agent_env[name] if name in agent_env else os.environ.get(name)),
+            bool(credential),
+            hashlib.sha256(str(credential).encode()).hexdigest() if credential else "",
         )
-        for name in sorted(_MODEL_AUTH_ENV)
-    }
     try:
         from pr_chain_kit import __version__
     except (ImportError, AttributeError):
