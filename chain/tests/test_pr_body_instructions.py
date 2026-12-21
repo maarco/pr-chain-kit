@@ -27,6 +27,8 @@ def main():
         # an unfilled template must not satisfy the gate; a filled one must
         assert not dod._has_fix_brief(text), f"{name}: the unfilled template passes the gate"
         assert not dod._linked_issue_numbers(text), f"{name}: the unfilled template links an issue"
+        unclosed = text.replace("Fixes #", "Fixes #599", 1).replace("-->", "")
+        assert not dod._has_fix_brief(unclosed), f"{name}: unclosed template comments pass the gate"
         filled = text.replace("## Fix brief\n", "## Fix brief\nRoot cause: a\nRegression test: b\n")
         assert dod._has_fix_brief(filled), f"{name}: a filled template fails the gate"
     for name in ("CONTRIBUTING.md", "SOFTWARE_DEVELOPMENT_LIFECYCLE.md"):
