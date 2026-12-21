@@ -7146,13 +7146,13 @@ def cmd_accept(a):
         print(f"issue #{n} is {info['state']}; only an open issue can be accepted")
         return 1
     names = {lb["name"] for lb in info.get("labels", [])}
-    if ACCEPT_LABEL in names:
-        print(f"issue #{n} already has {ACCEPT_LABEL}; the background loop will build it in its turn")
-        return 0
     stopped = sorted(names & BLOCK_LABELS)
     if stopped:
         print(f"issue #{n} has {', '.join(stopped)}, which blocks the issue builder; remove it first")
         return 1
+    if ACCEPT_LABEL in names:
+        print(f"issue #{n} already has {ACCEPT_LABEL}; the background loop will build it in its turn")
+        return 0
     if DRY:
         print(f"dry run: would add {ACCEPT_LABEL} to issue #{n}")
         return 0
