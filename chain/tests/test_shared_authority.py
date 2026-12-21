@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -98,6 +99,84 @@ class SharedAuthorityTest(unittest.TestCase):
             max_observation_gap_seconds=6,
             observer_id="test-environment",
         )
+
+    def test_malformed_persisted_observation_clocks_are_discarded(self) -> None:
+        resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 34)
+        key = json.dumps(resource.to_dict(), sort_keys=True, separators=(",", ":"))
+        entry = {
+            "resource": resource.to_dict(),
+            "oid": "a" * 40,
+            "generation": "old",
+            "heartbeat_sequence": 0,
+            "observed_since_monotonic": 90.0,
+            "last_observed_monotonic": 90.0,
+            "ready_at_monotonic": 100.0,
+            "observation_token": "token",
+            "takeover_operation_id": "operation",
+            "takeover_generation": "new",
+        }
+
+        malformed = [
+            (field, value)
+            for field in (
+                "observed_since_monotonic",
+                "last_observed_monotonic",
+                "ready_at_monotonic",
+            )
+            for value in (float("nan"), float("inf"), float("-inf"), 10**400, -(10**400))
+        ]
+        malformed.extend(
+            (
+                ("last_observed_monotonic", 80.0),
+                ("ready_at_monotonic", 80.0),
+            )
+        )
+
+        for field, value in malformed:
+            with self.subTest(field=field, value=value):
+                stored_entry = {**entry, field: value}
+
+                class ObservationStore:
+                    def __init__(self, observation):
+                        self.observation = observation
+
+                    def read_observations(self):
+                        return {"test-environment": {key: self.observation}}
+
+                authority = SharedAuthority(
+                    object(),
+                    observation_store=ObservationStore(stored_entry),
+                    monotonic=Clock(100),
+                    max_observation_gap_seconds=1000,
+                    observer_id="test-environment",
+                )
+                self.assertNotIn(resource, authority._observations)
+
+    def test_overlong_persisted_observation_clock_is_discarded(self) -> None:
+        resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 34)
+        key = json.dumps(resource.to_dict(), sort_keys=True, separators=(",", ":"))
+        entry = {
+            "resource": resource.to_dict(),
+            "oid": "a" * 40,
+            "generation": "old",
+            "heartbeat_sequence": 0,
+            "observed_since_monotonic": 90.0,
+            "last_observed_monotonic": 90.0,
+            "ready_at_monotonic": 100.0,
+            "observation_token": "token",
+            "takeover_operation_id": "operation",
+            "takeover_generation": "new",
+        }
+        serialized = json.dumps({"test-environment": {"observations": {key: entry}}}).replace(
+            '"ready_at_monotonic": 100.0', '"ready_at_monotonic": ' + "9" * 5000
+        )
+        observation_path = self.root / "overlong-observations.json"
+        observation_path.write_text(serialized, encoding="utf-8")
+        self.store_a.observation_store_path = observation_path
+
+        authority = self.authority(self.store_a, Clock(100))
+
+        self.assertNotIn(resource, authority._observations)
 
     def test_same_millisecond_has_unique_generation_and_remote_read_fetches_objects(self) -> None:
         winner = self.auth_a.acquire(

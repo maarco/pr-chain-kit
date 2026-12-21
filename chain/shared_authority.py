@@ -16,6 +16,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -333,6 +334,13 @@ def run_git(command: list[str], *, input_text: str | None = None, text: bool = T
     return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
+def _parse_observation_json_int(value: str) -> int | str:
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
 
 class GitPushRefStore:
     """Git object/ref store using remote atomic push and exact old-value leases.
@@ -477,7 +485,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
             try:
-                value = json.loads(path.read_text(encoding="utf-8"))
+                value = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 return {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -518,7 +526,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
-                current = json.loads(path.read_text(encoding="utf-8"))
+                current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -542,7 +550,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
-                current = json.loads(path.read_text(encoding="utf-8"))
+                current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -2033,7 +2041,15 @@ class SharedAuthority:
                 observed_since = float(value["observed_since_monotonic"])
                 last_observed = float(value["last_observed_monotonic"])
                 ready_at = float(value["ready_at_monotonic"])
-                if now < observed_since or now < last_observed or now - last_observed > self._max_observation_gap:
+                if not all(math.isfinite(clock) for clock in (observed_since, last_observed, ready_at)):
+                    continue
+                if (
+                    last_observed < observed_since
+                    or ready_at <= observed_since
+                    or now < observed_since
+                    or now < last_observed
+                    or now - last_observed > self._max_observation_gap
+                ):
                     continue
                 loaded[resource] = StaleObservation(
                     resource=resource,
@@ -2047,7 +2063,7 @@ class SharedAuthority:
                     takeover_operation_id=str(value["takeover_operation_id"]),
                     takeover_generation=str(value["takeover_generation"]),
                 )
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, OverflowError, TypeError, ValueError):
                 continue
         self._observations = loaded
 
