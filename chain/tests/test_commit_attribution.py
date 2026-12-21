@@ -1,5 +1,5 @@
 """Agent commits carry no co-author, session or generated-by footer. The rule used to be prompt text only."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -15,7 +15,7 @@ TMP = Path(tempfile.mkdtemp(prefix="attribution-"))
 atexit.register(shutil.rmtree, TMP, True)
 os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(TMP / "work"))
 sys.path.insert(0, str(ROOT / "chain"))
-from ruff_gate import attribution, install_hook  # noqa: E402
+from ruff_gate import attribution, install_hook
 
 loader = importlib.machinery.SourceFileLoader("chain_attribution", str(ROOT / "bin/pr-chain"))
 chain = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
