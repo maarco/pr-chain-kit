@@ -61,7 +61,8 @@ class ConflictFixerFakeSecretTest(unittest.TestCase):
                     "resolved conflict\n", encoding="utf-8"
                 )
                 git(worker.workspace_root, "add", "conflict.txt")
-                merged_tree = git(worker.workspace_root, "write-tree")
+                git(worker.workspace_root, "commit", "-m", "resolve default branch conflict")
+                merged_tree = git(worker.workspace_root, "rev-parse", "HEAD^{tree}")
                 inventory = shared_checkpoint._tree_inventory(
                     worker.workspace_root,
                     pr_head,
@@ -71,16 +72,33 @@ class ConflictFixerFakeSecretTest(unittest.TestCase):
                     max_total_bytes=64 * 1024 * 1024,
                     inherited_oid=default_head,
                 )
-                verified = shared_checkpoint._tree_inventory(
-                    worker.workspace_root,
-                    pr_head,
-                    (merged_tree,),
-                    exclusions=shared_checkpoint.DEFAULT_EXCLUSIONS,
-                    max_file_bytes=8 * 1024 * 1024,
-                    max_total_bytes=64 * 1024 * 1024,
-                    inherited_oid=default_head,
+                self.assertGreater(inventory[0], 0)
+
+                checkpoint_args = {
+                    "repository": "example/project",
+                    "resource": {
+                        "repository": "example/project",
+                        "kind": "pr",
+                        "number": 596,
+                    },
+                    "generation": "generation-1",
+                    "run_id": "run-1",
+                    "stage": "BUILD",
+                    "config_version": "issue-596-test",
+                }
+                checkpoint = shared_checkpoint.capture_checkpoint(
+                    worker.workspace_root, **checkpoint_args
                 )
-                self.assertEqual(inventory, verified)
+                validation_args = {
+                    key: checkpoint_args[key]
+                    for key in ("repository", "resource", "generation", "run_id", "config_version")
+                }
+                verified = shared_checkpoint.validate_checkpoint(
+                    worker.workspace_root,
+                    checkpoint.commit_oid,
+                    **validation_args,
+                )
+                self.assertEqual(checkpoint.digest, verified.digest)
 
                 (worker.workspace_root / "untrusted-secret.txt").write_text(
                     "github_pat_" + "y" * 45 + "\n", encoding="utf-8"
@@ -98,6 +116,12 @@ class ConflictFixerFakeSecretTest(unittest.TestCase):
                         max_file_bytes=8 * 1024 * 1024,
                         max_total_bytes=64 * 1024 * 1024,
                         inherited_oid=default_head,
+                    )
+                with self.assertRaisesRegex(
+                    shared_checkpoint.CheckpointPolicyError, "secret-like"
+                ):
+                    shared_checkpoint.capture_checkpoint(
+                        worker.workspace_root, **checkpoint_args
                     )
             finally:
                 worker.close()
