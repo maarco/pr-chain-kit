@@ -34,6 +34,12 @@ def main():
         assert not [w for w in REQUIRED if w not in text], (name, [w for w in REQUIRED if w not in text])
     sdlc = (ROOT / "SOFTWARE_DEVELOPMENT_LIFECYCLE.md").read_text(encoding="utf-8")
     assert not re.search(r'--body "Fixes #\d+"', sdlc), "the gh pr create example has a body the gate rejects"
+    body_file_copy = "cp .github/pull_request_template.md pr-body.md"
+    assert body_file_copy in sdlc, "the lifecycle guide does not create the body file used by gh pr create"
+    body_file_start = sdlc.index(body_file_copy)
+    body_file_command = sdlc.index("--body-file pr-body.md")
+    assert body_file_start < body_file_command, "the lifecycle guide creates its body file after using it"
+    assert "Fill in the required sections in `pr-body.md`" in sdlc[body_file_start:body_file_command]
     print("PR body instructions: templates and docs state the required sections: ok")
 
 
