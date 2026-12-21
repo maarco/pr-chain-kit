@@ -430,7 +430,7 @@ class GitPushRefStore:
             raise RefStoreError(f"commit {oid} has no readable {filename}")
         try:
             value = json.loads(result.stdout)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise RefStoreError(f"commit {oid} contains invalid JSON at {filename}") from exc
         if not isinstance(value, dict):
             raise RefStoreError(f"commit {oid}:{filename} is not a JSON object")
@@ -488,7 +488,7 @@ class GitPushRefStore:
                 value = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 return {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(value, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -529,7 +529,7 @@ class GitPushRefStore:
                 current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(current, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -553,7 +553,7 @@ class GitPushRefStore:
                 current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(current, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
