@@ -371,6 +371,7 @@ def project_rows(rows):
             return False
 
     issues_by_pr = {}
+    prs_by_issue = {}
     outcomes = {}
     review_fails = set()
     fixes = set()
@@ -385,6 +386,7 @@ def project_rows(rows):
         if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
             if pr is not None:
                 issues_by_pr[pr] = issue
+                prs_by_issue[issue] = pr
             elif valid_issue_key:
                 issues_by_pr[raw_pr] = issue
         elif valid_issue_key:
@@ -402,10 +404,16 @@ def project_rows(rows):
         raw_pr = row.get("pr")
         pr = _pr(raw_pr)
         key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
+        issue = issues_by_pr.get(key, "unknown")
+        if pr is None and isinstance(issue, int) and not isinstance(issue, bool):
+            pr = prs_by_issue.get(issue)
+            if pr is not None:
+                key = pr
+                issue = issues_by_pr.get(pr, issue)
         actual_cost = row.get("cost")
         secs = row.get("secs")
         result.append({
-            "issue": issues_by_pr.get(key, "unknown"), "pr": pr if pr is not None else "unknown",
+            "issue": issue, "pr": pr if pr is not None else "unknown",
             "size": "unknown", "model": row.get("model") or "unknown", "role": row.get("role") or "unknown",
             "effort_actual_seconds": secs if valid_number(secs) else "unknown",
             "effort_estimate_seconds": "unknown", "cost_actual_usd": actual_cost if valid_number(actual_cost) else "unknown",
