@@ -100,6 +100,21 @@ def test_repeated_issue_builds_keep_agent_rows_with_each_linked_pr():
     assert [(row["pr"], row["outcome"]) for row in rows] == [(70, "MERGED"), (71, "CLOSED")]
 
 
+def test_failed_issue_attempt_stays_unlinked_after_retry():
+    rows = report.project_rows([
+        {"pr": "i7", "stage": "agent", "role": "build", "cost": 0.5},
+        {"issue": 7, "stage": "issue-end", "status": "BUILD-FAILED"},
+        {"pr": "i7", "stage": "agent", "role": "build", "cost": 0.6},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"issue": 7, "stage": "issue-end", "status": "PR-OPENED"},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+    ])
+
+    assert [(row["pr"], row["outcome"]) for row in rows] == [
+        ("unknown", "unknown"), (70, "MERGED"),
+    ]
+
+
 def test_csv_export_marks_huge_integer_cost_unknown(tmp_path):
     work = tmp_path
     (work / "ledger.jsonl").write_text(json.dumps({
