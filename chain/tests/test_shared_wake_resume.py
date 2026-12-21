@@ -133,6 +133,35 @@ class SharedWakeResumeTest(unittest.TestCase):
                 (True, True),
             )
 
+    def test_configuration_park_wakes_when_chain_version_changes(self):
+        snapshot, saved_state = parked_snapshot()
+        reason = "no escalation agent is set up"
+        snapshot.record.wake_condition = "status:NEEDS-PERSON"
+        snapshot.record.park_reason = reason
+        saved_state.update(status="NEEDS-PERSON", why=reason)
+        self.ctx.shared.config = {}
+        self.ctx.a = SimpleNamespace(escalate_model=None)
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        package = SimpleNamespace(__version__="1.2.3")
+        with patch.dict(sys.modules, {"pr_chain_kit": package}):
+            saved_state["needs_person_config_version"] = (
+                shared_steps._needs_person_configuration_version(self.ctx)
+            )
+            remote = self.remote_checkpoint(snapshot, saved_state)
+            with patch.object(
+                shared_steps, "_read_remote_checkpoint", return_value=remote
+            ):
+                self.assertEqual(
+                    shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                    (True, False),
+                )
+                with patch.object(package, "__version__", "1.2.4"):
+                    self.assertEqual(
+                        shared_steps._wake_satisfied(self.ctx, selected, snapshot),
+                        (True, True),
+                    )
+
     def test_configuration_park_wakes_when_allowed_provider_credential_appears(self):
         snapshot, saved_state = parked_snapshot()
         reason = "provider auth unavailable for Codex"
