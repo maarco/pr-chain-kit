@@ -51,9 +51,10 @@ class StewardSchedulingTest(unittest.TestCase):
 
     def test_interval_hours_must_be_finite_and_positive(self):
         for interval in (float("nan"), float("inf"), float("-inf"), 0, -1):
-            with self.subTest(interval=interval):
-                with self.assertRaisesRegex(SystemExit, "finite positive number"):
-                    load_config({"interval_hours": interval})
+            with self.subTest(interval=interval), self.assertRaisesRegex(
+                SystemExit, "finite positive number"
+            ):
+                load_config({"interval_hours": interval})
 
     def test_invalid_job_mode_is_rejected(self):
         with self.assertRaisesRegex(SystemExit, "off, report, or act"):
