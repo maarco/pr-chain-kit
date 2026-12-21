@@ -1287,6 +1287,25 @@ def _needs_person_configuration_version(ctx):
         except (OSError, TypeError, ValueError):
             model_files[name] = None
     try:
+        from shared_worker import _MODEL_AUTH_ENV
+    except ImportError:
+        _MODEL_AUTH_ENV = ()
+    local_config = getattr(ctx.pc, "CFG", None)
+    agent_env = getattr(local_config, "agent_env", {})
+    if not isinstance(agent_env, dict):
+        agent_env = {}
+    allowlist = getattr(local_config, "env_allowlist", None)
+    allowed_env = set(agent_env)
+    if allowlist is not None:
+        allowed_env.update(allowlist)
+    credential_environment = {
+        name: (
+            name in allowed_env,
+            bool(agent_env[name] if name in agent_env else os.environ.get(name)),
+        )
+        for name in sorted(_MODEL_AUTH_ENV)
+    }
+    try:
         from pr_chain_kit import __version__
     except (ImportError, AttributeError):
         __version__ = ""
@@ -1295,6 +1314,7 @@ def _needs_person_configuration_version(ctx):
             "shared_config": shared_config,
             "models": models,
             "model_files": model_files,
+            "credential_environment": credential_environment,
             "chain_version": __version__,
         },
         sort_keys=True,
