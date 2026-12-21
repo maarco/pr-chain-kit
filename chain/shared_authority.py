@@ -16,6 +16,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -2033,7 +2034,15 @@ class SharedAuthority:
                 observed_since = float(value["observed_since_monotonic"])
                 last_observed = float(value["last_observed_monotonic"])
                 ready_at = float(value["ready_at_monotonic"])
-                if now < observed_since or now < last_observed or now - last_observed > self._max_observation_gap:
+                if not all(math.isfinite(clock) for clock in (observed_since, last_observed, ready_at)):
+                    continue
+                if (
+                    last_observed < observed_since
+                    or ready_at <= observed_since
+                    or now < observed_since
+                    or now < last_observed
+                    or now - last_observed > self._max_observation_gap
+                ):
                     continue
                 loaded[resource] = StaleObservation(
                     resource=resource,
@@ -2047,7 +2056,7 @@ class SharedAuthority:
                     takeover_operation_id=str(value["takeover_operation_id"]),
                     takeover_generation=str(value["takeover_generation"]),
                 )
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, OverflowError, TypeError, ValueError):
                 continue
         self._observations = loaded
 
