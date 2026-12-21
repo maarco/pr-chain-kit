@@ -152,6 +152,32 @@ class SharedAuthorityTest(unittest.TestCase):
                 )
                 self.assertNotIn(resource, authority._observations)
 
+    def test_overlong_persisted_observation_clock_is_discarded(self) -> None:
+        resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 34)
+        key = json.dumps(resource.to_dict(), sort_keys=True, separators=(",", ":"))
+        entry = {
+            "resource": resource.to_dict(),
+            "oid": "a" * 40,
+            "generation": "old",
+            "heartbeat_sequence": 0,
+            "observed_since_monotonic": 90.0,
+            "last_observed_monotonic": 90.0,
+            "ready_at_monotonic": 100.0,
+            "observation_token": "token",
+            "takeover_operation_id": "operation",
+            "takeover_generation": "new",
+        }
+        serialized = json.dumps({"test-environment": {"observations": {key: entry}}}).replace(
+            '"ready_at_monotonic": 100.0', '"ready_at_monotonic": ' + "9" * 5000
+        )
+        observation_path = self.root / "overlong-observations.json"
+        observation_path.write_text(serialized, encoding="utf-8")
+        self.store_a.observation_store_path = observation_path
+
+        authority = self.authority(self.store_a, Clock(100))
+
+        self.assertNotIn(resource, authority._observations)
+
     def test_same_millisecond_has_unique_generation_and_remote_read_fetches_objects(self) -> None:
         winner = self.auth_a.acquire(
             self.issue, "host-a", "run-a", claim_id_utc_ms=1700000000123, operation_id="acquire-a"
