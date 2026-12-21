@@ -50,6 +50,16 @@ def main():
     body_file_command = sdlc.index("--body-file pr-body.md")
     assert body_file_start < body_file_command, "the lifecycle guide creates its body file after using it"
     assert "Fill in the required sections in `pr-body.md`" in sdlc[body_file_start:body_file_command]
+    fenced_example = (
+        "Example:\n"
+        "```html\n"
+        "<!-- unclosed comment marker shown in the example\n"
+        "```\n"
+        "## Fix brief\n"
+        "Root cause: visible behavior\n"
+        "Regression test: test_example.py\n"
+    )
+    assert dod._has_fix_brief(fenced_example), "a comment marker in a fenced example hides a visible Fix brief"
     print("PR body instructions: templates and docs state the required sections: ok")
 
 
