@@ -41,3 +41,9 @@ def test_followup_issues_follow_ui_review_and_explain_filed_text():
     assert "Body: one fixed sentence and the bullet line" in followups
     assert "not Shown by, Shots or Checked" in followups
     assert "area/webui" in followups
+
+
+if __name__ == "__main__":
+    test_issue_preflight_is_before_auto_build_and_explains_outcomes()
+    test_followup_issues_follow_ui_review_and_explain_filed_text()
+    print("all wiki step checks passed")
