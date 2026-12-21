@@ -334,6 +334,13 @@ def run_git(command: list[str], *, input_text: str | None = None, text: bool = T
     return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
+def _parse_observation_json_int(value: str) -> int | str:
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
 
 class GitPushRefStore:
     """Git object/ref store using remote atomic push and exact old-value leases.
@@ -478,7 +485,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
             try:
-                value = json.loads(path.read_text(encoding="utf-8"))
+                value = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 return {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -519,7 +526,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
-                current = json.loads(path.read_text(encoding="utf-8"))
+                current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -543,7 +550,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
-                current = json.loads(path.read_text(encoding="utf-8"))
+                current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
             except (OSError, json.JSONDecodeError) as exc:
