@@ -16,13 +16,14 @@ case "$*" in
   "auth token"*) exit 1 ;;
   "api user --jq .login") echo alice ;;
   "api repos/owner/project/rules/branches/trunk") cat "$RULES" ;;
+  "api repos/owner/project/branches/trunk/protection/required_status_checks") cat "$PROTECTION" ;;
   "api repos/owner/project/commits/trunk/check-runs"*) echo build; echo lint ;;
 esac
 """
 RULES = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci/tests"}]}}]
 
 
-def setup(tmp, rules=RULES):
+def setup(tmp, rules=RULES, protection=None):
     home, tools, repo = tmp / "home", tmp / "tools", tmp / "project"
     home.mkdir()
     tools.mkdir()
@@ -32,10 +33,12 @@ def setup(tmp, rules=RULES):
         (tools / name).write_text(body)
         (tools / name).chmod(0o755)
     (tmp / "rules.json").write_text(json.dumps(rules))
+    (tmp / "protection.json").write_text(json.dumps(protection or {}))
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), PYTHONPATH=str(ROOT),
                XDG_STATE_HOME=str(home / "state"),
                PATH=f"{tools}:/bin:/usr/bin",
-               RULES=str(tmp / "rules.json"), GIT_CONFIG_GLOBAL="/dev/null")
+               RULES=str(tmp / "rules.json"), PROTECTION=str(tmp / "protection.json"),
+               GIT_CONFIG_GLOBAL="/dev/null")
     for args in (("init", "-q", "-b", "work", str(repo)), ("-C", str(repo), "remote", "add", "origin", "git@github.com:owner/project.git"),
                  ("-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")):
         subprocess.run([real_git, *args], check=True, env=env)
@@ -92,6 +95,14 @@ def main():
         env, repo, config = setup(base / "b", rules=[])
         r = init(env, repo, "--yes", "--approver", "review-bot")
         assert r.returncode != 0 and "--checks" in r.stdout and "build" in r.stdout and not config.exists(), r.stdout
+
+        # classic branch protection keeps required checks outside the rulesets endpoint
+        (base / "classic").mkdir()
+        env, repo, config = setup(base / "classic", rules=[], protection={"contexts": ["legacy/required"], "checks": []})
+        r = init(env, repo, "--detect")
+        assert r.returncode == 0, r.stderr
+        seen = json.loads(r.stdout)
+        assert seen["checks"] == ["legacy/required"], seen
 
         # neither the clone nor GitHub can supply a default branch: --yes must ask for it explicitly
         (base / "d").mkdir()
