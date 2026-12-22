@@ -97,6 +97,57 @@ class StageBreakTest(unittest.TestCase):
         )
         self.assertEqual(pc.stage_failures.summaries(pc.WORK)[0]["affected_items"], [])
 
+    def test_invalid_clear_time_cannot_unpark_a_waiter(self):
+        breaker_state = {
+            "breakers": {
+                "broken": {
+                    "key": "broken",
+                    "stage": "review",
+                    "broken": True,
+                    "cleared_at": "not-a-timestamp",
+                    "affected_items": [{"kind": "pr", "number": 706}],
+                    "probe_item": {"kind": "pr", "number": 705},
+                    "next_retry_at": 9999999999,
+                }
+            }
+        }
+        (pc.WORK / "stage-failures.json").write_text(json.dumps(breaker_state), encoding="utf-8")
+
+        self.assertEqual(
+            pc.stage_failure_resume_decision(
+                "pr", 706, {"status": "RECOVERY-RETRY", "stage_failure_key": "broken"}
+            ),
+            {"allowed": False, "cleared": False, "probe": False},
+        )
+
+    def test_invalid_retry_time_does_not_abort_resume_scan(self):
+        breaker_state = {
+            "breakers": {
+                "broken": {
+                    "key": "broken",
+                    "stage": "review",
+                    "broken": True,
+                    "affected_items": [{"kind": "pr", "number": 707}],
+                    "probe_item": {"kind": "pr", "number": 707},
+                    "next_retry_at": "tomorrow",
+                }
+            }
+        }
+        (pc.WORK / "stage-failures.json").write_text(json.dumps(breaker_state), encoding="utf-8")
+        state_file = pc.WORK / "prs" / "707" / "STATE.json"
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(
+            json.dumps({"status": "RECOVERY-RETRY", "stage_failure_key": "broken"}),
+            encoding="utf-8",
+        )
+
+        with (
+            mock.patch.object(pc, "pr_state_files", return_value=[state_file]),
+            mock.patch.object(chain_engine.shared_steps, "init"),
+            mock.patch.object(chain_engine.shared_steps, "remote_resume_candidates", return_value=[]),
+        ):
+            self.assertEqual(pc.shared_resume_all(SimpleNamespace()), [])
+
     @staticmethod
     def flow():
         return {
