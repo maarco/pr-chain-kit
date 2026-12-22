@@ -19,6 +19,14 @@ INTENDED_TEMPLATE_OUTCOME_OMISSIONS = frozenset()
 
 
 class MachineFailureWorkflowTest(unittest.TestCase):
+    def test_stage_break_route_is_preserved_in_split_template(self):
+        template = json.loads((TEMPLATE_DIR / "workflow.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            template["nodes"]["stop_check"]["next"].get("stage_broken"),
+            "STAGE-BROKEN",
+        )
+
     def test_split_template_preserves_every_chain_outcome(self):
         base = json.loads((ROOT / "chain/flow.json").read_text(encoding="utf-8"))
         template = json.loads((TEMPLATE_DIR / "workflow.json").read_text(encoding="utf-8"))
