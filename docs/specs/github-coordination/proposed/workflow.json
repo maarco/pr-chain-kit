@@ -679,6 +679,9 @@
           "status/blocked",
           "status/needs-info",
           "status/needs-repro",
+          "status/needs-approval",
+          "status/needs-triage",
+          "status/unsupported",
           "status/ready-for-human"
         ],
         "dependency_managed_label": "status/dependency-managed",
