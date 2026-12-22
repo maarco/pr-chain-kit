@@ -715,3 +715,10 @@ For an unchanged generated main-red report, the builder checks the linked same-r
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
 
 When a retryable error reaches the per-head retry cap, investigate the stop reason and use **Reset Retries** on the pull request’s `/prs` page to let that head run again. The board removes `chain/needs-person` when necessary. If applying the label failed, the chain retries it on a later lap; the board action remains available in the meantime. This retry counter is separate from the PR-wide agent-run limit and **Allow More Runs**.
+
+## Recovery matrix (contributors)
+
+`chain/flow.json` lists every end state. `chain/tests/test_recovery_matrix.py` reads that list and fails until each end
+state has one row: a recovery proof (the test that reaches the state and the test that shows the chain taking the work up again), an
+exit reason, or a filed gap. A change that adds an end state adds its row in the same change. Every test a row names
+must live in a `test_*.py` file that CI runs.

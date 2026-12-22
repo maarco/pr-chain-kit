@@ -7049,6 +7049,32 @@ def command_lock_key(a):
     return f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
 
 
+def lock_held(lk):
+    """True while the process that took this lock runs. It holds an flock on the folder, which the system drops when it
+    dies, so a reused process number or another container is never taken for the owner (#666)."""
+    folder = os.open(lk, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(folder)
+    # a lock taken by a version before #666 has no flock: its process number is all there is to go by
+    return not (lk / "flock").exists() and pid_alive((lk / "pid").read_text().strip() if (lk / "pid").exists() else "")
+
+
+@contextmanager
+def lock_guard():
+    """One process at a time takes or drops a lock, so nobody sees a lock folder without its owner in it."""
+    LOCKS.mkdir(parents=True, exist_ok=True)
+    folder = os.open(LOCKS, os.O_RDONLY)  # the folder itself is the guard: a dry run must leave no file behind
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
 def with_lock(fn, key="ops", if_held=_RAISE):
     """One chain per key: locks/<pr> for a single PR, locks/ops for commands that
     touch several PRs (auto, issue, scout). Chains on different PRs may
@@ -7059,24 +7085,27 @@ def with_lock(fn, key="ops", if_held=_RAISE):
         pid = (LOCK / "pid").read_text().strip() if (LOCK / "pid").exists() else ""
         if not pid_alive(pid):
             shutil.rmtree(LOCK, ignore_errors=True)
-    LOCKS.mkdir(parents=True, exist_ok=True)
     lk = LOCKS / str(key)
-    try:
+    with lock_guard():
+        if lk.exists():
+            if lock_held(lk):
+                if if_held is not _RAISE:
+                    return if_held
+                scope = "another chain" if key != "ops" else "a multi-PR command"
+                pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else "unknown"
+                raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
+            shutil.rmtree(lk)
         lk.mkdir()
-    except FileExistsError:
-        pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
-        if pid_alive(pid):
-            if if_held is not _RAISE:
-                return if_held
-            scope = "another chain" if key != "ops" else "a multi-PR command"
-            raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
-        shutil.rmtree(lk)
-        lk.mkdir()
-    (lk / "pid").write_text(str(os.getpid()))
+        (lk / "flock").touch()
+        (lk / "pid").write_text(str(os.getpid()))
+        owner = os.open(lk, os.O_RDONLY)  # not inherited by the agents a chain starts
+        fcntl.flock(owner, fcntl.LOCK_EX)
     try:
         return fn()
     finally:
-        shutil.rmtree(lk, ignore_errors=True)
+        with lock_guard():
+            shutil.rmtree(lk, ignore_errors=True)
+        os.close(owner)
 
 
 def backup_config():
