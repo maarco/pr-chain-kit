@@ -396,7 +396,7 @@ def project_rows(rows):
                 issues_by_pr[raw_pr] = issue
         elif valid_issue_key:
             issues_by_pr[raw_pr] = int(issue_key)
-        if row.get("stage") == "issue-end" and isinstance(issue, int) and not isinstance(issue, bool):
+        if row.get("stage") in ("issue-start", "issue-end") and isinstance(issue, int) and not isinstance(issue, bool):
             ended_issue_agents.update(pending_issue_agents.pop(issue, []))
         if row.get("stage") == "end" and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
