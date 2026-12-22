@@ -161,6 +161,30 @@ class SharedIntakeTest(unittest.TestCase):
             self.assertTrue(shared_steps._has_repro(self.ctx, issue))
             self.assertEqual(len(calls), 2)
 
+    def test_long_bug_description_does_not_stall_automatic_selection(self):
+        root = Path(__file__).resolve().parents[2]
+        script = f"""
+import sys
+sys.path.insert(0, {str(root / 'chain')!r})
+from types import SimpleNamespace
+from chain.shared_steps import _has_repro
+body = "\\n" * 4000 + "No reproduction steps or named cause."
+ctx = SimpleNamespace(pc=SimpleNamespace(
+    REPO="sample/example",
+    gh_client=lambda: SimpleNamespace(get=lambda *args, **kwargs: {{"body": body}}),
+    log=lambda message: None,
+))
+assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
+"""
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", script], cwd=root, capture_output=True, text=True, timeout=3,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("a long bug description stalled automatic selection")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def add_issue(self, n, *labels):
         self.issues.append({"number": n, "labels": list(labels)})
 
