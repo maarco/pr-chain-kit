@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from threading import Barrier, BrokenBarrierError
@@ -161,6 +162,53 @@ class SharedStateTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 2)
         self.assertEqual([write[0] for write in writes].count("comment"), 1)
+
+    def test_later_pass_recovers_an_interrupted_steward_claim(self):
+        config.SHARED_CONFIG = {
+            "shared": {
+                "remote": "origin",
+                "heartbeat_interval_seconds": 0.01,
+                "missed_heartbeat_count": 1,
+            }
+        }
+        clone = self.clones[0]
+        authority = SharedAuthority(GitPushRefStore(clone))
+        authority.acquire(
+            ResourceIdentity("sample/repo", ResourceKind.ISSUE, 3),
+            "steward",
+            "steward-interrupted-run",
+        )
+        row = {
+            "number": 3,
+            "title": "fix: recover an interrupted act",
+            "labels": [],
+            "author": {"login": "chain-bot"},
+        }
+        writes = []
+
+        def runner(args, **_kwargs):
+            if args[:2] == ["label", "list"]:
+                value = [{"name": name} for name in ("bug", "enhancement", "documentation")]
+            elif args[:2] == ["issue", "list"]:
+                value = [row]
+            elif args[:2] == ["pr", "list"]:
+                value = []
+            elif args[:2] == ["issue", "view"]:
+                value = row
+            elif args[:2] in (["issue", "edit"], ["issue", "comment"]):
+                writes.append(args[1])
+                value = None
+            else:
+                raise AssertionError(args)
+            return subprocess.CompletedProcess(["gh"], 0, json.dumps(value), "")
+
+        work = self.root / "work-recovery"
+        first = steward.run(self._cfg(clone), work, runner=runner)
+        self.assertEqual(first["items"][0]["status"], "skip_shared_claim")
+        time.sleep(0.03)
+        later = steward.run(self._cfg(clone), work, runner=runner)
+        self.assertEqual(later["items"][0]["status"], "labeled")
+        self.assertEqual(writes.count("comment"), 1)
 
 
 if __name__ == "__main__":
