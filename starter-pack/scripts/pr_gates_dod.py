@@ -509,8 +509,115 @@ def _has_feature_spec(data: PRData) -> bool:
     )
 
 
+def _strip_container_code(text: str) -> str:
+    """Hide code blocks nested in Markdown blockquotes and lists."""
+    visible: list[str] = []
+    fence_state: tuple[str, int, int, int] | None = None
+    indent_state: int | None = None
+    for raw_line in text.splitlines(keepends=True):
+        has_newline = raw_line.endswith("\n")
+        line = raw_line[:-1] if has_newline else raw_line
+        content = line
+        quote_depth = 0
+        while match := re.match(r"^ {0,3}>[ \t]?", content):
+            quote_depth += 1
+            content = content[match.end() :]
+
+        if indent_state is not None:
+            if quote_depth < indent_state:
+                indent_state = None
+            else:
+                indented_content = line
+                for _ in range(indent_state):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", indented_content)
+                    if quote_prefix is None:
+                        break
+                    indented_content = indented_content[quote_prefix.end() :]
+                if not indented_content.strip():
+                    visible.append("\n" if has_newline else "")
+                    continue
+                indentation = 0
+                for char in indented_content:
+                    if char == " ":
+                        indentation += 1
+                    elif char == "\t":
+                        indentation += 4 - indentation % 4
+                    else:
+                        break
+                if indentation >= 4:
+                    visible.append("\n" if has_newline else "")
+                    continue
+                indent_state = None
+
+        if fence_state is not None:
+            fence_char, fence_length, expected_quote_depth, list_indent = fence_state
+            if quote_depth < expected_quote_depth:
+                fence_state = None
+            else:
+                close_content = line
+                for _ in range(expected_quote_depth):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", close_content)
+                    if quote_prefix is None:
+                        break
+                    close_content = close_content[quote_prefix.end() :]
+                if list_indent:
+                    if not close_content.strip():
+                        visible.append("\n" if has_newline else "")
+                        continue
+                    consumed = 0
+                    offset = 0
+                    while offset < len(close_content) and consumed < list_indent:
+                        if close_content[offset] == " ":
+                            consumed += 1
+                        elif close_content[offset] == "\t":
+                            consumed += 4 - consumed % 4
+                        else:
+                            break
+                        offset += 1
+                    if consumed < list_indent:
+                        fence_state = None
+                    else:
+                        close_content = close_content[offset:]
+                if fence_state is not None:
+                    closer = re.fullmatch(
+                        rf" {{0,3}}{re.escape(fence_char)}{{{fence_length},}}[ \t]*",
+                        close_content,
+                    )
+                    visible.append("\n" if has_newline else "")
+                    if closer:
+                        fence_state = None
+                    continue
+
+        if quote_depth and re.match(r"^(?: {4,}|\t)", content):
+            indent_state = quote_depth
+            visible.append("\n" if has_newline else "")
+            continue
+
+        list_match = re.match(r"^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(.*)$", content)
+        list_indent = 0
+        if list_match:
+            list_indent = (
+                len(list_match.group(1))
+                + len(list_match.group(2))
+                + len(list_match.group(3).expandtabs(4))
+            )
+            content = list_match.group(4)
+        if quote_depth or list_match:
+            opener = re.match(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$", content)
+            if opener:
+                run = opener.group("fence")
+                info = opener.group("info")
+                if run[0] != "`" or "`" not in info:
+                    fence_state = (run[0], len(run), quote_depth, list_indent)
+                    visible.append("\n" if has_newline else "")
+                    continue
+        visible.append(raw_line)
+    return "".join(visible)
+
+
 def _has_fix_brief(text: str) -> bool:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _strip_container_code(text)
     syntax = re.compile(
         r"(?sm)(?P<fenced>^ {0,3}(?P<fence_char>`|~)(?P<fence>(?P=fence_char){2,})[^\n]*\n.*?"
         r"(?:^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$|\Z))|"
