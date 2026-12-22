@@ -116,14 +116,22 @@ def main():
         )
         assert dod._check_spec_or_fix_brief(code_only_data), "code example satisfied the Fix brief gate"
     visible_after_code = (
-        "    <!-- unclosed marker inside an indented example\n\n"
-        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
-        ">     <!-- unclosed marker inside quoted indented code\n\n"
-        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
-        "> ```html\n> <!-- unclosed marker inside quoted code\n> ```\n\n"
-        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
-        "<pre>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</pre>\n\n"
-        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
+        (
+            "    <!-- unclosed marker inside an indented example\n\n"
+            "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+        ),
+        (
+            ">     <!-- unclosed marker inside quoted indented code\n\n"
+            "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+        ),
+        (
+            "> ```html\n> <!-- unclosed marker inside quoted code\n> ```\n\n"
+            "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+        ),
+        (
+            "<pre>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</pre>\n\n"
+            "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+        ),
     )
     for example in visible_after_code:
         assert dod._has_fix_brief(example), "hidden example content hid a visible Fix brief"
