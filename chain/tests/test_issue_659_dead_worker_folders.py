@@ -1,6 +1,8 @@
 """Dead worker roots are reclaimed without disturbing live workers."""
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -15,7 +17,12 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chain.shared_worker import isolated_command  # noqa: E402
+from chain.shared_worker import (  # noqa: E402
+    _container_supervisor,
+    _hold_folder,
+    _sweep_dead_workers,
+    isolated_command,
+)
 
 
 class DeadWorkerFoldersTest(unittest.TestCase):
@@ -56,6 +63,27 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         with self.worker() as live:
             with self.worker():
                 self.assertTrue(live.root.is_dir())
+
+    def test_folder_held_only_by_the_supervisor_survives(self):
+        root = self.tmp / "pr-chain-worker-orphan"
+        root.mkdir()
+        _hold_folder(root).close()  # the controller is gone
+        spec = self.base / "spec.json"
+        spec.write_text(json.dumps({"sandbox_root": str(root)}), encoding="utf-8")
+        seen = []
+
+        def next_worker(_fd, _operation, real=fcntl.flock):
+            real(_fd, _operation)
+            if not seen and _operation & fcntl.LOCK_SH and _operation & fcntl.LOCK_NB:
+                seen.append(True)
+                _sweep_dead_workers(self.tmp)
+                self.assertTrue(root.is_dir())
+
+        with patch.object(fcntl, "flock", next_worker), self.assertRaises(KeyError):
+            _container_supervisor(spec)  # stops at the first missing field, after it took the lock
+        self.assertTrue(seen)
+        _sweep_dead_workers(self.tmp)
+        self.assertFalse(root.exists())
 
     def test_legacy_age_uses_newest_top_level_change(self):
         old = self.tmp / "pr-chain-worker-old"

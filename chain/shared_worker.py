@@ -328,6 +328,41 @@ def _validate_workspace_trees(
     )
 
 
+def _hold_folder(folder: Path):
+    """Mark a worker folder as in use until the returned handle closes, also when this process is killed."""
+    handle = (folder / "lock.new").open("wb")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH)  # shared: the container supervisor holds it too
+        os.rename(folder / "lock.new", folder / "lock")  # a sweep never sees a lock that nobody holds yet
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def _sweep_dead_workers(parent: Path) -> None:
+    """Remove worker folders whose process is gone. A killed process never removes its own (#659).
+
+    A folder without a lock is still being made, or an older version made it: it goes after a day without a change.
+    """
+    for old in parent.glob("pr-chain-worker-*"):
+        try:
+            info = old.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            try:
+                handle = (old / "lock").open("rb")
+            except FileNotFoundError:
+                if time.time() - max(info.st_mtime, *(e.lstat().st_mtime for e in old.iterdir()), 0) > 24 * 60 * 60:
+                    shutil.rmtree(old, ignore_errors=True)
+                continue
+            with handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:  # held by a live worker, or another sweep got there first
+            continue
+
+
 def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies: Path, worker: Path):
     """Give a worker checkout its own copy of an installed dependency folder. Return the copy and its held lock, which
     ``close`` releases, or None when nothing is installed.
@@ -340,19 +375,11 @@ def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies:
     if not installed.is_dir() or not link.parent.is_dir() or link.exists() or link.is_symlink():
         return None
     copies.mkdir(parents=True, exist_ok=True)
-    for old in copies.glob("pr-chain-worker-*"):  # a killed worker never removed its copy
-        # The lock ends with the controller that holds it, on every temp folder setting. A copy still being made has none yet.
-        try:
-            with (old / "lock").open("rb") as handle:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                shutil.rmtree(old, ignore_errors=True)
-        except OSError:
-            continue
+    _sweep_dead_workers(copies)
     private = copies / worker.name
     try:
         private.mkdir()
-        lock = (private / "lock").open("wb")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock = _hold_folder(private)
         installed.resolve().copy(private / "node_modules", follow_symlinks=False, preserve_metadata=True)
         exclude = workspace / ".git" / "info" / "exclude"
         if exclude.parent.parent.is_dir():  # `node_modules/` in .gitignore does not match a link
@@ -739,7 +766,13 @@ class IsolatedCommand:
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
         self.bwrap = _require_bwrap() if backend == "bwrap" else None
+        _sweep_dead_workers(Path(tempfile.gettempdir()))
         self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-"))
+        try:
+            self._root_lock = _hold_folder(self.root)
+        except BaseException:
+            shutil.rmtree(self.root, ignore_errors=True)
+            raise
         os.chmod(self.root, 0o700)
         self._closed = False
         self.dependency_copy = None
@@ -1140,6 +1173,7 @@ class IsolatedCommand:
                 shutil.rmtree(private, ignore_errors=True)
                 lock.close()
             shutil.rmtree(self.root, ignore_errors=True)
+            self._root_lock.close()
 
     def __enter__(self) -> Self:
         return self
@@ -1560,6 +1594,11 @@ def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env:
 
 def _container_supervisor(spec_path: Path) -> int:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    try:  # keep the folder while this process cleans up after a dead controller; the lock ends with this process
+        root_lock = (Path(spec["sandbox_root"]) / "lock").open("rb")
+        fcntl.flock(root_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        pass
     parent_pid = int(spec["parent_pid"])
     parent_died = False
     stopping = False
