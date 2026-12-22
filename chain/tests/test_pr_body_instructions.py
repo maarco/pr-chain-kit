@@ -243,7 +243,8 @@ def main():
         ),
         (
             (
-                "## Fix brief <!-- marker inside the heading\n"
+                "Preamble <!-- marker before the heading\n"
+                "## Fix brief\n"
                 "Root cause: visible behavior\n"
                 "Regression test: test_example.py\n"
                 "This is another line with literal marker -->\n"
