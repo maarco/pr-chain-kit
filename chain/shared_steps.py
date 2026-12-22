@@ -1401,14 +1401,23 @@ def _pr_is_candidate(ctx, pr):
         state = json.loads(st_path.read_text()) if st_path.exists() else {}
     except (OSError, ValueError):
         return False
+    status = state.get("status")
+    saved_head = state.get("head")
+    current_head = pr.get("headRefOid")
+    new_head_lift = (
+        status in ("STUCK", "POLICY-HOLD")
+        and isinstance(saved_head, str)
+        and bool(saved_head)
+        and isinstance(current_head, str)
+        and bool(current_head)
+        and saved_head != current_head
+    )
     # GitHub can reopen a PR at the same head. A local CLOSED record on the host
     # that saw its closure should agree with a fresh host when GitHub reports OPEN.
     if state.get("status") == "CLOSED" and pr.get("state") != "OPEN":
         return False
-    if state.get("operator_stopped") or state.get("status") in (
-        "STUCK",
-        "POLICY-HOLD",
-        "MERGED",
+    if state.get("operator_stopped") or (
+        status in ("STUCK", "POLICY-HOLD", "MERGED") and not new_head_lift
     ):
         return False
     if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
