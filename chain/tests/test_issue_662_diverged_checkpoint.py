@@ -22,7 +22,8 @@ class DivergedCheckpointTest(unittest.TestCase):
             ctx, _ = make_finish_context(root / "host", repo, authority, resource, policy, info, original, "run-a", {"head": original})
             logs = []
             ctx.pc.log = logs.append
-            git(repo, "commit", "--allow-empty", "-m", "fixer orphan work")
+            for index in range(6):
+                git(repo, "commit", "--allow-empty", "-m", f"fixer orphan work {index}")
             fixer = git(repo, "rev-parse", "HEAD")
             with patch.object(shared_steps, "_visibility", lambda *_args, **_kwargs: None):
                 old = shared_steps._publish_checkpoint_from_worktree(ctx, ctx.shared.owner, repo)
@@ -31,10 +32,29 @@ class DivergedCheckpointTest(unittest.TestCase):
                 git(repo, "commit", "--allow-empty", "-m", "other branch update")
                 git(repo, "push", "origin", info["headRefName"])
                 head = git(repo, "rev-parse", "HEAD")
-                info["headRefOid"] = ctx.head = head
+                info["headRefOid"] = head
+                refused = shared_steps._final_parked_checkpoint(ctx, ctx.shared.owner)
+                self.assertEqual(refused.status, "rejected")
+                self.assertIn("not pinned", refused.detail)
+                self.assertEqual(authority.read(resource).record.checkpoint_oid, old.checkpoint_oid)
+                ctx.head = head
+                run = subprocess.run
+
+                def fail_ancestor(args, **kwargs):
+                    if "--is-ancestor" in args:
+                        return subprocess.CompletedProcess(args, 128, stdout=b"", stderr=b"error")
+                    return run(args, **kwargs)
+
+                with patch.object(shared_steps.subprocess, "run", side_effect=fail_ancestor):
+                    refused = shared_steps._final_parked_checkpoint(ctx, ctx.shared.owner)
+                self.assertEqual(refused.status, "rejected")
+                self.assertIn("cannot be advanced", refused.detail)
+                self.assertEqual(authority.read(resource).record.checkpoint_oid, old.checkpoint_oid)
                 self.assertEqual(shared_steps.finish(ctx, "READY", {"group": "waiting", "means": "ready"}), "READY")
 
             self.assertTrue(any(fixer[:7] in line and "fixer orphan work" in line for line in logs), logs)
+            self.assertFalse(any("fixer orphan work 0" in line for line in logs), logs)
+            self.assertEqual(sum("fixer orphan work" in line for line in "\n".join(logs).splitlines()), 5)
             parked = authority.read(resource)
             self.assertEqual(parked.record.lifecycle.value, "waiting")
             self.assertNotEqual(parked.record.checkpoint_oid, old.checkpoint_oid)

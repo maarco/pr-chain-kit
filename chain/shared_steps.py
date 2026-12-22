@@ -755,7 +755,10 @@ def _final_parked_checkpoint(ctx, owner):
                     check=False,
                     capture_output=True,
                 )
-                if ancestor.returncode:
+                if ancestor.returncode == 1:
+                    commits = _checkpoint_git(repo, "log", "--format=%h %s", "-5", f"{head}..{base}")
+                    ctx.pc.log(f"replacing diverged checkpoint; old-only commits: {commits or '(none)'}")
+                elif ancestor.returncode:
                     raise SharedStepError("prior checkpoint cannot be advanced to the current PR head")
 
         with tempfile.TemporaryDirectory(prefix="pr-chain-final-checkpoint-") as temporary:
