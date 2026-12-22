@@ -530,6 +530,22 @@ def _has_fix_brief(text: str) -> bool:
         ticks = match.group("ticks")
         is_comment = match.group("comment") is not None
         delimiter_length = len(ticks) if ticks else len("<!--") if is_comment else 0
+        if match.group("fenced") and match.group("fence_char") == "`":
+            fence_end = match.start("fence") + len(match.group("fence"))
+            opener_end = text.find("\n", fence_end, match.end())
+            if opener_end >= 0 and "`" in text[fence_end:opener_end]:
+                scan = fence_end
+                continue
+        if ticks:
+            inline_body = match.group(0)[len(ticks) :]
+            crosses_block = re.search(r"\r?\n[ \t]*\r?\n", inline_body) or re.search(
+                r"(?m)\r?\n(?: {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|>|<(?:[A-Za-z/!?])|"
+                r"(?:[*+-]|\d{1,9}[.)])[ \t])| {4,}|\t)",
+                inline_body,
+            )
+            if crosses_block:
+                scan = match.start() + len(ticks)
+                continue
         if delimiter_length:
             slash_count = 0
             slash = match.start() - 1
