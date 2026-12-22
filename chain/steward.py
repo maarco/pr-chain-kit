@@ -7,7 +7,8 @@ import os
 import re
 import subprocess
 import tempfile
-from contextlib import contextmanager
+import uuid
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -187,6 +188,47 @@ def _live_shared_claims(cfg, *, temporary=False):
 
 
 @contextmanager
+def _shared_item_claim(cfg, kind, number):
+    import config as chain_config
+    from shared_authority import ClaimConflict, ClaimLifecycle, ResourceIdentity, ResourceKind, SharedAuthority
+
+    manifest = getattr(chain_config, "SHARED_CONFIG", None)
+    if manifest is None:
+        raise RuntimeError("shared claim configuration is unavailable")
+    authority = SharedAuthority.from_config(manifest, cfg.checkout)
+    resource = ResourceIdentity(str(cfg.slug), ResourceKind(kind), number)
+    current = authority.read(resource)
+    if current is not None and current.record.lifecycle != ClaimLifecycle.RELEASED:
+        yield False
+        return
+
+    run_id = f"steward-{uuid.uuid4().hex}"
+    try:
+        snapshot = authority.acquire(
+            resource,
+            "steward",
+            run_id,
+            expected_oid=current.oid if current else None,
+            allow_released=current is not None,
+            operation_id=f"{run_id}:acquire",
+        )
+    except ClaimConflict:
+        yield False
+        return
+
+    try:
+        yield True
+    finally:
+        authority.release(
+            resource,
+            snapshot.record.generation,
+            run_id,
+            stage="steward",
+            operation_id=f"{run_id}:release",
+        )
+
+
+@contextmanager
 def _pass_lock(work):
     path = Path(work)
     path.mkdir(parents=True, exist_ok=True)
@@ -280,7 +322,8 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
             raise TypeError(f"GitHub returned an invalid open {kind} list")
         candidates.extend((kind, item) for item in raw if isinstance(item, dict))
 
-    if claim_reader is None:
+    use_shared_claims = claim_reader is None
+    if use_shared_claims:
         shared_claims = _live_shared_claims(cfg, temporary=dry_run)
 
         def claim_reader(kind, number):
@@ -316,59 +359,66 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
             status = "skip_missing_label"
 
         current = listed
-        if status is None and mode == "act" and not dry_run:
-            fields = "number,title,labels,author" + (",headRefName" if kind == "pr" else "")
-            current = _json_result(
-                gh("view", [kind, "view", str(number), *repo_arg, "--json", fields]),
-                f"{kind} #{number}",
-            )
-            if not isinstance(current, dict) or current.get("number") != number:
-                raise RuntimeError(f"GitHub returned an invalid {kind} #{number} view")
-            prefix, label = _prefix_for(current.get("title"), label_map)
-            if prefix is None:
-                status = "skip_title_changed"
-            else:
-                item.update(prefix=prefix, label=label)
-                labels = _item_labels(current)
-                if exclusion_reader is not None and exclusion_reader(kind, current):
-                    status = "skip_excluded"
-                elif labels & type_labels:
-                    status = "skip_type_label"
-                elif hold_label in labels:
-                    status = "skip_hold_label"
-                elif labels & blocked_labels:
-                    status = "skip_blocked_label"
-                elif _author(current).casefold() not in authors:
-                    status = "skip_author"
-                elif local_claim_reader is not None and local_claim_reader(kind, number):
-                    status = "skip_local_claim"
-                elif claim_reader(kind, number):
-                    status = "skip_shared_claim"
-                elif str(label).casefold() not in available_labels:
-                    status = "skip_missing_label"
+        with ExitStack() as stack:
+            claim_guard = nullcontext(True)
+            if status is None and mode == "act" and not dry_run and use_shared_claims:
+                claim_guard = _shared_item_claim(cfg, kind, number)
+            if status is None and mode == "act" and not dry_run and not stack.enter_context(claim_guard):
+                status = "skip_shared_claim"
 
-        if status is None:
-            if dry_run:
-                status = "would_label"
-            elif mode == "report":
-                status = "report"
-            elif settings["max_writes_per_pass"] - result["writes"] < 2:
-                status = "skip_write_cap"
-            else:
-                prefix, label = item["prefix"], item["label"]
-                writes_before = result["writes"]
-                try:
-                    gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
-                    result["writes"] += 1
-                    gh("comment", [kind, "comment", str(number), "--body",
-                                   f"Steward added `{label}` based on the `{prefix}:` title prefix.", *repo_arg])
-                    result["writes"] += 1
-                    status = "labeled"
-                except Exception:
-                    if result["writes"] > writes_before:
-                        _record(ledger, _ledger_row(kind, number, "partial_write", prefix=prefix,
-                                                    label=label, title=current.get("title", "")))
-                    raise
+            if status is None and mode == "act" and not dry_run:
+                fields = "number,title,labels,author" + (",headRefName" if kind == "pr" else "")
+                current = _json_result(
+                    gh("view", [kind, "view", str(number), *repo_arg, "--json", fields]),
+                    f"{kind} #{number}",
+                )
+                if not isinstance(current, dict) or current.get("number") != number:
+                    raise RuntimeError(f"GitHub returned an invalid {kind} #{number} view")
+                prefix, label = _prefix_for(current.get("title"), label_map)
+                if prefix is None:
+                    status = "skip_title_changed"
+                else:
+                    item.update(prefix=prefix, label=label)
+                    labels = _item_labels(current)
+                    if exclusion_reader is not None and exclusion_reader(kind, current):
+                        status = "skip_excluded"
+                    elif labels & type_labels:
+                        status = "skip_type_label"
+                    elif hold_label in labels:
+                        status = "skip_hold_label"
+                    elif labels & blocked_labels:
+                        status = "skip_blocked_label"
+                    elif _author(current).casefold() not in authors:
+                        status = "skip_author"
+                    elif local_claim_reader is not None and local_claim_reader(kind, number):
+                        status = "skip_local_claim"
+                    elif claim_reader(kind, number):
+                        status = "skip_shared_claim"
+                    elif str(label).casefold() not in available_labels:
+                        status = "skip_missing_label"
+
+            if status is None:
+                if dry_run:
+                    status = "would_label"
+                elif mode == "report":
+                    status = "report"
+                elif settings["max_writes_per_pass"] - result["writes"] < 2:
+                    status = "skip_write_cap"
+                else:
+                    prefix, label = item["prefix"], item["label"]
+                    writes_before = result["writes"]
+                    try:
+                        gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
+                        result["writes"] += 1
+                        gh("comment", [kind, "comment", str(number), "--body",
+                                       f"Steward added `{label}` based on the `{prefix}:` title prefix.", *repo_arg])
+                        result["writes"] += 1
+                        status = "labeled"
+                    except Exception:
+                        if result["writes"] > writes_before:
+                            _record(ledger, _ledger_row(kind, number, "partial_write", prefix=prefix,
+                                                        label=label, title=current.get("title", "")))
+                        raise
 
         item["status"] = status
         if not dry_run:
