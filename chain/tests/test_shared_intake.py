@@ -100,6 +100,20 @@ class SharedIntakeTest(unittest.TestCase):
             acquire.assert_not_called()
         self.assertIn("open native blocker", self.ctx.why)
 
+    def test_handoff_retry_rechecks_native_blockers_before_continuing(self):
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = [{"number": 42, "state": "OPEN"}]
+        self.ctx.shared.issue_number = 671
+        self.ctx.shared.selected = {"kind": "issue", "number": 671, "handoff_retry": True}
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"), \
+                patch.object(shared_steps, "_release_issue_after_intake_check", return_value="lost") as release:
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "lost")
+
+        release.assert_called_once_with(
+            self.ctx, 671, "issue #671 acquired an open native blocker before work started"
+        )
+
     def test_issue_verify_reconciles_managed_readiness_once(self):
         self.ctx.shared.issue_number = 671
         self.add_issue(671, "managed", "dependency-blocked")
