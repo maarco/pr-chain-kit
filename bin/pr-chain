@@ -5647,6 +5647,11 @@ def _local_needs_person_why(number):
 
 def shared_resume_all(a):
     """Resume local saves and remote-only parked PRs through the shared graph."""
+    count = getattr(a, "count", None)
+    if count is not None:
+        count = max(0, int(count))
+        if count == 0:
+            return []
     owned = tuple(status for status in RESUME_OWNED
                   if status != "BATCH-READY" or CFG.land_mode != "batch")
     by_number = {}
@@ -5790,6 +5795,8 @@ def shared_resume_all(a):
         return number, result
 
     candidates = sorted(by_number.items())
+    if count is not None:
+        candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
     if candidates:
