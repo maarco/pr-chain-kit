@@ -3478,8 +3478,12 @@ def redfirst_flags(wt, old, new):
 
 
 def attributed_commits(wt, old, new):
-    """The stage's own commits whose message has a co-author, generated-by or session footer (merged-in commits do not count)."""
-    commits = sh("git", "-C", str(wt), "rev-list", "--reverse", "--first-parent", "--no-merges", f"{old}..{new}").stdout.split()
+    """The stage's commits whose message has an attribution footer, including commits brought in by merges."""
+    rev_list = ["git", "-C", str(wt), "rev-list", "--reverse", f"{old}..{new}"]
+    base_ref = base_remote_ref()
+    if sh("git", "-C", str(wt), "rev-parse", "--verify", "-q", base_ref).returncode == 0:
+        rev_list.append(f"^{base_ref}")
+    commits = sh(*rev_list).stdout.split()
     return [c[:8] for c in commits if attribution(sh("git", "-C", str(wt), "log", "-1", "--format=%B", c).stdout)]
 
 
