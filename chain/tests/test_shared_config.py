@@ -373,6 +373,34 @@ class TestManifest(unittest.TestCase):
         flow["nodes"]["shared_select"]["settings"]["urgent_issue_priorities"] = []
         shared_config.validate_workflow(flow)
 
+    def test_dependency_readiness_labels_are_validated(self):
+        flow = shared_config.read_object(self.dir / "workflow.json")
+        settings = flow["nodes"]["shared_pick_issue"]["settings"]
+        settings.update(dependency_managed_label="managed", dependency_blocked_label="dependency-blocked")
+        shared_config.validate_workflow(flow)
+
+        for changes, expected in (
+            ({"dependency_managed_label": True}, "dependency_managed_label must be a nonempty string"),
+            ({"dependency_blocked_label": ""}, "dependency_blocked_label must be a nonempty string"),
+            ({"dependency_blocked_label": "managed"}, "dependency-managed labels must be distinct"),
+            ({"dependency_blocked_label": "status/blocked"},
+             "shared_pick_issue.dependency_blocked_label cannot be a blocked label"),
+        ):
+            with self.subTest(changes=changes):
+                invalid = shared_config.read_object(self.dir / "workflow.json")
+                settings = {"dependency_managed_label": "managed", "dependency_blocked_label": "dependency-blocked"}
+                settings.update(changes)
+                invalid["nodes"]["shared_pick_issue"]["settings"].update(settings)
+                with self.assertRaisesRegex(ValueError, expected):
+                    shared_config.validate_workflow(invalid)
+
+    def test_spec_validator_tracks_added_dependency_hold_defaults(self):
+        validator = ROOT / "docs/specs/github-coordination/validate_config.py"
+        result = subprocess.run([sys.executable, "-B", str(validator)], cwd=ROOT,
+                                capture_output=True, text=True, check=False)
+
+        self.assertNotIn("proposed graph: shared_pick_issue.settings.blocked_labels must be", result.stdout)
+
     def test_bad_ref_and_duplicate_key_rejected(self):
         self.write("config", {"schema_version": 1, "files": dict.fromkeys(shared_config.SECTIONS, "../outside.json")})
         with self.assertRaisesRegex(SystemExit, "outside"):
