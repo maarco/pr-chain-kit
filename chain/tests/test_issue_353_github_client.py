@@ -220,6 +220,25 @@ try:
 except github.GitHubError as exc:
     assert "dependency" in str(exc).lower(), exc
 
+fake = fresh()
+responses = iter(
+    {"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": page < 11, "endCursor": f"cursor-{page}" if page < 11 else None},
+        "nodes": [{"number": page, "issueDependenciesSummary": {"blockedBy": 0}}],
+    }}}}
+    for page in range(1, 12)
+)
+orig = fake.__call__
+
+def many_dependency_pages(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, json.dumps(next(responses)), "") if "graphql" in argv \
+        else orig(argv, **kwargs)
+
+
+github.set_spawn(many_dependency_pages)
+counts = github.Client(R, WORK).issue_dependency_counts(max_pages=11, max_age=0)
+assert len(counts) == 11, counts
+
 # 5. Primary limit from headers: blocked until GitHub's reset; later calls do not start gh.
 fake = fresh()
 reset = int(time.time()) + 900

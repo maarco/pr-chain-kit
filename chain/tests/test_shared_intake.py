@@ -6,14 +6,33 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import github
 import shared_steps
 from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 
 class SharedIntakeTest(unittest.TestCase):
+    def test_automatic_picker_scans_issue_pages_beyond_ten(self):
+        client = object.__new__(github.Client)
+        client.repo = "sample/example"
+
+        def issue_page(path, max_age, project, stale):
+            page = int(parse_qs(urlsplit(path).query).get("page", ["1"])[0])
+            rows = [{"number": (page - 1) * 100 + offset, "state": "open", "labels": [], "assignees": []}
+                    for offset in range(1, 101)]
+            link = (f'<https://api.github.com/repos/sample/example/issues?state=open&per_page=100&page={page + 1}>'
+                    '; rel="next"' if page < 11 else "")
+            return {"body": project(rows), "link": link}
+
+        client._get = issue_page
+        self.pc.gh_client = lambda: client
+
+        self.assertEqual(len(shared_steps._open_issues(self.ctx)), 1100)
+
     def test_automatic_picker_skips_issue_with_open_native_blocker(self):
         self.add_issue(671, "ready")
         self.blockers[671] = [{"number": 42, "state": "OPEN"}]
