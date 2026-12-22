@@ -68,6 +68,23 @@ def main():
         "Regression test: test_example.py\n"
     )
     assert dod._has_fix_brief(fenced_example), "a comment marker in a fenced example hides a visible Fix brief"
+    inline_code_example = (
+        "`<!--` is the HTML comment opener.\n\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+    )
+    inline_data = dod.PRData(
+        title="fix(example): preserve a visible brief",
+        body=inline_code_example,
+        commits=(),
+        changed_files=(),
+        unresolved_threads=0,
+        review_comment_bodies=(),
+        default_branch="main",
+        default_branch_head="",
+        merge_base_sha="",
+        commits_behind_base=0,
+    )
+    assert not dod._check_spec_or_fix_brief(inline_data), "inline code hid a visible Fix brief"
     print("PR body instructions: templates and docs state the required sections: ok")
 
 
