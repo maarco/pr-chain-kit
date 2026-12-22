@@ -780,9 +780,6 @@ def _final_parked_checkpoint(ctx, owner):
                         resource=owner.resource,
                         generation=manifest["generation"],
                         run_id=manifest["run_id"],
-                        config_version=_checkpoint_config_version_for_resource(
-                            ctx, owner.resource
-                        ),
                         exclusions=checkpoint_settings.get("exclusions") or (),
                         max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                         max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -909,44 +906,14 @@ def _checkpoint_state_path(ctx, resource):
     return Path(work) / folder / str(number) / "STATE.json"
 
 
-def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
-    path = _checkpoint_state_path(ctx, resource)
-    if path is None:
-        return False
-    try:
-        state = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return False
-    return (
-        isinstance(state, dict)
-        and state.get("checkpoint_adopted_config_version") == config_version
-    )
-
-
-def accepted_checkpoint_config_versions(manifest):
-    """Versions a saved checkpoint may carry under this configuration: current plus legacy formulas (#540)."""
-    return tuple(dict.fromkeys((
-        checkpoint_config_version(manifest),
-        checkpoint_config_version(manifest, with_runner=True),
-        checkpoint_config_version(manifest, with_checks=True),
-        checkpoint_config_version(manifest, with_checks=True, with_runner=True),
-    )))
-
-
-def _checkpoint_config_version_for_resource(ctx, resource):
-    config_version = checkpoint_config_version(ctx.shared.config)
-    if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
-        return None
-    return accepted_checkpoint_config_versions(ctx.shared.config)
-
-
 def _read_remote_checkpoint(ctx, resource):
     import shared_checkpoint
 
     settings = (ctx.shared.workflow or {}).get("parallel_services", {}).get("checkpoint", {})
-    config_version = _checkpoint_config_version_for_resource(ctx, resource)
+    # The saved configuration version is a record, never a gate: a model or settings change must not strand saved work (#613).
+    # Identity, digest and content checks still apply, and the current settings govern everything that runs after the resume.
     return shared_checkpoint.read_checkpoint_manifest_for_resource(
-        _authority(ctx), resource, config_version=config_version,
+        _authority(ctx), resource,
         exclusions=settings.get("exclusions") or (),
         max_file_bytes=int(settings.get("max_file_bytes", 8 * 1024 * 1024)),
         max_total_bytes=int(settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -2544,9 +2511,6 @@ def _restore(ctx, kind):
                 / ("issues" if kind == "issue" else "prs")
                 / str(ctx.shared.owner.number),
                 worktree_root=ctx.pc.WT_ROOT,
-                config_version=_checkpoint_config_version_for_resource(
-                    ctx, ctx.shared.owner.resource
-                ),
                 exclusions=checkpoint_settings.get("exclusions") or (),
                 max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                 max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
