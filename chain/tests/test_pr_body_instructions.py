@@ -68,6 +68,16 @@ def main():
         "Regression test: test_example.py\n"
     )
     assert dod._has_fix_brief(fenced_example), "a comment marker in a fenced example hides a visible Fix brief"
+    longer_fenced_example = (
+        "Example:\n"
+        "```html\n"
+        "<!-- unclosed comment marker inside the example\n"
+        "````\n"
+        "## Fix brief\n"
+        "Root cause: visible behavior\n"
+        "Regression test: test_example.py\n"
+    )
+    assert dod._has_fix_brief(longer_fenced_example), "a longer valid closing fence hides a visible Fix brief"
     inline_code_example = (
         "`<!--` is the HTML comment opener.\n\n"
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
