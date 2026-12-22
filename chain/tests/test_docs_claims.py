@@ -147,14 +147,41 @@ check("found the README Tests section", tests is not None, True)
 if tests:
     test_section = tests.group(1)
     ci = (root / ".github/workflows/ci.yml").read_text()
+    active_ci = "\n".join(
+        re.split(r"\s+#", line, maxsplit=1)[0]
+        for line in ci.splitlines()
+        if not line.lstrip().startswith("#")
+    )
     configured_targets = {
-        "chain/tests/test_*.py": "chain/tests/test_*.py" in ci,
-        "chain/check_test_discovery.py": "chain/check_test_discovery.py" in ci,
-        "starter-pack/tests": "targets+=(starter-pack/tests)" in ci and (root / "starter-pack/tests").is_dir(),
+        "chain/tests/test_*.py": bool(re.search(
+            r"printf '%s\\n' chain/tests/test_\*\.py\s*\|\s*xargs\b.*?python -B \"\$1\"",
+            active_ci,
+            re.DOTALL,
+        )),
+        "chain/check_test_discovery.py": bool(re.search(
+            r"targets_text=\$\(python -B chain/check_test_discovery\.py\)", active_ci
+        )) and 'python -m pytest -q "${targets[@]}"' in active_ci,
+        "starter-pack/tests": bool(re.search(
+            r"if \[ -d starter-pack/tests \]; then targets\+=\(starter-pack/tests\); fi", active_ci
+        )) and 'python -m pytest -q "${targets[@]}"' in active_ci
+        and (root / "starter-pack/tests").is_dir(),
     }
     documented_targets = {target for target in configured_targets if target in test_section}
     ci_targets = {target for target, configured in configured_targets.items() if configured}
     check("README test targets match CI workflow", sorted(ci_targets ^ documented_targets), [])
+
+# ---- rule 6: README issue-path command claims match the CLI
+issues = re.search(r"^## Issues\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILINE)
+check("found the README Issues section", issues is not None, True)
+if issues:
+    supported_commands = set(re.findall(r'add_parser\("([a-z-]+)"', cli))
+    for group in re.findall(r"for name in \(([^)]*)\)", cli):
+        supported_commands.update(re.findall(r'"([a-z-]+)"', group))
+    issue_commands = {
+        command for command in ("auto", "issue", "scout")
+        if re.search(rf"`pr-chain {command}\b", issues.group(1))
+    }
+    check("README issue commands match CLI", sorted(issue_commands - supported_commands), [])
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall docs claims checks passed")
 sys.exit(1 if fails else 0)
