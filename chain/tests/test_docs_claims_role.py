@@ -48,6 +48,7 @@ def test_unrelated_ui_text_does_not_count_as_a_model_role():
             cwd=root,
             text=True,
             capture_output=True,
+            check=False,
         )
         assert result.returncode != 0 and "README names the non-Claude model roles" in result.stdout, (
             "docs gate accepted an omitted model role:\n" + result.stdout
