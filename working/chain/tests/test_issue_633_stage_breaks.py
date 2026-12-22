@@ -1,0 +1,149 @@
+"""Issue #633: repeated machine failures pause one stage across pull requests."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain/tests"))
+fixture_config = importlib.import_module("fixture_config")
+
+_BOOT = Path(tempfile.mkdtemp(prefix="issue633-boot-"))
+os.environ.update(
+    PR_CHAIN_CONFIG=fixture_config.path(),
+    KIT_PYTHON=sys.executable,
+    KIT_WORK=str(_BOOT / "work"),
+    PR_CHAIN_WT_ROOT=str(_BOOT / "wt"),
+)
+loader = importlib.machinery.SourceFileLoader("pc633", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+sys.path.insert(0, str(ROOT / "chain"))
+chain_engine = importlib.import_module("chain_engine")
+
+
+class StageBreakTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="issue633-")
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        pc.WORK = root / "work"
+        pc.WORK.mkdir()
+        pc.LEDGER = pc.WORK / "ledger.jsonl"
+        pc.LOCKS = pc.WORK / "locks"
+        pc.DRY = False
+        pc.STOPFILE = pc.WORK / "STOP"
+        pc.CFG.notify_cmd = "notify-fixture"
+        pc.MACHINE_FAILURE_RETRY_SECONDS = 0
+        pc.log = lambda *_args: None
+        pc.set_shared_owner(None)
+        self.notifications = []
+
+        def fake_sh(*args, **_kwargs):
+            if args[0] == "notify-fixture":
+                self.notifications.append(args[1])
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        pc.sh = fake_sh
+        self.handler_calls = []
+
+    def test_unreadable_breaker_state_finishes_as_recovery_retry(self):
+        (pc.WORK / "stage-failures.json").write_text("{broken json", encoding="utf-8")
+
+        self.assertEqual(self.run_stage(700, "pass", "review completed"), "RECOVERY-RETRY")
+        self.assertEqual(self.handler_calls, [])
+
+    @staticmethod
+    def flow():
+        return {
+            "start": "review",
+            "nodes": {
+                "review": {
+                    "do": "issue_633_test_stage",
+                    "next": {
+                        "down": "STACK-DOWN",
+                        "fail": "REVIEW-FAIL",
+                        "pass": "PASS",
+                    },
+                }
+            },
+            "end_states": {
+                "STACK-DOWN": {"group": "parked", "retryable": True},
+                "STAGE-BROKEN": {"group": "parked"},
+                "REVIEW-FAIL": {"group": "finished"},
+                "PASS": {"group": "finished"},
+            },
+        }
+
+    def run_stage(self, pr, outcome, reason):
+        def handler(ctx, _args):
+            self.handler_calls.append(pr)
+            ctx.why = reason
+            return outcome
+
+        with mock.patch.dict(chain_engine.chain_steps.STEPS, {"issue_633_test_stage": handler}), mock.patch.dict(
+            chain_engine.STEPS, {"issue_633_test_stage": handler}
+        ):
+            return chain_engine.run(
+                vars(pc), pr, SimpleNamespace(), flow=self.flow()
+            )
+
+    def test_three_items_trip_once_and_a_success_resumes_waiters(self):
+        for pr in (701, 702, 703):
+            self.assertEqual(
+                self.run_stage(
+                    pr,
+                    "down",
+                    f"review provider authentication is not ready for PR #{pr}",
+                ),
+                "STACK-DOWN",
+            )
+
+        self.assertEqual(len(self.notifications), 1)
+        notice = self.notifications[0]
+        self.assertIn("review", notice.lower())
+        self.assertIn("701", notice)
+        self.assertIn("702", notice)
+        self.assertIn("703", notice)
+        self.assertIn("authentication", notice.lower())
+        self.assertEqual(self.run_stage(704, "down", "same authentication failure"), "STAGE-BROKEN")
+        self.assertEqual(self.handler_calls, [701, 702, 703])
+
+        self.assertEqual(self.run_stage(703, "pass", "review completed"), "PASS")
+        self.assertEqual(self.run_stage(704, "down", "same authentication failure"), "STACK-DOWN")
+        self.assertEqual(len(self.notifications), 1)
+
+    def test_three_different_reasons_do_not_break_a_stage(self):
+        for pr, reason in zip((711, 712, 713), ("provider auth", "network timeout", "missing browser")):
+            self.assertEqual(self.run_stage(pr, "down", reason), "STACK-DOWN")
+        self.assertEqual(self.run_stage(714, "down", "another failure"), "STACK-DOWN")
+        self.assertEqual(self.handler_calls, [711, 712, 713, 714])
+        self.assertEqual(self.notifications, [])
+
+    def test_real_review_failures_do_not_trip_a_machine_breaker(self):
+        for pr in (721, 722, 723, 724):
+            self.assertEqual(self.run_stage(pr, "fail", "review found a code defect"), "REVIEW-FAIL")
+        self.assertEqual(self.handler_calls, [721, 722, 723, 724])
+        self.assertEqual(self.notifications, [])
+
+    def test_agent_run_count_ignores_agent_work_in_machine_failed_runs(self):
+        rows = [
+            {"stage": "agent", "pr": 731, "run_id": "machine-run"},
+            {"stage": "agent", "pr": 731, "run_id": "healthy-run"},
+            {"stage": "agent", "pr": 731},
+            {"stage": "machine-failure", "pr": 731, "run_id": "machine-run"},
+        ]
+        pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertEqual(pc.agent_run_count(731), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
