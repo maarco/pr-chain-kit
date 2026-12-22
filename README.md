@@ -218,7 +218,7 @@ Roll back with `mode = "pr"`: `resume` then lands every `BATCH-READY` PR on its 
 
 ```
 pr-chain.toml        the commented config template
-pr_chain_kit/        the `pr-chain` command (init, board, loop, janitor, updates, validate-config, path;
+pr_chain_kit/        the `pr-chain` command (init, migrate-config, board, loop, janitor, updates, validate-config, path;
                      the rest goes to bin/pr-chain)
 bin/                 pr-chain, pr-chain-loop, pr-chain-board, pr-chain-check-config, worktree-janitor
 chain/               flow.json, prompts/, models.json, commands.json, board pages, tests/, ENGINE.md
