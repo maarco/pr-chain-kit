@@ -22,6 +22,7 @@ class Confirmed:
 
 
 Unknown = object()
+TIMELINE_RETRY_AFTER_MS = 24 * 60 * 60 * 1000
 
 
 class Publisher:
@@ -58,6 +59,16 @@ class Publisher:
             if isinstance(outcome, Confirmed):
                 self.authority.finish_effect(self.snapshot, operation_id, outcome.value)
                 return outcome.value
+            if (kind == "github-timeline"
+                    and self.authority.retry_pending_timeline_effect(
+                        self.snapshot, operation_id, TIMELINE_RETRY_AFTER_MS
+                    )):
+                try:
+                    value = send()
+                except Exception as exc:
+                    raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
+                self.authority.finish_effect(self.snapshot, operation_id, value)
+                return value
         raise PendingEffect(f"{kind} is pending reconciliation")
 
     def command(self, argv, run, *, operation_id, reconcile=None):
@@ -295,7 +306,10 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr):
     else:
         outcome = lookup(pending["details"])
     if not isinstance(outcome, Confirmed):
-        return False
+        return (pending["kind"] == "github-timeline"
+                and authority.expire_pending_timeline_effect(
+                    snapshot, pending["operation_id"], TIMELINE_RETRY_AFTER_MS
+                ))
     if group := pending.get("batch"):
         from shared_authority import ResourceIdentity, ResourceKind
         from shared_batch import BatchPublisher

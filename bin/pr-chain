@@ -7123,11 +7123,33 @@ def cmd_adopt_checkpoint(a):
 def cmd_status(_a):
     for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
         print(line)
-    for p in pr_state_files():
+    pr_files = pr_state_files()
+    pending_notes = {}
+    if config.SHARED_CONFIG is not None:
+        try:
+            from shared_authority import ResourceIdentity, ResourceKind
+
+            authority = _shared_batch_authority()
+        except Exception:  # noqa: BLE001 -- status must show when authoritative claim state is unavailable
+            authority = None
+            pending_notes = {int(path.parent.name): "shared claim status unavailable" for path in pr_files}
+        if authority is not None:
+            for path in pr_files:
+                number = int(path.parent.name)
+                try:
+                    snapshot = authority.read(ResourceIdentity(REPO, ResourceKind.PR, number))
+                except Exception:  # noqa: BLE001 -- do not hide an unreadable claim behind its local status
+                    pending_notes[number] = "shared claim status unavailable"
+                    continue
+                pending = snapshot.record.pending_effect if snapshot else None
+                if (pending and pending.get("kind") == "github-timeline"
+                        and (pending.get("details") or {}).get("repository") == REPO):
+                    pending_notes[number] = "waiting on an unconfirmed GitHub post"
+    for p in pr_files:
         s = json.loads(p.read_text())
         # status null = requeued by hand; `pick` treats it as free, so print it that way instead of crashing
         print(f"#{p.parent.name:>4} {s.get('status') or 'free':14} round {s.get('round') or '-'} head {str(s.get('head') or '')[:8]} "
-              f"{s.get('last_verdict') or ''} {(s.get('why') or '')[:70]}")
+              f"{s.get('last_verdict') or ''} {pending_notes.get(int(p.parent.name)) or (s.get('why') or '')[:70]}")
 
 
 def cmd_clean(a):

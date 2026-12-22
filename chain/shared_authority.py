@@ -416,6 +416,15 @@ class GitPushRefStore:
         self._fetch_ref_object(ref, oid)
         return oid
 
+    def commit_time_utc_ms(self, oid: str) -> int:
+        if not _valid_oid(oid):
+            raise RefStoreError(f"invalid commit object ID: {oid!r}")
+        result = self._git("show", "-s", "--format=%ct", oid)
+        try:
+            return int(result.stdout.strip()) * 1000
+        except ValueError as exc:
+            raise RefStoreError(f"commit {oid} has an invalid timestamp") from exc
+
     def read_record(self, oid: str) -> ClaimRecord:
         value = self.read_json(oid, "record.json")
         return ClaimRecord.from_dict(value)
@@ -1384,17 +1393,87 @@ class SharedAuthority:
             if pending is not None:
                 if pending.get("operation_id") != operation_id:
                     raise PendingEffect(f"effect {pending.get('operation_id')} is still unresolved")
-                if pending.get("kind") != kind or pending.get("details") != safe_details:
+                old_details = pending.get("details")
+                details_match = old_details == safe_details
+                if (kind == "github-timeline" and pending.get("kind") == kind
+                        and isinstance(old_details, dict) and isinstance(safe_details.get("body"), str)):
+                    details_match = details_match or old_details == {
+                        key: value for key, value in safe_details.items() if key != "body"
+                    }
+                if pending.get("kind") != kind or not details_match:
                     raise ClaimConflict("operation ID was reused with different effect details")
+                if kind == "github-timeline":
+                    started_at = self._pending_effect_started_at(current, pending)
+                    if (old_details != safe_details or type(pending.get("started_at_utc_ms")) is not int
+                            or pending["started_at_utc_ms"] < 1):
+                        normalized = {
+                            **pending,
+                            "details": safe_details,
+                            "started_at_utc_ms": started_at or self._utc_ms_clock(),
+                        }
+                        if not self._commit_one(current, replace(current.record, pending_effect=normalized)):
+                            continue
                 return EffectStatus(operation_id, pending=True, completed=False, started=False)
             record = replace(
                 current.record,
-                pending_effect={"operation_id": operation_id, "kind": kind, "details": safe_details},
+                pending_effect={"operation_id": operation_id, "kind": kind, "details": safe_details,
+                                "started_at_utc_ms": self._utc_ms_clock()},
                 operation_id=operation_id,
             )
             if self._commit_one(current, record):
                 return EffectStatus(operation_id, pending=True, completed=False, started=True)
         raise ClaimConflict("claim changed repeatedly while beginning effect")
+
+    def _pending_effect_started_at(self, snapshot: ClaimSnapshot, pending: Mapping[str, Any]) -> int | None:
+        started_at = pending.get("started_at_utc_ms")
+        if type(started_at) is int and started_at > 0:
+            return started_at
+        commit_time = getattr(self.store, "commit_time_utc_ms", None)
+        return commit_time(snapshot.oid) if callable(commit_time) else None
+
+    @_serialize_resources("snapshot")
+    def expire_pending_timeline_effect(
+        self, snapshot: ClaimSnapshot, operation_id: str, max_age_ms: int
+    ) -> bool:
+        if type(max_age_ms) is not int or max_age_ms < 1:
+            raise ValueError("timeline effect age limit must be a positive integer")
+        for _ in range(self._max_state_retries):
+            current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+            pending = current.record.pending_effect
+            if pending is None or pending.get("operation_id") != operation_id:
+                return False
+            if pending.get("kind") != "github-timeline":
+                return False
+            started_at = self._pending_effect_started_at(current, pending)
+            now = self._utc_ms_clock()
+            if started_at is None or now < started_at or now - started_at < max_age_ms:
+                return False
+            record = replace(current.record, pending_effect=None, operation_id=f"{operation_id}:expired")
+            if self._commit_one(current, record):
+                return True
+        raise ClaimConflict("claim changed repeatedly while expiring a timeline effect")
+
+    @_serialize_resources("snapshot")
+    def retry_pending_timeline_effect(
+        self, snapshot: ClaimSnapshot, operation_id: str, max_age_ms: int
+    ) -> bool:
+        if type(max_age_ms) is not int or max_age_ms < 1:
+            raise ValueError("timeline effect age limit must be a positive integer")
+        for _ in range(self._max_state_retries):
+            current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+            pending = current.record.pending_effect
+            if pending is None or pending.get("operation_id") != operation_id:
+                return False
+            if pending.get("kind") != "github-timeline":
+                return False
+            started_at = self._pending_effect_started_at(current, pending)
+            now = self._utc_ms_clock()
+            if started_at is None or now < started_at or now - started_at < max_age_ms:
+                return False
+            retried = {**pending, "started_at_utc_ms": now, "retry_id": _new_id()}
+            if self._commit_one(current, replace(current.record, pending_effect=retried)):
+                return True
+        raise ClaimConflict("claim changed repeatedly while retrying a timeline effect")
 
     @_serialize_resources("snapshot")
     def finish_effect(
