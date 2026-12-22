@@ -8,6 +8,7 @@ that what README.md says about them is still true:
    non-Claude model role is named in README.md.
 3. Every reviewer sandbox backend in bin/pr-chain's READ_ONLY_POLICY is named in README.md.
 4. The README [land] defaults match chain/config.py.
+5. README test instructions name the pytest-only discovery script and starter-pack tests.
 """
 import json
 import pathlib
@@ -98,6 +99,16 @@ if land_table and all(defaults.values()):
     expected = {k: (m.group(1) if k == "max_base_age_hours" else f'"{m.group(1)}"') for k, m in defaults.items()}
     check("README [land] defaults match chain/config.py",
           sorted(k for k in expected if rows.get(k) != expected[k]), [])
+
+# ---- rule 5: README test instructions name the CI-only test targets
+tests = re.search(r"^## Tests\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILINE)
+check("found the README Tests section", tests is not None, True)
+if tests:
+    test_section = tests.group(1)
+    check("README test instructions name pytest-only discovery",
+          "chain/check_test_discovery.py" in test_section, True)
+    check("README test instructions name starter-pack tests",
+          "starter-pack/tests" in test_section, True)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall docs claims checks passed")
 sys.exit(1 if fails else 0)
