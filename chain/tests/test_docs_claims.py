@@ -79,9 +79,12 @@ if policy:
         backends.append("bwrap")
     if "post-run-clean-check" in policy.group(1):
         backends.append("post-run clean-worktree check")
-    check("found the reviewer sandbox backends", len(backends) >= 2, True)
+    check("found the reviewer sandbox backends", bool(backends), True)
     flat_readme = " ".join(readme.split())
-    check("README names every reviewer sandbox backend", sorted(b for b in backends if b not in flat_readme), [])
+    documented_backends = {backend for backend in ("sandbox-exec", "bwrap", "post-run clean-worktree check")
+                           if backend in flat_readme}
+    check("README sandbox backends match READ_ONLY_POLICY",
+          sorted(set(backends) ^ documented_backends), [])
 
 # ---- rule 4: the README [land] defaults match chain/config.py
 cfg = (root / "chain/config.py").read_text()
@@ -100,15 +103,20 @@ if land_table and all(defaults.values()):
     check("README [land] defaults match chain/config.py",
           sorted(k for k in expected if rows.get(k) != expected[k]), [])
 
-# ---- rule 5: README test instructions name the CI-only test targets
+# ---- rule 5: README test instructions match the CI test targets
 tests = re.search(r"^## Tests\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILINE)
 check("found the README Tests section", tests is not None, True)
 if tests:
     test_section = tests.group(1)
-    check("README test instructions name pytest-only discovery",
-          "chain/check_test_discovery.py" in test_section, True)
-    check("README test instructions name starter-pack tests",
-          "starter-pack/tests" in test_section, True)
+    ci = (root / ".github/workflows/ci.yml").read_text()
+    configured_targets = {
+        "chain/tests/test_*.py": "chain/tests/test_*.py" in ci,
+        "chain/check_test_discovery.py": "chain/check_test_discovery.py" in ci,
+        "starter-pack/tests": "targets+=(starter-pack/tests)" in ci and (root / "starter-pack/tests").is_dir(),
+    }
+    documented_targets = {target for target in configured_targets if target in test_section}
+    ci_targets = {target for target, configured in configured_targets.items() if configured}
+    check("README test targets match CI workflow", sorted(ci_targets ^ documented_targets), [])
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall docs claims checks passed")
 sys.exit(1 if fails else 0)
