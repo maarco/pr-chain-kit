@@ -153,6 +153,16 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertEqual(len(self.label_updates), 1)
         self.assertEqual(set(self.issues[0]["labels"]), {"managed", "status/ready-for-agent"})
 
+    def test_dry_run_does_not_publish_managed_readiness(self):
+        self.pc.DRY = True
+        self.ctx.shared.issue_number = 671
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = []
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"):
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+        self.assertEqual(self.label_updates, [])
+
     def test_failed_issue_wakes_only_with_changed_evidence_and_same_claim(self):
         parked = self.explicit_parked_issue(checkpoint_oid=None)
         parked.record.linked_resources = ()
