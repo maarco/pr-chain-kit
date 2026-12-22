@@ -171,25 +171,25 @@ if tests:
     tests_script = workflow_run_script(ci, "Tests")
     pytest_script = workflow_run_script(ci, "Pytest tests")
     check("found CI test scripts", tests_script is not None and pytest_script is not None, True)
-    expected_tests_script = "\n".join((
-        'run_dir="$(mktemp -d "$RUNNER_TEMP/pr-chain-tests.XXXXXX")"',
-        'mkdir -p "$run_dir/chain/tests"',
-        'jobs="$(getconf _NPROCESSORS_ONLN)"',
-        'if [ "$SELF_HOSTED" = true ]; then jobs=$(( (jobs + 1) / 2 )); fi',
-        "printf '%s\\n' chain/tests/test_*.py |",
-        '  xargs -P "$jobs" -I{} sh -c \'python -B "$1" > "$2/$1.log" 2>&1 || touch "$2/$1.failed"\' _ {} "$run_dir"',
-        'fail=0',
-        'for t in chain/tests/test_*.py; do',
-        '  if [ -e "$run_dir/$t.failed" ]; then echo "FAIL $t"; tail -40 "$run_dir/$t.log"; fail=1; else echo "ok   $t"; fi',
-        'done',
-        'exit $fail',
-    ))
-    expected_pytest_script = "\n".join((
-        "targets_text=$(python -B chain/check_test_discovery.py)",
-        "targets=($targets_text)",
-        "if [ -d starter-pack/tests ]; then targets+=(starter-pack/tests); fi",
-        'python -m pytest -q "${targets[@]}"',
-    ))
+    expected_tests_script = (
+        'run_dir="$(mktemp -d "$RUNNER_TEMP/pr-chain-tests.XXXXXX")"\n'
+        'mkdir -p "$run_dir/chain/tests"\n'
+        'jobs="$(getconf _NPROCESSORS_ONLN)"\n'
+        'if [ "$SELF_HOSTED" = true ]; then jobs=$(( (jobs + 1) / 2 )); fi\n'
+        "printf '%s\\n' chain/tests/test_*.py |\n"
+        '  xargs -P "$jobs" -I{} sh -c \'python -B "$1" > "$2/$1.log" 2>&1 || touch "$2/$1.failed"\' _ {} "$run_dir"\n'
+        'fail=0\n'
+        'for t in chain/tests/test_*.py; do\n'
+        '  if [ -e "$run_dir/$t.failed" ]; then echo "FAIL $t"; tail -40 "$run_dir/$t.log"; fail=1; else echo "ok   $t"; fi\n'
+        'done\n'
+        'exit $fail'
+    )
+    expected_pytest_script = (
+        "targets_text=$(python -B chain/check_test_discovery.py)\n"
+        "targets=($targets_text)\n"
+        "if [ -d starter-pack/tests ]; then targets+=(starter-pack/tests); fi\n"
+        'python -m pytest -q "${targets[@]}"'
+    )
     configured_targets = {
         "chain/tests/test_*.py": tests_script == expected_tests_script,
         "chain/check_test_discovery.py": pytest_script == expected_pytest_script,
