@@ -361,8 +361,8 @@ PROJECT_COLUMNS = ("issue", "pr", "size", "model", "role", "effort_actual_second
                    "cost_actual_usd", "cost_estimate_usd", "cost_status", "outcome", "rework")
 
 
-def project_rows(rows):
-    """Agent-level project spend rows. Unrecorded estimates, sizes, and costs stay explicitly unknown."""
+def project_rows(rows, *, since=None):
+    """Project rows use the full ledger for context; since filters exported agent runs only."""
     def valid_number(value):
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             return False
@@ -396,7 +396,7 @@ def project_rows(rows):
             review_fails.add(key)
         if key and row.get("stage") in ("fix", "ui-fix", "land-fix"):
             fixes.add(key)
-        if row.get("stage") == "agent":
+        if row.get("stage") == "agent" and (since is None or (_epoch(row.get("ts")) or 0) >= since):
             agents.append(row)
     result = []
     for row in agents:
@@ -469,9 +469,7 @@ def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", u
     out = out or sys.stdout
     rows, bad = load_ledger(Path(work, "ledger.jsonl"))
     if export:
-        if since is not None:
-            rows = [row for row in rows if (_epoch(row.get("ts")) or 0) >= since]
-        project = project_rows(rows)
+        project = project_rows(rows, since=since)
         if export == "csv":
             writer = csv.DictWriter(out, fieldnames=PROJECT_COLUMNS, lineterminator="\n")
             writer.writeheader()
