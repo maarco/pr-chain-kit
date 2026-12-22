@@ -1657,17 +1657,23 @@ def _first_available(ctx, kind, rows):
         if state not in ("ready", "stale"):
             continue
         if snapshot and _claim_lifecycle(snapshot) == "waiting":
+            condition = str(_record_value(snapshot, "wake_condition") or "")
             if kind == "pr":
                 selected = {"kind": "pr", "number": row["number"], "requested": False}
                 if not _resting_claim_wake_satisfied(ctx, selected, snapshot):
                     continue
+            elif condition.startswith("stage-break:"):
+                breaker = getattr(ctx.pc, "stage_failure_resume_decision", None)
+                state = {
+                    "status": "STAGE-BROKEN",
+                    "stage_failure_key": condition.removeprefix("stage-break:"),
+                }
+                if not callable(breaker) or not breaker("issue", row["number"], state).get("allowed", False):
+                    continue
             elif not (
-                str(_record_value(snapshot, "wake_condition") or "").startswith(
-                    ("preflight-pr:", "build-error-until:")
-                )
-                or str(_record_value(snapshot, "wake_condition") or "").startswith("stage-break:")
+                condition.startswith(("preflight-pr:", "build-error-until:"))
                 or (
-                    _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
+                    condition == "status:BUILD-FAILED"
                     and ctx.pc.local_issue_reconsiderable(row["number"])
                 )
                 or _issue_rate_limit_wakes(ctx, snapshot)
@@ -1939,8 +1945,15 @@ def _wake_satisfied(ctx, selected, snapshot):
         machine_status = state.get("status") in (
             "STACK-DOWN", "ERROR", "RECOVERY-RETRY", "STAGE-BROKEN"
         )
-        if condition.startswith("stage-break:") or (machine_status and state.get("stage_failure_key")):
-            decision = breaker(kind, selected["number"], state)
+        stage_break = condition.startswith("stage-break:")
+        if stage_break or (machine_status and state.get("stage_failure_key")):
+            saved = dict(state)
+            if stage_break:
+                saved["status"] = saved.get("status") or "STAGE-BROKEN"
+                saved["stage_failure_key"] = condition.removeprefix("stage-break:")
+            decision = breaker(kind, selected["number"], saved)
+            if stage_break:
+                return True, bool(decision.get("allowed", False))
             if decision.get("cleared") or decision.get("probe"):
                 return True, True
             if not decision.get("allowed", True):
