@@ -3,12 +3,17 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import fixture_config
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+shared_steps = importlib.import_module("shared_steps")
+
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("operator_stopped_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -32,6 +37,16 @@ def main():
         pc.die(647, "STOPPED", "STOP file")
         state = json.loads(state_path.read_text(encoding="utf-8"))
         assert state.get("operator_stopped") is True, f"repeated STOPPED finalization cleared its operator hold: {state}"
+
+        pc.set_state(648, status="running", operator_stopped=False)
+        pc.set_state(648, status="STOPPED", why="doctor: the chain process is gone (killed or stopped); free for the next run")
+        recovery_state = json.loads(pc.state_path(648).read_text(encoding="utf-8"))
+        ctx = SimpleNamespace(pc=SimpleNamespace(
+            CFG=SimpleNamespace(branch="main"), is_our_author=lambda _author: True,
+            exclusion=lambda *_args: None, batch_pr_reason=lambda *_args: None, state_path=pc.state_path,
+        ), external_entry="auto", external_context={})
+        pr = {"number": 648, "author": {"login": "worker"}, "baseRefName": "main", "isCrossRepository": False}
+        assert shared_steps._pr_is_candidate(ctx, pr), f"doctor recovery failed to free STOPPED PR: {recovery_state}"
     print("PASS: STOPPED persists operator_stopped=true")
 
 

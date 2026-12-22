@@ -22,6 +22,13 @@ const panel = attn({state: 'OPEN', head: 'a'.repeat(40), n: 647, checks: {}, iss
 if (!panel.includes('Operator Stopped') || !panel.includes('operator stop switch ended this chain run') || !panel.includes('Remove the STOP file')) {
   throw new Error(`STOPPED attention detail did not explain the operator hold: ${panel}`);
 }
+const recoveredPanel = attn({state: 'OPEN', head: 'b'.repeat(40), n: 648, checks: {}, issues: [], chain: {
+  status: 'STOPPED', head: 'b'.repeat(40), why: 'doctor: the chain process is gone (killed or stopped); free for the next run', updated: '2026-12-22T00:00:00Z', round: 1,
+}});
+if (recoveredPanel.includes('Operator Stopped') || recoveredPanel.includes('operator stop switch ended this chain run') ||
+    recoveredPanel.includes('Remove the STOP file') || !recoveredPanel.includes('doctor: the chain process is gone')) {
+  throw new Error(`non-operator STOPPED attention detail was misclassified: ${recoveredPanel}`);
+}
 const now = new Date().toISOString().slice(0, 19);
 const head = 'a'.repeat(40);
 const pr = {
