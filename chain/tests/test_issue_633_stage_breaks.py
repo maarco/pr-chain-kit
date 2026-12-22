@@ -78,6 +78,25 @@ class StageBreakTest(unittest.TestCase):
 
         self.assertTrue(any("stage failure state is unreadable" in message for message in logs))
 
+    def test_malformed_breaker_row_stays_fail_closed(self):
+        breaker_state = {
+            "breakers": {
+                "broken": {
+                    "key": "broken",
+                    "stage": "review",
+                    "broken": True,
+                    "affected_items": None,
+                }
+            }
+        }
+        (pc.WORK / "stage-failures.json").write_text(json.dumps(breaker_state), encoding="utf-8")
+
+        self.assertEqual(
+            pc.stage_failure_resume_decision("pr", 705, {"status": "RECOVERY-RETRY"}),
+            {"allowed": False, "cleared": False, "probe": False},
+        )
+        self.assertEqual(pc.stage_failures.summaries(pc.WORK)[0]["affected_items"], [])
+
     @staticmethod
     def flow():
         return {
