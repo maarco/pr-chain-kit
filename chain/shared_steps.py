@@ -1586,6 +1586,9 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     dependency_blocked_label = policy.get("dependency_blocked_label", "status/blocked-by-dependency")
     order = policy.get("priority_order", [f"priority/p{i}" for i in range(4)])
     ties = policy.get("tie_breakers", ["ready_for_agent", "bug", "oldest_issue_number"])
+    dependency_blocked_is_general_hold = any(
+        label.casefold() == dependency_blocked_label.casefold() for label in blocked
+    )
     linked = {number for pr in prs for number in _linked_issue_numbers(ctx, pr, require_repository=True)}
     excluded = pc.excluded_issues() if policy.get("respect_excluded_issues", True) else {}
     history = pc.build_history()
@@ -1595,7 +1598,7 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         n, names = issue.get("number"), _label_names(issue)
         managed = managed_label in names
         held = names & blocked
-        if managed:
+        if managed and not dependency_blocked_is_general_hold:
             held.discard(dependency_blocked_label)
         qualifies = bool(names & eligible) or managed and dependency_blocked_label in names
         if type(n) is not int or n in linked or n in excluded or held or not qualifies:
@@ -2668,7 +2671,11 @@ def _reconcile_dependency_readiness(ctx):
     dependency_blocked_label = policy.get("dependency_blocked_label", "status/blocked-by-dependency")
     managed = managed_label in names
     blocked = set(policy.get("blocked_labels", getattr(ctx.pc, "BLOCK_LABELS", ()))) & names
-    if managed:
+    dependency_blocked_is_general_hold = any(
+        label.casefold() == dependency_blocked_label.casefold()
+        for label in policy.get("blocked_labels", getattr(ctx.pc, "BLOCK_LABELS", ()))
+    )
+    if managed and not dependency_blocked_is_general_hold:
         blocked.discard(dependency_blocked_label)
     if blocked:
         return _release_issue_after_intake_check(

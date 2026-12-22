@@ -541,6 +541,8 @@ def validate_workflow(flow):
                 errors.append("shared_pick_issue.dependency_blocked_label cannot be an eligible label")
             if blocked is not None and managed_key in {value.casefold() for value in blocked}:
                 errors.append("shared_pick_issue.dependency_managed_label cannot be a blocked label")
+            if blocked is not None and dependency_blocked_key in {value.casefold() for value in blocked}:
+                errors.append("shared_pick_issue.dependency_blocked_label cannot be a blocked label")
         order = label_list(pick, "shared_pick_issue", "priority_order",
                            [f"priority/p{i}" for i in range(4)])
         ties = pick.get("tie_breakers", ["ready_for_agent", "bug", "oldest_issue_number"])
