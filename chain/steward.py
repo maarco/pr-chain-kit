@@ -345,7 +345,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
 
     use_shared_claims = claim_reader is None
     if use_shared_claims:
-        shared_claims = _live_shared_claims(cfg, temporary=dry_run)
+        shared_claims = _live_shared_claims(cfg, temporary=(dry_run or mode != "act"))
 
         def claim_reader(kind, number):
             return (kind, number) in shared_claims
