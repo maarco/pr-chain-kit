@@ -25,7 +25,7 @@ This does not infer approval or merge from issue closure, labels, or PR creation
 - `chain/github.py:Client.issue_dependency_counts()` reads `Issue.issueDependenciesSummary.blockedBy` for open issues in bounded pages of 100, up to ten pages. Counts include native blockers across repositories visible to the controller. A missing page, issue count or API response is an error.
 - `chain/shared_steps.py:_eligible_issues()` gates eligible issues on a fresh count map. The shared claim step reads the map again before acquiring an issue. Issue verification reads it again before starting the worker.
 - `shared_pick_issue` accepts `dependency_managed_label` (default `status/dependency-managed`) and `dependency_blocked_label` (default `status/blocked-by-dependency`). Applying both labels opts an issue into automatic readiness reconciliation. The dependency-blocked label may be included in `blocked_labels`; it is ignored there only for issues carrying the configured managed label.
-- Once the issue is open, has no open native blockers, and has no independent hold, assignment or active PR, the verified issue owner removes the dependency-blocked label and adds `status/ready-for-agent` if either change is needed. The publisher makes the write conditional on the existing issue claim.
+- Once the issue is open, has no open native blockers, and has no independent hold, assignment or active PR, the verified issue owner removes the dependency-blocked label and adds `status/ready-for-agent` if either change is needed. The write happens while the verified shared issue claim is held.
 - Closed native blockers satisfy the dependency gate. A linked PR is not checked for existence or merge state.
 
 ## Scenarios
@@ -58,7 +58,7 @@ This does not infer approval or merge from issue closure, labels, or PR creation
 - `test_automatic_picker_skips_issue_with_open_native_blocker` proves the original regression at automatic selection.
 - `test_closed_blockers_pass_but_one_open_blocker_holds` covers closed and mixed dependency states.
 - `test_dependency_read_failure_fails_closed_and_logs_retry_reason` covers visible safe failure.
-- `test_dependency_managed_issue_does_not_override_independent_holds`, `test_dependency_managed_issue_still_respects_assignment_and_claims`, and `test_unmanaged_blocked_label_stays_a_hold_after_dependency_closes` cover holds and rollout.
+- `test_dependency_managed_label_does_not_override_independent_holds`, `test_dependency_managed_issue_preserves_human_unsupported_and_triage_holds`, `test_dependency_managed_issue_still_respects_assignment_and_claims`, `test_unmanaged_blocked_label_stays_a_hold_after_dependency_closes`, and `test_explicit_managed_issue_ignores_only_its_dependency_hold_label` cover holds and rollout.
 - `test_claim_rechecks_native_blockers_before_acquiring_issue` and `test_issue_verify_reconciles_managed_readiness_once` cover the claim boundary and idempotent labels.
 - `test_issue_353_github_client.py` covers bounded paging, open versus closed counts and GraphQL failure.
 
