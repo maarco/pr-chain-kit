@@ -21,7 +21,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
+from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind  # noqa: E402
 
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="release640--"))
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
@@ -143,14 +143,18 @@ class ReleaseRestartTest(unittest.TestCase):
                                a=SimpleNamespace(), info=None, first_head=None, st0={}, prev={}, why="")
 
     def select(self, entry, claim):
-        """One real shared_select lap. Only the candidate list and the claim read are faked."""
+        """One shared_select lap through the real candidate gate; claim I/O is faked."""
         self.ctx = self.ctx_for(entry)
+        self.claim = claim
+        if entry == "auto" and not shared._pr_is_candidate(self.ctx, self.gh.row()):
+            return "none"
 
         def route(ctx, kind, number):
             ctx.shared.pr_snapshot = claim
             return "waiting"
 
-        with mock.patch.object(shared, "_choose", return_value=dict(SELECTED)), \
+        selected = {**SELECTED, "requested": entry in ("run", "land")}
+        with mock.patch.object(shared, "_choose", return_value=selected), \
                 mock.patch.object(shared, "_route_candidate", side_effect=route), \
                 mock.patch.object(shared, "_register_environment", return_value=None):
             return shared.shared_select(self.ctx, {})
@@ -230,14 +234,20 @@ class ReleaseRestartTest(unittest.TestCase):
         self.gh.applied(PARKED + 150)
         self.assertEqual(self.select("auto", again), "none", "label back on: not released")
 
-    def test_policy_hold_stays_parked_after_its_label_is_removed(self):
+    def test_policy_hold_restarts_after_its_label_is_removed(self):
         save_state(status="POLICY-HOLD", why=POLICY_WHY, head=HEAD, chain_label=LABEL)
         self.gh.applied(PARKED - 600)
         self.gh.removed(PARKED + 60)
         held = snapshot("status:POLICY-HOLD", POLICY_WHY)
-        self.assertEqual(self.select("auto", held), "none", "the scheduled lap does not restart it")
-        self.assertNotEqual(self.select("resume", held), "pr", "resume does not restart it")
-        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "selection skips a POLICY-HOLD park")
+        self.assertEqual(self.select("auto", held), "pr", "the scheduled lap restarts it")
+        self.assertEqual(steps.start_run(self.ctx, None), "ok")
+
+    def test_policy_hold_restarts_on_a_new_head(self):
+        save_state(status="POLICY-HOLD", why=POLICY_WHY, head=HEAD, chain_label=LABEL)
+        self.gh.applied(PARKED - 600)
+        self.gh.pr_info = lambda _number, **_kw: self.gh.row(head=NEW_HEAD)
+        held = snapshot("status:POLICY-HOLD", POLICY_WHY)
+        self.assertEqual(self.select("auto", held), "pr", "the new head lifts the hold")
 
     def test_cap_park_restarts_after_allow_more_runs(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, retries={HEAD: 1}, rest_total=2)
@@ -295,10 +305,16 @@ class ReleaseRestartTest(unittest.TestCase):
         self.assertEqual(self.select("auto", snapshot("status:CI-RED", "required checks red")), "pr",
                          "after Reset Retries the scheduled lap picks the PR")
 
-    @unittest.expectedFailure  # known gap, tracked in #576: remove this decorator when a new push lifts STUCK in claims mode
     def test_stuck_restarts_after_a_new_push(self):
         save_state(status="STUCK", why="same area failed", head=HEAD, chain_label="", stuck_head=HEAD)
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row(head=NEW_HEAD)))
+        self.gh.pr_info = lambda _number, **_kw: self.gh.row(head=NEW_HEAD)
+        stuck = snapshot("status:STUCK", "same area failed")
+        self.assertEqual(self.select("auto", stuck), "pr", "the new head gets a fresh review")
+
+    def test_stuck_restarts_for_an_explicit_start_by_number(self):
+        save_state(status="STUCK", why="same area failed", head=HEAD, chain_label="", stuck_head=HEAD)
+        stuck = snapshot("status:STUCK", "same area failed")
+        self.assertEqual(self.select("run", stuck), "pr", "an explicit start lifts STUCK")
 
     def test_allow_more_runs_does_not_promise_the_next_lap(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
