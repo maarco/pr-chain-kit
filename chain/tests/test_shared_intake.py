@@ -78,6 +78,18 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIsNone(shared_steps._choose(self.ctx))
         self.assertEqual(self.label_updates, [])
 
+    def test_explicit_managed_issue_ignores_only_its_dependency_hold_label(self):
+        self.pick["blocked_labels"].append("dependency-blocked")
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 671}
+        self.ctx.shared.selected = {"kind": "issue", "number": 671, "requested": True}
+        self.pc.gh_json = Mock(return_value={
+            "number": 671, "title": "managed fixture", "body": "Repro: run it", "state": "OPEN",
+            "labels": [{"name": "managed"}, {"name": "dependency-blocked"}], "assignees": [],
+        })
+
+        self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "picked")
+
     def test_claim_rechecks_native_blockers_before_acquiring_issue(self):
         self.ctx.pc.DRY = False
         self.ctx.shared.selected = {"kind": "issue", "number": 671}
