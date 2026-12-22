@@ -5,6 +5,8 @@ import fcntl
 import json
 import os
 import re
+import subprocess
+import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -139,7 +141,7 @@ def _prefix_for(title, mapping):
     return None, None
 
 
-def _live_shared_claims(cfg):
+def _live_shared_claims(cfg, *, temporary=False):
     """Read shared claim records once; a transport error fails closed in the caller."""
     import config as chain_config
     from shared_authority import CLAIM_REF_PREFIX, SharedAuthority
@@ -148,7 +150,32 @@ def _live_shared_claims(cfg):
     if manifest is None:
         raise RuntimeError("shared claim configuration is unavailable")
     authority = SharedAuthority.from_config(manifest, cfg.checkout)
-    records = authority.store.read_records(f"{CLAIM_REF_PREFIX}/*")
+    if temporary:
+        remote = authority.store.remote
+        remote_url = subprocess.run(
+            ["git", "-C", str(cfg.checkout), "remote", "get-url", remote],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory(prefix="pr-chain-steward-claims-") as scratch:
+            scratch_repo = Path(scratch) / "claims.git"
+            subprocess.run(
+                ["git", "init", "--bare", "--quiet", str(scratch_repo)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(scratch_repo), "remote", "add", remote, remote_url],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            temporary_authority = SharedAuthority.from_config(manifest, scratch_repo, remote=remote)
+            records = temporary_authority.store.read_records(f"{CLAIM_REF_PREFIX}/*")
+    else:
+        records = authority.store.read_records(f"{CLAIM_REF_PREFIX}/*")
     repository = str(cfg.slug).casefold()
     return {
         (record.resource.kind.value, record.resource.number)
@@ -254,7 +281,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
         candidates.extend((kind, item) for item in raw if isinstance(item, dict))
 
     if claim_reader is None:
-        shared_claims = _live_shared_claims(cfg)
+        shared_claims = _live_shared_claims(cfg, temporary=dry_run)
 
         def claim_reader(kind, number):
             return (kind, number) in shared_claims
