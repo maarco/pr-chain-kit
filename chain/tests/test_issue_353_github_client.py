@@ -191,6 +191,30 @@ except github.GitHubError:
     pass
 assert github._shape_id(lambda b: [b, "x"]) != github._shape_id(lambda b: [b, "y"])
 
+# 4c. Native issue dependencies read every bounded page and retain cross-repository blocker state.
+fake = fresh()
+dep = f"repos/{R}/issues/671/dependencies/blocked_by?per_page=100"
+dep_next = f"https://api.github.com/repos/{R}/issues/671/dependencies/blocked_by?per_page=100&page=2"
+fake.answer(dep, 200, [{"number": 42, "state": "open", "repository_url": "https://api.github.com/repos/o/other"}],
+            headers={"link": f'<{dep_next}>; rel="next"'})
+fake.answer(dep_next.removeprefix("https://api.github.com/"), 200,
+            [{"number": 43, "state": "closed", "repository_url": f"https://api.github.com/repos/{R}"}])
+blockers = github.Client(R, WORK).issue_blockers(671, max_pages=2, max_age=0)
+assert blockers == [
+    {"number": 42, "state": "OPEN", "repository_url": "https://api.github.com/repos/o/other"},
+    {"number": 43, "state": "CLOSED", "repository_url": f"https://api.github.com/repos/{R}"},
+], blockers
+assert fake.count(dep) == fake.count(dep_next.removeprefix("https://api.github.com/")) == 1, fake.calls
+
+fake = fresh()
+dep_missing = f"repos/{R}/issues/672/dependencies/blocked_by?per_page=100"
+fake.answer(dep_missing, 404, {"message": "Resource not found"})
+try:
+    github.Client(R, WORK).issue_blockers(672, max_pages=2, max_age=0)
+    raise AssertionError("an unreadable dependency list was treated as empty")
+except github.GitHubError as exc:
+    assert "HTTP 404" in str(exc), exc
+
 # 5. Primary limit from headers: blocked until GitHub's reset; later calls do not start gh.
 fake = fresh()
 reset = int(time.time()) + 900

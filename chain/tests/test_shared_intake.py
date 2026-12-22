@@ -20,6 +20,79 @@ class SharedIntakeTest(unittest.TestCase):
 
         self.assertIsNone(shared_steps._choose(self.ctx))
 
+    def test_closed_blockers_pass_but_one_open_blocker_holds(self):
+        self.add_issue(20, "ready")
+        self.add_issue(21, "ready")
+        self.blockers[20] = [{"number": 42, "state": "CLOSED"}]
+        self.blockers[21] = [{"number": 42, "state": "CLOSED"}, {"number": 43, "state": "OPEN"}]
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 20)
+
+    def test_dependency_read_failure_fails_closed_and_logs_retry_reason(self):
+        self.add_issue(671, "ready")
+        self.blockers[671] = RuntimeError("dependency API unavailable")
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.assertTrue(any("issue #671" in line and "dependency" in line for line in self.logs), self.logs)
+
+    def test_dependency_managed_label_does_not_override_independent_holds(self):
+        self.add_issue(671, "managed", "dependency-blocked", "status/blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.assertEqual(self.label_updates, [])
+
+    def test_dependency_managed_issue_is_eligible_when_its_blocker_closes(self):
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 671)
+
+    def test_dependency_managed_issue_still_respects_assignment_and_claims(self):
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.issues[0]["assignees"] = [{"login": "person"}]
+        self.blockers[671] = []
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+        self.issues[0]["assignees"] = []
+        self.occupy(ResourceKind.ISSUE, 671)
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+    def test_unmanaged_blocked_label_stays_a_hold_after_dependency_closes(self):
+        self.add_issue(671, "status/blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.assertEqual(self.label_updates, [])
+
+    def test_claim_rechecks_native_blockers_before_acquiring_issue(self):
+        self.ctx.pc.DRY = False
+        self.ctx.shared.selected = {"kind": "issue", "number": 671}
+        self.blockers[671] = [{"number": 42, "state": "OPEN"}]
+
+        with patch.object(shared_steps, "_acquire", return_value="acquired") as acquire:
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
+            acquire.assert_not_called()
+        self.assertIn("open native blocker", self.ctx.why)
+
+    def test_issue_verify_reconciles_managed_readiness_once(self):
+        self.ctx.pc.DRY = True
+        self.ctx.shared.publisher_factory = lambda *_: object()
+        self.ctx.shared.owner = None
+        self.ctx.shared.issue_number = 671
+        self.ctx.shared.pr_number = None
+        self.ctx.shared.issue_snapshot = SimpleNamespace(record=SimpleNamespace(
+            resource=ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 671),
+            generation="generation-1", run_id="run-1",
+        ))
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+        self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+        self.assertEqual(len(self.label_updates), 1)
+        self.assertEqual(set(self.issues[0]["labels"]), {"managed", "ready"})
+
     def test_failed_issue_wakes_only_with_changed_evidence_and_same_claim(self):
         parked = self.explicit_parked_issue(checkpoint_oid=None)
         parked.record.linked_resources = ()
@@ -93,6 +166,7 @@ class SharedIntakeTest(unittest.TestCase):
         self.root = Path(scratch.name)
         self.prs, self.issues, self.claims = [], [], {}
         self.blockers = {}
+        self.logs, self.label_updates = [], []
         self.bodies = {}
         self.pc = SimpleNamespace(
             REPO="sample/example", BLOCK_LABELS=set(), CFG=SimpleNamespace(branch="main"),
@@ -103,13 +177,16 @@ class SharedIntakeTest(unittest.TestCase):
             gh_client=lambda: SimpleNamespace(
                 prs=lambda **kw: self.prs,
                 issues=lambda **kw: self.issues,
-                issue_blockers=lambda number, **kw: self.blockers[number],
+                issue_blockers=self.issue_blockers,
+                issue=self.issue_details,
                 get=self.get_issue,
             ),
-            log=lambda message: None,
+            log=self.logs.append,
+            sh=self.issue_edit,
         )
         self.pc.STOPFILE = self.root / "STOP"
         self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
+                     "dependency_managed_label": "managed", "dependency_blocked_label": "dependency-blocked",
                      "priority_order": ["high", "low"], "tie_breakers": ["oldest_issue_number"]}
         self.select = {"urgent_issue_priorities": ["high"]}
         nodes = {"shared_pick_issue": {"settings": self.pick}, "shared_select": {"settings": self.select},
@@ -118,11 +195,38 @@ class SharedIntakeTest(unittest.TestCase):
         self.authority.read.side_effect = self.claims.get
         self.authority.observe_staleness.return_value = None
         state = SimpleNamespace(enabled=True, workflow={"nodes": nodes}, authority=self.authority, selected=None,
-                                config={}, verification_delay=10)
-        self.ctx = SimpleNamespace(pc=self.pc, shared=state, external_entry="auto", external_context={}, node="shared_select")
+                                config={}, verification_delay=10, publisher_factory=None, owner=None, pr_number=None)
+        self.ctx = SimpleNamespace(pc=self.pc, shared=state, external_entry="auto", external_context={},
+                                   node="shared_select", pr=None)
 
     def get_issue(self, path, **kw):
         return {"body": self.bodies.get(int(path.rsplit("/", 1)[1]), "## Steps to reproduce\n1. run it")}
+
+    def issue_blockers(self, number, **kwargs):
+        result = self.blockers.get(number, [])
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def issue_details(self, number, **kwargs):
+        row = next((issue for issue in self.issues if issue["number"] == number), None)
+        if row is None:
+            return None
+        return {"number": number, "state": row.get("state", "OPEN"), "labels": list(row.get("labels", [])),
+                "assignees": list(row.get("assignees", []))}
+
+    def issue_edit(self, *args, **kwargs):
+        number = int(args[2])
+        row = next(issue for issue in self.issues if issue["number"] == number)
+        labels = set(row.get("labels", []))
+        for flag in ("--add-label", "--remove-label"):
+            if flag not in args:
+                continue
+            values = args[args.index(flag) + 1].split(",")
+            labels = labels | set(values) if flag == "--add-label" else labels - set(values)
+        row["labels"] = sorted(labels)
+        self.label_updates.append(args)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def test_bug_without_reproduction_steps_is_passed_over_until_it_has_them(self):
         self.add_issue(1, "ready", "bug")
