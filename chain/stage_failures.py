@@ -57,7 +57,7 @@ def _locked(work: Path | str):
                     value = json.loads(path.read_text(encoding="utf-8"))
                 except (OSError, ValueError) as exc:
                     raise RuntimeError(f"stage failure state is unreadable: {exc}") from exc
-                if not isinstance(value, dict) or not isinstance(value.get("breakers", {}), dict):
+                if not isinstance(value, dict) or not isinstance(value.get("breakers"), dict):
                     raise RuntimeError("stage failure state has an invalid shape")
                 data = value
             else:
