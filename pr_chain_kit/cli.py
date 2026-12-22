@@ -185,6 +185,13 @@ def detect(opts):
                         for c in rule["parameters"]["required_status_checks"]]
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
+        try:
+            protection = json.loads(text_of(gh_run(
+                "api", f"repos/{slug}/branches/{branch}/protection/required_status_checks")) or "{}")
+            required += protection.get("contexts", [])
+            required += [check["context"] for check in protection.get("checks", [])]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
         if not required:
             names = text_of(gh_run("api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name"))
             seen = sorted(set(names.splitlines()))
