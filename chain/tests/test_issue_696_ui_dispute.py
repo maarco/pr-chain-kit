@@ -49,6 +49,7 @@ class UIDisputeTest(unittest.TestCase):
         }
         self.pc.fetch = lambda _info: "b" * 40
         self.pc.make_wt = lambda path, _head: path.mkdir(parents=True, exist_ok=True)
+        self.pc.read_only_worktree_changed = lambda _worktree, _head: False
         self.pc.wt_for = lambda directory: self.root / "wt" / Path(directory).name
         self.pc.drop_wt = lambda _path: None
         self.pc.clean_stack = lambda _stack: None
