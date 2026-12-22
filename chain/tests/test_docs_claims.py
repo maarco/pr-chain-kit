@@ -50,6 +50,22 @@ def workflow_run_script(workflow, name):
     return "\n".join(lines).strip()
 
 
+def workflow_test_steps_are_enforced(workflow):
+    job = re.search(r"(?ms)^  tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow)
+    if job is None or re.search(r"(?m)^    (?:if|continue-on-error):", job.group(1)):
+        return False
+    for name in ("Tests", "Pytest tests"):
+        marker = f"      - name: {name}\n"
+        step_start = job.group(1).find(marker)
+        if step_start < 0:
+            return False
+        step_end = job.group(1).find("\n      - ", step_start + len(marker))
+        step = job.group(1)[step_start:step_end if step_end >= 0 else len(job.group(1))]
+        if re.search(r"(?m)^        (?:if|continue-on-error):", step):
+            return False
+    return True
+
+
 # ---- rule 1: the README Layout block lists real paths and every top-level directory
 layout = re.search(r"^## Layout\n\n```\n(.*?)\n```", readme, re.DOTALL | re.MULTILINE)
 check("found the README Layout block", layout is not None, True)
@@ -198,6 +214,8 @@ if tests:
     tests_script = workflow_run_script(ci, "Tests")
     pytest_script = workflow_run_script(ci, "Pytest tests")
     check("found CI test scripts", tests_script is not None and pytest_script is not None, True)
+    test_steps_enforced = workflow_test_steps_are_enforced(ci)
+    check("CI test steps are unconditionally enforced", test_steps_enforced, True)
     expected_tests_script = (
         'run_dir="$(mktemp -d "$RUNNER_TEMP/pr-chain-tests.XXXXXX")"\n'
         'mkdir -p "$run_dir/chain/tests"\n'
@@ -218,9 +236,10 @@ if tests:
         'python -m pytest -q "${targets[@]}"'
     )
     configured_targets = {
-        "chain/tests/test_*.py": tests_script == expected_tests_script,
-        "chain/check_test_discovery.py": pytest_script == expected_pytest_script,
-        "starter-pack/tests": pytest_script == expected_pytest_script and (root / "starter-pack/tests").is_dir(),
+        "chain/tests/test_*.py": test_steps_enforced and tests_script == expected_tests_script,
+        "chain/check_test_discovery.py": test_steps_enforced and pytest_script == expected_pytest_script,
+        "starter-pack/tests": test_steps_enforced and pytest_script == expected_pytest_script
+        and (root / "starter-pack/tests").is_dir(),
     }
     documented_targets = {target for target in configured_targets if target in test_section}
     ci_targets = {target for target, configured in configured_targets.items() if configured}
