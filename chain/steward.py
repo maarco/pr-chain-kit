@@ -190,7 +190,13 @@ def _live_shared_claims(cfg, *, temporary=False):
 @contextmanager
 def _shared_item_claim(cfg, kind, number):
     import config as chain_config
-    from shared_authority import ClaimConflict, ClaimLifecycle, ResourceIdentity, ResourceKind, SharedAuthority
+    from shared_authority import (
+        ClaimConflict,
+        ClaimLifecycle,
+        ResourceIdentity,
+        ResourceKind,
+        SharedAuthority,
+    )
 
     manifest = getattr(chain_config, "SHARED_CONFIG", None)
     if manifest is None:

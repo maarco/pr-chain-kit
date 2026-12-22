@@ -1,4 +1,5 @@
 """Shared state keeps steward previews isolated and acts coordinated."""
+import importlib
 import json
 import subprocess
 import sys
@@ -12,9 +13,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "chain") not in sys.path:
     sys.path.insert(0, str(ROOT / "chain"))
 
-import config  # noqa: E402
-import steward  # noqa: E402
-from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority  # noqa: E402
+config = importlib.import_module("config")
+steward = importlib.import_module("steward")
+shared_authority = importlib.import_module("shared_authority")
+GitPushRefStore = shared_authority.GitPushRefStore
+ResourceIdentity = shared_authority.ResourceIdentity
+ResourceKind = shared_authority.ResourceKind
+SharedAuthority = shared_authority.SharedAuthority
 
 
 class SharedStateTest(unittest.TestCase):
@@ -143,7 +148,7 @@ class SharedStateTest(unittest.TestCase):
                         runner=runner,
                     )
                 )
-            except Exception as exc:  # pragma: no cover - asserted empty below
+            except Exception as exc:  # noqa: BLE001 - assert worker exceptions after joining
                 errors.append(exc)
 
         workers = [threading.Thread(target=act, args=(index,)) for index in range(2)]
