@@ -1,8 +1,8 @@
-"""#640: a PR parked NEEDS-PERSON, POLICY-HOLD or retry-capped is picked again when the person-held release happens.
+"""#640: a PR parked NEEDS-PERSON is picked again on a scheduled lap once a person releases it, and never otherwise.
 
-Each test starts at a board action (Allow More Runs, Reset Retries) or at a label removal, then runs the real selection
-(shared_steps._pr_is_candidate), the real claim wake (shared_steps._wake_satisfied) and the real run start
-(chain_steps.start_run, then lift_or_release). GitHub is a fake: a label set and PR rows built from it. No gh, no network.
+Each test drives the real shared_select on an "auto" (scheduled) or "resume" entry through the real candidate gate and the
+real claim wake, to a started run. Faked: the candidate list, the claim read, and GitHub (labels, issue timeline, PR rows).
+No gh, no network.
 """
 import fixture_config
 import importlib.machinery
@@ -13,6 +13,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -37,19 +38,42 @@ LABEL = pc.NEEDS_PERSON_LABEL
 HEAD, NEW_HEAD = "a" * 40, "b" * 40
 CAP_WHY = "total agent-run cap reached (24 of 24 across all runs and heads); repeated findings: none recorded"
 PLATFORM_WHY = "CI failed only on an unsupported platform"
+POLICY_WHY = "PR body declares a hold"
 SELECTED = {"kind": "pr", "number": 7, "requested": False}
+PARKED = time.time() - 3600  # the claim's wake time for every park here; events a test adds after it are newer
 
 
 class FakeGitHub:
     def __init__(self):
         self.labels = {7: set()}
+        self.events = []  # (event, epoch seconds) for chain/needs-person, oldest first, as the issue timeline shows them
+        self.pr_error = None
+        self.timeline_error = None
+
+    def applied(self, at):
+        self.labels[7].add(LABEL)
+        self.events.append(("labeled", at))
+
+    def removed(self, at):
+        self.labels[7].discard(LABEL)
+        self.events.append(("unlabeled", at))
 
     def write(self, args):  # the board's gh_write: label edits only
         n = int(args[2])
-        if "--remove-label" in args:
-            self.labels.setdefault(n, set()).discard(args[args.index("--remove-label") + 1])
-        if "--add-label" in args:
-            self.labels.setdefault(n, set()).add(args[args.index("--add-label") + 1])
+        if "--remove-label" in args and args[args.index("--remove-label") + 1] == LABEL and LABEL in self.labels[n]:
+            self.removed(time.time())
+        if "--add-label" in args and args[args.index("--add-label") + 1] == LABEL:
+            self.applied(time.time())
+
+    def pr_info(self, _number, fresh=False, **_kw):
+        if self.pr_error:
+            raise self.pr_error
+        return self.row()
+
+    def label_events(self, _number):
+        if self.timeline_error:
+            raise self.timeline_error
+        return list(self.events)
 
     def row(self, head=HEAD):
         return {"number": 7, "state": "OPEN", "author": {"login": "sample"}, "baseRefName": pc.CFG.branch,
@@ -75,12 +99,12 @@ def agent_rows(count):
     return [{"pr": 7, "stage": "agent", "role": "fix"} for _ in range(count)]
 
 
-def snapshot(condition, reason):
+def snapshot(condition, reason, wake=PARKED):
     record = SimpleNamespace(
         resource=ResourceIdentity(pc.REPO, ResourceKind.PR, 7),
         lifecycle=ClaimLifecycle.WAITING, generation="gen-1", environment_id="env-1",
-        wake_condition=condition, park_reason=reason, wake_updated_at_utc_ms=None,
-        checkpoint_oid="cp-1", pending_effect=None, handoff_status=None,
+        wake_condition=condition, park_reason=reason, wake_updated_at_utc_ms=int(wake * 1000),
+        checkpoint_oid="cp-1", pending_effect=None, handoff_status=None, run_id="run-1",
     )
     return SimpleNamespace(record=record, oid="snap-1")
 
@@ -90,8 +114,8 @@ class ReleaseRestartTest(unittest.TestCase):
         shutil.rmtree(WORK / "prs", ignore_errors=True)
         (WORK / "ledger.jsonl").unlink(missing_ok=True)
         self.gh = FakeGitHub()
-        self.ctx = SimpleNamespace(pc=pc, pr=7, node=None, external_entry="resume", shared=SimpleNamespace(config={}, workflow={}),
-                                   a=SimpleNamespace(), info=None, first_head=None, st0={}, prev={})
+        self.claim = snapshot("status:NEEDS-PERSON", PLATFORM_WHY)
+        self.ctx = self.ctx_for("auto")
         limits = dict(pc.LIM)
         self.addCleanup(pc.LIM.update, limits)
         pc.LIM["max_agent_runs_per_pr"] = 24
@@ -99,78 +123,167 @@ class ReleaseRestartTest(unittest.TestCase):
             mock.patch.object(pc, "is_our_author", return_value=True),
             mock.patch.object(pc, "exclusion", return_value=None),
             mock.patch.object(pc, "batch_pr_reason", return_value=None),
-            mock.patch.object(pc, "pr_info", side_effect=lambda _n, fresh=False, **_kw: self.gh.row()),
+            mock.patch.object(pc, "pr_info", side_effect=lambda n, fresh=False, **kw: self.gh.pr_info(n, fresh, **kw)),
+            mock.patch.object(pc, "label_events", create=True, side_effect=lambda n: self.gh.label_events(n)),
             mock.patch.object(pc, "branch_head", side_effect=lambda info: info["headRefOid"]),
             mock.patch.object(pc, "chain_label"),
+            mock.patch.object(shared, "_read_candidate_claim", side_effect=lambda ctx, kind, n: ("ready", self.claim, None)),
             mock.patch.object(shared, "_read_remote_checkpoint", return_value=None),
-            mock.patch.object(bd, "gh_write", side_effect=self.gh.write),
+            mock.patch.object(shared, "_clear_checkpoint_mismatch_reason", return_value=None),
+            mock.patch.object(bd, "gh_write", side_effect=lambda args: self.gh.write(args)),
             mock.patch.object(bd, "gh_save", return_value=None),
         ):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def ctx_for(self, entry):
+        shared_ns = SimpleNamespace(config={}, workflow={}, selected=None, pr_snapshot=None, candidate_pr=None,
+                                    issue=None, authority=None, external_context={})
+        return SimpleNamespace(pc=pc, pr=7, node=None, external_entry=entry, external_context={}, shared=shared_ns,
+                               a=SimpleNamespace(), info=None, first_head=None, st0={}, prev={}, why="")
+
+    def select(self, entry, claim):
+        """One real shared_select lap. Only the candidate list and the claim read are faked."""
+        self.ctx = self.ctx_for(entry)
+
+        def route(ctx, kind, number):
+            ctx.shared.pr_snapshot = claim
+            return "waiting"
+
+        with mock.patch.object(shared, "_choose", return_value=dict(SELECTED)), \
+                mock.patch.object(shared, "_route_candidate", side_effect=route), \
+                mock.patch.object(shared, "_register_environment", return_value=None):
+            return shared.shared_select(self.ctx, {})
+
+    def test_scheduled_lap_claims_and_starts_a_released_park(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED - 600)
+        self.gh.removed(PARKED + 60)  # a person removed the label after the park
+        self.assertEqual(self.select("auto", self.claim), "pr", "the scheduled lap picks the released park")
+        self.assertEqual(steps.start_run(self.ctx, None), "ok")
+        self.assertEqual(load_state()["status"], "running", "the scheduled lap started the run")
+
+    def test_stale_remote_checkpoint_does_not_block_a_release(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED - 600)
+        self.gh.removed(PARKED + 60)
+        remote = SimpleNamespace(claim_snapshot=self.claim,
+                                 manifest={"workflow_state": {"saved_state": {"status": "running", "head": HEAD}}})
+        with mock.patch.object(shared, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(self.select("auto", self.claim), "pr", "the claim names the park; the stale checkpoint does not")
+
+    def test_missing_unreadable_or_contradicted_data_is_never_a_release(self):
+        self.gh.applied(PARKED - 600)
+        self.gh.removed(PARKED + 60)
+        cap = snapshot("status:NEEDS-PERSON", CAP_WHY)
+        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
+        (WORK / "ledger.jsonl").unlink(missing_ok=True)
+        self.assertEqual(self.select("auto", cap), "none", "cap park, no ledger")
+        (WORK / "ledger.jsonl").write_text("")
+        self.assertEqual(self.select("auto", cap), "none", "cap park, empty ledger")
+        (WORK / "ledger.jsonl").write_text("not json\n")
+        self.assertEqual(self.select("auto", cap), "none", "cap park, unreadable ledger")
+        write_ledger(*agent_rows(24), {"pr": 7, "stage": pc.RUNS_GRANTED, "cap": 30})
+        self.assertEqual(self.select("auto", cap), "pr", "cap park, readable ledger under the cap: released")
+
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        with mock.patch.object(pc, "pr_info", side_effect=lambda n, fresh=False, **kw: dict(self.gh.row(), labels=None)):
+            self.assertEqual(self.select("auto", self.claim), "none", "labels null on the fresh read")
+        self.gh.pr_error = RuntimeError("GitHub unavailable")
+        self.assertEqual(self.select("auto", self.claim), "none", "GitHub unreadable")
+        self.gh.pr_error = None
+        self.gh.labels[7] = {LABEL}  # the fresh read says the label is on
+        stale = dict(self.gh.row(), labels=[])  # the list row says it is off
+        self.assertFalse(shared._pr_is_candidate(self.ctx, stale), "stale list row, fresh read says label on")
+        no_list = self.gh.row()
+        del no_list["labels"]
+        self.assertFalse(shared._pr_is_candidate(self.ctx, no_list), "no label list on the list row")
+        self.gh.labels[7] = set()
+        self.assertEqual(self.select("auto", self.claim), "pr", "label off on the fresh read: released")
+
+    def test_legacy_park_without_a_record_follows_the_timeline(self):
+        cases = (
+            ("removed after the park", [("labeled", PARKED - 600), ("unlabeled", PARKED + 60)], "pr"),
+            ("removed before the park, the chain's own removal", [("labeled", PARKED - 900), ("unlabeled", PARKED - 300)], "none"),
+            ("never applied", [], "none"),
+        )
+        for name, events, want in cases:
+            with self.subTest(name):
+                self.gh = FakeGitHub()
+                self.gh.events = list(events)
+                save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+                self.assertEqual(self.select("auto", self.claim), want)
+        self.gh = FakeGitHub()
+        self.gh.timeline_error = RuntimeError("timeline unavailable")
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.assertEqual(self.select("auto", self.claim), "none", "timeline unreadable")
+
+    def test_a_released_park_that_stops_again_parks_again_and_does_not_release_itself(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED - 600)
+        self.gh.removed(PARKED + 60)
+        self.assertEqual(self.select("auto", self.claim), "pr")
+        self.assertEqual(steps.start_run(self.ctx, None), "ok")
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)  # the same stop again: a later park
+        again = snapshot("status:NEEDS-PERSON", PLATFORM_WHY, wake=PARKED + 120)
+        self.assertEqual(self.select("auto", again), "none", "no label after the removal: the new park is not released")
+        self.gh.applied(PARKED + 150)
+        self.assertEqual(self.select("auto", again), "none", "label back on: not released")
+
+    def test_policy_hold_stays_parked_after_its_label_is_removed(self):
+        save_state(status="POLICY-HOLD", why=POLICY_WHY, head=HEAD, chain_label=LABEL)
+        self.gh.applied(PARKED - 600)
+        self.gh.removed(PARKED + 60)
+        held = snapshot("status:POLICY-HOLD", POLICY_WHY)
+        self.assertEqual(self.select("auto", held), "none", "the scheduled lap does not restart it")
+        self.assertNotEqual(self.select("resume", held), "pr", "resume does not restart it")
+        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "selection skips a POLICY-HOLD park")
+
     def test_cap_park_restarts_after_allow_more_runs(self):
-        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, chain_label="", retries={HEAD: 1}, rest_total=2)
+        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, retries={HEAD: 1}, rest_total=2)
         write_ledger(*agent_rows(24))
-        self.gh.labels[7] = {LABEL}
-        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "parked and labelled: not picked")
+        self.gh.applied(PARKED - 600)
+        cap = snapshot("status:NEEDS-PERSON", CAP_WHY)
+        self.assertEqual(self.select("auto", cap), "none", "capped and labelled: not picked")
         status, body = bd.allow_runs(7, {"more": 6})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.gh.labels[7], set(), "the board removed the label")
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "after Allow More Runs the selection picks the PR")
-        self.assertEqual(shared._wake_satisfied(self.ctx, SELECTED, snapshot("status:NEEDS-PERSON", CAP_WHY)), (True, True),
-                         "the claim wakes")
+        self.assertEqual(self.select("auto", cap), "pr", "after Allow More Runs the scheduled lap picks the PR")
         self.assertEqual(steps.start_run(self.ctx, None), "ok")
         self.assertEqual(load_state()["status"], "running", "the run started")
+        self.ctx.prev = {"status": "NEEDS-PERSON", "why": CAP_WHY, "retries": {HEAD: 1}}
         self.ctx.first_head = HEAD
         steps.lift_or_release(self.ctx, None)
         self.assertEqual(load_state().get("retries"), {}, "per-run counters start over")
 
     def test_cap_park_needs_a_grant_and_the_label_off(self):
-        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, chain_label="")
+        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
         write_ledger(*agent_rows(24))
-        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "no grant: the count is at the cap")
-        write_ledger(*agent_rows(24), {"pr": 7, "stage": "agent-runs-granted", "cap": 30})
-        self.gh.labels[7] = {LABEL}
-        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "a grant with the label still on: not picked")
-        self.gh.labels[7] = set()
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "a grant and the label off: picked")
+        self.gh.applied(PARKED - 600)
+        self.gh.removed(PARKED + 60)
+        cap = snapshot("status:NEEDS-PERSON", CAP_WHY)
+        self.assertEqual(self.select("auto", cap), "none", "no grant: the count is at the cap")
+        write_ledger(*agent_rows(24), {"pr": 7, "stage": pc.RUNS_GRANTED, "cap": 30})
+        self.gh.applied(PARKED + 100)
+        self.assertEqual(self.select("auto", cap), "none", "a grant with the label on: not picked")
+        self.gh.removed(PARKED + 200)
+        self.assertEqual(self.select("auto", cap), "pr", "a grant and the label off: picked")
 
     def test_cap_park_restarts_under_a_higher_configured_limit(self):
-        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, chain_label="")
+        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
         write_ledger(*agent_rows(24))
+        self.gh.applied(PARKED - 600)
+        self.gh.removed(PARKED + 60)
         pc.LIM["max_agent_runs_per_pr"] = 30
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "24 runs under a limit of 30")
+        self.assertEqual(self.select("auto", snapshot("status:NEEDS-PERSON", CAP_WHY)), "pr", "24 runs under a limit of 30")
 
     def test_label_park_restarts_when_a_person_removes_the_label(self):
-        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD, chain_label=LABEL, retries={})
-        self.gh.labels[7] = {LABEL}
-        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "label on: not picked")
-        self.gh.labels[7] = set()
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "label removed: picked")
-        self.assertEqual(shared._wake_satisfied(self.ctx, SELECTED, snapshot("status:NEEDS-PERSON", PLATFORM_WHY)), (True, True))
-
-    def test_label_park_without_a_record_stays_parked(self):
-        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD, chain_label="")
-        self.gh.labels[7] = set()
-        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "the chain never recorded that it applied the label")
-
-    def test_unreadable_labels_never_release(self):
         save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD, chain_label=LABEL)
-        row = self.gh.row()
-        del row["labels"]
-        self.assertFalse(shared._pr_is_candidate(self.ctx, row), "no label list on the row")
-        with mock.patch.object(pc, "pr_info", side_effect=RuntimeError("GitHub unavailable")):
-            self.assertEqual(shared._wake_satisfied(self.ctx, SELECTED, snapshot("status:NEEDS-PERSON", PLATFORM_WHY)), (True, False))
-
-    def test_policy_hold_restarts_when_a_person_removes_the_label(self):
-        why = "PR body declares a hold"
-        save_state(status="POLICY-HOLD", why=why, head=HEAD, chain_label=LABEL)
-        self.gh.labels[7] = {LABEL}
-        self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "label on: not picked")
-        self.gh.labels[7] = set()
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "label removed: picked")
-        self.assertEqual(shared._wake_satisfied(self.ctx, SELECTED, snapshot("status:POLICY-HOLD", why)), (True, True))
+        self.gh.applied(PARKED - 600)
+        self.assertEqual(self.select("auto", self.claim), "none", "label on: not picked")
+        self.gh.removed(PARKED + 60)
+        self.assertEqual(self.select("auto", self.claim), "pr", "label removed: picked")
+        self.assertEqual(self.select("resume", self.claim), "pr", "label removed: resume picks it too")
 
     def test_reset_retries_restarts_the_capped_head(self):
         self.assertIn("CI-RED", pc.RETRYABLE)
@@ -179,8 +292,8 @@ class ReleaseRestartTest(unittest.TestCase):
         status, body = bd.reset_retries(7, {"head": HEAD})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.gh.labels[7], set())
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "after Reset Retries the selection picks the PR")
-        self.assertEqual(shared._wake_satisfied(self.ctx, SELECTED, snapshot("status:CI-RED", "required checks red")), (True, True))
+        self.assertEqual(self.select("auto", snapshot("status:CI-RED", "required checks red")), "pr",
+                         "after Reset Retries the scheduled lap picks the PR")
 
     @unittest.expectedFailure  # known gap, tracked in #576: remove this decorator when a new push lifts STUCK in claims mode
     def test_stuck_restarts_after_a_new_push(self):
@@ -188,12 +301,13 @@ class ReleaseRestartTest(unittest.TestCase):
         self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row(head=NEW_HEAD)))
 
     def test_allow_more_runs_does_not_promise_the_next_lap(self):
-        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, chain_label="")
+        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
         write_ledger(*agent_rows(24))
-        self.gh.labels[7] = {LABEL}
+        self.gh.applied(PARKED - 600)
         status, body = bd.allow_runs(7, {"more": 6})
         self.assertEqual(status, 200, body)
-        self.assertNotIn("next lap starts it", body["saved"])
+        self.assertIn("next scheduled lap", body["saved"])
+        self.assertNotIn("running loop", body["saved"])
 
 
 if __name__ == "__main__":
