@@ -185,6 +185,20 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             self.fail("a long bug description stalled automatic selection")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_handoff_retry_bug_waits_for_reproduction_details(self):
+        _, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready", "bug")
+        self.bodies[34] = "No reproduction steps or named cause."
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertIsNone(shared_steps._choose(self.ctx))
+            self.bodies[34] = "Repro: run `cmd`."
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["number"], 34)
+        self.assertTrue(selected["handoff_retry"])
+
     def add_issue(self, n, *labels):
         self.issues.append({"number": n, "labels": list(labels)})
 
