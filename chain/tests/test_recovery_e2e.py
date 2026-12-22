@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-import fixture_config  # noqa: E402
+import fixture_config  # noqa: E402, RUF100
 
 PR = 101
 REPO = "example-org/example-repo"
@@ -391,7 +391,7 @@ def result(proc):
     """The outcome the real run printed last: its RESULT line."""
     text = ((proc.stdout or "") + (proc.stderr or "")) if proc else ""
     found = re.findall(r"^RESULT: (.+)$", text, re.MULTILINE)
-    listed = re.findall(r"\(%d, '([A-Z-]+)'\)" % PR, found[-1]) if found else []  # `resume` prints one pair per PR
+    listed = re.findall(rf"\({PR}, '([A-Z-]+)'\)", found[-1]) if found else []  # `resume` prints one pair per PR
     return listed[-1] if listed else (found[-1].split()[0] if found else None)
 
 

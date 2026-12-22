@@ -17,18 +17,23 @@ import tempfile
 import time
 import types
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-import fixture_config  # noqa: E402
-import shared_checkpoint  # noqa: E402
-import shared_config  # noqa: E402
-import shared_steps  # noqa: E402
-from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority  # noqa: E402
-from test_shared_checkpoint import git, make_remote_repo  # noqa: E402
+import fixture_config  # noqa: E402, RUF100
+import shared_checkpoint  # noqa: E402, RUF100
+import shared_config  # noqa: E402, RUF100
+import shared_steps  # noqa: E402, RUF100
+from shared_authority import (  # noqa: E402, RUF100
+    GitPushRefStore,
+    ResourceIdentity,
+    ResourceKind,
+    SharedAuthority,
+)
+from test_shared_checkpoint import git, make_remote_repo  # noqa: E402, RUF100
 
 RESOURCE = ResourceIdentity("example/project", ResourceKind.PR, 7)
 
