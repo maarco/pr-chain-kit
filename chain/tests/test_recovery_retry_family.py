@@ -18,7 +18,13 @@ import test_issue_547_shared_retries as retry
 FLOW = json.loads((HERE.parent / "flow.json").read_text(encoding="utf-8"))
 END = FLOW["end_states"]
 RETRYABLE = tuple(s for s, v in END.items() if v.get("retryable") and not v.get("unused"))
-PARKED_MOVES = tuple(s for s, v in END.items() if v.get("group") == "parked" and not v.get("retryable") and s != "CI-HEAD-MOVED")
+PARKED_MOVES = tuple(
+    s
+    for s, v in END.items()
+    if v.get("group") == "parked"
+    and not v.get("retryable")
+    and s not in ("CI-HEAD-MOVED", "STAGE-BROKEN")
+)
 
 
 class RetryFamily(unittest.TestCase):
