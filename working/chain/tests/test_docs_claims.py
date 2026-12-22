@@ -1,0 +1,93 @@
+"""README claims must match the code (#573).
+
+test_docs_coverage.py checks that commands, config sections and config keys are *named* in the docs. This file checks
+that what README.md says about them is still true:
+
+1. Every path in the README Layout block exists, and every top-level tracked directory is listed.
+2. Every role in chain/models.json is documented, every command it names exists in chain/commands.json, and a
+   non-Claude model role is named in README.md.
+3. Every reviewer sandbox backend in bin/pr-chain's READ_ONLY_POLICY is named in README.md.
+4. The README [land] defaults match chain/config.py.
+"""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+root = pathlib.Path(__file__).resolve().parents[2]
+readme = (root / "README.md").read_text()
+docs = readme + (root / "docs/OPERATOR.md").read_text()
+fails = []
+
+
+def check(name, got, want):
+    ok = got == want
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": got {got!r}, want {want!r}"))
+    if not ok:
+        fails.append(name)
+
+
+# ---- rule 1: the README Layout block lists real paths and every top-level directory
+layout = re.search(r"^## Layout\n\n```\n(.*?)\n```", readme, re.DOTALL | re.MULTILINE)
+check("found the README Layout block", layout is not None, True)
+if layout:
+    layout_paths = [m.group(1) for line in layout.group(1).splitlines()
+                    if (m := re.match(r"^(\S+)\s{2,}", line))]
+    check("found the README Layout paths", len(layout_paths) >= 8, True)
+    check("every README Layout path exists", sorted(p for p in layout_paths if not (root / p).exists()), [])
+    tracked = subprocess.run(["git", "-C", str(root), "ls-files"], check=False, capture_output=True, text=True)
+    check("git ls-files works", tracked.returncode, 0)
+    top_dirs = sorted({p.split("/")[0] for p in tracked.stdout.split() if "/" in p})
+    listed = {p.split("/")[0] for p in layout_paths}
+    check("every top-level tracked directory is in the README Layout",
+          sorted(d for d in top_dirs if d not in listed), [])
+
+# ---- rule 2: models.json roles and commands match the docs
+models = json.loads((root / "chain/models.json").read_text())
+commands = json.loads((root / "chain/commands.json").read_text())
+check("found the shipped models", len(models) >= 5, True)
+check("every model role is documented", sorted(r for r in models if not re.search(rf"\b{re.escape(r)}\b", docs)), [])
+check("every model command exists in commands.json",
+      sorted(c for c in models.values() if c.removeprefix("cmd:") not in commands), [])
+non_claude = sorted(r for r, c in models.items()
+                    if not commands.get(c.removeprefix("cmd:"), "").lstrip().startswith("claude "))
+if non_claude:
+    check("README names the non-Claude model roles", sorted(r for r in non_claude if r not in readme), [])
+    check("README does not claim every stage is Claude", "Claude commands for every stage" in readme, False)
+
+# ---- rule 3: every reviewer sandbox backend the chain can use is named in README.md
+cli = (root / "bin/pr-chain").read_text()
+policy = re.search(r"READ_ONLY_POLICY\s*=\s*\((.*?)\)\n", cli, re.DOTALL)
+check("found READ_ONLY_POLICY in bin/pr-chain", policy is not None, True)
+if policy:
+    backends = []
+    if "sandbox-exec" in policy.group(1):
+        backends.append("sandbox-exec")
+    if "bwrap" in policy.group(1):
+        backends.append("bwrap")
+    if "post-run-clean-check" in policy.group(1):
+        backends.append("post-run clean-worktree check")
+    check("found the reviewer sandbox backends", len(backends) >= 2, True)
+    flat_readme = " ".join(readme.split())
+    check("README names every reviewer sandbox backend", sorted(b for b in backends if b not in flat_readme), [])
+
+# ---- rule 4: the README [land] defaults match chain/config.py
+cfg = (root / "chain/config.py").read_text()
+defaults = {
+    "mode": re.search(r'land\.get\("mode", "([^"]+)"\)', cfg),
+    "max_base_age_hours": re.search(r'land\.get\("max_base_age_hours", (\d+)\)', cfg),
+    "batch_branch_prefix": re.search(r'land\.get\("batch_branch_prefix"\) or "([^"]+)"', cfg),
+}
+check("found the [land] defaults in chain/config.py", sorted(k for k, m in defaults.items() if m is None), [])
+land_table = re.search(r"^\| `\[land\]` key \| Default \| Meaning \|\n\| --- \| --- \| --- \|\n((?:\|.*\n)+)",
+                       readme, re.MULTILINE)
+check("found the README [land] defaults table", land_table is not None, True)
+if land_table and all(defaults.values()):
+    rows = dict(re.findall(r"^\| `([a-z_]+)` \| `([^`]+)` \|", land_table.group(1), re.MULTILINE))
+    expected = {k: (m.group(1) if k == "max_base_age_hours" else f'"{m.group(1)}"') for k, m in defaults.items()}
+    check("README [land] defaults match chain/config.py",
+          sorted(k for k in expected if rows.get(k) != expected[k]), [])
+
+print("\nFAILED: " + ", ".join(fails) if fails else "\nall docs claims checks passed")
+sys.exit(1 if fails else 0)
