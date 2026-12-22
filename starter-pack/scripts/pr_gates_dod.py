@@ -513,6 +513,7 @@ def _strip_container_code(text: str) -> str:
     """Hide code blocks nested in Markdown blockquotes and lists."""
     visible: list[str] = []
     fence_state: tuple[str, int, int, int] | None = None
+    html_state: tuple[int, int] | None = None
     indent_state: int | None = None
     for raw_line in text.splitlines(keepends=True):
         has_newline = raw_line.endswith("\n")
@@ -548,6 +549,37 @@ def _strip_container_code(text: str) -> str:
                     visible.append("\n" if has_newline else "")
                     continue
                 indent_state = None
+
+        if html_state is not None:
+            expected_quote_depth, list_indent = html_state
+            if quote_depth < expected_quote_depth:
+                html_state = None
+            else:
+                html_content = line
+                for _ in range(expected_quote_depth):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", html_content)
+                    if quote_prefix is None:
+                        break
+                    html_content = html_content[quote_prefix.end() :]
+                if not html_content.strip():
+                    html_state = None
+                    visible.append("\n" if has_newline else "")
+                    continue
+                consumed = 0
+                offset = 0
+                while offset < len(html_content) and consumed < list_indent:
+                    if html_content[offset] == " ":
+                        consumed += 1
+                    elif html_content[offset] == "\t":
+                        consumed += 4 - consumed % 4
+                    else:
+                        break
+                    offset += 1
+                if consumed < list_indent:
+                    html_state = None
+                else:
+                    visible.append("\n" if has_newline else "")
+                    continue
 
         if fence_state is not None:
             fence_char, fence_length, expected_quote_depth, list_indent = fence_state
@@ -602,6 +634,14 @@ def _strip_container_code(text: str) -> str:
                 + len(list_match.group(3).expandtabs(4))
             )
             content = list_match.group(4)
+            html = re.match(
+                r"^ {0,3}(?:<!--|<\?|<![A-Z]|<!\[CDATA\[|</?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$))",
+                content,
+            )
+            if html:
+                html_state = (quote_depth, list_indent)
+                visible.append("\n" if has_newline else "")
+                continue
         if quote_depth or list_match:
             opener = re.match(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$", content)
             if opener:
@@ -709,8 +749,8 @@ def _has_fix_brief(text: str) -> bool:
     end = heading.end() + next_section.start() if next_section else len(text)
     section = text[heading.end() : end]
     return bool(
-        re.search(r"(?im)^Root cause:", section)
-        and re.search(r"(?im)^Regression test:", section)
+        re.search(r"(?im)^ {0,3}Root cause:", section)
+        and re.search(r"(?im)^ {0,3}Regression test:", section)
     )
 
 
