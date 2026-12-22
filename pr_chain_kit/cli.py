@@ -174,12 +174,11 @@ def detect(opts):
     branch = opts.default_branch or head.removeprefix("refs/remotes/origin/")
     if not branch and slug:
         branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch"))
-    branch = branch or "main"
     author = opts.author or text_of(gh_run("api", "user", "--jq", ".login"))
     status = text_of(gh_run("auth", "status"))
     others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
     required, seen = [], []
-    if slug:
+    if slug and branch:
         try:
             rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{branch}")) or "[]")
             required = [c["context"] for rule in rules if rule.get("type") == "required_status_checks"
@@ -216,7 +215,8 @@ def init(args):
     if opts.yes:
         slug, checkout, author = found["repo"], found["checkout"], found["author"]
         merger, check_input = opts.approver or "", opts.checks if opts.checks is not None else default_checks
-        need = [flag for flag, value in (("--repo owner/name", slug), ("--checkout PATH", checkout), ("--author ACCOUNT", author),
+        need = [flag for flag, value in (("--repo owner/name", slug), ("--checkout PATH", checkout),
+                                         ("--default-branch BRANCH", found["default_branch"]), ("--author ACCOUNT", author),
                                          ("--approver ACCOUNT", merger), ("--checks NAMES", check_input)) if not value]
         if need:
             print("missing answers: " + ", ".join(need))
@@ -302,7 +302,7 @@ def init(args):
         import tomllib
         settings = tomllib.loads(text)
         settings.get("paths", {}).pop("models_file", None)
-        settings["repo"]["default_branch"] = found["default_branch"]
+        settings["repo"]["default_branch"] = found["default_branch"] or "main"
         if opts.landing:
             settings.setdefault("land", {})["mode"] = opts.landing
         if opts.ui:
