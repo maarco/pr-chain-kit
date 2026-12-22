@@ -254,7 +254,17 @@ class StageBreakTest(unittest.TestCase):
             for pr in (701, 702, 703):
                 self.assertEqual(self.run_stage(pr, "down", "shared auth unavailable"), "STACK-DOWN")
 
-            with mock.patch.object(pc.stage_failures, "_save", side_effect=OSError("disk full")):
+            original_save = pc.stage_failures._save
+            calls = 0
+
+            def fail_clear_write(work, data):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return original_save(work, data)
+                raise OSError("disk full")
+
+            with mock.patch.object(pc.stage_failures, "_save", side_effect=fail_clear_write):
                 result = self.run_stage(703, "pass", "review completed")
 
         self.assertEqual(result, "PASS")
