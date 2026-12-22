@@ -26,6 +26,8 @@ lanes), everything else is the real file with names swapped for placeholders.
 
 ## Order to adopt
 
+Every PR body has `Fixes #N`, `## Fix brief` (`Root cause:` and `Regression test:`), and `## How to see it`. Copy the template in step 1 and fill in these sections before opening the PR.
+
 1. Copy `.github/CODEOWNERS`, `.github/pull_request_template.md`, `scripts/changelog.py`, `changes/README.md`, `docs/specs/` and edit the placeholders.
 2. Copy `ci.yml`, rename jobs to your check names, point the shards at your test layout.
 3. Run `bash .github/scripts/setup-branch-protection.sh --check` (read-only), then without `--check` from an
