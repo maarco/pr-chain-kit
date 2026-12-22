@@ -209,7 +209,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
 
-Split workflow configurations must route `machine_failure` from `fix`, `ui_fix`, `land_fix`, and `redesign` to `RECOVERY-RETRY`. Startup and `pr-chain-check-config` reject a workflow missing any of these routes.
+When a `fix`, `ui_fix`, `land_fix` or `redesign` agent cannot start, the chain retries it (`machine_failure` to `RECOVERY-RETRY`). A `workflow.json` saved before that route existed still works: the chain adds the route when it loads the file and leaves the file as it is. Startup and `pr-chain-check-config` reject any other target.
 
 When a cached PR list does not show `chain/needs-person`, the picker checks the current label before releasing a parked PR. If that read fails, the PR stays parked until a later check succeeds.
 
@@ -250,6 +250,8 @@ pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claud
 pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
 pr-chain path                 # where the kit's own files live
 ```
+
+The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
 
 ### Upgrading from a pr-chain.toml
 
@@ -374,7 +376,7 @@ When GitHub confirms a previously closed PR is open again, the shared picker con
 
 After a refused landing (`LAND-STOPPED`), the controller records GitHub's last PR update time on the parked claim after posting its final checkpoint. Another host can retry the same head after a later PR update while the per-head landing budget allows it. A changed head goes back through review. Older remote claims without the timestamp can still wake on a changed head.
 
-Controllers can have different checkout, worktree, Python, and GitHub CLI locations. Checkpoint recovery verifies the shared configuration and prompt contents, but required CI check names do not invalidate an existing checkpoint because the current checks are applied when the work resumes. Use the same workflow, model and approval policies on controllers that resume one another's work. If a recovery-affecting configuration mismatch still strands an item, `pr-chain status` names the affected issue or PR. For a checkpoint saved before a fingerprint change, first confirm that the configuration edit does not change recovery behavior, then run `pr-chain adopt-checkpoint issue N` or `pr-chain adopt-checkpoint pr N` on the controller that will resume the work. This records explicit consent for that resource under the current fingerprint; `pr-chain resume` still validates the checkpoint identity and contents before restoring it. The scheduler checks whether its runner is available before taking work. A missing runner leaves the job available to another controller.
+Controllers can have different checkout, worktree, Python, and GitHub CLI locations. Checkpoint recovery verifies the repository, issue or PR, run and saved contents. Models, prompts, required checks and other settings never block a resume; the current settings apply to everything that runs after it. `pr-chain adopt-checkpoint issue N` or `pr N` is only needed on releases before this change. The scheduler checks whether its runner is available before taking work. A missing runner leaves the job available to another controller.
 
 Every key `pr-chain.toml` is read for (`chain/config.py`). Relative paths resolve next to the config file when
 they exist there, else under the kit. `chain/tests/test_docs_coverage.py` fails when a key or section the code reads

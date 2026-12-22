@@ -780,9 +780,6 @@ def _final_parked_checkpoint(ctx, owner):
                         resource=owner.resource,
                         generation=manifest["generation"],
                         run_id=manifest["run_id"],
-                        config_version=_checkpoint_config_version_for_resource(
-                            ctx, owner.resource
-                        ),
                         exclusions=checkpoint_settings.get("exclusions") or (),
                         max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                         max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -909,44 +906,14 @@ def _checkpoint_state_path(ctx, resource):
     return Path(work) / folder / str(number) / "STATE.json"
 
 
-def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
-    path = _checkpoint_state_path(ctx, resource)
-    if path is None:
-        return False
-    try:
-        state = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return False
-    return (
-        isinstance(state, dict)
-        and state.get("checkpoint_adopted_config_version") == config_version
-    )
-
-
-def accepted_checkpoint_config_versions(manifest):
-    """Versions a saved checkpoint may carry under this configuration: current plus legacy formulas (#540)."""
-    return tuple(dict.fromkeys((
-        checkpoint_config_version(manifest),
-        checkpoint_config_version(manifest, with_runner=True),
-        checkpoint_config_version(manifest, with_checks=True),
-        checkpoint_config_version(manifest, with_checks=True, with_runner=True),
-    )))
-
-
-def _checkpoint_config_version_for_resource(ctx, resource):
-    config_version = checkpoint_config_version(ctx.shared.config)
-    if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
-        return None
-    return accepted_checkpoint_config_versions(ctx.shared.config)
-
-
 def _read_remote_checkpoint(ctx, resource):
     import shared_checkpoint
 
     settings = (ctx.shared.workflow or {}).get("parallel_services", {}).get("checkpoint", {})
-    config_version = _checkpoint_config_version_for_resource(ctx, resource)
+    # The saved configuration version is a record, never a gate: a model or settings change must not strand saved work (#613).
+    # Identity, digest and content checks still apply, and the current settings govern everything that runs after the resume.
     return shared_checkpoint.read_checkpoint_manifest_for_resource(
-        _authority(ctx), resource, config_version=config_version,
+        _authority(ctx), resource,
         exclusions=settings.get("exclusions") or (),
         max_file_bytes=int(settings.get("max_file_bytes", 8 * 1024 * 1024)),
         max_total_bytes=int(settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -1564,6 +1531,8 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
         route, snapshot, _resource_id = _read_candidate_claim(ctx, "issue", number)
         if route != "handoff_retry":
             continue
+        if not _has_repro(ctx, issue):
+            continue
         details = _confirmed_handoff_retry(ctx, snapshot, automatic=True)
         if details is None:
             continue
@@ -1578,8 +1547,31 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
     return [item for _, item in sorted(candidates, key=lambda pair: pair[0])]
 
 
+_REPRO = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:#{1,6}[ \t]*|\*\*)?(?:exact |minimal )?"
+                    r"(?:steps to reproduce|how to reproduce|reproduce|reproduction|repro|(?:root )?cause)\b"
+                    r"|^<!-- main-red:[0-9a-f]{40} -->")
+
+
+def _has_repro(ctx, issue):
+    """Whether the automatic selector may build this issue: a bug needs reproduction steps or a named cause in its description.
+
+    Nothing is claimed or labelled, so the issue is picked up by itself once the steps are added.
+    """
+    if "bug" not in _label_names(issue):
+        return True
+    number = issue["number"]
+    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
+                                  project=lambda data: {"body": data.get("body")})["body"]
+    if _REPRO.search(body or ""):
+        return True
+    ctx.pc.log(f"issue #{number} not picked: its description has no reproduction steps and names no cause")
+    return False
+
+
 def _first_available(ctx, kind, rows):
     for row in rows:
+        if kind == "issue" and not _has_repro(ctx, row):
+            continue
         state, snapshot, _ = _read_candidate_claim(ctx, kind, row["number"])
         if state == "unresolved":
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
@@ -2276,10 +2268,9 @@ def shared_pick_issue(ctx, args):
     issue = selected.get("issue")
     if issue is None:
         prs = [row for row in _open_prs(ctx) if _pr_is_candidate(ctx, row)]
-        issues = _eligible_issues(ctx, prs)
-        if not issues:
+        issue = next((row for row in _eligible_issues(ctx, prs) if _has_repro(ctx, row)), None)
+        if issue is None:
             return "pr_fallback" if prs else "none_free"
-        issue = issues[0]
     number = issue.get("number")
     selected["branch"] = _issue_branch(issue)
     route = _route_candidate(ctx, "issue", number)
@@ -2520,9 +2511,6 @@ def _restore(ctx, kind):
                 / ("issues" if kind == "issue" else "prs")
                 / str(ctx.shared.owner.number),
                 worktree_root=ctx.pc.WT_ROOT,
-                config_version=_checkpoint_config_version_for_resource(
-                    ctx, ctx.shared.owner.resource
-                ),
                 exclusions=checkpoint_settings.get("exclusions") or (),
                 max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                 max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
