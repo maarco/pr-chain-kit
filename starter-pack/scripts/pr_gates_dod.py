@@ -511,17 +511,24 @@ def _has_feature_spec(data: PRData) -> bool:
 
 def _has_fix_brief(text: str) -> bool:
     syntax = re.compile(
-        r"(?sm)(^ {0,3}(?P<fence_char>`|~)(?P<fence>(?P=fence_char){2,})[^\n]*\n.*?"
+        r"(?sm)(?P<fenced>^ {0,3}(?P<fence_char>`|~)(?P<fence>(?P=fence_char){2,})[^\n]*\n.*?"
         r"(?:^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$|\Z))|"
+        r"(?P<indented>(?:^ {0,3}\t|^ {4,})[^\n]*(?:\n|\Z)"
+        r"(?:(?:^ {0,3}\t|^ {4,}|^[ \t]*$)[^\n]*(?:\n|\Z))*)|"
+        r"(?P<raw_html>(?is:^ {0,3}<(?P<html_tag>script|pre|style|textarea)\b[^>]*>"
+        r".*?(?:</(?P=html_tag)\s*>|\Z)))|"
+        r"(?P<block_html>(?m:^ {0,3}(?:</?[A-Za-z][A-Za-z0-9-]*"
+        r"(?:[ \t]+[^>\n]*)?[ \t]*/?>|<\?|<![A-Z]|<!\[CDATA\[)[^\n]*"
+        r"(?:\n(?:(?!^[ \t]*$)[^\n]*(?:\n|\Z))*)?))|"
         r"(?<!`)(?P<ticks>`+)(?:(?!(?P=ticks)).)*?(?<!`)(?P=ticks)(?!`)|"
-        r"<!--.*?(?:-->|\Z)"
-    )  # template guidance is not a filled brief
+        r"(?P<comment><!--.*?(?:-->|\Z))"
+    )  # only Markdown-visible lines can satisfy the brief
     visible: list[str] = []
     cursor = 0
     scan = 0
     while match := syntax.search(text, scan):
         ticks = match.group("ticks")
-        is_comment = not match.group(1) and ticks is None
+        is_comment = match.group("comment") is not None
         delimiter_length = len(ticks) if ticks else len("<!--") if is_comment else 0
         if delimiter_length:
             slash_count = 0
@@ -533,22 +540,21 @@ def _has_fix_brief(text: str) -> bool:
                 scan = match.start() + delimiter_length
                 continue
         visible.append(text[cursor : match.start()])
-        if match.group(1) or ticks:
-            visible.append("\n" * match.group(0).count("\n"))
+        visible.append("\n" * match.group(0).count("\n"))
         cursor = match.end()
         scan = cursor
     visible.append(text[cursor:])
     text = "".join(visible)
-    heading = re.search(r"(?im)^\s*(?P<level>#{1,6})\s+fix brief\s*:?\s*$", text)
+    heading = re.search(r"(?im)^ {0,3}(?P<level>#{1,6})[ \t]+fix brief[ \t]*:?[ \t]*$", text)
     if not heading:
         return False
     level = len(heading.group("level"))
-    next_section = re.search(rf"(?m)^\s*#{{1,{level}}}\s+\S.*$", text[heading.end() :])
+    next_section = re.search(rf"(?m)^ {{0,3}}#{{1,{level}}}[ \t]+\S.*$", text[heading.end() :])
     end = heading.end() + next_section.start() if next_section else len(text)
     section = text[heading.end() : end]
     return bool(
-        re.search(r"\broot cause\b", section, re.IGNORECASE)
-        and re.search(r"\bregression test\b", section, re.IGNORECASE)
+        re.search(r"(?im)^Root cause:", section)
+        and re.search(r"(?im)^Regression test:", section)
     )
 
 
