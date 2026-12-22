@@ -176,8 +176,8 @@ def load_manifest(path):
     if not isinstance(limits, dict):
         raise TypeError("workflow.limits must be an object")
     required_limits = read_object(Path(__file__).with_name("flow.json"))["limits"]
-    if missing := required_limits.keys() - limits.keys():
-        raise ValueError(f"workflow.limits is missing: {', '.join(sorted(missing))}")
+    for name in required_limits.keys() - limits.keys():
+        limits[name] = required_limits[name]
     for name, entry in limits.items():
         value = entry.get("value") if isinstance(entry, dict) else None
         if not is_finite_number(value) or (value < 0 and value != -1):
@@ -187,9 +187,6 @@ def load_manifest(path):
     templates = sections["prompts"].get("templates")
     if not isinstance(templates, dict) or not templates:
         raise ValueError("prompts.templates must name the prompt files")
-    required = {p.stem for p in Path(__file__).with_name("prompts").glob("*.md")} - {"issue-preflight"}
-    if missing := required - templates.keys():
-        raise ValueError(f"prompts.templates is missing: {', '.join(sorted(missing))}")
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) for name in templates):
         raise ValueError("prompt names must contain only lowercase letters, digits and hyphens")
     if "issue-preflight" in templates and "shared_build" in flow.get("nodes", {}):
