@@ -55,6 +55,12 @@ class StageBreakTest(unittest.TestCase):
         pc.sh = fake_sh
         self.handler_calls = []
 
+    def test_unreadable_breaker_state_finishes_as_recovery_retry(self):
+        (pc.WORK / "stage-failures.json").write_text("{broken json", encoding="utf-8")
+
+        self.assertEqual(self.run_stage(700, "pass", "review completed"), "RECOVERY-RETRY")
+        self.assertEqual(self.handler_calls, [])
+
     @staticmethod
     def flow():
         return {
