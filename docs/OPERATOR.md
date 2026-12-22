@@ -255,6 +255,10 @@ pr-chain path                 # where the kit's own files live
 
 The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
 
+Automatic issue selection also checks GitHub's native **Blocked by** relationships. An open blocker keeps an issue out of automatic selection even when it has an eligible label. Selection reads a bounded dependency summary for the configured repository; it includes cross-repository blockers visible to the controller. A missing, unreadable or incomplete summary skips the affected issue, logs the reason and retries on a later lap. A blocker counts as satisfied only when its native issue state is closed; a ready label or a newly opened PR is not evidence that it closed or merged.
+
+Projects can opt individual issues into readiness-label reconciliation by applying the configured `dependency_managed_label` (default `status/dependency-managed`) and `dependency_blocked_label` (default `status/blocked-by-dependency`). Apply the blocked label when the issue should become ready after its native blockers close. Once the last blocker is closed, the normal shared issue claim is acquired and verified; the selector then removes only the configured dependency-blocked label and adds `status/ready-for-agent` if needed. This label pair does not clear any other configured blocked label, human or triage hold, assignment, active PR, or shared claim. Keep those labels in `blocked_labels`. The selector does not create an approval label or treat dependency closure as approval.
+
 ### Upgrading from a pr-chain.toml
 
 An install that still has a `pr-chain.toml` upgrades with no manual step, from the board's **Upgrade** button or

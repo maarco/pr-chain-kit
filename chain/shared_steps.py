@@ -1198,7 +1198,29 @@ def _open_prs(ctx, *, links=True, files=False):
 
 
 def _open_issues(ctx):
-    return ctx.pc.gh_client().issues(state="open", max_pages=1000, max_age=0)
+    return ctx.pc.gh_client().issues(state="open", max_pages=10, max_age=0)
+
+
+def _native_dependency_counts(ctx):
+    client = ctx.pc.gh_client()
+    read = getattr(client, "issue_dependency_counts", None)
+    if not callable(read):
+        raise SharedStepError("GitHub client cannot read native issue dependency state")
+    counts = read(max_pages=10, max_age=0)
+    if not isinstance(counts, dict):
+        raise SharedStepError("GitHub returned an invalid native issue dependency map")
+    return counts
+
+
+def _open_native_blocker_count(counts, number):
+    count = counts.get(number)
+    if type(count) is not int or count < 0:
+        raise SharedStepError(f"open issue #{number} has no verified native dependency count")
+    return count
+
+
+def _dependency_read_failure(ctx, number, exc):
+    ctx.pc.log(f"issue #{number} native dependency read failed; it will retry on the next selection: {str(exc)[:140]}")
 
 
 def _targets_configured_base(ctx, pr):
@@ -1554,21 +1576,50 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     policy = _settings(ctx, "shared_pick_issue")
     blocked = set(policy.get("blocked_labels", pc.BLOCK_LABELS))
     eligible = set(policy.get("eligible_labels", ["bug", "status/ready-for-agent", "status/accepted"]))
+    managed_label = policy.get("dependency_managed_label", "status/dependency-managed")
+    dependency_blocked_label = policy.get("dependency_blocked_label", "status/blocked-by-dependency")
     order = policy.get("priority_order", [f"priority/p{i}" for i in range(4)])
     ties = policy.get("tie_breakers", ["ready_for_agent", "bug", "oldest_issue_number"])
     linked = {number for pr in prs for number in _linked_issue_numbers(ctx, pr, require_repository=True)}
     excluded = pc.excluded_issues() if policy.get("respect_excluded_issues", True) else {}
     history = pc.build_history()
     rows = _open_issues(ctx) if issue_rows is None else issue_rows
-    candidates = []
+    preliminary = []
     for issue in rows:
         n, names = issue.get("number"), _label_names(issue)
-        if type(n) is not int or n in linked or n in excluded or names & blocked or not names & eligible:
+        managed = managed_label in names
+        held = names & blocked
+        if managed:
+            held.discard(dependency_blocked_label)
+        qualifies = bool(names & eligible) or managed and dependency_blocked_label in names
+        if type(n) is not int or n in linked or n in excluded or held or not qualifies:
             continue
         if policy.get("exclude_assigned", True) and issue.get("assignees"):
             continue
         if pc.local_issue_work(n, history, skip_failed=policy.get("skip_previously_blocked_or_failed", True),
                                respect_cooldown=policy.get("respect_build_error_cooldown", True)):
+            continue
+        preliminary.append(issue)
+
+    if not preliminary:
+        return []
+    try:
+        dependency_counts = _native_dependency_counts(ctx)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable dependency state cannot pass the hard gate
+        for issue in preliminary:
+            _dependency_read_failure(ctx, issue["number"], exc)
+        return []
+
+    candidates = []
+    for issue in preliminary:
+        n, names = issue["number"], _label_names(issue)
+        try:
+            open_blockers = _open_native_blocker_count(dependency_counts, n)
+        except SharedStepError as exc:
+            _dependency_read_failure(ctx, n, exc)
+            continue
+        if open_blockers:
+            pc.log(f"issue #{n} skipped: {open_blockers} open native blocker(s)")
             continue
         ranks = {"ready_for_agent": "status/ready-for-agent" not in names, "bug": "bug" not in names,
                  "oldest_issue_number": n}
@@ -2298,12 +2349,12 @@ def shared_pick_issue(ctx, args):
         if issue.get("state") != "OPEN":
             ctx.why = f"issue #{number} is {issue.get('state')}"
             return "error"
-        blocked = set(
-            _settings(ctx, "shared_pick_issue").get(
-                "blocked_labels", getattr(ctx.pc, "BLOCK_LABELS", ())
-            )
-        )
-        blocked_names = _label_names(issue) & blocked
+        policy = _settings(ctx, "shared_pick_issue")
+        blocked = set(policy.get("blocked_labels", getattr(ctx.pc, "BLOCK_LABELS", ())))
+        names = _label_names(issue)
+        if policy.get("dependency_managed_label", "status/dependency-managed") in names:
+            blocked.discard(policy.get("dependency_blocked_label", "status/blocked-by-dependency"))
+        blocked_names = names & blocked
         if blocked_names:
             ctx.why = f"issue #{number} has blocked label(s): {', '.join(sorted(blocked_names))}"
             return "error"
@@ -2486,6 +2537,15 @@ def shared_claim(ctx, args):
     if kind not in ("issue", "pr") or number is None:
         ctx.why = "shared claim has no selected resource"
         return "error"
+    if kind == "issue":
+        try:
+            open_blockers = _open_native_blocker_count(_native_dependency_counts(ctx), number)
+        except Exception as exc:  # noqa: BLE001 -- a fresh dependency read is required before any issue claim
+            ctx.why = f"issue #{number} native dependencies could not be verified; retry selection: {str(exc)[:140]}"
+            return "error"
+        if open_blockers:
+            ctx.why = f"issue #{number} still has {open_blockers} open native blocker(s)"
+            return "error"
     if ctx.pc.DRY:
         env_id, run_id = _run_identity(ctx)
         resource = _resource(ctx, kind, number)
@@ -2534,8 +2594,94 @@ def _verify_handler(ctx, kind):
     return "verified" if ok else "lost"
 
 
+def _release_issue_after_intake_check(ctx, number, reason, outcome="lost"):
+    owner = getattr(ctx.shared, "owner", None)
+    if owner is None:
+        ctx.why = reason
+        return "error"
+    try:
+        if owner.supervisor is not None:
+            owner.supervisor.release()
+        owner.authority.release(owner.resource, owner.generation, owner.run_id, stage="dependency-intake")
+    except Exception as exc:  # noqa: BLE001 -- a failed conditional release must not start issue work
+        ctx.why = f"{reason}; shared issue claim could not be released: {str(exc)[:120]}"
+        return "error"
+    _deactivate(ctx)
+    ctx.why = reason
+    return outcome
+
+
+def _reconcile_dependency_readiness(ctx):
+    if (ctx.shared.selected or {}).get("handoff_retry"):
+        return "verified"
+    number = ctx.shared.issue_number
+    if type(number) is not int:
+        ctx.why = "verified issue claim has no issue number"
+        return "error"
+    policy = _settings(ctx, "shared_pick_issue")
+    try:
+        client = ctx.pc.gh_client()
+        read_issue = getattr(client, "issue", None)
+        if not callable(read_issue):
+            raise SharedStepError("GitHub client cannot re-read issue readiness")
+        issue = read_issue(number, max_age=0)
+        if not isinstance(issue, dict) or issue.get("number") != number:
+            raise SharedStepError("GitHub returned an invalid issue readiness record")
+        if issue.get("state") != "OPEN":
+            return _release_issue_after_intake_check(ctx, number, f"issue #{number} is no longer open")
+        open_blockers = _open_native_blocker_count(_native_dependency_counts(ctx), number)
+    except Exception as exc:  # noqa: BLE001 -- no issue worker starts without fresh dependency and issue state
+        reason = f"issue #{number} readiness could not be verified; retry selection: {str(exc)[:140]}"
+        return _release_issue_after_intake_check(ctx, number, reason, outcome="error")
+    if open_blockers:
+        return _release_issue_after_intake_check(
+            ctx, number, f"issue #{number} acquired an open native blocker before work started"
+        )
+
+    names = _label_names(issue)
+    managed_label = policy.get("dependency_managed_label", "status/dependency-managed")
+    dependency_blocked_label = policy.get("dependency_blocked_label", "status/blocked-by-dependency")
+    managed = managed_label in names
+    blocked = set(policy.get("blocked_labels", getattr(ctx.pc, "BLOCK_LABELS", ()))) & names
+    if managed:
+        blocked.discard(dependency_blocked_label)
+    if blocked:
+        return _release_issue_after_intake_check(
+            ctx, number, f"issue #{number} has manual hold label(s): {', '.join(sorted(blocked))}"
+        )
+    if policy.get("exclude_assigned", True) and issue.get("assignees"):
+        return _release_issue_after_intake_check(ctx, number, f"issue #{number} was assigned before work started")
+    try:
+        active_pr = next((pr for pr in _open_prs(ctx)
+                          if number in _linked_issue_numbers(ctx, pr, require_repository=True)), None)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable PR list cannot establish exclusive issue work
+        reason = f"issue #{number} active PR ownership could not be verified: {str(exc)[:140]}"
+        return _release_issue_after_intake_check(ctx, number, reason, outcome="error")
+    if active_pr:
+        return _release_issue_after_intake_check(
+            ctx, number, f"issue #{number} already has active PR #{active_pr['number']}"
+        )
+
+    if managed:
+        add = "status/ready-for-agent" not in names
+        remove = dependency_blocked_label in names
+        if add or remove:
+            command = ["gh", "issue", "edit", str(number), "-R", ctx.pc.REPO]
+            if add:
+                command.extend(("--add-label", "status/ready-for-agent"))
+            if remove:
+                command.extend(("--remove-label", dependency_blocked_label))
+            try:
+                ctx.pc.sh(*command, check=True)
+            except Exception as exc:  # noqa: BLE001 -- readiness writes use the current verified issue publisher
+                ctx.why = f"issue #{number} readiness label reconciliation failed: {str(exc)[:140]}"
+                return "error"
+    return "verified"
+
+
 def shared_issue_verify(ctx, args):
-    return _verify_handler(ctx, "issue")
+    result = _verify_handler(ctx, "issue")
+    return _reconcile_dependency_readiness(ctx) if result == "verified" else result
 
 
 def shared_pr_verify(ctx, args):

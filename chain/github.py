@@ -719,6 +719,68 @@ class Client:
         return self.get_pages(f"repos/{self.repo}/issues?state={state}&per_page=100", max_pages, max_age,
                               project=project, limit=limit)
 
+    def issue(self, number, max_age=15):
+        """One issue's current state, labels, and assignees in the shape the shared picker reads."""
+        if type(number) is not int or number < 1:
+            raise ValueError("issue number must be a positive integer")
+
+        def project(row):
+            if not isinstance(row, dict) or row.get("number") != number:
+                raise GitHubError(f"issue #{number} read returned a different resource")
+            return {"number": number, "state": _upper(row.get("state")),
+                    "labels": [{"name": label.get("name")} for label in row.get("labels") or []],
+                    "assignees": [{"login": assignee.get("login")} for assignee in row.get("assignees") or []]}
+
+        return self.get(f"repos/{self.repo}/issues/{number}", max_age=max_age, project=project)
+
+    ISSUE_DEPENDENCIES_QUERY = ("query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
+                                "issues(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
+                                "nodes{number issueDependenciesSummary{blockedBy}}}}}")
+
+    def issue_dependency_counts(self, max_pages=10, max_age=15):
+        """Map every open issue number to its count of open native blockers, bounded to ten pages of 100 issues."""
+        if type(max_pages) is not int or not 1 <= max_pages <= 10:
+            raise ValueError("issue dependency page limit must be from 1 through 10")
+        key = f"graphql:issue-dependency-counts:{self.repo}"
+        entry = self._load(key)
+        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
+            return {int(number): count for number, count in entry["body"].items()}
+        owner, name = self.repo.split("/", 1)
+        out, after = {}, None
+        for _ in range(max_pages):
+            args = ["api", "graphql", "-f", f"query={self.ISSUE_DEPENDENCIES_QUERY}", "-f", f"owner={owner}",
+                    "-f", f"name={name}"] + (["-f", f"after={after}"] if after else [])
+            response = json.loads(run(args, env=self.env, check=True).stdout or "null")
+            if not isinstance(response, dict) or response.get("errors"):
+                detail = (response.get("errors") or [{}])[0].get("message", "invalid GraphQL response") \
+                    if isinstance(response, dict) else "invalid GraphQL response"
+                raise GitHubError(f"GraphQL issue dependency query failed: {str(detail)[:160]}")
+            try:
+                connection = response["data"]["repository"]["issues"]
+                nodes, page_info = connection["nodes"], connection["pageInfo"]
+            except (KeyError, TypeError) as exc:
+                raise GitHubError("GraphQL issue dependency query returned an incomplete page") from exc
+            if not isinstance(nodes, list) or not isinstance(page_info, dict) \
+                    or type(page_info.get("hasNextPage")) is not bool:
+                raise GitHubError("GraphQL issue dependency query returned an invalid page")
+            for issue in nodes:
+                if not isinstance(issue, dict) or type(issue.get("number")) is not int or issue["number"] < 1:
+                    raise GitHubError("GraphQL issue dependency query returned an invalid issue")
+                summary = issue.get("issueDependenciesSummary")
+                count = summary.get("blockedBy") if isinstance(summary, dict) else None
+                if type(count) is not int or count < 0 or issue["number"] in out:
+                    raise GitHubError("GraphQL issue dependency query returned an invalid blocker count")
+                out[issue["number"]] = count
+            if not page_info["hasNextPage"]:
+                break
+            after = page_info.get("endCursor")
+            if not isinstance(after, str) or not after:
+                raise GitHubError("GraphQL issue dependency query omitted its next-page cursor")
+        else:
+            raise GitHubError("could not verify all open issue dependencies within the page limit")
+        self._store(key, {"fetched": time.time(), "body": {str(number): count for number, count in out.items()}})
+        return out
+
     LINKS_QUERY = ("query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
                    "pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
                    "nodes{number reviewDecision mergeStateStatus closingIssuesReferences(first:25){"

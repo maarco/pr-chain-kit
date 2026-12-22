@@ -681,6 +681,8 @@
           "status/needs-repro",
           "status/ready-for-human"
         ],
+        "dependency_managed_label": "status/dependency-managed",
+        "dependency_blocked_label": "status/blocked-by-dependency",
         "exclude_assigned": true,
         "exclude_existing_pr": true,
         "respect_excluded_issues": true,
