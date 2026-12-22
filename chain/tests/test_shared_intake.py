@@ -42,6 +42,19 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIsNone(shared_steps._choose(self.ctx))
         self.assertEqual(self.label_updates, [])
 
+    def test_dependency_managed_issue_preserves_human_unsupported_and_triage_holds(self):
+        for hold in ("manual-hold", "status/ready-for-human", "status/unsupported", "status/needs-approval",
+                     "status/needs-triage"):
+            with self.subTest(hold=hold):
+                self.issues.clear()
+                self.label_updates.clear()
+                self.pick["blocked_labels"].append(hold)
+                self.add_issue(671, "managed", "dependency-blocked", hold)
+                self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+                self.assertIsNone(shared_steps._choose(self.ctx))
+                self.assertEqual(self.label_updates, [])
+
     def test_dependency_managed_issue_is_eligible_when_its_blocker_closes(self):
         self.add_issue(671, "managed", "dependency-blocked")
         self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
