@@ -5,7 +5,6 @@ import fcntl
 import hashlib
 import json
 import math
-import os
 import socket
 import subprocess
 import time
@@ -36,8 +35,7 @@ def process_start(pid: int) -> str | None:
         return fields[19]
     except (OSError, IndexError):
         try:
-            result = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, check=True,
-                                    env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})  # the same marker for every reader
+            result = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, check=True)
             fields = result.stdout.strip().split(maxsplit=1)
             return fields[1] if len(fields) == 2 and not fields[0].startswith(("Z", "X")) else None
         except (OSError, subprocess.CalledProcessError):

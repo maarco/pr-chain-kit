@@ -19,8 +19,6 @@ atexit.register(shutil.rmtree, TMP, True)
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(TMP / "work")
 os.environ["PR_CHAIN_WT_ROOT"] = str(TMP / "worktrees")
-sys.path.insert(0, str(ROOT / "chain"))
-from recovery import process_start
 
 loader = importlib.machinery.SourceFileLoader("pr_chain_666", str(ROOT / "bin" / "pr-chain"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -28,68 +26,74 @@ pc = importlib.util.module_from_spec(spec)
 loader.exec_module(pc)
 
 
+HOLDER = """
+import fcntl, os, sys
+os.makedirs(sys.argv[1])
+open(sys.argv[1] + "/flock", "w").close()
+open(sys.argv[1] + "/pid", "w").write("1")  # its number in its own container; here another process has it
+folder = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(folder, fcntl.LOCK_EX)
+print("holding", flush=True)
+sys.stdin.read()
+"""
+
+
 class LockOwner(unittest.TestCase):
     def setUp(self):
-        self.other = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
-        self.addCleanup(self.other.communicate)  # closes its input, which ends it, and reaps it
         self.lock = pc.LOCKS / "101"
         self.addCleanup(shutil.rmtree, self.lock, True)
 
-    def leave_lock(self, pid, start=None):
+    def leave_lock(self, pid, *files):
         self.lock.mkdir(parents=True)
         (self.lock / "pid").write_text(str(pid))
-        if start is not None:
-            (self.lock / "start").write_text(start)
+        for name in files:
+            (self.lock / name).touch()
 
     def take(self):
         return pc.with_lock(lambda: "ran", key="101", if_held="held")
 
-    def test_a_reused_number_does_not_hold_the_lock(self):
-        self.leave_lock(self.other.pid, "the start marker of the killed run")
+    def test_a_live_owner_holds_the_lock_until_it_is_killed(self):
+        owner = subprocess.Popen([sys.executable, "-c", HOLDER, str(self.lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(owner.communicate)
+        self.addCleanup(owner.kill)
+        self.assertEqual(owner.stdout.readline(), b"holding\n")
+        self.assertEqual(self.take(), "held", "its process number means nothing here, and it still runs")
+        owner.kill()
+        owner.wait()
+        self.assertEqual(self.take(), "ran")
+
+    def test_a_reused_number_does_not_hold_the_lock_of_a_killed_run(self):
+        self.leave_lock(os.getppid(), "flock")  # a live process that never took the lock
         self.assertEqual(self.take(), "ran")
 
     def test_the_same_number_in_a_new_container_does_not_hold_the_lock(self):
-        self.leave_lock(os.getpid(), "the start marker of the killed run")
+        self.leave_lock(os.getpid(), "flock")
         self.assertEqual(self.take(), "ran")
 
-    def test_a_live_owner_holds_the_lock(self):
-        self.leave_lock(self.other.pid, process_start(self.other.pid))
-        self.assertEqual(self.take(), "held")
-
     def test_a_lock_from_an_older_version_holds_while_its_process_lives(self):
-        self.leave_lock(self.other.pid)
+        self.leave_lock(os.getppid())
         self.assertEqual(self.take(), "held")
+        (self.lock / "pid").write_text("0")
+        self.assertEqual(self.take(), "ran")
 
     def test_a_lock_that_is_being_taken_is_not_free(self):
         """Another chain arrives after the lock folder exists and before its owner is written into it."""
-        seen = []
+        seen, own_pid = [], os.getpid()
         other = threading.Thread(target=lambda: seen.append(self.take()))
 
-        def slow_marker(pid):
+        def slow_pid():
             if not other.ident:
                 other.start()
                 other.join(0.5)
-            return process_start(pid)
+            return own_pid
 
-        with patch.object(pc, "process_start", slow_marker):
+        with patch.object(pc.os, "getpid", slow_pid):
             first = pc.with_lock(lambda: other.join(10) or "ran", key="101")
         self.assertEqual((first, seen), ("ran", ["held"]))
 
-    def test_the_marker_does_not_depend_on_the_readers_time_zone(self):
-        """macOS has no /proc: the marker is a date that `ps` prints in the reader's own time zone."""
-        with patch("recovery.Path.read_text", side_effect=OSError):
-            markers = set()
-            for zone in ("UTC", "America/Phoenix"):
-                with patch.dict(os.environ, {"TZ": zone}):
-                    markers.add(process_start(self.other.pid))
-        self.assertEqual(len(markers), 1, markers)
-        self.assertNotIn(None, markers)
-
-    def test_the_lock_records_its_owner_and_is_removed(self):
-        seen = pc.with_lock(lambda: ((self.lock / "pid").read_text(), (self.lock / "start").read_text()), key="101")
-        self.assertEqual(seen, (str(os.getpid()), process_start(os.getpid())))
-        self.assertFalse(self.lock.exists())
-        self.assertEqual(list(pc.LOCKS.iterdir()), [], "a finished command leaves nothing in the locks folder")
+    def test_a_finished_command_leaves_nothing_behind(self):
+        self.assertEqual(pc.with_lock(lambda: (self.lock / "pid").read_text(), key="101"), str(os.getpid()))
+        self.assertEqual(list(pc.LOCKS.iterdir()), [])
 
 
 if __name__ == "__main__":
