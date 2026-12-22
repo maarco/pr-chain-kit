@@ -266,10 +266,13 @@ def resume_decision(
         for row in breakers.values():
             if not isinstance(row, dict):
                 continue
+            affected_items = row.get("affected_items", [])
+            if not isinstance(affected_items, list):
+                raise RuntimeError("stage failure state has an invalid shape")
             belongs = (
                 row.get("key") == key
                 or row.get("stage") == saved.get("stage_failure_stage")
-                or any(_same_item(existing, item) for existing in row.get("affected_items", []) if isinstance(existing, dict))
+                or any(_same_item(existing, item) for existing in affected_items if isinstance(existing, dict))
             )
             if not belongs:
                 continue
@@ -327,7 +330,10 @@ def summaries(work: Path | str, *, now: float | None = None) -> list[dict]:
                 changed = True
                 continue
             if row.get("broken") is True:
-                result.append(dict(row))
+                summary = dict(row)
+                if not isinstance(summary.get("affected_items"), list):
+                    summary["affected_items"] = []
+                result.append(summary)
         if changed:
             _save(work, data)
     return sorted(result, key=lambda row: (str(row.get("stage")), str(row.get("key"))))
