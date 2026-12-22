@@ -92,6 +92,40 @@ class RetryFamily(unittest.TestCase):
             self.assertEqual(retry.shared_steps._wake_satisfied(self.ctx, selected, snapshot), (True, True))
             self.assertTrue(retry.shared_steps._resting_claim_wake_satisfied(self.ctx, selected, snapshot))
 
+    def test_issue_stage_break_waiter_is_selected_only_when_probe_is_ready(self):
+        key = "b" * 16
+        resource = retry.ResourceIdentity(retry.REPO, retry.ResourceKind.ISSUE, retry.PR)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=retry.ClaimLifecycle.WAITING,
+                wake_condition=f"stage-break:{key}",
+                linked_resources=(),
+            )
+        )
+        self.pc.stage_failure_resume_decision = Mock(
+            return_value={"allowed": False, "cleared": False, "probe": False}
+        )
+        selected_row = {"number": retry.PR}
+
+        with patch.object(retry.shared_steps, "_has_repro", return_value=True), patch.object(
+            retry.shared_steps, "_read_candidate_claim", return_value=("ready", snapshot, None)
+        ):
+            self.assertIsNone(retry.shared_steps._first_available(self.ctx, "issue", [selected_row]))
+
+            self.pc.stage_failure_resume_decision.return_value = {
+                "allowed": True,
+                "cleared": False,
+                "probe": True,
+            }
+            self.assertIs(retry.shared_steps._first_available(self.ctx, "issue", [selected_row]), selected_row)
+
+        self.pc.stage_failure_resume_decision.assert_called_with(
+            "issue",
+            retry.PR,
+            {"status": "STAGE-BROKEN", "stage_failure_key": key},
+        )
+
 
     @unittest.expectedFailure  # known bug, issue 639: the wake rule does not wake a claim parked at CI-HEAD-MOVED on a new head
     def test_ci_head_moved_wakes_when_the_head_moves(self):
