@@ -16,6 +16,7 @@ from atomic import write_json_atomic
 
 WINDOW_SECONDS = 24 * 60 * 60
 FAILURE_THRESHOLD = 3
+FAILURE_STATUSES = frozenset(("STACK-DOWN", "ERROR", "RECOVERY-RETRY"))
 NOTIFICATION_RETRY_SECONDS = 300
 PROBE_LEASE_SECONDS = 2 * 60 * 60
 
@@ -149,6 +150,7 @@ def _validate_breakers(data: dict) -> None:
             or not _valid_item(event)
             or not _valid_timestamp(event.get("at"))
             or not isinstance(event.get("status"), str)
+            or event.get("status") not in FAILURE_STATUSES
             for event in events
         ):
             raise RuntimeError("stage failure state has an invalid shape")
@@ -185,6 +187,8 @@ def record_failure(
 ) -> dict:
     """Record one completed machine failure and trip after three distinct items within a day."""
     stage = str(stage or "unknown").strip()[:100] or "unknown"
+    if not isinstance(status, str) or status not in FAILURE_STATUSES:
+        raise ValueError("stage failure status must be a machine-caused end state")
     key = failure_key(stage, reason)
     normalized = normalize_reason(reason)
     item = _item(kind, number)
