@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import chain_steps
 import github
 import shared_activity
+import shared_config
 import shared_steps
 
 import config  # noqa: E402
@@ -159,6 +160,9 @@ def load_flow():
     # Do not mutate the configuration snapshot held by the loader. The normal config's explicit
     # limit overrides retain their old precedence over the values in the workflow file.
     flow = json.loads(json.dumps(flow))
+    for name in shared_config.AGENT_RETRY_NODES:  # added to this copy only: the saved workflow is part of every checkpoint's fingerprint
+        if name in flow["nodes"]:
+            flow["nodes"][name].setdefault("next", {}).setdefault("machine_failure", "RECOVERY-RETRY")
     for key, value in getattr(config.CFG, "limits", {}).items():
         if key not in flow.get("limits", {}):
             raise ValueError(f"configured limit {key!r} is absent from shared workflow")
