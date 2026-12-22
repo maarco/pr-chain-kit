@@ -85,6 +85,38 @@ def test_added_sandbox_backend_is_rejected_by_docs_gate():
         )
 
 
+def test_stale_linux_require_sandbox_claim_is_rejected():
+    source = pathlib.Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as temp:
+        root = pathlib.Path(temp) / "repo"
+        root.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+            bundle.extractall(root, filter="data")
+
+        readme_path = root / "README.md"
+        readme = readme_path.read_text()
+        old = "neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the post-run"
+        new = "Linux requires `[agent] require_sandbox = false` even with `bwrap`; then only the post-run"
+        assert old in readme
+        readme_path.write_text(readme.replace(old, new, 1))
+
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        result = subprocess.run(
+            [sys.executable, "-B", str(root / "chain/tests/test_docs_claims.py")],
+            cwd=root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode != 0 and "README sandbox fallback claim matches source" in result.stdout, (
+            "README falsely requires require_sandbox=false on Linux with bwrap, but the docs gate passed:\n"
+            + result.stdout
+        )
+
+
 if __name__ == "__main__":
     test_removed_sandbox_backend_is_rejected_by_docs_gate()
     test_added_sandbox_backend_is_rejected_by_docs_gate()
+    test_stale_linux_require_sandbox_claim_is_rejected()
