@@ -510,18 +510,35 @@ def _has_feature_spec(data: PRData) -> bool:
 
 
 def _has_fix_brief(text: str) -> bool:
-    text = re.sub(
+    syntax = re.compile(
         r"(?sm)(^ {0,3}(?P<fence_char>`|~)(?P<fence>(?P=fence_char){2,})[^\n]*\n.*?"
         r"(?:^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$|\Z))|"
         r"(?<!`)(?P<ticks>`+)(?:(?!(?P=ticks)).)*?(?<!`)(?P=ticks)(?!`)|"
-        r"<!--.*?(?:-->|\Z)",
-        lambda match: (
-            "\n" * match.group(0).count("\n")
-            if match.group(1) or match.group("ticks")
-            else ""
-        ),
-        text,
+        r"<!--.*?(?:-->|\Z)"
     )  # template guidance is not a filled brief
+    visible: list[str] = []
+    cursor = 0
+    scan = 0
+    while match := syntax.search(text, scan):
+        ticks = match.group("ticks")
+        is_comment = not match.group(1) and ticks is None
+        delimiter_length = len(ticks) if ticks else len("<!--") if is_comment else 0
+        if delimiter_length:
+            slash_count = 0
+            slash = match.start() - 1
+            while slash >= 0 and text[slash] == "\\":
+                slash_count += 1
+                slash -= 1
+            if slash_count % 2:
+                scan = match.start() + delimiter_length
+                continue
+        visible.append(text[cursor : match.start()])
+        if match.group(1) or ticks:
+            visible.append("\n" * match.group(0).count("\n"))
+        cursor = match.end()
+        scan = cursor
+    visible.append(text[cursor:])
+    text = "".join(visible)
     heading = re.search(r"(?im)^\s*(?P<level>#{1,6})\s+fix brief\s*:?\s*$", text)
     if not heading:
         return False
