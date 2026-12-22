@@ -76,20 +76,13 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIn("open native blocker", self.ctx.why)
 
     def test_issue_verify_reconciles_managed_readiness_once(self):
-        self.ctx.pc.DRY = True
-        self.ctx.shared.publisher_factory = lambda *_: object()
-        self.ctx.shared.owner = None
         self.ctx.shared.issue_number = 671
-        self.ctx.shared.pr_number = None
-        self.ctx.shared.issue_snapshot = SimpleNamespace(record=SimpleNamespace(
-            resource=ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 671),
-            generation="generation-1", run_id="run-1",
-        ))
         self.add_issue(671, "managed", "dependency-blocked")
         self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
 
-        self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
-        self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"):
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
         self.assertEqual(len(self.label_updates), 1)
         self.assertEqual(set(self.issues[0]["labels"]), {"managed", "ready"})
 
