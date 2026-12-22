@@ -208,20 +208,26 @@ def main():
     assert not dod._has_fix_brief(multiline_html_block), "a Fix brief inside a multiline raw HTML block passed the gate"
     comment_scope_examples = (
         (
-            "> <!-- unclosed example comment\n\n"
-            "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
+            (
+                "> <!-- unclosed example comment\n\n"
+                "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+            ),
             True,
             "an unclosed comment in a blockquote hid a visible Fix brief",
         ),
         (
-            "Preamble <!-- literal, unmatched marker\n\n"
-            "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
+            (
+                "Preamble <!-- literal, unmatched marker\n\n"
+                "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+            ),
             True,
             "an unmatched inline marker in paragraph text hid a visible Fix brief",
         ),
         (
-            "- <!-- unclosed comment\n\n"
-            "  ## Fix brief\n  Root cause: hidden\n  Regression test: hidden\n  -->\n",
+            (
+                "- <!-- unclosed comment\n\n"
+                "  ## Fix brief\n  Root cause: hidden\n  Regression test: hidden\n  -->\n"
+            ),
             False,
             "a Fix brief inside a list HTML comment passed the gate",
         ),
