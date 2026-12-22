@@ -53,11 +53,12 @@ def main():
             "status": "STOPPED", "why": "STOP file", "head": "abc", "operator_stopped": False,
         }), encoding="utf-8")
         legacy_pr = {
-            "number": 649, "author": {"login": "worker"}, "baseRefName": "main",
+            "number": 649, "author": {"login": "owner"}, "baseRefName": "main",
             "headRefName": "operator-stop", "headRefOid": "abc", "state": "OPEN",
             "isCrossRepository": False,
         }
-        assert "stopped by operator" in pc.owner_reason(legacy_pr, ""), "legacy operator STOP state was ranked as free"
+        assert pc.owner_reason(legacy_pr, "") == "stopped by operator; run the chain manually to resume", \
+            "legacy operator STOP state was ranked as free"
         assert not shared_steps._pr_is_candidate(ctx, legacy_pr), "legacy operator STOP state was automatically selectable"
     print("PASS: STOPPED persists operator_stopped=true")
 
