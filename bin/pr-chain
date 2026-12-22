@@ -5810,10 +5810,6 @@ BATCH_STRIKES = 2  # closes that would repeat (see batch_strikes) at the same he
 merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's gh ([tools] gh); a failure is a RuntimeError
 
 
-def _shared_batch_config_version():
-    return chain_engine.shared_steps.accepted_checkpoint_config_versions(config.SHARED_CONFIG)
-
-
 def _shared_batch_authority():
     validate = globals().get("shared_validate_repository")
     if callable(validate):
@@ -5836,7 +5832,7 @@ def _shared_batch_manifest(authority, resource, snapshot):
     import shared_checkpoint
 
     confirmed = shared_checkpoint.read_checkpoint_manifest_for_resource(
-        authority, resource, config_version=_shared_batch_config_version(),
+        authority, resource,
     )
     if confirmed is None:
         return None
