@@ -4,7 +4,6 @@ Each test drives the real shared_select on an "auto" (scheduled) or "resume" ent
 real claim wake, to a started run. Faked: the candidate list, the claim read, and GitHub (labels, issue timeline, PR rows).
 No gh, no network.
 """
-import fixture_config
 import importlib.machinery
 import importlib.util
 import json
@@ -18,10 +17,15 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import fixture_config
+
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind  # noqa: E402
+shared_authority = importlib.import_module("shared_authority")
+ClaimLifecycle = shared_authority.ClaimLifecycle
+ResourceIdentity = shared_authority.ResourceIdentity
+ResourceKind = shared_authority.ResourceKind
 
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="release640--"))
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()

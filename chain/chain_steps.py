@@ -122,9 +122,16 @@ def lift_or_release(ctx, args):
     ):
         # A person released a held PR or a retry-cap head moved: start over.
         fresh = (
-            dict(retries={}, rest_total=0, rests={}, redesigns=0, stuck_lifts=0, stuck_head="")
+            {
+                "retries": {},
+                "rest_total": 0,
+                "rests": {},
+                "redesigns": 0,
+                "stuck_lifts": 0,
+                "stuck_head": "",
+            }
             if prev.get("status") in ("NEEDS-PERSON", "POLICY-HOLD")
-            else dict(retries={})
+            else {"retries": {}}
         )
         pc.set_state(pr, **fresh)
         ctx.st0 = dict(ctx.st0, **fresh)
