@@ -209,7 +209,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
 
-Split workflow configurations must route `machine_failure` from `fix`, `ui_fix`, `land_fix`, and `redesign` to `RECOVERY-RETRY`. Startup and `pr-chain-check-config` reject a workflow missing any of these routes.
+When a `fix`, `ui_fix`, `land_fix` or `redesign` agent cannot start, the chain retries it (`machine_failure` to `RECOVERY-RETRY`). A `workflow.json` saved before that route existed still works: the chain adds the route when it loads the file and leaves the file as it is. Startup and `pr-chain-check-config` reject any other target.
 
 When a cached PR list does not show `chain/needs-person`, the picker checks the current label before releasing a parked PR. If that read fails, the PR stays parked until a later check succeeds.
 
@@ -252,6 +252,8 @@ pr-chain path                 # where the kit's own files live
 ```
 
 For `resume`, `--count N` limits the number of eligible PRs resumed per pass. `--count 0` skips resume work.
+
+The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
 
 ### Upgrading from a pr-chain.toml
 
