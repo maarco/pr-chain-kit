@@ -237,6 +237,10 @@ class SharedAuthorityTest(unittest.TestCase):
         records = self.store_b.read_records(pattern)
         self.assertEqual(records[self.issue.ref], acquired.record)
 
+    def test_claim_ref_prefix_is_not_shadowed_by_a_local_constant(self) -> None:
+        source = Path(__file__).read_text(encoding="utf-8")
+        self.assertTrue("\nCLAIM_REF_PREFIX =" not in source, "local claim prefix shadows the import")
+
     def test_read_records_rejects_a_record_stored_under_another_resource_ref(self) -> None:
         acquired = self.auth_a.acquire(
             self.issue, "host-a", "run-a", claim_id_utc_ms=1700000000123, operation_id="steward-mismatch"
