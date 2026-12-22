@@ -22,9 +22,9 @@ Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, 
 
 ## Issues
 
-When no PR is free, the loop can build an issue into a draft PR with one fresh builder (`pr-chain issue <n>`); when
-no issue is ready it can scout the code and file well-evidenced issues (`pr-chain scout`). `pr-chain auto` picks the
-first of those that has work. See [the operator guide](docs/OPERATOR.md#commands).
+`pr-chain auto` takes a free PR first, then builds a ready issue into a draft PR, and scouts if no issue is ready.
+Use `pr-chain issue <n>` to build one issue directly or `pr-chain scout` to scout directly. See
+[the operator guide](docs/OPERATOR.md#commands).
 
 ## Setup
 
