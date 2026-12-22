@@ -372,12 +372,8 @@ def project_rows(rows):
             return False
 
     issues_by_pr = {}
-    prs_by_issue = {}
     issue_agent_prs = {}
     pending_issue_agents = {}
-    ended_issue_agents = set()
-    started_issues = set()
-    started_issue_agents = set()
     outcomes = {}
     review_fails = set()
     fixes = set()
@@ -392,7 +388,6 @@ def project_rows(rows):
         if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
             if pr is not None:
                 issues_by_pr[pr] = issue
-                prs_by_issue.setdefault(issue, set()).add(pr)
                 for agent_index in pending_issue_agents.pop(issue, []):
                     issue_agent_prs[agent_index] = pr
             elif valid_issue_key:
@@ -400,11 +395,7 @@ def project_rows(rows):
         elif valid_issue_key:
             issues_by_pr[raw_pr] = int(issue_key)
         if row.get("stage") in ("issue-start", "issue-end") and isinstance(issue, int) and not isinstance(issue, bool):
-            ended_issue_agents.update(pending_issue_agents.pop(issue, []))
-            if row.get("stage") == "issue-start":
-                started_issues.add(issue)
-            else:
-                started_issues.discard(issue)
+            pending_issue_agents.pop(issue, None)
         if row.get("stage") in ("end", "shared-end") and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
         if key and row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
@@ -416,8 +407,6 @@ def project_rows(rows):
             if valid_issue_key:
                 agent_issue = int(issue_key)
                 pending_issue_agents.setdefault(agent_issue, []).append(row_index)
-                if agent_issue in started_issues:
-                    started_issue_agents.add(row_index)
     result = []
     for row_index, row in agents:
         raw_pr = row.get("pr")
@@ -426,10 +415,6 @@ def project_rows(rows):
         issue = issues_by_pr.get(key, "unknown")
         if pr is None and isinstance(issue, int) and not isinstance(issue, bool):
             pr = issue_agent_prs.get(row_index)
-            if pr is None and row_index not in ended_issue_agents and row_index not in started_issue_agents:
-                linked_prs = prs_by_issue.get(issue, set())
-                if len(linked_prs) == 1:
-                    pr = next(iter(linked_prs))
             if pr is not None:
                 key = pr
                 issue = issues_by_pr.get(pr, issue)
