@@ -61,6 +61,23 @@ class StageBreakTest(unittest.TestCase):
         self.assertEqual(self.run_stage(700, "pass", "review completed"), "RECOVERY-RETRY")
         self.assertEqual(self.handler_calls, [])
 
+    def test_corrupt_breaker_state_does_not_abort_resume_scan(self):
+        (pc.WORK / "stage-failures.json").write_text("{broken json", encoding="utf-8")
+        state_file = pc.WORK / "prs" / "701" / "STATE.json"
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(json.dumps({"status": "RECOVERY-RETRY", "stage_failure_key": "a" * 16}), encoding="utf-8")
+        logs = []
+
+        with (
+            mock.patch.object(pc, "pr_state_files", return_value=[state_file]),
+            mock.patch.object(pc, "log", side_effect=logs.append),
+            mock.patch.object(chain_engine.shared_steps, "init"),
+            mock.patch.object(chain_engine.shared_steps, "remote_resume_candidates", return_value=[]),
+        ):
+            self.assertEqual(pc.shared_resume_all(SimpleNamespace()), [])
+
+        self.assertTrue(any("stage failure state is unreadable" in message for message in logs))
+
     @staticmethod
     def flow():
         return {
