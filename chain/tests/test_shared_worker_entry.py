@@ -80,6 +80,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                      credentials=(), executable="/usr/bin/python3"):
         pc = self.pc
         cfg = SimpleNamespace(
+            ui_frontend_dir="",
             runner=runner_config or {"type": "local"},
             supervised_controls=False,
             recover_runs=False,
