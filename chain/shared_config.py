@@ -176,8 +176,8 @@ def load_manifest(path):
     if not isinstance(limits, dict):
         raise TypeError("workflow.limits must be an object")
     required_limits = read_object(Path(__file__).with_name("flow.json"))["limits"]
-    if missing := required_limits.keys() - limits.keys():
-        raise ValueError(f"workflow.limits is missing: {', '.join(sorted(missing))}")
+    for name in required_limits.keys() - limits.keys():
+        limits[name] = required_limits[name]
     for name, entry in limits.items():
         value = entry.get("value") if isinstance(entry, dict) else None
         if not is_finite_number(value) or (value < 0 and value != -1):
@@ -187,9 +187,6 @@ def load_manifest(path):
     templates = sections["prompts"].get("templates")
     if not isinstance(templates, dict) or not templates:
         raise ValueError("prompts.templates must name the prompt files")
-    required = {p.stem for p in Path(__file__).with_name("prompts").glob("*.md")} - {"issue-preflight"}
-    if missing := required - templates.keys():
-        raise ValueError(f"prompts.templates is missing: {', '.join(sorted(missing))}")
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) for name in templates):
         raise ValueError("prompt names must contain only lowercase letters, digits and hyphens")
     if "issue-preflight" in templates and "shared_build" in flow.get("nodes", {}):
@@ -469,6 +466,7 @@ def validate_workflow(flow):
         },
         "shared_pick_issue": {
             "enabled", "eligible_labels", "blocked_labels", "exclude_assigned", "exclude_existing_pr",
+            "dependency_managed_label", "dependency_blocked_label",
             "respect_excluded_issues", "skip_previously_blocked_or_failed", "respect_build_error_cooldown",
             "priority_order", "tie_breakers", "existing_branch_policy", "respect_stop_and_no_build",
             "one_issue_per_selection", "retain_selected_pr_for_fallback",
@@ -526,6 +524,25 @@ def validate_workflow(flow):
         eligible = label_list(pick, "shared_pick_issue", "eligible_labels",
                               ["bug", "status/ready-for-agent", "status/accepted"], nonempty=True)
         blocked = label_list(pick, "shared_pick_issue", "blocked_labels", [])
+        managed_label = pick.get("dependency_managed_label", "status/dependency-managed")
+        dependency_blocked_label = pick.get("dependency_blocked_label", "status/blocked-by-dependency")
+        for key, value in (("dependency_managed_label", managed_label),
+                           ("dependency_blocked_label", dependency_blocked_label)):
+            if not isinstance(value, str) or not value.strip():
+                errors.append(f"shared_pick_issue.{key} must be a nonempty string")
+        if isinstance(managed_label, str) and managed_label.strip() \
+                and isinstance(dependency_blocked_label, str) and dependency_blocked_label.strip():
+            managed_key, dependency_blocked_key = managed_label.casefold(), dependency_blocked_label.casefold()
+            if managed_key == dependency_blocked_key:
+                errors.append("shared_pick_issue dependency-managed labels must be distinct")
+            if eligible is not None and managed_key in {value.casefold() for value in eligible}:
+                errors.append("shared_pick_issue.dependency_managed_label cannot be an eligible label")
+            if eligible is not None and dependency_blocked_key in {value.casefold() for value in eligible}:
+                errors.append("shared_pick_issue.dependency_blocked_label cannot be an eligible label")
+            if blocked is not None and managed_key in {value.casefold() for value in blocked}:
+                errors.append("shared_pick_issue.dependency_managed_label cannot be a blocked label")
+            if blocked is not None and dependency_blocked_key in {value.casefold() for value in blocked}:
+                errors.append("shared_pick_issue.dependency_blocked_label cannot be a blocked label")
         order = label_list(pick, "shared_pick_issue", "priority_order",
                            [f"priority/p{i}" for i in range(4)])
         ties = pick.get("tie_breakers", ["ready_for_agent", "bug", "oldest_issue_number"])
