@@ -20,6 +20,12 @@ Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, 
 
 ![One pull request: chain state, linked issue, review conversation and every step it took](https://raw.githubusercontent.com/maarco/pr-chain-kit/main/docs/images/pull-requests.png)
 
+## Issues
+
+When no PR is free, the loop can build an issue into a draft PR with one fresh builder (`pr-chain issue <n>`); when
+no issue is ready it can scout the code and file well-evidenced issues (`pr-chain scout`). `pr-chain auto` picks the
+first of those that has work. See [the operator guide](docs/OPERATOR.md#commands).
+
 ## Setup
 
 ### 1. Prepare the target repository and accounts
@@ -83,12 +89,14 @@ Edit `settings.json` in your configuration folder. Its sections and keys are the
   authors are picked. Check names must match GitHub exactly. Each author needs a non-author approver with access.
 - Write a project field guide with the repo map, local test commands, and paths agents must not touch;
   set `[project] field_guide` to its path.
-- The shipped `models.json` selects Claude commands for every stage. To use Codex, edit the stage entries in the
-  copied `models.json` to `cmd:` names from the adjacent `commands.json`, or use the board. Check the command, model,
-  shell and CLI login work in your environment. See [model settings](docs/OPERATOR.md#commands).
-- Reviewers run in a read-only sandbox by default: `sandbox-exec` on macOS, bubblewrap (`bwrap`) on Linux.
-  `[agent] require_sandbox = false` lets them run without one; the chain then relies on a post-run clean-worktree check,
-  which does not prevent writes. Optional Linux sandbox profiles are described in the config template.
+- The shipped `models.json` runs every stage (build, scout, review, fix, gate, addendum, ui, escalate, redesign) on
+  Codex (`codex-luna-max`). To use Claude or another model, edit the stage entries in the copied `models.json` to `cmd:` names from the adjacent
+  `commands.json`, or use the board. Check the command, model, shell and CLI login work in your environment. See
+  [model settings](docs/OPERATOR.md#commands).
+- Reviewers run under macOS `sandbox-exec` or Linux bubblewrap (`bwrap`) with writes to the checkout denied. When
+  neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the post-run
+  clean-worktree check guards, and a reviewer that changed the worktree has its verdict thrown out. Optional named
+  sandbox profiles are described in the config template.
 - Set `[ui] enabled = false` if you do not want UI review. Otherwise configure a project-specific stack script,
   frontend and screenshot settings; the template's example stack serves the kit's board, not your application.
 - Review `[changelog]`, `[labels]`, and `[limits]` for your repo. Agents run unattended with permission prompts off;
@@ -152,7 +160,7 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 |---|---|
 | `[repo] run_prefix` | Prefix for the merge-time lint and test commands, e.g. `["uv", "run", "--project", "{wt}", "--"]`. Empty: the configured python. |
 | `[paths] models_file` | Which model runs each stage (`commands.json` and `profiles.json` sit beside it). The board edits the same file. `init` points it at `~/.config/pr-chain/`. |
-| `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. With `false` they can run without a sandbox, and a reviewer that changed the worktree has its verdict thrown out. |
+| `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
@@ -210,13 +218,19 @@ Roll back with `mode = "pr"`: `resume` then lands every `BATCH-READY` PR on its 
 
 ```
 pr-chain.toml        the commented config template
-pr_chain_kit/        the `pr-chain` command (init, board, loop, path; everything else goes to bin/pr-chain)
-bin/                 pr-chain, pr-chain-loop, pr-chain-board, worktree-janitor
-chain/               flow.json, prompts/, models.json, commands.json, board pages, tests/
+pr_chain_kit/        the `pr-chain` command (init, board, loop, janitor, updates, validate-config, path;
+                     the rest goes to bin/pr-chain)
+bin/                 pr-chain, pr-chain-loop, pr-chain-board, pr-chain-check-config, worktree-janitor
+chain/               flow.json, prompts/, models.json, commands.json, board pages, tests/, ENGINE.md
 agent-kit/           helpers the chain imports: kit.py, land/ (fold, land_pr, changelog_merge)
 starter-pack/        CI workflows, DoD gate, branch protection, changelog-fragment rule
 vendor/three/        three.js r186 (MIT) for the board's loop drawing
-docs/                OPERATOR.md (running it), design.md (why it is built this way), PROOF.md
+docs/                OPERATOR.md (running it), RUNNERS.md (stage runners), design.md (why it is built
+                     this way), PROOF.md, specs/
+changes/             changelog fragments: <issue>.<added|changed|fixed>.md, folded into CHANGELOG.md
+examples/            kit_ui_stack.py, the template's example [ui] stack script
+tests/               browser proof scripts (.mjs) for board behavior
+.github/             CI workflows for this repository (ci.yml, nightly.yml, release.yml)
 ```
 
 ## Tests
@@ -226,7 +240,9 @@ for t in chain/tests/test_*.py; do python3 -B "$t"; done
 python3 -m pytest -q $(python3 -B chain/check_test_discovery.py)   # the modules that only run under pytest
 ```
 
-The suite uses scratch repositories; tests may run real tools, downloads and a browser, but never need a GitHub login.
+CI runs the same files in parallel, then the pytest-only modules (`python -B chain/check_test_discovery.py` lists them)
+and `starter-pack/tests`. The suite uses scratch repositories; tests may run real tools, downloads and a browser, but
+never need a GitHub login.
 
 ## Contributing
 
