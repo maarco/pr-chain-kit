@@ -126,6 +126,35 @@ class RetryFamily(unittest.TestCase):
             {"status": "STAGE-BROKEN", "stage_failure_key": key},
         )
 
+    def test_issue_waiter_does_not_block_a_later_ready_issue(self):
+        key = "c" * 16
+        resource = retry.ResourceIdentity(retry.REPO, retry.ResourceKind.ISSUE, retry.PR)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=retry.ClaimLifecycle.WAITING,
+                wake_condition=f"stage-break:{key}",
+                linked_resources=(),
+            )
+        )
+        waiting_issue = {"number": retry.PR}
+        ready_issue = {"number": retry.PR + 1}
+        self.pc.stage_failure_resume_decision = Mock(
+            return_value={"allowed": False, "cleared": False, "probe": False}
+        )
+
+        def candidate(_context, _kind, number):
+            return ("ready", snapshot, None) if number == waiting_issue["number"] else ("ready", None, None)
+
+        with patch.object(retry.shared_steps, "_has_repro", return_value=True), patch.object(
+            retry.shared_steps, "_read_candidate_claim", side_effect=candidate
+        ):
+            selected = retry.shared_steps._first_available(
+                self.ctx, "issue", [waiting_issue, ready_issue]
+            )
+
+        self.assertIs(selected, ready_issue)
+
 
     @unittest.expectedFailure  # known bug, issue 639: the wake rule does not wake a claim parked at CI-HEAD-MOVED on a new head
     def test_ci_head_moved_wakes_when_the_head_moves(self):
