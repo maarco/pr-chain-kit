@@ -352,7 +352,7 @@ def resume_decision(
                 continue
             affected_items = row.get("affected_items", [])
             if not isinstance(affected_items, list):
-                raise RuntimeError("stage failure state has an invalid shape")
+                raise TypeError("stage failure state has an invalid shape")
             belongs = (
                 row.get("key") == key
                 or row.get("stage") == saved.get("stage_failure_stage")
