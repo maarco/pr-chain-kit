@@ -4,6 +4,7 @@ Every retryable end state wakes below the retry cap, parks at the cap at the sam
 an explicit run. Every other parked end state wakes when its head moves. The state lists come from flow.json, so a new
 state is covered without editing this file. The wake harness is the one in test_issue_547_shared_retries.py.
 """
+import importlib
 import json
 import sys
 import unittest
@@ -13,7 +14,7 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_issue_547_shared_retries as retry  # noqa: E402
+retry = importlib.import_module("test_issue_547_shared_retries")
 
 FLOW = json.loads((HERE.parent / "flow.json").read_text(encoding="utf-8"))
 END = FLOW["end_states"]
