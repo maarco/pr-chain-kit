@@ -197,10 +197,16 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
 def _finish(ctx, status, end):
     recorder = getattr(ctx.pc, "stage_failure_ended", None)
     if callable(recorder):
-        recorder(ctx, status)
+        try:
+            recorder(ctx, status)
+        except Exception as exc:
+            ctx.pc.log(f"shared stage failure tracking could not finish safely: {str(exc)[:160]}")
     result = shared_steps.finish(ctx, status, end)
     if result != status and callable(recorder):
-        recorder(ctx, result)
+        try:
+            recorder(ctx, result)
+        except Exception as exc:
+            ctx.pc.log(f"shared stage failure tracking could not finish safely: {str(exc)[:160]}")
     if getattr(ctx, "limited", None) is not None:
         raise ctx.limited  # finished and parked for resume; the run itself still stops LIMITED (#513)
     return result
@@ -249,7 +255,13 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             at = "CLAIMED"
             continue
         gate = getattr(pc, "stage_failure_gate", None)
-        waiting = gate(ctx, node) if callable(gate) else None
+        try:
+            waiting = gate(ctx, node) if callable(gate) else None
+        except Exception as exc:
+            ctx.why = f"shared stage failure gate could not read safely at {at}: {str(exc)[:160]}"
+            pc.log(f"#{pr} {ctx.why}")
+            status = "RECOVERY-RETRY"
+            return _finish(ctx, status, ends.get(status, {"group": "parked", "means": ctx.why}))
         if waiting:
             activity.clear()
             ctx.stage_failure_wait = waiting
