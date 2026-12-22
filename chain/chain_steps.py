@@ -116,10 +116,16 @@ def pr_open(ctx, args):
 
 def lift_or_release(ctx, args):
     pc, pr, prev, fh = ctx.pc, ctx.pr, ctx.prev, ctx.first_head
-    if not pc.DRY and (prev.get("status") == "NEEDS-PERSON" or prev.get("chain_label") == pc.NEEDS_PERSON_LABEL):
-        # a NEEDS-PERSON start passed the claim gate's release; a retry cap's head moved: start over
-        fresh = (dict(retries={}, rest_total=0, rests={}, redesigns=0, stuck_lifts=0, stuck_head="")
-                 if prev.get("status") == "NEEDS-PERSON" else dict(retries={}))
+    if not pc.DRY and (
+        prev.get("status") in ("NEEDS-PERSON", "POLICY-HOLD")
+        or prev.get("chain_label") == pc.NEEDS_PERSON_LABEL
+    ):
+        # A person released a held PR or a retry-cap head moved: start over.
+        fresh = (
+            dict(retries={}, rest_total=0, rests={}, redesigns=0, stuck_lifts=0, stuck_head="")
+            if prev.get("status") in ("NEEDS-PERSON", "POLICY-HOLD")
+            else dict(retries={})
+        )
         pc.set_state(pr, **fresh)
         ctx.st0 = dict(ctx.st0, **fresh)
         ctx.rested = ctx.st0.get("rest_total") or 0

@@ -1313,7 +1313,7 @@ def _cap_has_room(ctx, number):
 
 
 def _park_released(ctx, number, snapshot):
-    """Whether a person released a NEEDS-PERSON park (#640). Selection, the claim gate and the wake all decide here.
+    """Whether a person released a NEEDS-PERSON or POLICY-HOLD park (#640).
 
     The claim names the park: wake condition, park reason and wake time. Released only when a fresh GitHub read has a
     label list without chain/needs-person, GitHub's issue timeline has its latest chain/needs-person event 'unlabeled'
@@ -1323,7 +1323,8 @@ def _park_released(ctx, number, snapshot):
     """
     if _claim_lifecycle(snapshot) != "waiting":
         return False
-    if (_record_value(snapshot, "wake_condition") or "").removeprefix("status:") != "NEEDS-PERSON":
+    condition = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
+    if condition not in ("NEEDS-PERSON", "POLICY-HOLD"):
         return False
     wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")
     if type(wake_ms) is not int:
@@ -1339,7 +1340,10 @@ def _park_released(ctx, number, snapshot):
     if not events or events[-1][0] != "unlabeled" or events[-1][1] <= wake_ms / 1000:
         return False
     cap_reason = getattr(ctx.pc, "AGENT_CAP_WHY", "total agent-run cap reached")
-    if str(_record_value(snapshot, "park_reason") or "").startswith(cap_reason):
+    if (
+        condition == "NEEDS-PERSON"
+        and str(_record_value(snapshot, "park_reason") or "").startswith(cap_reason)
+    ):
         return _cap_has_room(ctx, number)
     return True
 
@@ -1365,13 +1369,28 @@ def _pr_is_candidate(ctx, pr):
     # that saw its closure should agree with a fresh host when GitHub reports OPEN.
     if state.get("status") == "CLOSED" and pr.get("state") != "OPEN":
         return False
-    if state.get("operator_stopped") or state.get("status") in (
-        "STUCK",
-        "POLICY-HOLD",
-        "MERGED",
+    status = state.get("status")
+    current_head = pr.get("headRefOid")
+    saved_head = state.get("stuck_head") or state.get("head")
+    if state.get("operator_stopped") or status == "MERGED":
+        return False
+    if status == "STUCK" and (
+        not isinstance(saved_head, str)
+        or not saved_head
+        or not isinstance(current_head, str)
+        or not current_head
+        or current_head == saved_head
     ):
         return False
-    if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
+    policy_new_head = (
+        status == "POLICY-HOLD"
+        and isinstance(state.get("head"), str)
+        and bool(state.get("head"))
+        and isinstance(current_head, str)
+        and bool(current_head)
+        and state.get("head") != current_head
+    )
+    if status in ("NEEDS-PERSON", "POLICY-HOLD") and not policy_new_head and not _is_configuration_park(ctx, state):
         # The list row only filters. The claim and GitHub's timeline decide a release, the same way the claim gate does.
         labels = pr.get("labels")
         if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
@@ -1828,19 +1847,51 @@ def _issue_rate_limit_wakes(ctx, snapshot):
 def _machine_park_wakes(ctx, selected, snapshot, state):
     """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
 
-    A start by number or a moved head wakes a retryable state. A GitHub rate limit also ends by itself: a fresh PR read
-    that succeeds shows that it is over (#546). Configuration-related NEEDS-PERSON parks wake once when the saved
-    configuration or chain version changes. Other retryable states retry automatically at the same head up to RETRY_CAP,
-    then wait for a person to remove chain/needs-person or push a new head (#547).
+    A start by number or a moved head wakes STUCK; a moved head also lifts POLICY-HOLD. A person can remove
+    chain/needs-person to release NEEDS-PERSON or POLICY-HOLD. A GitHub rate limit ends by itself when a fresh PR read
+    succeeds (#546). Configuration-related NEEDS-PERSON parks wake once when the saved configuration or chain version
+    changes. Other retryable states retry automatically at the same head up to RETRY_CAP, then wait for a person to
+    remove chain/needs-person or push a new head (#547).
     """
     parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
     limited = _limit_park(ctx, snapshot)
-    if parked == "NEEDS-PERSON":
+    if parked in ("NEEDS-PERSON", "POLICY-HOLD"):
         if state.get("status") == parked and _is_configuration_park(
             ctx, state, _record_value(snapshot, "park_reason") or state.get("why")
-        ):
+        ) and parked == "NEEDS-PERSON":
             return True
+        if parked == "POLICY-HOLD" and state.get("status") == parked:
+            saved_head = state.get("head")
+            try:
+                info = ctx.pc.pr_info(selected["number"], fresh=True)
+                current_head = ctx.pc.branch_head(info)
+            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a new head
+                return False
+            if (
+                isinstance(saved_head, str)
+                and saved_head
+                and isinstance(current_head, str)
+                and current_head
+                and current_head != saved_head
+            ):
+                return True
         return _park_released(ctx, selected["number"], snapshot)
+    if parked == "STUCK" and state.get("status") == parked:
+        if selected.get("requested") is True:
+            return True
+        saved_head = state.get("stuck_head") or state.get("head")
+        try:
+            info = ctx.pc.pr_info(selected["number"], fresh=True)
+            current_head = ctx.pc.branch_head(info)
+        except Exception:  # noqa: BLE001 -- provider failure cannot confirm a new head
+            return False
+        return (
+            isinstance(saved_head, str)
+            and bool(saved_head)
+            and isinstance(current_head, str)
+            and bool(current_head)
+            and current_head != saved_head
+        )
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
         return None
     if state.get("status") in _HELD:
@@ -2125,7 +2176,7 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (condition not in wakes and condition != "NEEDS-PERSON" and not config_park)
+        or (condition not in wakes and condition not in ("NEEDS-PERSON", "POLICY-HOLD", "STUCK") and not config_park)
         or _record_value(snapshot, "pending_effect")
     ):
         return False
