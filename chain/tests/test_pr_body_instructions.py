@@ -173,6 +173,16 @@ def main():
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
     )
     assert dod._has_fix_brief(inline_html_in_paragraph), "inline HTML in a paragraph hid a visible Fix brief"
+    inline_html_in_quote_paragraph = (
+        "> Preamble\n<span>\ninline marker\n</span>\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+    )
+    assert dod._has_fix_brief(inline_html_in_quote_paragraph), "inline HTML after a quoted paragraph hid a visible Fix brief"
+    inline_html_in_list_paragraph = (
+        "- Preamble\n<span>\ninline marker\n</span>\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+    )
+    assert dod._has_fix_brief(inline_html_in_list_paragraph), "inline HTML after a list paragraph hid a visible Fix brief"
     inline_html_block = (
         "<span>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</span>\n"
     )
