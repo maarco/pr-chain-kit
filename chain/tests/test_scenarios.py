@@ -983,7 +983,7 @@ cf.unlink(); check("tripwire: a deleted file stops", g7.cfg_damage({"a": "1"}, g
 cf.write_text("{not json"); check("tripwire: an unreadable file stops", g7.cfg_damage({"a": "1"}, g7.cfg_snapshot())[0], ["the file is unreadable"])
 cf.write_text(json.dumps(base)); check("tripwire: snapshots hold digests, never values", "k1" in json.dumps(g7.cfg_snapshot()), False)
 
-# the 45-minute fresh-push rule must not block the chain's own fixer pushes (replay 01:46: 813/954/1012 blocked after the tripwire)
+# the fresh-push wait must not block the chain's own fixer pushes (replay 01:46: 813/954/1012 blocked after the tripwire)
 g8 = load_scenario_module("pc8")
 g8.LEDGER = tmp / "ledger8.jsonl"; g8.LEDGER.write_text(json.dumps({"pr": 1, "stage": "push", "head": "abc123"}) + "\n")
 check("chain_pushed: a head the chain pushed", g8.chain_pushed("abc123"), True)
