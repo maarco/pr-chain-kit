@@ -263,6 +263,37 @@ class StageBreakTest(unittest.TestCase):
 
         self.assertEqual(pc.stage_failures.summaries(pc.WORK), [])
 
+    def test_non_machine_event_status_keeps_breaker_state_fail_closed(self):
+        key = pc.stage_failures.failure_key("review", "auth unavailable")
+        breaker_state = {
+            "schema_version": 1,
+            "breakers": {
+                key: {
+                    "key": key,
+                    "stage": "review",
+                    "reason": "auth unavailable",
+                    "reason_display": "auth unavailable",
+                    "broken": False,
+                    "events": [
+                        {"kind": "pr", "number": 799, "at": 100, "status": "PASS"}
+                    ],
+                }
+            },
+        }
+        (pc.WORK / "stage-failures.json").write_text(json.dumps(breaker_state), encoding="utf-8")
+
+        for pr in (800, 801):
+            try:
+                pc.stage_failures.record_failure(
+                    pc.WORK, "review", "auth unavailable", "pr", pr, "ERROR", now=100
+                )
+            except RuntimeError:
+                break
+
+        summaries = pc.stage_failures.summaries(pc.WORK)
+        self.assertTrue(any(row.get("state_invalid") for row in summaries))
+        self.assertFalse(any(row.get("broken") for row in summaries))
+
     def test_clear_write_failure_does_not_downgrade_a_successful_probe(self):
         flow = self.flow()
         flow["end_states"]["RECOVERY-RETRY"] = {"group": "parked"}
