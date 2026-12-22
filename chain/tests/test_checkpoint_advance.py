@@ -86,7 +86,28 @@ class FinalParkCheckpointTest(unittest.TestCase):
 
             self.assertEqual(result.status, "confirmed")
 
+            git("checkout", "--orphan", "unrelated")
+            (repo / "file").write_text("unrelated root")
+            git("add", ".")
+            git("commit", "-qm", "unrelated root")
+            unrelated_head = git("rev-parse", "HEAD")
+            with patch.object(
+                shared_steps, "_verify_final_pr_head", return_value=({}, unrelated_head)
+            ), patch.object(
+                shared_steps,
+                "_checkpoint_workflow_state",
+                return_value={"head": unrelated_head},
+            ), patch.object(
+                shared_steps, "_read_remote_checkpoint", return_value=previous
+            ), patch.object(
+                shared_steps,
+                "_publish_checkpoint_from_worktree",
+                side_effect=AssertionError("unrelated head must not be published"),
+            ):
+                rejected = shared_steps._final_parked_checkpoint(ctx, owner)
 
+            self.assertEqual(rejected.status, "rejected")
+            self.assertIn("cannot be advanced", rejected.detail)
 
 
 if __name__ == "__main__":
