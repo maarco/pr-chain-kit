@@ -2676,18 +2676,17 @@ def _reconcile_dependency_readiness(ctx):
         )
     if policy.get("exclude_assigned", True) and issue.get("assignees"):
         return _release_issue_after_intake_check(ctx, number, f"issue #{number} was assigned before work started")
-    if handoff_retry:
-        return "verified"
-    try:
-        active_pr = next((pr for pr in _open_prs(ctx)
-                          if number in _linked_issue_numbers(ctx, pr, require_repository=True)), None)
-    except Exception as exc:  # noqa: BLE001 -- an unreadable PR list cannot establish exclusive issue work
-        reason = f"issue #{number} active PR ownership could not be verified: {str(exc)[:140]}"
-        return _release_issue_after_intake_check(ctx, number, reason, outcome="error")
-    if active_pr:
-        return _release_issue_after_intake_check(
-            ctx, number, f"issue #{number} already has active PR #{active_pr['number']}"
-        )
+    if not handoff_retry:
+        try:
+            active_pr = next((pr for pr in _open_prs(ctx)
+                              if number in _linked_issue_numbers(ctx, pr, require_repository=True)), None)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable PR list cannot establish exclusive issue work
+            reason = f"issue #{number} active PR ownership could not be verified: {str(exc)[:140]}"
+            return _release_issue_after_intake_check(ctx, number, reason, outcome="error")
+        if active_pr:
+            return _release_issue_after_intake_check(
+                ctx, number, f"issue #{number} already has active PR #{active_pr['number']}"
+            )
 
     if managed:
         add = "status/ready-for-agent" not in names
