@@ -665,6 +665,66 @@ with authority.serialize_resources((resource,)):
             pr["user"] = {"login": "agent[bot]", "type": "Bot"}
             self.assertIsInstance(_find_created_pr({**intent, "app_slug": "agent"}), Confirmed)
 
+    def test_unconfirmed_timeline_post_retries_after_a_day_and_confirms_late_posts(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect, Publisher
+
+        retry_delay_ms = 24 * 60 * 60 * 1000
+        for number, scenario in ((70, "never"), (71, "late"), (72, "recent")):
+            with self.subTest(scenario=scenario):
+                snapshot = self.claim(number)
+                authority = self.hosts[0]
+                now = [1_800_000_000_000]
+                authority._utc_ms_clock = lambda now=now: now[0]
+                rows, sends = [], []
+                url = f"https://github.com/{self.slug}/pull/{number}#issuecomment-{number + 1000}"
+                argv = ["gh", "pr", "comment", str(number), "-R", self.slug,
+                        "--body", "audit started — café"]
+
+                def read(path, pages=False, env=None, *, rows=rows):
+                    if path == "user":
+                        return {"login": "controller"}
+                    self.assertTrue(pages)
+                    return rows
+
+                def send(args, *, scenario=scenario, sends=sends, rows=rows, url=url):
+                    body = Path(args[args.index("--body-file") + 1]).read_text()
+                    sends.append(body)
+                    if len(sends) == 1:
+                        raise ConnectionError("reply lost")
+                    if scenario == "never":
+                        rows.append({"user": {"login": "controller"}, "body": body, "html_url": url})
+                        return subprocess.CompletedProcess(args, 0, url + "\n", "")
+                    raise AssertionError("a confirmed or recent post must not be resent")
+
+                publisher = Publisher(authority, snapshot)
+                with self.assertRaises(PendingEffect):
+                    shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                            operation_id=f"timeline-{number}", read=read)
+                pending = authority.read(snapshot.record.resource).record.pending_effect
+                self.assertEqual(pending["started_at_utc_ms"], now[0])
+                self.assertEqual(pending["details"]["body"], "audit started — café")
+
+                if scenario == "never":
+                    now[0] += retry_delay_ms
+                    receipt = shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                                      operation_id=f"timeline-{number}", read=read)
+                    self.assertEqual(receipt.stdout.strip(), url)
+                    self.assertEqual(len(sends), 2)
+                    self.assertEqual(len(rows), 1)
+                elif scenario == "late":
+                    rows.append({"user": {"login": "controller"}, "body": sends[0], "html_url": url})
+                    receipt = shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                                      operation_id=f"timeline-{number}", read=read)
+                    self.assertEqual(receipt.stdout.strip(), url)
+                    self.assertEqual(len(sends), 1)
+                else:
+                    now[0] += retry_delay_ms - 1
+                    with self.assertRaises(PendingEffect):
+                        shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                                operation_id=f"timeline-{number}", read=read)
+                    self.assertEqual(len(sends), 1)
+
     def test_scout_issue_and_gate_comment_recover_receipts_after_lost_reply(self):
         from unittest.mock import patch
 
