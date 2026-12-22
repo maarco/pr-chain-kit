@@ -5,7 +5,8 @@
       "do": "stop_file",
       "next": {
         "stop": "STOPPED",
-        "go": "start_run"
+        "go": "start_run",
+        "stage_broken": "STAGE-BROKEN"
       },
       "settings": {
         "enabled": true
@@ -1219,6 +1220,12 @@
     "RECOVERY-RETRY": {
       "group": "waiting",
       "exit_by": "automatic retry after connectivity or safe reconciliation"
+    },
+    "STAGE-BROKEN": {
+      "group": "parked",
+      "means": "a shared machine failure paused this workflow stage",
+      "then": "one item is retried after the delay; success resumes waiting items",
+      "exit_by": "the shared stage failure circuit breaker or a manual retry"
     },
     "WAITING-PR": {
       "group": "waiting",
