@@ -1277,6 +1277,44 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
 
         self.assertEqual(claimed, [2, 1, 3])
 
+    def test_auto_worker_claim_loss_continues_to_next_ranked_pr(self):
+        self.add_pr(1, "low")
+        self.add_pr(2, "high")
+        self.add_pr(3, "low")
+        self.pc.NO_BUILD.touch()
+        self.pc.DRY = False
+        workers = [
+            SimpleNamespace(
+                pc=self.pc,
+                shared=SimpleNamespace(**vars(self.ctx.shared)),
+                external_entry="auto",
+                external_context={},
+                node="shared_select",
+            )
+            for _ in range(3)
+        ]
+        choices = [shared_steps._choose(worker) for worker in workers]
+        self.assertEqual([choice["number"] for choice in choices], [2, 2, 2])
+        for worker, choice in zip(workers, choices):
+            with patch.object(shared_steps, "_register_environment"), patch.object(
+                shared_steps, "_choose", return_value=choice
+            ):
+                self.assertEqual(shared_steps.shared_select(worker, {}), "pr")
+
+        attempts = []
+        outcomes = iter(("acquired", "unavailable", "acquired"))
+
+        def acquire(_ctx, kind, number):
+            attempts.append((kind, number))
+            return next(outcomes)
+
+        with patch.object(shared_steps, "_acquire", side_effect=acquire):
+            self.assertEqual(shared_steps.shared_claim(workers[0], {}), "pr_acquired")
+            self.assertEqual(shared_steps.shared_claim(workers[1], {}), "pr_acquired")
+
+        self.assertEqual(attempts, [("pr", 2), ("pr", 2), ("pr", 1)])
+        self.assertEqual(workers[1].shared.selected["number"], 1)
+
     def test_auto_selector_keeps_claim_read_errors_on_fallback(self):
         self.add_pr(1, "low")
         self.add_pr(2, "low")
