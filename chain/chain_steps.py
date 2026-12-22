@@ -116,8 +116,8 @@ def pr_open(ctx, args):
 
 def lift_or_release(ctx, args):
     pc, pr, prev, fh = ctx.pc, ctx.pr, ctx.prev, ctx.first_head
-    if not pc.DRY and prev.get("chain_label") == pc.NEEDS_PERSON_LABEL:
-        # owner_reason hands this PR out only after a person removed chain/needs-person (or a retry cap's head moved): start over
+    if not pc.DRY and (prev.get("status") == "NEEDS-PERSON" or prev.get("chain_label") == pc.NEEDS_PERSON_LABEL):
+        # a NEEDS-PERSON start passed the claim gate's release; a retry cap's head moved: start over
         fresh = (dict(retries={}, rest_total=0, rests={}, redesigns=0, stuck_lifts=0, stuck_head="")
                  if prev.get("status") == "NEEDS-PERSON" else dict(retries={}))
         pc.set_state(pr, **fresh)
