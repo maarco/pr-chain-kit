@@ -57,6 +57,15 @@ class SharedIntakeTest(unittest.TestCase):
                 self.assertIsNone(shared_steps._choose(self.ctx))
                 self.assertEqual(self.label_updates, [])
 
+    def test_default_workflow_keeps_approval_hold_on_managed_issue(self):
+        workflow_path = Path(__file__).resolve().parents[2] / "docs/specs/github-coordination/proposed/workflow.json"
+        settings = json.loads(workflow_path.read_text())["nodes"]["shared_pick_issue"]["settings"]
+        self.pick.update(settings)
+        self.add_issue(671, "status/dependency-managed", "status/blocked-by-dependency", "status/needs-approval")
+        self.blockers[671] = []
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
     def test_dependency_managed_issue_is_eligible_when_its_blocker_closes(self):
         self.add_issue(671, "managed", "dependency-blocked")
         self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
