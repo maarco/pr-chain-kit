@@ -16,8 +16,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from pr_chain_kit import updates
 sys.path.insert(0, str(ROOT / "chain"))
-import config as chain_config
-assert chain_config.Cfg().updates_enabled is False, "automatic updates must default off"
 
 
 def archive(version="0.2.0", *, complete=True, missing=None, without=None):
@@ -98,7 +96,10 @@ def race_worker(root, release, barrier, calls):
     updates.update(pathlib.Path(root))
 
 
-def main():
+def _run_tests():
+    import config as chain_config
+    assert chain_config.Cfg().updates_enabled is False, "automatic updates must default off"
+
     with tarfile.open(fileobj=io.BytesIO(archive())) as release:
         release_files = release.getnames()
     assert (
@@ -210,6 +211,19 @@ def main():
     else:
         os.environ["PR_CHAIN_CONFIG"] = old_config
     print("updates: install/default-off/no-release/offline/verification rollback/interrupted activation/race/data preservation: ok")
+
+
+def main():
+    old_config_home = os.environ.get("XDG_CONFIG_HOME")
+    with tempfile.TemporaryDirectory(prefix="pr-chain-test-config-") as config_home:
+        os.environ["XDG_CONFIG_HOME"] = config_home
+        try:
+            _run_tests()
+        finally:
+            if old_config_home is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old_config_home
 
 
 if __name__ == "__main__":
