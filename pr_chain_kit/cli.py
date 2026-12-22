@@ -263,8 +263,8 @@ def init(args):
                  ('authors = ["you", "your-bot"]', f"authors = {q([author, merger])}"), ('trusted = ["you"]', f"trusted = {q([author])}"),
                  ('merger = "your-bot"', f"merger = {json.dumps(merger, ensure_ascii=False)}"),
                  ('approver_of = { "your-bot" = "you" }',
-                  f"approver_of = {{ {json.dumps(merger, ensure_ascii=False)} = {json.dumps(author, ensure_ascii=False)}, "
-                  f"{json.dumps(author, ensure_ascii=False)} = {json.dumps(merger, ensure_ascii=False)} }}"),
+                  (f"approver_of = {{ {json.dumps(merger, ensure_ascii=False)} = {json.dumps(author, ensure_ascii=False)}, "
+                   f"{json.dumps(author, ensure_ascii=False)} = {json.dumps(merger, ensure_ascii=False)} }}")),
                  ('checks = ["ci/tests"]', f"checks = {json.dumps(checks, ensure_ascii=False)}"),
                  ('models_file = ""  ', f"models_file = {json.dumps(str(USER_CFG.parent / 'models.json'), ensure_ascii=False)}  "),
                  ('# daily_token_cap = 500000', 'daily_token_cap = 500000')):
