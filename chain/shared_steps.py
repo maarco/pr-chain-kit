@@ -2602,6 +2602,8 @@ def _acquire(ctx, kind, number):
         "snapshot": snapshot,
         "fresh": True,
     }
+    if getattr(ctx, "why", "").endswith(" was claimed by another worker"):
+        ctx.why = ""
     return "acquired"
 
 
