@@ -8,6 +8,8 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -51,6 +53,38 @@ class RetryFamily(unittest.TestCase):
                 self.info["headRefOid"] = retry.NEW_HEAD
                 self.assertTrue(self._wake(state)[0], f"{state}: a moved head did not wake the PR")
                 self.info["headRefOid"] = retry.OLD_HEAD
+
+    def test_stage_broken_waits_for_its_breaker_probe(self):
+        key = "a" * 16
+        condition = f"stage-break:{key}"
+        state = {
+            "status": "STAGE-BROKEN",
+            "head": retry.OLD_HEAD,
+            "stage_failure_key": key,
+            "stage_failure_stage": "review",
+        }
+        snapshot = retry.make_parked_snapshot(condition)
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": state}},
+        )
+        selected = {"kind": "pr", "number": retry.PR, "requested": False}
+        self.info["headRefOid"] = retry.NEW_HEAD
+        self.pc.stage_failure_resume_decision = Mock(
+            return_value={"allowed": False, "cleared": False, "probe": False}
+        )
+
+        with patch.object(retry.shared_steps, "_read_remote_checkpoint", return_value=remote):
+            self.assertEqual(retry.shared_steps._wake_satisfied(self.ctx, selected, snapshot), (True, False))
+            self.assertFalse(retry.shared_steps._resting_claim_wake_satisfied(self.ctx, selected, snapshot))
+
+            self.pc.stage_failure_resume_decision.return_value = {
+                "allowed": True,
+                "cleared": False,
+                "probe": True,
+            }
+            self.assertEqual(retry.shared_steps._wake_satisfied(self.ctx, selected, snapshot), (True, True))
+            self.assertTrue(retry.shared_steps._resting_claim_wake_satisfied(self.ctx, selected, snapshot))
 
 
     @unittest.expectedFailure  # known bug, issue 639: the wake rule does not wake a claim parked at CI-HEAD-MOVED on a new head
