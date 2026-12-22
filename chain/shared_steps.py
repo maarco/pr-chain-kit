@@ -2670,6 +2670,7 @@ def _reconcile_dependency_readiness(ctx):
     managed_label = policy.get("dependency_managed_label", "status/dependency-managed")
     dependency_blocked_label = policy.get("dependency_blocked_label", "status/blocked-by-dependency")
     managed = managed_label in names
+    readiness_managed = managed and dependency_blocked_label in names
     blocked = set(policy.get("blocked_labels", getattr(ctx.pc, "BLOCK_LABELS", ()))) & names
     dependency_blocked_is_general_hold = any(
         label.casefold() == dependency_blocked_label.casefold()
@@ -2695,7 +2696,7 @@ def _reconcile_dependency_readiness(ctx):
                 ctx, number, f"issue #{number} already has active PR #{active_pr['number']}"
             )
 
-    if managed:
+    if readiness_managed:
         add = "status/ready-for-agent" not in names
         remove = dependency_blocked_label in names
         if add or remove:
