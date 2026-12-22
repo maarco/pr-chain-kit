@@ -1591,7 +1591,7 @@ def _has_repro(ctx, issue):
     if "bug" not in _label_names(issue):
         return True
     number = issue["number"]
-    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=300,
+    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
                                   project=lambda data: {"body": data.get("body")})["body"]
     if _REPRO.search(body or ""):
         return True
