@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+from bisect import bisect_right
 import hashlib
 import json
 import os
@@ -655,6 +656,91 @@ def _strip_container_code(text: str) -> str:
     return "".join(visible)
 
 
+def _strip_inline_code_and_comments(text: str) -> str:
+    """Hide complete inline code spans and HTML comments without regex backtracking."""
+    runs: list[tuple[int, int]] = []
+    runs_by_length: dict[int, list[tuple[int, int]]] = {}
+    index = 0
+    while index < len(text):
+        if text[index] != "`":
+            index += 1
+            continue
+        start = index
+        while index < len(text) and text[index] == "`":
+            index += 1
+        run = (start, index)
+        runs.append(run)
+        runs_by_length.setdefault(index - start, []).append(run)
+
+    run_starts = [start for start, _ in runs]
+    visible = list(text)
+    block_boundary = re.compile(
+        r"\n[ \t]*\n|"
+        r"\n(?: {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|>|<(?:[A-Za-z/!?])|"
+        r"(?:[*+-]|\d{1,9}[.)])[ \t])| {4,}|\t)",
+        re.MULTILINE,
+    )
+
+    def mask(start: int, end: int) -> None:
+        for position in range(start, end):
+            if text[position] != "\n":
+                visible[position] = " "
+
+    cursor = 0
+    run_index = 0
+    while cursor < len(text):
+        comment_start = text.find("<!--", cursor)
+        tick_start = runs[run_index][0] if run_index < len(runs) else -1
+        if comment_start >= 0 and (tick_start < 0 or comment_start < tick_start):
+            slash_count = 0
+            slash = comment_start - 1
+            while slash >= 0 and text[slash] == "\\":
+                slash_count += 1
+                slash -= 1
+            if slash_count % 2:
+                cursor = comment_start + len("<!--")
+                continue
+            comment_end = text.find("-->", comment_start + len("<!--"))
+            end = len(text) if comment_end < 0 else comment_end + len("-->")
+            mask(comment_start, end)
+            cursor = end
+            run_index = bisect_right(run_starts, end - 1)
+            continue
+
+        if tick_start < 0:
+            break
+        start, tick_end = runs[run_index]
+        if start < cursor:
+            run_index += 1
+            continue
+        slash_count = 0
+        slash = start - 1
+        while slash >= 0 and text[slash] == "\\":
+            slash_count += 1
+            slash -= 1
+        if slash_count % 2:
+            cursor = tick_end
+            run_index += 1
+            continue
+
+        same_length_runs = runs_by_length[tick_end - start]
+        close_index = bisect_right(same_length_runs, (start, len(text) + 1))
+        if close_index >= len(same_length_runs):
+            cursor = tick_end
+            run_index += 1
+            continue
+        close_start, close_end = same_length_runs[close_index]
+        if block_boundary.search(text, tick_end, close_start):
+            cursor = tick_end
+            run_index += 1
+            continue
+        mask(start, close_end)
+        cursor = close_end
+        run_index = bisect_right(run_starts, close_end - 1)
+
+    return "".join(visible)
+
+
 def _has_fix_brief(text: str) -> bool:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = _strip_container_code(text)
@@ -673,9 +759,7 @@ def _has_fix_brief(text: str) -> bool:
         r"tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t/>]|$)|"
         r"<\?|<![A-Z]|<!\[CDATA\[)[^\n]*"
         r"|(?P<generic_html_tag></?[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[^>\n]*)?[ \t]*/?>)[ \t]*)"
-        r"(?:\n(?:(?!^[ \t]*$)[^\n]*(?:\n|\Z))*)?))|"
-        r"(?<!`)(?P<ticks>`+)(?:(?!(?P=ticks)).)*?(?<!`)(?P=ticks)(?!`)|"
-        r"(?P<comment><!--.*?(?:-->|\Z))"
+        r"(?:\n(?:(?!^[ \t]*$)[^\n]*(?:\n|\Z))*)?))"
     )  # only Markdown-visible lines can satisfy the brief
     visible: list[str] = []
     cursor = 0
@@ -707,40 +791,18 @@ def _has_fix_brief(text: str) -> bool:
             if context_line.strip() and not context_line_starts_block:
                 scan = match.end("generic_html_tag")
                 continue
-        ticks = match.group("ticks")
-        is_comment = match.group("comment") is not None
-        delimiter_length = len(ticks) if ticks else len("<!--") if is_comment else 0
         if match.group("fenced") and match.group("fence_char") == "`":
             fence_end = match.start("fence") + len(match.group("fence"))
             opener_end = text.find("\n", fence_end, match.end())
             if opener_end >= 0 and "`" in text[fence_end:opener_end]:
                 scan = fence_end
                 continue
-        if ticks:
-            inline_body = match.group(0)[len(ticks) :]
-            crosses_block = re.search(r"\r?\n[ \t]*\r?\n", inline_body) or re.search(
-                r"(?m)\r?\n(?: {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|>|<(?:[A-Za-z/!?])|"
-                r"(?:[*+-]|\d{1,9}[.)])[ \t])| {4,}|\t)",
-                inline_body,
-            )
-            if crosses_block:
-                scan = match.start() + len(ticks)
-                continue
-        if delimiter_length:
-            slash_count = 0
-            slash = match.start() - 1
-            while slash >= 0 and text[slash] == "\\":
-                slash_count += 1
-                slash -= 1
-            if slash_count % 2:
-                scan = match.start() + delimiter_length
-                continue
         visible.append(text[cursor : match.start()])
         visible.append("\n" * match.group(0).count("\n"))
         cursor = match.end()
         scan = cursor
     visible.append(text[cursor:])
-    text = "".join(visible)
+    text = _strip_inline_code_and_comments("".join(visible))
     heading = re.search(r"(?im)^ {0,3}(?P<level>#{1,6})[ \t]+fix brief[ \t]*:?[ \t]*$", text)
     if not heading:
         return False
