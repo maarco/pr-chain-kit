@@ -764,6 +764,122 @@ with authority.serialize_resources((resource,)):
                     ["pr", "merge", "34", "-R", self.slug, "--merge", "--match-head-commit", head], {}, base="main")
             self.assertEqual(send.call_count, 1)
 
+    def test_landing_merge_cli_refusal_clears_and_allows_new_head_retry(self):
+        from unittest.mock import patch
+
+        import github
+        from shared_landing import run
+        from shared_publisher import Publisher
+
+        snap = self.claim(34)
+        publisher = Publisher(self.hosts[0], snap)
+        first_head, next_head = "a" * 40, "b" * 40
+        args = ["pr", "merge", "34", "-R", self.slug, "--merge", "--match-head-commit", first_head]
+        refusal = (f"X Pull request {self.slug}#34 is not mergeable: the head branch is not up to date "
+                   "with the base branch.")
+        merge_calls = []
+        current_head = [first_head]
+        merged = [False]
+
+        def gh_run(command, **_kwargs):
+            if command[:2] == ["pr", "merge"]:
+                merge_calls.append(command)
+                if len(merge_calls) == 1:
+                    return subprocess.CompletedProcess(command, 1, "", refusal)
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if command[:2] == ["api", f"repos/{self.slug}/pulls/34"]:
+                return subprocess.CompletedProcess(command, 0, json.dumps({
+                    "base": {"ref": "main"}, "head": {"sha": current_head[0]},
+                    "merged": merged[0], "state": "open" if not merged[0] else "closed",
+                }), "")
+            raise AssertionError(command)
+
+        with (
+            patch.object(github, "guard_for"),
+            patch.object(github, "run", side_effect=gh_run),
+            self.assertRaises(github.GitHubError),
+        ):
+            run(publisher, self.slug, 34, first_head, "merger", args, {}, base="main")
+        self.assertIsNone(self.hosts[0].read(snap.record.resource).record.pending_effect)
+        current_head[0] = next_head
+        merged[0] = True
+        next_args = [*args[:-1], next_head]
+        with patch.object(github, "guard_for"), patch.object(github, "run", side_effect=gh_run):
+            result = run(publisher, self.slug, 34, next_head, "merger", next_args, {}, base="main")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(merge_calls), 2)
+
+    def test_pending_merge_clears_when_open_pr_head_changes(self):
+        from unittest.mock import patch
+
+        import github
+        from shared_landing import run
+        from shared_publisher import Publisher
+
+        snap = self.claim(35)
+        publisher = Publisher(self.hosts[0], snap)
+        head = "a" * 40
+        args = ["pr", "merge", "35", "-R", self.slug, "--merge", "--match-head-commit", head]
+
+        def gh_run(command, **_kwargs):
+            if command[:2] == ["pr", "merge"]:
+                raise ConnectionError("connection reset")
+            if command[:2] == ["api", f"repos/{self.slug}/pulls/35"]:
+                return subprocess.CompletedProcess(command, 0, json.dumps({
+                    "base": {"ref": "main"}, "head": {"sha": "b" * 40},
+                    "merged": False, "state": "open",
+                }), "")
+            raise AssertionError(command)
+
+        with (
+            patch.object(github, "guard_for"),
+            patch.object(github, "run", side_effect=gh_run),
+            self.assertRaises(github.GitHubError),
+        ):
+            run(publisher, self.slug, 35, head, "merger", args, {}, base="main")
+
+        self.assertIsNone(self.hosts[0].read(snap.record.resource).record.pending_effect)
+
+    def test_pending_merge_stays_unknown_after_disconnect_or_server_error(self):
+        from unittest.mock import patch
+
+        import github
+        from shared_landing import run
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+        from shared_publisher import Publisher
+
+        for number, failure in (
+            (36, ConnectionError("connection reset")),
+            (37, subprocess.CompletedProcess([], 1, "", "HTTP 500 Internal Server Error")),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                snap = self.claim(number)
+                publisher = Publisher(self.hosts[0], snap)
+                head = "a" * 40
+                args = ["pr", "merge", str(number), "-R", self.slug, "--merge", "--match-head-commit", head]
+
+                def gh_run(command, *, failure=failure, number=number, head=head, **_kwargs):
+                    if command[:2] == ["pr", "merge"]:
+                        if isinstance(failure, Exception):
+                            raise failure
+                        return failure
+                    if command[:2] == ["api", f"repos/{self.slug}/pulls/{number}"]:
+                        return subprocess.CompletedProcess(command, 0, json.dumps({
+                            "base": {"ref": "main"}, "head": {"sha": head},
+                            "merged": False, "state": "open",
+                        }), "")
+                    raise AssertionError(command)
+
+                with (
+                    patch.object(github, "guard_for"),
+                    patch.object(github, "run", side_effect=gh_run),
+                    self.assertRaises(PublisherPendingEffect),
+                ):
+                    run(publisher, self.slug, number, head, "merger", args, {}, base="main")
+
+                self.assertIsNotNone(self.hosts[0].read(snap.record.resource).record.pending_effect)
+
     def test_batch_land_helper_checks_every_member_and_the_batch_head(self):
         from types import SimpleNamespace
         from unittest.mock import patch
