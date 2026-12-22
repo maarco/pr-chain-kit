@@ -18,8 +18,9 @@ import subprocess
 import sys
 
 root = pathlib.Path(__file__).resolve().parents[2]
-readme = (root / "README.md").read_text()
-docs = readme + (root / "docs/OPERATOR.md").read_text()
+readme = re.sub(r"<!--.*?-->", "", (root / "README.md").read_text(), flags=re.DOTALL)
+operator = re.sub(r"<!--.*?-->", "", (root / "docs/OPERATOR.md").read_text(), flags=re.DOTALL)
+docs = readme + operator
 fails = []
 
 
@@ -28,6 +29,42 @@ def check(name, got, want):
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": got {got!r}, want {want!r}"))
     if not ok:
         fails.append(name)
+
+
+def assigned_value(function, name):
+    for statement in function.body:
+        if not isinstance(statement, ast.Assign):
+            continue
+        if any((isinstance(target, ast.Name) and target.id == name)
+               or (isinstance(target, ast.Attribute) and target.attr == name)
+               for target in statement.targets):
+            return statement.value
+    return None
+
+
+def land_default(expression, key):
+    if expression is None:
+        return None
+    call = next((node for node in ast.walk(expression)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                 and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
+                 and node.func.value.id == "land" and node.args
+                 and isinstance(node.args[0], ast.Constant) and node.args[0].value == key), None)
+    if call is None:
+        return None
+    if len(call.args) > 1:
+        try:
+            return ast.literal_eval(call.args[1])
+        except (ValueError, TypeError):
+            return None
+    if key == "batch_branch_prefix":
+        fallback = next((node.values[-1] for node in ast.walk(expression)
+                         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) and node.values), None)
+        try:
+            return ast.literal_eval(fallback) if fallback is not None else None
+        except (ValueError, TypeError):
+            return None
+    return None
 
 
 def workflow_run_script(workflow, name):
@@ -110,11 +147,28 @@ if layout:
           sorted(required_nested - set(layout_paths)), [])
 
 kit_cli = (root / "pr_chain_kit/cli.py").read_text()
-kit_dispatch = re.search(r"^SCRIPTS = \{([^}]*)\}", kit_cli, re.MULTILINE)
+kit_tree = ast.parse(kit_cli)
+kit_dispatch = next((node.value for node in kit_tree.body if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == "SCRIPTS" for target in node.targets)), None)
 check("found the kit command dispatch table", kit_dispatch is not None, True)
-if layout and kit_dispatch:
-    kit_commands = set(re.findall(r'"([^"]+)"\s*:', kit_dispatch.group(1)))
-    kit_commands.update(re.findall(r'^\s+if cmd == "([^"]+)":', kit_cli, re.MULTILINE))
+if layout and kit_dispatch is not None:
+    try:
+        dispatch_map = ast.literal_eval(kit_dispatch)
+    except (ValueError, TypeError):
+        dispatch_map = None
+    check("kit command dispatch table is a literal map", isinstance(dispatch_map, dict), True)
+    kit_commands = set(dispatch_map) if isinstance(dispatch_map, dict) else set()
+    kit_main = next((node for node in kit_tree.body
+                     if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
+    check("found the kit CLI main function", kit_main is not None, True)
+    if kit_main:
+        for statement in kit_main.body:
+            if (isinstance(statement, ast.If) and isinstance(statement.test, ast.Compare)
+                    and isinstance(statement.test.left, ast.Name) and statement.test.left.id == "cmd"
+                    and len(statement.test.ops) == 1 and isinstance(statement.test.ops[0], ast.Eq)
+                    and len(statement.test.comparators) == 1 and isinstance(statement.test.comparators[0], ast.Constant)
+                    and isinstance(statement.test.comparators[0].value, str)):
+                kit_commands.add(statement.test.comparators[0].value)
     kit_listing = re.search(r"^pr_chain_kit/\s+the `pr-chain` command \(([^;]*);",
                             layout.group(1), re.MULTILINE)
     check("found README kit command list", kit_listing is not None, True)
@@ -149,12 +203,28 @@ if non_claude:
 
 # ---- rule 3: every reviewer sandbox backend the chain can use is named in README.md
 cli = (root / "bin/pr-chain").read_text()
-policy = re.search(r"READ_ONLY_POLICY\s*=\s*\((.*?)\)\n", cli, re.DOTALL)
+cli_tree = ast.parse(cli)
+config_source = (root / "chain/config.py").read_text()
+config_tree = ast.parse(config_source)
+cfg_class = next((node for node in config_tree.body
+                  if isinstance(node, ast.ClassDef) and node.name == "Cfg"), None)
+cfg_load = next((node for node in cfg_class.body
+                 if isinstance(node, ast.FunctionDef) and node.name == "load"), None) if cfg_class else None
+policy_assignment = next((node for node in cli_tree.body if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "READ_ONLY_POLICY"
+                                  for target in node.targets)), None)
+policy = policy_assignment.value if policy_assignment else None
 check("found READ_ONLY_POLICY in bin/pr-chain", policy is not None, True)
-if policy:
-    backends = re.findall(r'shutil\.which\("([^"]+)"\)', policy.group(1))
-    if "post-run-clean-check" in policy.group(1):
-        backends.append("post-run clean-worktree check")
+if policy is not None:
+    backends = []
+    for node in ast.walk(policy):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "which"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "shutil"
+                and node.args and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            backends.append(node.args[0].value)
+        if isinstance(node, ast.Constant) and node.value == "post-run-clean-check-v1":
+            backends.append("post-run clean-worktree check")
     check("found the reviewer sandbox backends", bool(backends), True)
     flat_readme = " ".join(readme.split())
     reviewer_claim = re.search(r"^.*Reviewers run under.*$", readme, re.MULTILINE)
@@ -165,48 +235,90 @@ if policy:
             documented_backends.add("post-run clean-worktree check")
         check("README sandbox backends match READ_ONLY_POLICY",
               sorted(set(backends) ^ documented_backends), [])
-    config_source = (root / "chain/config.py").read_text()
-    sandbox_default = re.search(r'self\.require_sandbox = bool\(agent\.get\("require_sandbox", (True|False)\)\)',
-                                config_source)
-    fallback = re.search(r"if not sandbox and not bwrap:\s+if not CFG\.require_sandbox:\s+return cmd\b.*?"
-                         r"\s+raise RuntimeError\(", cli, re.DOTALL)
-    requires_sandbox_without_backend = (fallback is not None and sandbox_default is not None
-                                        and sandbox_default.group(1) == "True")
+    sandbox_assignment = assigned_value(cfg_load, "require_sandbox") if cfg_load else None
+    sandbox_default = None
+    if (isinstance(sandbox_assignment, ast.Call) and isinstance(sandbox_assignment.func, ast.Name)
+            and sandbox_assignment.func.id == "bool" and sandbox_assignment.args
+            and isinstance(sandbox_assignment.args[0], ast.Call)
+            and isinstance(sandbox_assignment.args[0].func, ast.Attribute)
+            and sandbox_assignment.args[0].func.attr == "get" and len(sandbox_assignment.args[0].args) > 1):
+        try:
+            sandbox_default = ast.literal_eval(sandbox_assignment.args[0].args[1])
+        except (ValueError, TypeError):
+            pass
+    readonly_function = next((node for node in cli_tree.body
+                              if isinstance(node, ast.FunctionDef) and node.name == "readonly_agent_command"), None)
+    outer_fallback = next((statement for statement in readonly_function.body
+                           if isinstance(statement, ast.If) and isinstance(statement.test, ast.BoolOp)
+                           and isinstance(statement.test.op, ast.And) and len(statement.test.values) == 2
+                           and all(isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not)
+                                   and isinstance(value.operand, ast.Name)
+                                   for value in statement.test.values)
+                           and [value.operand.id for value in statement.test.values] == ["sandbox", "bwrap"]),
+                          None) if readonly_function else None
+    inner_fallback = next((statement for statement in outer_fallback.body
+                           if isinstance(statement, ast.If) and isinstance(statement.test, ast.UnaryOp)
+                           and isinstance(statement.test.op, ast.Not)
+                           and isinstance(statement.test.operand, ast.Attribute)
+                           and statement.test.operand.attr == "require_sandbox"
+                           and isinstance(statement.test.operand.value, ast.Name)
+                           and statement.test.operand.value.id == "CFG"), None) if outer_fallback else None
+    returns_command = (inner_fallback is not None and any(
+        isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name)
+        and statement.value.id == "cmd" for statement in inner_fallback.body))
+    raises_runtime_error = (outer_fallback is not None and any(
+        isinstance(statement, ast.Raise) and isinstance(statement.exc, ast.Call)
+        and isinstance(statement.exc.func, ast.Name) and statement.exc.func.id == "RuntimeError"
+        for statement in outer_fallback.body))
+    requires_sandbox_without_backend = (returns_command and raises_runtime_error and sandbox_default is True)
     check("found source require_sandbox fallback behavior", requires_sandbox_without_backend, True)
     table_claim = "Set this to `false` only when neither is installed" in flat_readme
     paragraph_claim = "When neither is installed they refuse to start unless `[agent] require_sandbox = false`" \
         in flat_readme
     check("README sandbox fallback claim matches source",
           requires_sandbox_without_backend and table_claim and paragraph_claim, True)
-    template = " ".join((root / "pr-chain.toml").read_text().split())
+    template_source = (root / "pr-chain.toml").read_text()
+    agent_section = re.search(r"(?ms)^\[agent\]\s*\n(.*?)(?=^\[|\Z)", template_source)
+    check("found the agent config template section", agent_section is not None, True)
+    agent_lines = agent_section.group(1).splitlines() if agent_section else []
+    sandbox_setting_line = next((index for index, line in enumerate(agent_lines)
+                                 if re.match(r"^require_sandbox\s*=", line)), None)
+    check("found the require_sandbox template setting", sandbox_setting_line is not None, True)
+    template_comment = (" ".join(agent_lines[max(0, sandbox_setting_line - 3):sandbox_setting_line])
+                        if sandbox_setting_line is not None else "")
     template_claim = "Without either they refuse to start unless this is false; then only the post-run clean-worktree" \
-        in template
+        in template_comment
     check("config template sandbox fallback claim matches source",
           requires_sandbox_without_backend and template_claim, True)
     sandbox_tools = {backend for backend in backends if backend != "post-run clean-worktree check"}
-    config_comment = re.search(r"self\.require_sandbox = .*?# (.*)", config_source)
-    check("found the config require_sandbox comment", config_comment is not None, True)
-    template_comment = " ".join((root / "pr-chain.toml").read_text().split())
+    config_comment = (config_source.splitlines()[sandbox_assignment.lineno - 1].partition("#")[2]
+                      if sandbox_assignment is not None and "#" in
+                      config_source.splitlines()[sandbox_assignment.lineno - 1] else "")
+    check("found the config require_sandbox comment", bool(config_comment), True)
     if config_comment:
         check("chain/config.py comment names each reviewer sandbox backend",
-              sorted(backend for backend in sandbox_tools if backend not in config_comment.group(1)), [])
+              sorted(backend for backend in sandbox_tools if backend not in config_comment), [])
     check("config template names each reviewer sandbox backend",
           sorted(backend for backend in sandbox_tools if backend not in template_comment), [])
 
 # ---- rule 4: the README [land] defaults match chain/config.py
-cfg = (root / "chain/config.py").read_text()
+land_mode = land_default(assigned_value(cfg_load, "land_mode") if cfg_load else None, "mode")
+max_base_age = land_default(assigned_value(cfg_load, "age") if cfg_load else None, "max_base_age_hours")
+batch_prefix = land_default(assigned_value(cfg_load, "batch_branch_prefix") if cfg_load else None,
+                            "batch_branch_prefix")
 defaults = {
-    "mode": re.search(r'land\.get\("mode", "([^"]+)"\)', cfg),
-    "max_base_age_hours": re.search(r'land\.get\("max_base_age_hours", (\d+)\)', cfg),
-    "batch_branch_prefix": re.search(r'land\.get\("batch_branch_prefix"\) or "([^"]+)"', cfg),
+    "mode": land_mode,
+    "max_base_age_hours": max_base_age,
+    "batch_branch_prefix": batch_prefix,
 }
-check("found the [land] defaults in chain/config.py", sorted(k for k, m in defaults.items() if m is None), [])
+check("found the [land] defaults in chain/config.py", sorted(k for k, value in defaults.items() if value is None), [])
 land_table = re.search(r"^\| `\[land\]` key \| Default \| Meaning \|\n\| --- \| --- \| --- \|\n((?:\|.*\n)+)",
                        readme, re.MULTILINE)
 check("found the README [land] defaults table", land_table is not None, True)
-if land_table and all(defaults.values()):
+if land_table and all(value is not None for value in defaults.values()):
     rows = dict(re.findall(r"^\| `([a-z_]+)` \| `([^`]+)` \|", land_table.group(1), re.MULTILINE))
-    expected = {k: (m.group(1) if k == "max_base_age_hours" else f'"{m.group(1)}"') for k, m in defaults.items()}
+    expected = {key: str(value) if key == "max_base_age_hours" else f'"{value}"'
+                for key, value in defaults.items()}
     check("README [land] defaults match chain/config.py",
           sorted(k for k in expected if rows.get(k) != expected[k]), [])
 
@@ -254,34 +366,36 @@ if tests:
 issues = re.search(r"^## Issues\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILINE)
 check("found the README Issues section", issues is not None, True)
 if issues:
-    cli_tree = ast.parse(cli)
     supported_commands = set()
-    for node in ast.walk(cli_tree):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "add_parser" and node.args and isinstance(node.args[0], ast.Constant)):
-            if isinstance(node.args[0].value, str):
-                supported_commands.add(node.args[0].value)
-        if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
-            continue
-        parser_uses_loop_name = any(
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Attribute)
-            and call.func.attr == "add_parser"
-            and call.args
-            and isinstance(call.args[0], ast.Name)
-            and call.args[0].id == node.target.id
-            for call in ast.walk(node)
-        )
-        if parser_uses_loop_name and isinstance(node.iter, (ast.Tuple, ast.List)):
-            supported_commands.update(
-                item.value for item in node.iter.elts
-                if isinstance(item, ast.Constant) and isinstance(item.value, str)
-            )
+    main_function = next((node for node in cli_tree.body
+                          if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
+    check("found the pr-chain CLI main function", main_function is not None, True)
+    if main_function:
+        for statement in main_function.body:
+            if isinstance(statement, ast.For) and isinstance(statement.target, ast.Name):
+                for child in statement.body:
+                    call = child.value if isinstance(child, (ast.Assign, ast.Expr)) else None
+                    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                            and call.func.attr == "add_parser" and call.args
+                            and isinstance(call.args[0], ast.Name)
+                            and call.args[0].id == statement.target.id
+                            and isinstance(statement.iter, (ast.Tuple, ast.List))):
+                        supported_commands.update(
+                            item.value for item in statement.iter.elts
+                            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+                        )
+            call = statement.value if isinstance(statement, (ast.Assign, ast.Expr)) else None
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "add_parser" and call.args
+                    and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)):
+                supported_commands.add(call.args[0].value)
     issue_commands = {
         command for command in ("auto", "issue", "scout")
         if re.search(rf"`pr-chain {command}\b", issues.group(1))
     }
-    check("README issue commands match CLI", sorted(issue_commands - supported_commands), [])
+    required_commands = {"auto", "issue", "scout"}
+    check("README issue commands match CLI",
+          sorted((required_commands - issue_commands) | (issue_commands - supported_commands)), [])
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall docs claims checks passed")
 sys.exit(1 if fails else 0)
