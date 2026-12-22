@@ -399,6 +399,7 @@ real.fetch = lambda i: "m"
 real.make_wt = lambda wt, head: wt.mkdir(parents=True, exist_ok=True)
 real.drop_wt = lambda wt: None
 real.issues_text = lambda i: ""
+real.write_open_issues = lambda d: None  # a read; this check is about posting
 real.render = lambda tpl, **kv: "brief"
 real.sh = lambda *c, **k: (ucalls.append(c), types.SimpleNamespace(returncode=0, stdout="http://127.0.0.1:1\n", stderr=""))[1]
 def agent(role, model, brief, cwd, outdir, pr):
@@ -526,7 +527,11 @@ check("die AWAIT-HUMAN: the label is left alone", [c for c in lab if "--remove-l
 
 # a new human gate drops an older approval label (replay #1184, 11-26: label from 11-16 stayed on the PR, the gate
 # comment of 11-25 only counts a label added after it, so the PR sat in AWAIT-HUMAN looking approved)
-gate_dir = tmp / "gate9" / "r1-ui"; (gate_dir / "shots").mkdir(parents=True); (gate_dir / "shots" / "a.png").write_bytes(b"png")
+gate_dir = tmp / "gate9" / "r1-ui"
+(gate_dir / "shots").mkdir(parents=True)
+(gate_dir / "shots" / "a.png").write_bytes(
+    (src.parents[1] / "docs/images/issue-73-spend-budget.png").read_bytes()
+)
 (gate_dir / "ui-verdict.md").write_text("PASS\nSummary: fine")
 real.push_shots = lambda pr, head, shots: ("c0", "shots/9")
 gate_diff = (0, "")  # (returncode, stdout) of `git diff --name-only` between the approved head and this one

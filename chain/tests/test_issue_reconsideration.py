@@ -61,6 +61,82 @@ class Reconsideration(unittest.TestCase):
                 self.assertEqual(pc.build_issue(701, SimpleNamespace(build_model="stub")), "BUILD-FAILED")
             self.assertEqual(json.loads(state.read_text())["reconsiderations"], 1)
             self.assertFalse(any("-D" in command for command in commands))
+            closes = [c for c in commands if c[:3] == ("gh", "issue", "close")]
+            self.assertEqual(len(closes), 1, "a cannot-reproduce build closes its issue")
+            self.assertEqual(closes[0][3], "701")
+            self.assertIn("not planned", closes[0])
+
+    def test_close_comment_carries_what_the_builder_tried(self):
+        report = ("## Checks run\nplaywright at 390px: holiday hats reachable\n\n## Not done\ntouch not tried\n\n"
+                  "BLOCKED cannot reproduce")
+        calls = []
+        def sh(*args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with patch.object(pc, "sh", side_effect=sh), patch.object(pc, "ledger"), patch.multiple(pc, DRY=False):
+            pc.close_unreproduced(702, report)
+        body = calls[0][calls[0].index("--comment") + 1]
+        self.assertIn("playwright at 390px: holiday hats reachable", body)
+        self.assertIn("touch not tried", body)
+        self.assertIn("Reopen", body)
+
+    def test_unreproduced_main_red_report_stays_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            (work / "issues/704").mkdir(parents=True)
+            issue = {"number": 704, "title": "Main CI red", "state": "OPEN",
+                     "body": "<!-- main-red:" + "c" * 40 + " -->\n\n## Main branch CI failure\n\nx"}
+            commands = []
+            owner = SimpleNamespace(kind="issue", number=704, supervisor=None,
+                                    snapshot=SimpleNamespace(record=SimpleNamespace(
+                                        owned_branch_ref="refs/heads/fix/issue-704-example")))
+            def sh(*args, **kwargs):
+                commands.append(args)
+                out = "b" * 40 if "rev-parse" in args else ""
+                return subprocess.CompletedProcess(args, 1 if "show-ref" in args else 0, out, "")
+            def agent(role, model, brief, wt, directory, key):
+                (directory / "build-report.md").write_text("BLOCKED cannot reproduce")
+                return {"rc": 0, "secs": 100}
+            with (patch.multiple(pc, WORK=work, WT_ROOT=root / "wt", CHECKOUT=root / "checkout",
+                                 STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", DRY=False, SHARED_OWNER=owner),
+                  patch.object(pc, "sh", side_effect=sh),
+                  patch.object(pc, "gh_json", side_effect=lambda *a: [] if a[:2] == ("pr", "list") else issue),
+                  patch.object(pc, "main_red_infra_reason", return_value=None),
+                  patch.object(pc, "release"),
+                  patch.object(pc, "make_wt"), patch.object(pc, "drop_wt"),
+                  patch.object(pc, "preflight_issue", return_value="build"), patch.object(pc, "run_agent", side_effect=agent),
+                  patch.object(pc, "ledger"), patch.object(pc, "post_issue_handoff_comment")):
+                self.assertEqual(pc.build_issue(704, SimpleNamespace(build_model="stub")), "BUILD-FAILED")
+            self.assertFalse([c for c in commands if c[:3] == ("gh", "issue", "close")])
+
+    def test_other_build_failures_leave_the_issue_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            (work / "issues/703").mkdir(parents=True)
+            issue = {"number": 703, "title": "Example", "body": "Report", "state": "OPEN"}
+            commands = []
+            owner = SimpleNamespace(kind="issue", number=703, supervisor=None,
+                                    snapshot=SimpleNamespace(record=SimpleNamespace(
+                                        owned_branch_ref="refs/heads/fix/issue-703-example")))
+            def sh(*args, **kwargs):
+                commands.append(args)
+                out = "b" * 40 if "rev-parse" in args else ""
+                return subprocess.CompletedProcess(args, 1 if "show-ref" in args else 0, out, "")
+            def agent(role, model, brief, wt, directory, key):
+                (directory / "build-report.md").write_text("BLOCKED needs a product decision")
+                return {"rc": 0, "secs": 100}
+            with (patch.multiple(pc, WORK=work, WT_ROOT=root / "wt", CHECKOUT=root / "checkout",
+                                 STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", DRY=False, SHARED_OWNER=owner),
+                  patch.object(pc, "sh", side_effect=sh),
+                  patch.object(pc, "gh_json", side_effect=lambda *a: [] if a[:2] == ("pr", "list") else issue),
+                  patch.object(pc, "release"),
+                  patch.object(pc, "make_wt"), patch.object(pc, "drop_wt"),
+                  patch.object(pc, "preflight_issue", return_value="build"), patch.object(pc, "run_agent", side_effect=agent),
+                  patch.object(pc, "ledger"), patch.object(pc, "post_issue_handoff_comment")):
+                self.assertEqual(pc.build_issue(703, SimpleNamespace(build_model="stub")), "BUILD-FAILED")
+            self.assertFalse([c for c in commands if c[:3] == ("gh", "issue", "close")])
 
     def test_picker_checks_current_base_and_live_claim(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,6 +198,39 @@ class Reconsideration(unittest.TestCase):
                 saved["reconsiderations"] = pc.ISSUE_RECONSIDER_CAP
                 state.write_text(json.dumps(saved))
                 self.assertIn("already tried", pc.local_issue_work(701))
+
+    def test_legacy_unreproduced_policy_matches_runtime_on_issue_edit(self):
+        failure_at = 1000
+        st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce", "base": "a" * 40,
+              "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(failure_at))}
+        later = failure_at + 2 * 24 * 3600
+        unedited = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at))
+        edited = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failure_at + 3600))
+        self.assertTrue(pc.issue_retry_policy(st, later)["on_issue_edit"])
+        self.assertEqual(pc.issue_retry_policy(st, later)["edit_scope"], "any_update")
+        fingerprinted = dict(st, issue_fingerprint="stored")
+        self.assertEqual(pc.issue_retry_policy(fingerprinted, later)["edit_scope"], "text")
+        self.assertFalse(pc.issue_retry_allowed(st, "a" * 40, None, later, issue_updated_at=unedited))
+        self.assertTrue(pc.issue_retry_allowed(st, "a" * 40, None, later, issue_updated_at=edited))
+        capped = dict(st, reconsiderations=pc.ISSUE_RECONSIDER_CAP)
+        self.assertFalse(pc.issue_retry_policy(capped, later)["on_issue_edit"])
+        self.assertIsNone(pc.issue_retry_policy(capped, later)["edit_scope"])
+        self.assertFalse(pc.issue_retry_allowed(capped, "a" * 40, None, later, issue_updated_at=edited))
+
+    def test_unreadable_build_report_does_not_abort_idle_pick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = {"status": "BUILD-FAILED", "why": "builder said: NO-REPORT",
+                     "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000))}
+            path = root / "issues/702/STATE.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(state))
+            (path.parent / "build-report.md").write_bytes(b"\xff\xfe not utf-8")
+            history = [(702, {"secs": 30}, {"status": "BUILD-FAILED", "why": state["why"]})]
+            with (patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", root / "claims"),
+                  patch.object(pc, "build_history", return_value=history)):
+                self.assertIn("already tried", pc.local_issue_work(702, history))
+                self.assertFalse(pc.issue_retry_policy(state, 1060, issue=702)["auto_retry"])
 
     def test_changed_evidence_only_after_cooldown_and_under_cap(self):
         st = {"status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce",

@@ -191,14 +191,21 @@ def _run_identity(ctx):
     return ctx.shared.run_identity
 
 
-def checkpoint_config_version(manifest):
-    """Fingerprint shared recovery policy independently of controller installation paths."""
+def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False):
+    """Fingerprint shared recovery policy independently of controller installation paths.
+
+    with_checks gives the value v0.1.17 and earlier saved, which also counted the required check names.
+    with_runner gives the value v0.1.20 and earlier saved, which also counted the local runner backend.
+    """
     data = deepcopy(manifest)
     environments = data.get("environments")
     if isinstance(environments, dict):
         environments.pop("records", None)
     settings = data.setdefault("settings", {})
-    for section in ("paths", "board", "notify", "updates", "compute"):
+    pop_sections = ("paths", "board", "notify", "updates", "compute")
+    if not with_runner:
+        pop_sections = (*pop_sections, "runner")
+    for section in pop_sections:
         settings.pop(section, None)
     for section, keys in {
         "repo": ("checkout", "python"),
@@ -228,7 +235,7 @@ def checkpoint_config_version(manifest):
         accounts["checks"] = list(config.CFG.checks)
         accounts["merger"] = config.CFG.merger
     accounts = settings.get("accounts")
-    if isinstance(accounts, dict):
+    if isinstance(accounts, dict) and not with_checks:
         # Required checks are evaluated against the current CI configuration on resume;
         # renaming a check does not change the saved workflow state being restored.
         accounts.pop("checks", None)
@@ -274,6 +281,8 @@ def _safe_saved_state(ctx):
         "stuck_lifts",
         "stuck_head",
         "retries",
+        "chain_label",
+        "needs_person_config_version",
         "land_tries",
         "land_fixes",
         "gate_at",
@@ -472,11 +481,11 @@ def _activate(ctx, kind, number, snapshot):
 
 def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
     if owner.kind == "repository" or ctx.pc.DRY:
-        return
+        return False
     try:
         from shared_visibility import Visibility
     except ImportError:
-        return
+        return False
     github = ctx.shared.config.get("github", {})
     heartbeat = event_id.startswith("heartbeat:")
     if heartbeat:
@@ -484,7 +493,7 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
         now = time.monotonic()
         if now - getattr(owner, "last_progress_comment", 0) < cadence:
             if not any(key.endswith("_field_id") and value is not None for key, value in github.items()):
-                return
+                return False
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
     try:
@@ -493,9 +502,10 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
         # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
         # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
         ctx.pc.log(f"visibility event {event_id[:60]} skipped: {exc}")
-        return
+        return False
     if heartbeat and message:
         owner.last_progress_comment = now
+    return True
 
 
 def _publish_checkpoint_from_worktree(ctx, owner, path, *, pinned_head=None):
@@ -594,7 +604,7 @@ def _start_supervisor(ctx, owner):
                 status="rejected",
                 detail="repository ownership has no per-resource checkpoint",
             )
-        path, _pid = _active_worker_observation(ctx)
+        path, _pid = _active_worker_observation(ctx, owner)
         if path is None or not Path(path).is_dir():
             return SimpleNamespace(status="rejected", detail="no active stage worktree")
         try:
@@ -611,11 +621,7 @@ def _start_supervisor(ctx, owner):
         check = getattr(ctx.pc, "shared_worker_alive", None)
         if callable(check):
             return bool(check(owner))
-        active_worker = getattr(ctx.pc, "shared_active_worker", None)
-        if callable(active_worker):
-            _path, pid = active_worker()
-        else:
-            pid = getattr(ctx.pc, "SHARED_ACTIVE_AGENT_PID", None)
+        _path, pid = _active_worker_observation(ctx, owner)
         if pid:
             probe = getattr(ctx.pc, "pid_alive", None)
             return bool(probe(pid)) if callable(probe) else True
@@ -640,7 +646,13 @@ def _start_supervisor(ctx, owner):
     )
 
 
-def _active_worker_observation(ctx):
+def _active_worker_observation(ctx, owner=None):
+    if owner is not None and hasattr(owner, "active_worker"):
+        lock = getattr(ctx.pc, "SHARED_ACTIVE_LOCK", None)
+        if lock is None:
+            return owner.active_worker
+        with lock:
+            return owner.active_worker
     active_worker = getattr(ctx.pc, "shared_active_worker", None)
     if callable(active_worker):
         return active_worker()
@@ -650,8 +662,8 @@ def _active_worker_observation(ctx):
     )
 
 
-def _worker_is_active(ctx):
-    path, pid = _active_worker_observation(ctx)
+def _worker_is_active(ctx, owner=None):
+    path, pid = _active_worker_observation(ctx, owner or getattr(ctx.shared, "owner", None))
     if path is not None and Path(path).is_dir():
         return True
     if pid is None:
@@ -675,7 +687,7 @@ def _checkpoint_git(repo, *args):
 
 
 def _verify_final_pr_head(ctx, owner, expected_head=None):
-    if _worker_is_active(ctx):
+    if _worker_is_active(ctx, owner):
         raise SharedStepError("a stage worker is active during final checkpoint capture")
     if not owner.authority.verify(owner.resource, owner.generation, owner.run_id):
         raise SharedStepError("shared ownership is no longer current")
@@ -911,11 +923,21 @@ def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
     )
 
 
+def accepted_checkpoint_config_versions(manifest):
+    """Versions a saved checkpoint may carry under this configuration: current plus legacy formulas (#540)."""
+    return tuple(dict.fromkeys((
+        checkpoint_config_version(manifest),
+        checkpoint_config_version(manifest, with_runner=True),
+        checkpoint_config_version(manifest, with_checks=True),
+        checkpoint_config_version(manifest, with_checks=True, with_runner=True),
+    )))
+
+
 def _checkpoint_config_version_for_resource(ctx, resource):
     config_version = checkpoint_config_version(ctx.shared.config)
     if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
         return None
-    return config_version
+    return accepted_checkpoint_config_versions(ctx.shared.config)
 
 
 def _read_remote_checkpoint(ctx, resource):
@@ -1181,6 +1203,8 @@ def _read_candidate_claim(ctx, kind, number):
             return "ready", snapshot, resource
         if _is_handoff_retry_park(snapshot):
             return "handoff_retry", snapshot, resource
+        if _limit_park(ctx, snapshot):
+            return "ready", snapshot, resource
         return "unavailable", snapshot, resource
     if lifecycle in ("complete", "transferring"):
         return "unavailable", snapshot, resource
@@ -1220,6 +1244,95 @@ def _targets_configured_base(ctx, pr):
     return pr.get("baseRefName") == ctx.pc.CFG.branch and pr.get("isCrossRepository") is False
 
 
+def _missing_capability_reason(reason):
+    if not isinstance(reason, str):
+        return False
+    reason = " ".join(reason.casefold().split())
+    names_capability = re.search(
+        r"\b(?:config(?:uration)?|capabilit(?:y|ies)|runner|model|agent|provider|runtime|command|tool|role|credential|token)\b",
+        reason,
+    )
+    names_missing = re.search(
+        r"\b(?:missing|unavailable|unconfigured|not configured|not set up|not available)\b"
+        r"|\bno\b.{0,160}\b(?:configured|set up|available)\b"
+        r"|\brequires? (?:a|an) configured\b",
+        reason,
+    )
+    return bool(names_capability and names_missing)
+
+
+def _needs_person_configuration_version(ctx):
+    manifest = getattr(ctx.shared, "config", {})
+    try:
+        shared_config = checkpoint_config_version(
+            manifest, with_checks=True, with_runner=True
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, SharedStepError):
+        shared_config = hashlib.sha256(
+            json.dumps(manifest, sort_keys=True, default=str).encode()
+        ).hexdigest()
+    arguments = getattr(ctx, "a", None)
+    models = {
+        name: value
+        for name, value in vars(arguments).items()
+        if name.endswith("_model")
+    } if arguments is not None and hasattr(arguments, "__dict__") else {}
+    model_files = {}
+    for name in ("MODELS_FILE", "PROVIDERS_FILE", "COMMANDS_FILE"):
+        path = getattr(ctx.pc, name, None)
+        if path is None:
+            continue
+        try:
+            model_files[name] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except (OSError, TypeError, ValueError):
+            model_files[name] = None
+    try:
+        from shared_worker import _MODEL_AUTH_ENV
+    except ImportError:
+        _MODEL_AUTH_ENV = ()
+    local_config = getattr(ctx.pc, "CFG", None)
+    agent_env = getattr(local_config, "agent_env", {})
+    if not isinstance(agent_env, dict):
+        agent_env = {}
+    allowlist = getattr(local_config, "env_allowlist", None)
+    allowed_env = set(agent_env)
+    if allowlist is not None:
+        allowed_env.update(allowlist)
+    credential_environment = {}
+    for name in sorted(_MODEL_AUTH_ENV):
+        credential = agent_env[name] if name in agent_env else os.environ.get(name)
+        credential_environment[name] = (
+            name in allowed_env,
+            bool(credential),
+            hashlib.sha256(str(credential).encode()).hexdigest() if credential else "",
+        )
+    try:
+        from pr_chain_kit import __version__
+    except (ImportError, AttributeError):
+        __version__ = ""
+    payload = json.dumps(
+        {
+            "shared_config": shared_config,
+            "models": models,
+            "model_files": model_files,
+            "credential_environment": credential_environment,
+            "chain_version": __version__,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _is_configuration_park(ctx, state, reason=None):
+    if state.get("status") != "NEEDS-PERSON" or not _missing_capability_reason(
+        reason or state.get("why")
+    ):
+        return False
+    saved_version = state.get("needs_person_config_version")
+    return not isinstance(saved_version, str) or saved_version != _needs_person_configuration_version(ctx)
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1243,10 +1356,11 @@ def _pr_is_candidate(ctx, pr):
         return False
     if state.get("operator_stopped") or state.get("status") in (
         "STUCK",
-        "NEEDS-PERSON",
         "POLICY-HOLD",
         "MERGED",
     ):
+        return False
+    if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
         return False
     if (
         state.get("status") == "RESTING"
@@ -1326,7 +1440,10 @@ def remote_resume_candidates(ctx):
         _clear_checkpoint_mismatch_reason(ctx, resource)
         workflow_state = remote.manifest.get("workflow_state") or {}
         state = workflow_state.get("saved_state") if isinstance(workflow_state, dict) else None
-        if isinstance(state, dict) and state.get("status") in statuses:
+        if isinstance(state, dict) and (
+            state.get("status") in statuses
+            or (_limit_park(ctx, current) and state.get("status") not in _HELD)
+        ):
             results.append((number, state))
     return sorted(results, key=lambda item: item[0])
 
@@ -1382,16 +1499,25 @@ def _linked_issue_numbers(ctx, pr, *, require_repository=False):
     # GitHub's unqualified Fixes/#N and issue-N references are scoped to this
     # repository. The closingIssuesReferences path above requires an owner in
     # shared mode because it can point at an issue in another repository.
-    found.update(
-        int(value)
-        for value in re.findall(
-            r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)",
-            pr.get("body") or "",
-            re.IGNORECASE,
-        )
-    )
-    found.update(int(value) for value in re.findall(r"\(#(\d+)\)", pr.get("title") or ""))
-    found.update(int(value) for value in re.findall(r"issue-(\d+)", pr.get("headRefName") or ""))
+    for value in re.findall(
+        r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)",
+        pr.get("body") or "",
+        re.IGNORECASE,
+    ):
+        try:
+            found.add(int(value))
+        except ValueError:
+            continue
+    for value in re.findall(r"\(#(\d+)\)", pr.get("title") or ""):
+        try:
+            found.add(int(value))
+        except ValueError:
+            continue
+    for value in re.findall(r"issue-(\d+)", pr.get("headRefName") or ""):
+        try:
+            found.add(int(value))
+        except ValueError:
+            continue
     return found
 
 
@@ -1478,6 +1604,7 @@ def _first_available(ctx, kind, rows):
                     _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
                     and ctx.pc.local_issue_reconsiderable(row["number"])
                 )
+                or _issue_rate_limit_wakes(ctx, snapshot)
             ):
                 continue
         if snapshot and kind == "issue" and any(
@@ -1513,8 +1640,12 @@ def preview_prs(pc):
             reason = "excluded by PR eligibility or saved workflow state"
         else:
             state, snap, _ = _read_candidate_claim(ctx, "pr", row["number"])
-            if snap and (state not in ("ready", "stale") or _claim_lifecycle(snap) == "waiting"):
+            if snap and state not in ("ready", "stale"):
                 reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
+            elif snap and _claim_lifecycle(snap) == "waiting":
+                selected = {"kind": "pr", "number": row["number"], "requested": False}
+                if not _resting_claim_wake_satisfied(ctx, selected, snap):
+                    reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
         row.update(owner=reason, size=row["additions"] + row["deletions"],
                    ui=any(pc.UI_RE.search(file["path"]) for file in row["files"]))
     return prs
@@ -1650,6 +1781,94 @@ def _reserved_branch(name):
     ))
 
 
+_HELD = ("POLICY-HOLD", "NEEDS-PERSON", "AWAIT-HUMAN", "STUCK")  # only a matching status-specific wake rule lifts these
+
+
+def _limit_park(ctx, snapshot):
+    """Whether a GitHub rate limit stopped this claim's run. The claim names the park; its checkpoint can predate it."""
+    limit = getattr(ctx.pc, "LIMIT_WHY", None)
+    return bool(limit and _record_value(snapshot, "wake_condition") == "status:RECOVERY-RETRY"
+                and limit.search(_record_value(snapshot, "park_reason") or ""))
+
+
+def _issue_rate_limit_wakes(ctx, snapshot):
+    """Recheck an issue's exact parked claim and GitHub before retrying a limit."""
+    if (snapshot is None or snapshot.record.resource.kind.value != "issue"
+            or _claim_lifecycle(snapshot) != "waiting" or not _limit_park(ctx, snapshot)
+            or _record_value(snapshot, "pending_effect") is not None
+            or _record_value(snapshot, "handoff_status") is not None):
+        return False
+    try:
+        current, _ = _confirmed_waiting_revision(
+            ctx, snapshot, "status:RECOVERY-RETRY", require_checkpoint=False
+        )
+        if current is None:
+            return False
+        issue = ctx.pc.gh_json(
+            "issue", "view", str(snapshot.record.resource.number), "-R", ctx.pc.REPO,
+            "--json", "number,state",
+        )
+        return issue.get("number") == snapshot.record.resource.number and issue.get("state") == "OPEN"
+    except Exception:  # noqa: BLE001 -- unavailable authority or GitHub keeps the claim parked
+        return False
+
+
+def _machine_park_wakes(ctx, selected, snapshot, state):
+    """Whether a PR that the machinery parked, not its own code, can be taken up again; None leaves it to the saved status.
+
+    A start by number or a moved head wakes a retryable state. A GitHub rate limit also ends by itself: a fresh PR read
+    that succeeds shows that it is over (#546). Configuration-related NEEDS-PERSON parks wake once when the saved
+    configuration or chain version changes. Other retryable states retry automatically at the same head up to RETRY_CAP,
+    then wait for a person to remove chain/needs-person or push a new head (#547).
+    """
+    parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
+    limited = _limit_park(ctx, snapshot)
+    if (
+        parked == "NEEDS-PERSON"
+        and state.get("status") == "NEEDS-PERSON"
+    ):
+        return _is_configuration_park(
+            ctx, state, _record_value(snapshot, "park_reason") or state.get("why")
+        )
+    if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
+        return None
+    if state.get("status") in _HELD:
+        return None
+    if selected.get("requested") is True:
+        return True
+    try:
+        info = ctx.pc.pr_info(selected["number"], fresh=True)
+        current_head = ctx.pc.branch_head(info)
+    except Exception:  # noqa: BLE001 -- GitHub does not answer yet
+        return False
+    if limited:
+        return True
+    saved_head = state.get("head")
+    if bool(saved_head and current_head) and current_head != saved_head:
+        return True
+    if parked == "STACK-DOWN" and not getattr(ctx.pc, "UI_STACK", None):
+        return False
+    limit = getattr(ctx.pc, "RETRY_CAP", None)
+    if type(limit) is not int or limit <= 0 or not isinstance(current_head, str) or not current_head:
+        return False
+    retries = state.get("retries")
+    tried = retries.get(current_head, 0) if isinstance(retries, dict) else 0
+    if type(tried) is not int or tried < 0:
+        tried = 0
+    if tried < limit:
+        return True
+    needs_label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", None)
+    if (
+        needs_label
+        and state.get("chain_label") == needs_label
+        and isinstance(info, dict)
+        and "labels" in info
+        and needs_label not in _label_names(info)
+    ):
+        return True
+    return False
+
+
 def _wake_satisfied(ctx, selected, snapshot):
     if snapshot is None:
         return False, False
@@ -1659,6 +1878,9 @@ def _wake_satisfied(ctx, selected, snapshot):
     if lifecycle != "waiting":
         return False, False
     condition = _record_value(snapshot, "wake_condition")
+    if (_limit_park(ctx, snapshot) and snapshot.record.resource.kind.value == "issue"
+            and not _is_handoff_retry_park(snapshot)):
+        return True, _issue_rate_limit_wakes(ctx, snapshot)
     if not condition:
         return False, False
     cooldown = re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition)
@@ -1763,6 +1985,10 @@ def _wake_satisfied(ctx, selected, snapshot):
         except (OSError, ValueError):
             return True, False
     status = state.get("status")
+    if snapshot.record.resource.kind.value == "pr":
+        wakes = _machine_park_wakes(ctx, selected, snapshot, state)
+        if wakes is not None:
+            return True, wakes
     if (
         status == "RECOVERY-RETRY"
         and snapshot.record.resource.kind.value == "pr"
@@ -1877,11 +2103,18 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
+    wakes = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
+    condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
+        "status:"
+    )
+    config_park = condition == "NEEDS-PERSON" and _missing_capability_reason(
+        _record_value(snapshot, "park_reason")
+    )
     if (
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or _record_value(snapshot, "wake_condition") != "status:RESTING"
+        or (condition not in wakes and not config_park)
         or _record_value(snapshot, "pending_effect")
     ):
         return False
@@ -2003,6 +2236,18 @@ def shared_select(ctx, args):
         and not _resting_claim_wake_satisfied(ctx, selected, snapshot)
     ):
         return "none"
+    if (
+        snapshot is not None
+        and _claim_lifecycle(snapshot) == "waiting"
+        and ctx.external_entry == "resume"
+        and not selected.get("requested")
+    ):
+        # A park whose wake is not due is not a failed claim; the claim step would only refuse it again.
+        wake = _wake_satisfied(ctx, selected, snapshot)
+        if not wake[1]:
+            ctx.why = f"PR #{number} waits for {_record_value(snapshot, 'wake_condition') or 'its wake condition'}"
+            return "build_disabled"
+        ctx.shared.selected["wake"] = (snapshot, wake)
     return "pr"
 
 
@@ -2152,7 +2397,10 @@ def _acquire(ctx, kind, number):
     resource = selected.get("resource") or _resource(ctx, kind, number)
     authority = _authority(ctx)
     old = selected.get("snapshot")
-    allow_released, wake_satisfied = _wake_satisfied(ctx, selected, old)
+    cached = selected.get("wake")
+    allow_released, wake_satisfied = (
+        cached[1] if cached and cached[0] is old else _wake_satisfied(ctx, selected, old)
+    )
     env_id, run_id = _run_identity(ctx)
     kwargs = {
         "expected_oid": getattr(old, "oid", None),
@@ -2161,6 +2409,10 @@ def _acquire(ctx, kind, number):
         "claim_id_utc_ms": int(time.time() * 1000),
     }
     branch = selected.get("branch")
+    if kind == "issue" and old is not None and _limit_park(ctx, old):
+        bound = _record_value(old, "owned_branch_ref")
+        if bound and bound.startswith("refs/heads/"):
+            branch = selected["branch"] = bound.removeprefix("refs/heads/")
     if kind == "pr":
         info = ctx.pc.pr_info(number, fresh=True)
         if info.get("state") != "OPEN" or not ctx.pc.is_our_author((info.get("author") or {}).get("login")):
@@ -2332,10 +2584,11 @@ def _restore(ctx, kind):
         ctx.shared.gate_evidence = dict(workflow_state.get("gate_evidence") or {})
         counts = workflow_state.get("counts")
         saved_state = workflow_state.get("saved_state")
+        restart_statuses = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
         if (
             kind == "pr"
             and isinstance(saved_state, dict)
-            and saved_state.get("status") == "RESTING"
+            and saved_state.get("status") in restart_statuses
         ):
             ctx.counts.clear()
         elif isinstance(counts, dict):
@@ -2457,7 +2710,8 @@ def shared_reconcile(ctx, args):
         )
         if branch:
             if branch != bound_branch:
-                status = ctx.pc.issue_branch_statuses([issue]).get(owner.number)
+                status_reader = getattr(ctx.pc, "issue_branch_statuses", None)
+                status = status_reader([issue]).get(owner.number) if callable(status_reader) else None
                 branch_status = next(
                     (row for row in (status or {}).get("branches", []) if row.get("branch") == branch), None
                 )
@@ -2942,12 +3196,13 @@ def shared_resume_dispatch(ctx, args):
         return "unknown"
     restored = getattr(ctx.shared, "restored_state", {}) or {}
     restored_saved = restored.get("saved_state")
+    restart_statuses = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
     if isinstance(restored_saved, dict) and (
-        not state or restored_saved.get("status") == "RESTING"
+        not state or restored_saved.get("status") in restart_statuses
     ):
         state = restored_saved
     counts = restored.get("counts")
-    if state.get("status") == "RESTING":
+    if state.get("status") in restart_statuses:
         ctx.counts.clear()
     elif isinstance(counts, dict):
         for name, value in counts.items():
@@ -2988,7 +3243,7 @@ def shared_resume_dispatch(ctx, args):
     ctx.prev = state
     ctx.shared.resume_status = state.get("status")
     status = state.get("status")
-    if status == "RESTING":
+    if status in restart_statuses:
         ctx.counts.clear()
         ctx.pc.set_state(ctx.pr, **state)
         return "new_pr"
@@ -3055,6 +3310,37 @@ def _land_stopped_state_fields(ctx):
         current = 0
     tries[head] = current + 1
     return {"head": head, "land_tries": tries}
+
+
+def _retryable_state_fields(ctx):
+    """Count a machine-caused shared end state against the per-head retry cap (#547)."""
+    state = {}
+    try:
+        state_path = ctx.pc.state_path(ctx.pr)
+        if state_path.exists():
+            value = json.loads(state_path.read_text())
+            if isinstance(value, dict):
+                state.update(value)
+    except (OSError, ValueError):
+        pass
+    restored = getattr(ctx.shared, "restored_state", {}) or {}
+    saved = restored.get("saved_state") if isinstance(restored, dict) else None
+    if isinstance(saved, dict):
+        state.update(saved)
+    previous = getattr(ctx, "prev", None)
+    if isinstance(previous, dict):
+        state.update(previous)
+    st0 = getattr(ctx, "st0", None)
+    if isinstance(st0, dict):
+        state.update(st0)
+    head = getattr(ctx, "head", None) or getattr(ctx, "first_head", None) or state.get("head")
+    if not isinstance(head, str) or not head:
+        return {}
+    retries = state.get("retries")
+    current = retries.get(head, 0) if isinstance(retries, dict) else 0
+    if type(current) is not int or current < 0:
+        current = 0
+    return {"head": head, "retries": {head: current + 1}}
 
 
 def _resting_state_fields(ctx):
@@ -3131,7 +3417,26 @@ def finish(ctx, status, end):
             )
             _deactivate(ctx)
             return "CLAIMED"
-        progress_stage = {
+        retryable = owner.kind == "pr" and status in getattr(ctx.pc, "RETRYABLE", ())
+        state_fields = {}
+        if owner.kind == "pr":
+            state_fields = (
+                _land_stopped_state_fields(ctx)
+                if status == "LAND-STOPPED"
+                else _resting_state_fields(ctx)
+                if status == "RESTING"
+                else _retryable_state_fields(ctx)
+                if retryable
+                else {}
+            )
+            if status == "NEEDS-PERSON" and _missing_capability_reason(why):
+                state_fields["needs_person_config_version"] = (
+                    _needs_person_configuration_version(ctx)
+                )
+        retry_cap = getattr(ctx.pc, "RETRY_CAP", None)
+        tried = max((state_fields.get("retries") or {}).values(), default=0) if retryable else 0
+        retry_cap_hit = retryable and type(retry_cap) is int and retry_cap > 0 and tried >= retry_cap
+        progress_stage = "needs_person" if retry_cap_hit else {
             "AWAIT-HUMAN": "human_gate",
             "WAITING-CI": "ci",
             "WAITING-PR": "resting",
@@ -3145,23 +3450,19 @@ def finish(ctx, status, end):
             "CI-HEAD-MOVED": "ci",
             "LAND-STOPPED": "land",
         }.get(status, "complete")
-        _visibility(
+        vis_ok = _visibility(
             ctx,
             owner,
             f"complete:{owner.generation}:{status}",
             stage=progress_stage,
             message=f"shared run ended with {status}: {why[:200]}",
         )
+        if retryable:
+            needs_label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
+            state_fields["chain_label"] = needs_label if (retry_cap_hit and vis_ok) else ""
         # Existing local state and ledger remain useful on this host. The shared claim itself is the durable lifecycle
         # record; a publisher projection is a separate operation and must not be guessed on ambiguous responses.
         if owner.kind == "pr":
-            state_fields = (
-                _land_stopped_state_fields(ctx)
-                if status == "LAND-STOPPED"
-                else _resting_state_fields(ctx)
-                if status == "RESTING"
-                else {}
-            )
             ctx.pc.set_state(
                 owner.number,
                 status=status,
@@ -3179,7 +3480,7 @@ def finish(ctx, status, end):
             # workers have exited by this point, so capture a clean detached
             # worktree at the freshly verified PR head and carry forward any safe
             # same-head checkpoint state.
-            if _worker_is_active(ctx):
+            if _worker_is_active(ctx, owner):
                 result = (
                     owner.supervisor.checkpoint_now()
                     if owner.supervisor is not None

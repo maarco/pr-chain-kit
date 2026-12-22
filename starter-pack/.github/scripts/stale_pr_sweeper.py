@@ -53,7 +53,13 @@ def parse_linked_issues(body: str | None) -> list[IssueRef]:
         r"resolved|ref|refs|reference|references|part\s+of)\s+#(\d+)",
         re.IGNORECASE,
     )
-    return sorted({int(m) for m in pattern.findall(body)})
+    issue_numbers: set[IssueRef] = set()
+    for match in pattern.findall(body):
+        try:
+            issue_numbers.add(int(match))
+        except ValueError:
+            continue
+    return sorted(issue_numbers)
 
 
 def _parse_gh_time(value: str | None) -> datetime | None:

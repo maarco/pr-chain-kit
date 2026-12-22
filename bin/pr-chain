@@ -48,6 +48,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import fcntl
@@ -70,6 +71,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
+from screenshot_quality import describe_problems, screenshot_problems  # noqa: E402
 import config  # noqa: E402
 import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
@@ -84,7 +86,13 @@ from atomic import write_json_atomic  # noqa: E402  state JSON is written whole 
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
 _hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
-config.ensure_standalone()                         # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
+try:
+    config.ensure_standalone()                     # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
+except SystemExit as error:
+    if ("no configuration yet" not in str(error)
+            or not any(arg in {"-h", "--help"} for arg in sys.argv[1:])):
+        raise
+    config.SHARED_CONFIG = {"workflow": json.loads(config.FLOW_FILE.read_text(encoding="utf-8"))}
 if not _hosted:
     os.environ.setdefault("KIT_AGENT", "pr-chain")
     kit_env_defaults()                             # KIT_* env defaults from the toml, before kit reads them
@@ -287,10 +295,13 @@ TRIPWIRE_CFG = CFG.tripwire_file or WORK / "absent-tripwire"  # damage tripwire;
 UI_RE = re.compile(CFG.ui_paths_re if CFG.ui_enabled else r"(?!)")  # [ui] enabled = false: no path is a UI path, no UI review
 DRY = False
 SHARED_OWNER = None               # installed only after the split workflow verifies its claim
+SHARED_OWNER_CONTEXT = threading.local()
+_NO_THREAD_OWNER = object()        # this thread installed no owner (or cleared its own): the module-level SHARED_OWNER applies
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
-SHARED_OPERATION_SCOPE = "startup"
+SHARED_OPERATION_SCOPE = "startup"  # process default; a thread that set its own scope uses that one instead
+SHARED_OPERATION_CONTEXT = threading.local()
 SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
 SHARED_ACTIVE_LOCK = threading.RLock()
@@ -430,41 +441,68 @@ def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
 
 
 def current_shared_owner():
-    """The verified claim currently guarding this controller's shared work."""
-    return SHARED_OWNER
+    """The verified claim guarding this thread's shared work, or the legacy process owner."""
+    return _shared_owner_context()
+
+
+def _shared_owner_context():
+    """Read the active claim without depending on the public accessor being patched by a test or adapter."""
+    owner = getattr(SHARED_OWNER_CONTEXT, "owner", _NO_THREAD_OWNER)
+    return SHARED_OWNER if owner is _NO_THREAD_OWNER else owner
 
 
 def shared_active_worker():
-    """Return the active isolated worker's checkpoint worktree and PID atomically."""
+    """Return this owner context's isolated worker, or the legacy process worker."""
+    owner = _shared_owner_context()
     with SHARED_ACTIVE_LOCK:
-        return SHARED_ACTIVE_WORKER
+        return getattr(owner, "active_worker", SHARED_ACTIVE_WORKER) if owner is not None else SHARED_ACTIVE_WORKER
 
 
 def _set_shared_active_worker(worktree, pid):
-    """Publish one coherent worker observation state to checkpoint/supervisor callbacks."""
+    """Publish worker state with its verified owner, or update the legacy process state."""
     global SHARED_ACTIVE_WORKTREE, SHARED_ACTIVE_AGENT_PID, SHARED_ACTIVE_WORKER
     path = Path(worktree).resolve() if worktree is not None else None
     active_pid = int(pid) if pid is not None else None
+    owner = _shared_owner_context()
     with SHARED_ACTIVE_LOCK:
-        SHARED_ACTIVE_WORKTREE = path
-        SHARED_ACTIVE_AGENT_PID = active_pid
-        SHARED_ACTIVE_WORKER = (path, active_pid)
+        if owner is not None:
+            owner.active_worker = (path, active_pid)
+        else:
+            SHARED_ACTIVE_WORKTREE = path
+            SHARED_ACTIVE_AGENT_PID = active_pid
+            SHARED_ACTIVE_WORKER = (path, active_pid)
 
 
 def set_shared_owner(owner):
-    """Install or clear the publisher and worker context used by shared workflow steps."""
-    global SHARED_OWNER
-    previous = SHARED_OWNER
-    SHARED_OWNER = owner
-    if owner is None:
-        _set_shared_active_worker(None, None)
-    elif previous is None or previous.generation != owner.generation:
-        _set_shared_active_worker(None, None)
+    """Install or clear the publisher and worker context used by this shared run."""
+    global SHARED_ACTIVE_WORKTREE, SHARED_ACTIVE_AGENT_PID, SHARED_ACTIVE_WORKER
+    previous = _shared_owner_context()
+    same_generation = previous is not None and owner is not None and previous.generation == owner.generation
+    with SHARED_ACTIVE_LOCK:
+        if owner is not None:
+            owner.active_worker = getattr(previous, "active_worker", (None, None)) if same_generation else (None, None)
+        if previous is not None and not same_generation:
+            previous.active_worker = (None, None)
+        SHARED_OWNER_CONTEXT.owner = _NO_THREAD_OWNER if owner is None else owner
+        if owner is None and previous is None:
+            SHARED_ACTIVE_WORKTREE = None
+            SHARED_ACTIVE_AGENT_PID = None
+            SHARED_ACTIVE_WORKER = (None, None)
 
 
 def set_shared_operation_scope(scope):
-    global SHARED_OPERATION_SCOPE
-    SHARED_OPERATION_SCOPE = str(scope or "workflow")[:160]
+    """Name the GitHub write scope of the operation running on this thread."""
+    SHARED_OPERATION_CONTEXT.scope = str(scope or "workflow")[:160]
+
+
+def current_shared_operation_scope():
+    """This thread's scope, or the process default when this thread set none."""
+    return getattr(SHARED_OPERATION_CONTEXT, "scope", SHARED_OPERATION_SCOPE)
+
+
+def clear_shared_operation_scope():
+    """Forget this thread's scope so its next operation starts from the process default."""
+    vars(SHARED_OPERATION_CONTEXT).pop("scope", None)
 
 
 def shared_validate_runner():
@@ -585,14 +623,15 @@ def _shared_effect_operation_id(owner, kind, argv):
             except OSError:
                 body = "unreadable-body-file"
         body_digest = hashlib.sha256(body.encode()).hexdigest()
-        scope = SHARED_OPERATION_SCOPE
+        scope = current_shared_operation_scope()
         if owner is not None:
             scope = f"{owner.generation}:{owner.run_id}:{scope}"
         material = json.dumps(["pr-create", repo.lower(), head, base, body_digest, scope], separators=(",", ":"))
     else:
         digest = hashlib.sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
-        generation = f"{owner.generation}:{owner.run_id}" if owner is not None else SHARED_OPERATION_SCOPE
-        material = f"{generation}:{SHARED_OPERATION_SCOPE}:{kind}:{digest}"
+        scope = current_shared_operation_scope()
+        generation = f"{owner.generation}:{owner.run_id}" if owner is not None else scope
+        material = f"{generation}:{scope}:{kind}:{digest}"
     return "cli:" + hashlib.sha256(material.encode()).hexdigest()
 
 
@@ -637,7 +676,7 @@ def _shared_gh_target(args):
 def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
     import subprocess as _subprocess
     failed = lambda why: _subprocess.CompletedProcess(argv, 75, "", why)
-    owner = SHARED_OWNER
+    owner = _shared_owner_context()
     batch = SHARED_BATCH_PUBLISHER
     if owner is None and batch is None:
         return failed("no verified shared resource owns this GitHub write")
@@ -667,7 +706,7 @@ def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
         import shared_timeline
         github.guard_for(env).check(github.resource_of(argv[1:]))
         operation_id = _shared_effect_operation_id(owner, "github", argv) if owner else (
-            "batch:" + hashlib.sha256((SHARED_OPERATION_SCOPE + "\0" + json.dumps(list(map(str, argv)))).encode()).hexdigest())
+            "batch:" + hashlib.sha256((current_shared_operation_scope() + "\0" + json.dumps(list(map(str, argv)))).encode()).hexdigest())
         send = lambda call_argv=None: github.run((call_argv or argv)[1:], env=env, cwd=cwd, check=False, timeout=timeout)
         if argv[1:3] == ["pr", "create"]:
             return create_pull_request(publisher, argv, send, operation_id=operation_id,
@@ -689,7 +728,7 @@ def _git_push(argv):
 
 def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
     import subprocess as _subprocess
-    owner = SHARED_OWNER
+    owner = _shared_owner_context()
     failed = lambda why: _subprocess.CompletedProcess(argv, 1, "", why)
     if owner is None or SHARED_BATCH_PUBLISHER is not None:
         return failed("shared Git pushes require one verified, claim-bound branch owner")
@@ -738,7 +777,7 @@ def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
                         env=env, timeout=timeout)
             if ff.returncode:
                 return failed("shared branch updates must be fast-forward")
-        op = "branch:" + hashlib.sha256(f"{owner.generation}:{SHARED_OPERATION_SCOPE}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
+        op = "branch:" + hashlib.sha256(f"{owner.generation}:{current_shared_operation_scope()}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
         result = owner.authority.guarded_update_refs(
             owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
         )
@@ -1566,15 +1605,16 @@ def release(pr):
 # ---------------------------------------------------------------- agents
 
 # --- model defaults: CLI flag > env PR_CHAIN_<ROLE>_MODEL > chain/models.json > built-in ---
-MODEL_ROLES = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
-               "redesign": "opus", "escalate": "opus", "addendum": "opus"}
+MODEL_ROLES = {"review": "cmd:codex-luna-max", "fix": "cmd:codex-luna-max", "gate": "cmd:codex-luna-max",
+               "ui": "cmd:codex-luna-max", "build": "cmd:codex-luna-max", "scout": "cmd:codex-luna-max",
+               "redesign": "cmd:codex-luna-max", "escalate": "cmd:codex-luna-max", "addendum": "cmd:codex-luna-max"}
 MODELS_FILE = CFG.models_file  # [paths] models_file or env PR_CHAIN_MODELS_FILE; commands.json sits beside it
 
 
 def model_defaults():
     """Effective default model per role and where each came from."""
     cfg = {}
-    if MODELS_FILE.exists():
+    if config.CONFIGURED and MODELS_FILE.exists():
         try:
             cfg = json.loads(MODELS_FILE.read_text())
             cfg = cfg["role_models"]
@@ -1739,11 +1779,24 @@ def _tracked_symlink_targets(repo):
     return targets
 
 
+def shared_workspace_writable(role, profile, report_only):
+    """A sandbox profile decides by its permission_mode; a profile-less stage decides by its role."""
+    if report_only or role in READ_ONLY_AGENT_ROLES:
+        return False
+    return profile is None or profile.get("permission_mode", "read-only") == "read-write"
+
+
 def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
     if profile is not None:
+        if profile.get("egress_allowlist") is not None:
+            if CFG.runner.get("type") != "container":
+                raise RuntimeError("egress allowlists need the container runner: set [runner].type = 'container' or remove egress_allowlist")
+            if profile.get("writable"):
+                raise RuntimeError("container egress profiles cannot add writable host paths")
+            return cmd
         backend = shutil.which("bwrap") if profile.get("backend") in (None, "auto", "bwrap") else None
         if not backend:
             raise RuntimeError(f"cannot apply sandbox profile {profile.get('name', '')!r}: bubblewrap is unavailable or unsupported")
@@ -1941,6 +1994,12 @@ def _worker_git_root(path):
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
+def _model_auth_failed(rc, log_text):
+    """A failed model CLI whose output reads as a credential problem, including an expired or revoked OAuth token."""
+    return bool(rc and (re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|"
+                                  r"unauthorized|\b401\b)", log_text) or ESCALATION_AUTH_ERROR.search(log_text)))
+
+
 def _shared_agent_failure(role, model, pr, outdir, profile, message, *, auth=False, executable=False):
     text = str(message)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -1973,6 +2032,14 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         runner_config = dict(CFG.runner or {})
         runner_type = str(runner_config.get("type", "local"))
         host_runner = runner_type == "host"
+        egress_allowlist = profile.get("egress_allowlist") if profile else None
+        if egress_allowlist is not None and runner_type != "container":
+            raise WorkerIsolationError("sandbox profile egress_allowlist requires [runner].type = 'container'")
+        if egress_allowlist is not None and command_template(model) is None:
+            raise WorkerIsolationError(
+                f"sandbox profile {profile['name']} uses egress_allowlist, which carries no model credentials; "
+                "use it only for command stages"
+            )
         container_runtime = str(runner_config.get("runtime", "docker"))
         container_template = None
         if runner_type == "container":
@@ -2010,7 +2077,8 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if not Path(brief).expanduser().resolve().is_relative_to(Path(outdir).expanduser().resolve()):
             raise WorkerIsolationError("shared worker brief must be inside its staged output directory")
 
-        credential_names = () if host_runner else _shared_model_credentials(env, profile)
+        credential_names = (() if host_runner or egress_allowlist is not None
+                            else _shared_model_credentials(env, profile))
         command_template_value = command_template(model)
         if host_runner:
             cmd = agent_cmd(model, prompt, brief=brief)
@@ -2045,7 +2113,9 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             raise WorkerIsolationError("worker runtime unavailable: /usr/bin/python3 is required for stage commands")
         read_only_paths = [ROOT / "chain", *map(Path, worker_read_only_paths)]
         network = profile.get("network", True) if profile else True
-        if runner_type == "container" and network is False:
+        if runner_type == "container" and egress_allowlist is not None:
+            worker_network = container_template.network
+        elif runner_type == "container" and network is False:
             worker_network = "none"
         elif runner_type == "container":
             worker_network = container_template.network
@@ -2056,7 +2126,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         sandbox = isolated_command(
             cmd, workspace, env, writable_paths=(outdir,), read_only_paths=read_only_paths,
             cwd=cwd if not report_only else outdir,
-            workspace_writable=not report_only and role not in READ_ONLY_AGENT_ROLES,
+            workspace_writable=shared_workspace_writable(role, profile, report_only),
             network=worker_network, model_credentials=credential_names,
             backend=runner_type if runner_type in ("host", "container") else "bwrap",
             allow_untracked=checkpoint.get("allow_untracked", ()),
@@ -2111,6 +2181,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                         size=container_template.size,
                         tools=container_template.tools,
                         network=worker_network,
+                        egress_allowlist=egress_allowlist,
                         timeout=AGENT_TIMEOUT,
                         stdout=out,
                         stderr=err,
@@ -2174,11 +2245,14 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             sandbox.sync_back(writable_paths={outdir: image_outputs}, overwrite=False)
         log_text = "\n".join((outdir / name).read_text(errors="replace")
                               for name in ("err.txt", "out.jsonl") if (outdir / name).exists())
-        auth_error = bool(rc and re.search(r"(?i)(not logged in|authentication required|invalid api key|api key.*(missing|invalid)|unauthorized|\b401\b)", log_text))
+        auth_error = _model_auth_failed(rc, log_text)
         if auth_error:
             sandbox_error = (
                 "provider auth unavailable in the host worker; check the configured CLI sign-in"
                 if host_runner else
+                f"sandbox profile {profile['name']} uses egress_allowlist, which carries no model credentials; "
+                "run a model CLI on a profile without egress_allowlist"
+                if profile and profile.get("egress_allowlist") is not None else
                 "provider auth unavailable inside the isolated worker; configure an explicit model credential for the worker"
             )
         else:
@@ -2413,14 +2487,15 @@ def pr_state(pr):
 
 
 def make_wt(path, ref, branch=None):
+    owner = _shared_owner_context()
     if path.exists():
-        if SHARED_OWNER is not None:
+        if owner is not None:
             _set_shared_active_worker(Path(path).resolve(), None)
         return
     mode = ["-b", branch] if branch else ["--detach"]
     sh("git", "-C", str(CHECKOUT), "worktree", "prune")  # a folder deleted by hand stays registered and blocks the add
     sh("git", "-C", str(CHECKOUT), "worktree", "add", "-q", *mode, str(path), ref, check=True)
-    if SHARED_OWNER is not None:
+    if owner is not None:
         _set_shared_active_worker(Path(path).resolve(), None)
     install_hook(path, str(PY), ROOT / "chain/ruff_gate.py")
     fe = path / CFG.ui_frontend_dir if CFG.ui_frontend_dir else None
@@ -2669,6 +2744,23 @@ class FoldResource(FoldRed):
     """A merge check failed because the host filesystem ran out of space or quota."""
 
 
+def fold_error_tail(output, limit=3000):
+    """Keep the fold log tail and any per-test result events truncated out of it."""
+    tail = output[-limit:]
+    tail_lines = set(tail.splitlines())
+    events = []
+    for line in output.splitlines():
+        if line in tail_lines:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("stage") == "fold-test-result":
+            events.append(line)
+    return tail + ("\n" if tail and events else "") + "\n".join(events)
+
+
 def fold_resource_error(output):
     """Recognize OS/Git diagnostics, not arbitrary mentions in a failed assertion."""
     return bool(re.search(
@@ -2775,7 +2867,7 @@ def fold(pr, info):
         return None
     if p.returncode == 3:
         sh("git", "-C", str(train), "merge", "--abort")
-        raise FoldRed((p.stdout + p.stderr)[-3000:])
+        raise FoldRed(fold_error_tail(p.stdout + p.stderr))
     raise RuntimeError(f"fold.py failed rc={p.returncode}: {(p.stdout + p.stderr)[-300:]}")
 
 
@@ -2867,7 +2959,58 @@ def finding_key(text):
     return hashlib.sha1(raw.encode()).hexdigest()[:10]
 
 
+def write_open_issues(d):
+    """open-issues.txt in a reviewer's folder: reviewers have no GitHub access, so the script hands them the open issue
+    titles to check a Follow-up against before it becomes a new issue."""
+    try:
+        rows = gh_client().issues(state="open", max_pages=30, limit=400)
+        text = "".join(f"#{i['number']} {i['title']}\n" for i in rows) or "(no open issues)\n"
+    except Exception as e:  # noqa: BLE001 -- the review still runs; the agent is told the list is missing
+        text = f"(open issues could not be read: {str(e)[:120]})\n"
+    (d / "open-issues.txt").write_text(text)
+
+
 FOLLOWUP_PRIO = {"0": "priority/p1", "1": "priority/p1", "2": "priority/p2", "3": "priority/p3"}
+
+
+def bug_template():
+    """(title prefix, [(id, label), ...]) of the repo's bug_report.yml form, so a filed issue has the sections a person
+    filing through GitHub would get. No template or no access: ("", []) and the issue keeps the plain body."""
+    p = sh("gh", "api", f"repos/{REPO}/contents/.github/ISSUE_TEMPLATE/bug_report.yml", "-H", "Accept: application/vnd.github.raw")
+    if p.returncode:
+        return "", []
+    m = re.search(r'^title:\s*["\']?(.*?)["\']?\s*$', p.stdout, re.M)
+    fields = []
+    for block in re.split(r"^\s*-\s*type:\s*", p.stdout, flags=re.M)[1:]:
+        if re.match(r"(textarea|input)\b", block):
+            i, lb = re.search(r"^\s*id:\s*(\S+)", block, re.M), re.search(r"^\s*label:\s*[\"']?(.*?)[\"']?\s*$", block, re.M)
+            if i and lb:
+                fields.append((i.group(1), lb.group(1)))
+    return (m.group(1) if m else ""), fields
+
+
+def followup_body(pr, ln, parts, fields, repro=""):
+    """A Follow-up bullet laid out in the template's sections. Two shapes: the UI review's
+    `- P<n> <shot>: <element> - <what is wrong> - <fix>` with an indented `Repro:` line under it, and the code review's
+    `- P<n> <path>:<line> - <what is wrong> - <trigger> - <command and its failing line>`. The steps are what the issue
+    builder reproduces from, so they come from the reviewer, not from the script."""
+    note = f"Found while reviewing #{pr}. {CFG.branch} has the same problem and that PR does not cause it."
+    where = re.sub(r"^P[0-3]\b\s*", "", parts[0].strip()) or "the place named below"
+    wrong = parts[1].strip() if len(parts) > 1 else where
+    code = len(parts) >= 4
+    if repro:
+        steps = f"On `{CFG.branch}`: {repro}"
+    elif code:
+        steps = f"On `{CFG.branch}`, at {where}: {parts[2].strip()}\n\nShown by: {' - '.join(parts[3:]).strip()}"
+    else:
+        steps = f"On `{CFG.branch}`, open {where} and look for: {wrong}"
+    if not fields:
+        return f"{note}\n\n{ln}" + (f"\n\nRepro: {repro}" if repro else "")
+    fill = {"summary": f"{note}\n\n{wrong}", "steps": steps,
+            "expected": "_No response_" if code or len(parts) < 3 else parts[2].strip(),
+            "actual": wrong,
+            "logs": f"Reviewer finding on #{pr}:\n\n{ln}" + (f"\nRepro: {repro}" if repro else "")}
+    return "\n\n".join(f"### {label}\n\n{fill.get(fid) or '_No response_'}" for fid, label in fields)
 
 
 def file_followups(pr, vp, area=None):
@@ -2880,20 +3023,31 @@ def file_followups(pr, vp, area=None):
     st = json.loads(sp.read_text()) if sp.exists() else {}
     if st.get("followup_issue") and "followups" not in st:
         return  # filed under the older one-issue-per-PR rule: do not file its items again
-    filed, new = dict(st.get("followups") or {}), 0
+    filed, new, tpl = dict(st.get("followups") or {}), 0, None
+    items = []  # (bullet, its indented `Repro:` line or "")
     for ln in text.split("Follow-up:", 1)[1].splitlines()[1:]:
-        if not ln.startswith("- "):
-            if ln.strip():
-                break
-            continue
+        if ln.startswith("- "):
+            items.append([ln, ""])
+        elif items and ln[:1].isspace() and ln.strip().lower().startswith("repro:"):
+            items[-1][1] = ln.strip()[6:].strip()
+        elif items and ln[:1].isspace() and re.match(r"dup:\s*#\d+", ln.strip(), re.I):
+            items[-1][1] = None  # the reviewer found an open issue that already covers it: nothing new to file
+        elif ln.strip():
+            break
+    for ln, repro in items:
         key = re.sub(r":\d+", "", ln.strip())[:200]
         if key in filed or new >= 3:
+            continue
+        if repro is None:
+            ledger(pr=pr, stage="followup-dup", line=ln.strip()[:160])
             continue
         parts = ln[2:].split(" - ")
         lvl = re.match(r"P([0-3])\b", parts[0].strip())
         labels = ["bug", FOLLOWUP_PRIO[lvl.group(1)] if lvl else "priority/p3"] + ([area] if area else [])
-        c = sh("gh", "issue", "create", "-R", REPO, "--title", f"Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120],
-               "--body", scrub(f"Found while reviewing #{pr}. {CFG.branch} has the same problem and that PR does not cause it.\n\n{ln}"),
+        if tpl is None:
+            tpl = bug_template()
+        title = f"{tpl[0]}Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120]
+        c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", scrub(followup_body(pr, ln, parts, tpl[1], repro)),
                *[x for lb in labels for x in ("--label", lb)])
         m = re.search(r"/issues/(\d+)", c.stdout)
         ledger(pr=pr, stage="followup-issue", ok=bool(m), labels=labels, url=c.stdout.strip()[-80:], tail=(c.stderr or "")[-100:])
@@ -3044,6 +3198,7 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
             return None, vp, head
         (d / "pr.md").write_text(public_pr_body(info))
         (d / "issues.md").write_text(issues_text(info))
+        write_open_issues(d)
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
     kv = dict(PR=pr, KIND=kind, HEAD=head, MAIN=main, WT=wt, DIR=d, EXTRA=extra, CALLS=caps, CALLS_SOFT=caps - 8,
               SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py")
@@ -3169,6 +3324,8 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         e = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--body-file", str(nb))
         ledger(pr=pr, stage="pr-body", rc=e.returncode, tail=(e.stderr or e.stdout)[-160:])
     try:
+        if res.get("sandbox_error"):
+            return None, "fixer did not run: shared worker setup failed"
         if status.startswith("BLOCKED") or status == "NO-REPORT":
             return None, f"fixer said {status}"
         if status == "DISPUTE":
@@ -3988,6 +4145,31 @@ def issue_end(n, status, why, **kw):
     return status
 
 
+def report_section(text, name):
+    """The body of one `## <name>` section of an agent report, or ""."""
+    m = re.search(rf"^## {re.escape(name)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1).strip() if m else ""
+
+
+def close_unreproduced(n, report):
+    """The builder followed the issue and could not make the problem happen: close the issue as not reproducible with
+    what it tried, so it stops coming back to the queue. A person reopens it with more detail, and a reopened issue is
+    picked again."""
+    if DRY:
+        return
+    tried = report_section(report, "Checks run") or "No attempts were listed."
+    left = report_section(report, "Not done")
+    body = (f"Closing as not reproducible. The issue builder followed this issue on `{CFG.branch}` and could not make "
+            f"the problem happen.\n\nWhat it tried:\n\n{tried[:2500]}\n\n"
+            + (f"Not tried:\n\n{left[:800]}\n\n" if left else "")
+            + "Reopen with the exact steps, viewport and device if it still happens.")
+    try:
+        res = sh("gh", "issue", "close", str(n), "-R", REPO, "--reason", "not planned", "--comment", scrub(body))
+        ledger(issue=n, stage="issue-closed-unreproduced", ok=res.returncode == 0, tail=(res.stderr or "")[-120:])
+    except Exception as e:  # noqa: BLE001 -- a failed close leaves the issue BUILD-FAILED as before
+        log(f"issue #{n} close failed: {str(e)[:120]}")
+
+
 def excluded_issues():
     out = {}
     if EXCLUDE_ISSUES.exists():
@@ -4009,6 +4191,51 @@ def issue_fingerprint(issue):
     if not isinstance(issue, dict) or not isinstance(issue.get("title"), str) or not isinstance(issue.get("body"), str):
         return None
     return hashlib.sha256(json.dumps([issue["title"], issue["body"]], ensure_ascii=False).encode()).hexdigest()
+
+
+def issue_retry_policy(st, at=None, *, issue=None):
+    """Describe the automatic retry triggers available for a failed issue build."""
+    at = time.time() if at is None else at
+    why = str(st.get("why", "")).casefold()
+    unreproduced = why.startswith("builder said: blocked cannot reproduce")
+    incomplete_ci = why.startswith("main ci incomplete:")
+    count = st.get("reconsiderations", 0)
+    retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
+    policy = {"auto_retry": False, "on_issue_edit": False, "edit_scope": None, "on_main_change": False,
+              "main_change_hours": None, "retries_left": retries_left, "cooldown_seconds": 0}
+    if issue is not None and why == "builder said: no-report":
+        retry_at = None
+        if st.get("status") == "BUILD-FAILED":
+            retry_at = legacy_no_report_retry_at(issue, st, build_history())
+        elif st.get("status") == "BUILD-ERROR":
+            stored_retry_at = st.get("retry_at")
+            if type(stored_retry_at) in (int, float) and math.isfinite(stored_retry_at):
+                retry_at = stored_retry_at
+        if retry_at is not None:
+            policy["auto_retry"] = True
+            policy["retries_left"] = None
+            policy["cooldown_seconds"] = max(0, int(retry_at - at + 0.999))
+            return policy
+    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
+            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+            or type(count) is not int or not 0 <= count < ISSUE_RECONSIDER_CAP):
+        return policy
+    try:
+        ended = time.mktime(time.strptime(st["updated"], "%Y-%m-%dT%H:%M:%S"))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return policy
+    has_fingerprint = bool(st.get("issue_fingerprint"))
+    age = at - ended
+    recent = has_fingerprint or 0 <= age <= LEGACY_RECONSIDER_WINDOW
+    # Unreproduced builds without a saved fingerprint still wake on a later GitHub issue update (issue_updated_at).
+    policy["on_issue_edit"] = has_fingerprint or unreproduced
+    if policy["on_issue_edit"]:  # "text": title/body changed (needs the saved fingerprint); "any_update": any GitHub issue update
+        policy["edit_scope"] = "text" if has_fingerprint else "any_update"
+    policy["on_main_change"] = unreproduced and recent
+    if policy["on_main_change"] and not has_fingerprint:
+        policy["main_change_hours"] = 24
+    policy["cooldown_seconds"] = max(0, int(ended + BUILD_ERROR_COOLDOWN - at + 0.999))
+    return policy
 
 
 def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue_updated_at=None):
@@ -4107,23 +4334,35 @@ def build_history():
     return completed
 
 
-def migrate_build_failure(n, st, history):
+def legacy_no_report_retry_at(n, st, history):
     if st.get("status") != "BUILD-FAILED" or st.get("why") != "builder said: NO-REPORT":
-        return st
+        return None
     match = next((entry for entry in reversed(history) if entry[0] == n), None)
     if not match:
-        return st
+        return None
     _, agent, end = match
+    report = issue_dir(n) / "build-report.md"
+    try:  # bad bytes still mean a report was written; an unreadable file must not abort the idle pick
+        has_report = report.exists() and bool(report.read_text(errors="replace").strip())
+    except OSError:
+        return None
     if (end.get("status") != "BUILD-FAILED" or end.get("why") != st["why"]
             or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < 60
-            or ((issue_dir(n) / "build-report.md").exists() and (issue_dir(n) / "build-report.md").read_text().strip())):
-        return st
+            or has_report):
+        return None
     try:
         ended = time.mktime(time.strptime(st.get("updated", ""), "%Y-%m-%dT%H:%M:%S"))
     except ValueError:
         ended = 0
-    issue_set(n, status="BUILD-ERROR", retry_at=ended + BUILD_ERROR_COOLDOWN)
-    return {**st, "status": "BUILD-ERROR", "retry_at": ended + BUILD_ERROR_COOLDOWN}
+    return ended + BUILD_ERROR_COOLDOWN
+
+
+def migrate_build_failure(n, st, history):
+    retry_at = legacy_no_report_retry_at(n, st, history)
+    if retry_at is None:
+        return st
+    issue_set(n, status="BUILD-ERROR", retry_at=retry_at)
+    return {**st, "status": "BUILD-ERROR", "retry_at": retry_at}
 
 
 def agent_error(outdir):
@@ -4476,11 +4715,12 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         if guidance:
             brief_text += "\n\n## Effort tags\n\n" + "\n".join(f"- {line}" for line in guidance) + "\n"
     brief.write_text(brief_text)
-    if SHARED_OWNER.supervisor is not None:
-        SHARED_OWNER.supervisor.assert_owned()
+    owner = current_shared_owner()
+    if owner.supervisor is not None:
+        owner.supervisor.assert_owned()
     res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
     rep = d / "build-report.md"
-    text = rep.read_text().strip() if rep.exists() else ""
+    text = rep.read_text(errors="replace").strip() if rep.exists() else ""  # agent-written: never crash the build on bad bytes
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
     try:
         if status != "BUILT":
@@ -4492,7 +4732,12 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
                 if no_commits and ((quick and res.get("rc") not in (None, 0)) or early_error):
                     return issue_end(n, "BUILD-ERROR", "builder said: NO-REPORT",
                                      retry_at=time.time() + BUILD_ERROR_COOLDOWN, agent_error=agent_error(d))
-            return issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
+            end = issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
+            # a generated main-red report stays open: the loop retries it when main moves (OPERATOR.md, issue retries)
+            if (status.casefold().startswith("blocked cannot reproduce")
+                    and not re.search(r"(?m)^<!-- main-red:[0-9a-f]{40} -->", info.get("body") or "")):
+                close_unreproduced(n, text)
+            return end
         head = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
         if sh("git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no").stdout.strip():
             return issue_end(n, "BUILD-FAILED", "builder left uncommitted changes")
@@ -4876,6 +5121,18 @@ def term_shots(pr, d, wt, main, head, shots):
     return f"the terminal screenshot tool failed (exit {r.returncode}): {(r.stdout + r.stderr)[-300:]}"
 
 
+def retried_shots(shots):
+    """Screenshot names the shooter already re-shot once. A missing or malformed record means none were retried."""
+    try:
+        record = json.loads((shots / "screenshot-retries.json").read_text())
+    except (OSError, ValueError, TypeError, RecursionError):  # deeply nested JSON is a malformed record too
+        return set()
+    retried = record.get("retried") if isinstance(record, dict) else None
+    if not isinstance(retried, list):
+        return set()
+    return {name for name in retried if isinstance(name, str)}
+
+
 def ui_review(pr, rnd, head, a):
     """A vision-capable reviewer drives a scratch stack built from the head and assumes the UI is wrong. (verdict, path, head)."""
     info = pr_info(pr)
@@ -4886,9 +5143,24 @@ def ui_review(pr, rnd, head, a):
         return "FETCH-FAILED", None, head
     d = WORK / "prs" / str(pr) / f"r{rnd}-ui"
     vp = d / "ui-verdict.md"
-    if (vp.exists() and head in vp.read_text() and parse_verdict(vp)
-            and (DRY or has_readonly_proof(d, head))):  # reuse only a verdict with a clean, sandboxed review
-        return parse_verdict(vp), vp, head
+    cached_verdict = parse_verdict(vp) if vp.exists() and head in vp.read_text() else None
+    if cached_verdict and (DRY or has_readonly_proof(d, head)):
+        if cached_verdict != "PASS":
+            return cached_verdict, vp, head
+        problems = screenshot_problems(d / "shots")
+        if not problems:
+            return cached_verdict, vp, head  # reuse only a clean review with acceptable screenshots
+        shooter_retries = retried_shots(d / "shots")
+        retry_needed = [name for name in problems if Path(name).stem not in shooter_retries]
+        if DRY:
+            log(f"[dry] cached UI screenshots are not acceptable: {describe_problems(problems)}; a real run re-runs or writes NO-VERDICT")
+            return "DRY", vp, head
+        if not retry_needed:
+            vp.write_text(
+                f"NO-VERDICT\nhead {head}\nCached PASS has screenshots that cannot be retried: {describe_problems(problems)}\n"
+            )
+            return "NO-VERDICT", vp, head
+        log(f"#{pr} cached UI screenshots are not acceptable; re-running the review once: {', '.join(retry_needed)}")
     ui_files = [f["path"] for f in info["files"] if UI_RE.search(f["path"])]
     if DRY:
         log(f"[dry] would run the UI review ({a.ui_model}) on {len(ui_files)} UI files at {head[:8]}")
@@ -4905,9 +5177,11 @@ def ui_review(pr, rnd, head, a):
                why="UI review worktree is dirty or not at the pinned head")
         return None, vp, head
     reviewer_ran, dirty_after_agent, readonly_violation = False, False, False
+    screenshot_failure = None
     try:
         (d / "pr.md").write_text(public_pr_body(info))
         (d / "issues.md").write_text(issues_text(info))
+        write_open_issues(d)
         if not UI_STACK:  # UI review is on but nothing can start the app: hold the PR, never merge it unreviewed
             (d / "ui-verdict.md").write_text("STACK-DOWN\nno [ui] stack_script is configured, so the app cannot start for screenshots\n")
             return "STACK-DOWN", vp, head
@@ -4930,6 +5204,37 @@ def ui_review(pr, rnd, head, a):
         brief.write_text(brief.read_text().replace("<!--PR_FOCUS-->", focus))
         res = run_agent("ui", a.ui_model, brief, d, d, pr)
         reviewer_ran = True
+        problems = screenshot_problems(shots)
+        if problems:
+            shooter_retries = retried_shots(shots)
+            retry_needed = [name for name in problems if Path(name).stem not in shooter_retries]
+            if not retry_needed:
+                screenshot_failure = problems
+                log(f"#{pr} UI screenshots remain not acceptable after the shooter's retry: {describe_problems(problems)}")
+            else:
+                log(f"#{pr} UI screenshot harness returned not acceptable shots; retrying once: {', '.join(retry_needed)}")
+                for name in retry_needed:
+                    (shots / name).unlink(missing_ok=True)
+                vp.unlink(missing_ok=True)
+                retry_note = (
+                    "\n\n## Required screenshot retry\n"
+                    "The kit found screenshots it cannot accept: "
+                    f"{describe_problems({name: problems[name] for name in retry_needed})}. "
+                    "Re-shoot each listed route once, after reloading it, and replace the named PNG before inspecting the "
+                    "screenshots. If any remains unacceptable, write NO-VERDICT and stop the review.\n"
+                )
+                brief.write_text(brief.read_text() + retry_note)
+                res = run_agent("ui", a.ui_model, brief, d, d, pr)
+                current_names = {path.name for path in shots.glob("*.png")}
+                problems = {name: why for name, why in problems.items() if name not in current_names}
+                problems.update(screenshot_problems(shots))
+                if problems:
+                    screenshot_failure = problems
+            if screenshot_failure:
+                vp.write_text(
+                    f"NO-VERDICT\nhead {head}\nThe screenshot harness still produced unacceptable "
+                    f"screenshots after one retry: {describe_problems(screenshot_failure)}\n"
+                )
     finally:
         if UI_STACK:
             sh(sys.executable, str(UI_STACK), "down", "--dir", str(stack))
@@ -4948,6 +5253,10 @@ def ui_review(pr, rnd, head, a):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=None, model=a.ui_model,
                readonly_violation=True, **res)
         return None, vp, head
+    if screenshot_failure:
+        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
+               unacceptable_screenshots=describe_problems(screenshot_failure), **res)
+        return "NO-VERDICT", vp, head
     verdict = parse_verdict(vp)
     if verdict is None and vp.exists() and vp.read_text().lstrip("`*# \n").upper().startswith("STACK-BROKEN"):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
@@ -4979,6 +5288,9 @@ def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
+    problems = screenshot_problems(shots)
+    if problems:
+        return die(pr, "NO-VERDICT", f"the screenshot gate refused evidence: {describe_problems(problems)}")
     if DRY:
         if not pngs:
             return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
@@ -5314,6 +5626,50 @@ def resume_all(a):
     return shared_resume_all(a)
 
 
+def resume_worker_limit():
+    """Read the same 1-8 worker limit as the loop; an absent or invalid board setting keeps resume serial."""
+    board_config = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CFG.board_config or WORK / "board-config.json"))
+    try:
+        return max(1, min(8, int(json.loads(board_config.read_text())["threads"])))
+    except Exception:  # noqa: BLE001 -- a missing or malformed board setting keeps the safe single-worker default
+        return 1
+
+
+def acquire_resume_worker_slot(limit):
+    """Acquire a board-wide slot against the live limit; closing its file handle releases it."""
+    slots = WORK / "resume-slots"
+    slots.mkdir(parents=True, exist_ok=True)
+    allocator = slots / "allocator"
+    while not STOPFILE.exists():
+        allocator_handle = allocator.open("a")
+        try:
+            fcntl.flock(allocator_handle, fcntl.LOCK_EX)
+            current_limit = min(max(1, int(limit)), resume_worker_limit())
+            available = []
+            try:
+                for index in range(8):
+                    slot = (slots / str(index)).open("a")
+                    try:
+                        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        slot.close()
+                    except Exception:
+                        slot.close()
+                        raise
+                    else:
+                        available.append(slot)
+                if 8 - len(available) < current_limit and available:
+                    acquired = available.pop()
+                    return acquired
+            finally:
+                for slot in available:
+                    slot.close()
+        finally:
+            allocator_handle.close()
+        time.sleep(0.1)
+    return None
+
+
 def _local_needs_person_why(number):
     """The why of PR `number`'s local NEEDS-PERSON ("" when it has none), or None when its local state is not NEEDS-PERSON."""
     path = state_path(number)
@@ -5409,10 +5765,19 @@ def shared_resume_all(a):
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     a.land = True
-    for number, state in sorted(by_number.items()):
+    worker_limit = resume_worker_limit()
+
+    def resume_candidate(candidate):
+        number, state = candidate
         if STOPFILE.exists():
-            break
+            return None
+        slot = None
         try:
+            slot = acquire_resume_worker_slot(worker_limit)
+            if slot is None:
+                return None
+            if STOPFILE.exists():
+                return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
                 log(f"#{number} dry run: the local BATCH-READY file differs from the shared claim; not resumed")
@@ -5445,9 +5810,26 @@ def shared_resume_all(a):
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
-        results.append((number, result))
-        if DRY:
-            break
+        finally:
+            if slot is not None:
+                slot.close()
+            owner = current_shared_owner()
+            if owner is not None:  # no owner: skip, the None path resets process-wide worker state
+                # An exception that escapes the engine skips _deactivate. Stop this owner's supervisor here, as
+                # _deactivate does, or it keeps heartbeating the claim and worker_alive sees no pid after the clear.
+                owner.stopped = True
+                if getattr(owner, "supervisor", None) is not None:
+                    owner.supervisor.release()
+                set_shared_owner(None)
+            clear_shared_operation_scope()
+        return number, result
+
+    candidates = sorted(by_number.items())
+    if DRY:
+        candidates = candidates[:1]
+    if candidates:
+        with ThreadPoolExecutor(max_workers=min(worker_limit, len(candidates))) as workers:
+            results.extend(result for result in workers.map(resume_candidate, candidates) if result is not None)
     if CFG.land_mode == "batch" and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results
@@ -5464,7 +5846,7 @@ merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's g
 
 
 def _shared_batch_config_version():
-    return chain_engine.shared_steps.checkpoint_config_version(config.SHARED_CONFIG)
+    return chain_engine.shared_steps.accepted_checkpoint_config_versions(config.SHARED_CONFIG)
 
 
 def _shared_batch_authority():
@@ -5566,7 +5948,8 @@ def _shared_batch_open_members(authority, batch):
 
     SHARED_BATCH_VERIFIED = set()
     local_ready = batch_ready()
-    open_rows = gh_client().prs(state="all", max_pages=10, max_age=0, limit=500)
+    # Open PRs only: every row costs a remote claim read, and stored batch members are read below either way (#526).
+    open_rows = gh_client().prs(state="open", max_pages=10, max_age=0, limit=500)
     rows = {int(row["number"]): row for row in open_rows if type(row.get("number")) is int}
     numbers = set(local_ready) | {int(n) for n in (batch.get("heads") or {})}
     # Remote claim state is the cross-host candidate list; batch.json and STATE.json
@@ -6787,6 +7170,32 @@ def cmd_clean(a):
     cleanup_pr(a.pr, force=pr_state(a.pr) in ("MERGED", "CLOSED"))
 
 
+ACCEPT_LABEL = "status/accepted"
+
+
+def cmd_accept(a):
+    """Queue an open issue for the background loop: the issue builder picks any open issue that carries this label."""
+    n = a.issue
+    info = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,state,labels")
+    if info["state"] != "OPEN":
+        print(f"issue #{n} is {info['state']}; only an open issue can be accepted")
+        return 1
+    names = {lb["name"] for lb in info.get("labels", [])}
+    stopped = sorted(names & BLOCK_LABELS)
+    if stopped:
+        print(f"issue #{n} has {', '.join(stopped)}, which blocks the issue builder; remove it first")
+        return 1
+    if ACCEPT_LABEL in names:
+        print(f"issue #{n} already has {ACCEPT_LABEL}; the background loop will build it in its turn")
+        return 0
+    if DRY:
+        print(f"dry run: would add {ACCEPT_LABEL} to issue #{n}")
+        return 0
+    github.run(["issue", "edit", str(n), "-R", REPO, "--add-label", ACCEPT_LABEL], check=True)
+    print(f"issue #{n}: added {ACCEPT_LABEL}; the background loop builds it in its normal order")
+    return 0
+
+
 def nonnegative_days(value):
     """Parse a nonnegative day count for report lookbacks."""
     try:
@@ -6853,6 +7262,9 @@ def main():
     sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
     sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
+    ac = sub.add_parser("accept", help=f"add {ACCEPT_LABEL} to an open issue so the background loop builds it")
+    ac.add_argument("issue", type=int)
+    ac.add_argument("--dry-run", action="store_true")
     cl = sub.add_parser("clean")
     cl.add_argument("pr", type=int)
     cp = sub.add_parser("compare", help="run one issue brief against model/effort commands on local branches")
@@ -6905,6 +7317,8 @@ def main():
         print("STOP file written; the chain stops after its current stage. Remove it with: rm", STOPFILE)
     elif a.cmd == "clean":
         cmd_clean(a)
+    elif a.cmd == "accept":
+        raise SystemExit(cmd_accept(a))
     elif a.cmd == "compare":
         import compare_runs
         try:
@@ -6934,7 +7348,7 @@ def main():
                     return resume_all(a) or resume_note()
                 if a.cmd == "auto":
                     results = []
-                    for lap in range(max(1, a.count)):
+                    for lap in range(max(0, a.count)):
                         if STOPFILE.exists():
                             break
                         result = chain_engine.run(globals(), None, a, entry="auto")

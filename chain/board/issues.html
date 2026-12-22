@@ -90,7 +90,7 @@ td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var
 <div class="top"><div class="brand"><a href="/">Board</a><a href="/prs">Pull Requests</a><a class="on" href="/issues">Issues</a><a href="/spend">Spend</a><a href="/config">Config</a><a href="/wiki">Wiki</a></div><div class="meta"><span id="meta"></span> · <span title="j / k: next or previous issue&#10;/: filter the list&#10;o: open on GitHub&#10;r: read GitHub again&#10;Esc: back to the list" style="cursor:help">Keys</span></div></div>
 <div class="grid">
  <div class="col" id="listcol">
-  <div class="bar"><input id="q" placeholder="Filter By Number, Title, Label Or Author" autocomplete="off" spellcheck="false">
+  <div class="bar"><input id="q" placeholder="Search Issues, Labels, Build Status Or Reason" autocomplete="off" spellcheck="false">
    <div class="sw" id="sw"><a data-s="open">Open</a><a data-s="closed">Closed</a></div></div>
   <div class="tools" id="tools"></div>
   <div class="scroll" id="list"></div>
@@ -140,12 +140,12 @@ const vcls=v=>/PASS|APPROVED|^READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHA
 const P=Object.assign({which:'open',q:'',sort:'updated',flt:{},shut:{}},JSON.parse(localStorage.getItem('issues.prefs')||'{}')),seen=JSON.parse(localStorage.getItem('issues.seen')||'{}');
 const save=()=>{localStorage.setItem('issues.prefs',JSON.stringify(P));localStorage.setItem('issues.seen',JSON.stringify(seen))};let cq='';
 let which=P.which==='closed'?'closed':'open',items=[],sel=null,det=null,openC=new Set(),bodyOpen=false;
-const FLT=[['bug','Bugs',i=>i.labels.includes('bug')],['enh','Enhancements',i=>i.labels.includes('enhancement')],['ready','Ready For Agent',i=>i.labels.includes('status/ready-for-agent')],['nopr','No Pull Request',i=>!i.prs.length]];
+const FLT=[['bug','Bugs',i=>i.labels.includes('bug')],['enh','Enhancements',i=>i.labels.includes('enhancement')],['ready','Ready For Agent',i=>i.labels.includes('status/ready-for-agent')],['nopr','No Pull Request',i=>!i.prs.length],['failed','Build Failed',i=>i.chain==='BUILD-FAILED']];
 const SORT={updated:'Updated',number:'Number',created:'Created'};
 const stCls=i=>i.state==='OPEN'?'ok':'dim';
 const stTxt=i=>i.state==='OPEN'?'open':'closed'+(i.reason&&i.reason!=='COMPLETED'?' as '+low(i.reason):'');
 const prLink=p=>`<a class="link" href="/prs#${p.n}" title="Open In The Pull Requests Tab">PR #${p.n}</a>${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`;
-function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(i=>(!q||('#'+i.n+' '+i.title+' '+i.author+' '+i.labels.join(' ')+' '+i.who.join(' ')+' '+(i.branch_status||'')).toLowerCase().includes(q))&&FLT.every(([k,,f])=>!P.flt[k]||f(i)));
+function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(i=>(!q||('#'+i.n+' '+i.title+' '+i.author+' '+i.labels.join(' ')+' '+i.who.join(' ')+' '+i.chain+' '+i.chain_why+' '+(i.branch_status||'')).toLowerCase().includes(q))&&FLT.every(([k,,f])=>!P.flt[k]||f(i)));
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='created')rows.sort((a,b)=>a.created<b.created?1:-1);else rows.sort((a,b)=>a.at<b.at?1:-1);
  $('tools').innerHTML=`${BoardActions.buttons('global')}<a data-sort title="Click To Change The Order">Sort: ${SORT[P.sort]||'Updated'}</a>${FLT.map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===items.length?'':rows.length+' of '+items.length}</span>`;
  $('list').innerHTML=rows.length?rows.map(i=>{const bits=[],budget=i.budget_estimate?`<span class="budget">budget estimate: model ${money(i.budget_estimate.model_usd)} · compute ${money(i.budget_estimate.compute_usd)}</span>`:'';if(i.state!=='OPEN'&&i.reason&&i.reason!=='COMPLETED')bits.push(low(i.reason));
@@ -169,14 +169,31 @@ async function loadList(fresh){const request=++listStarted;$('meta').textContent
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function issueAttn(d){
  const ch=d.chain,hasNeeds=(d.labels||[]).includes('chain/needs-person');
- if(d.state!=='OPEN'||(!hasNeeds&&(!ch||!/^(BUILD-FAILED|BLOCKED)$/.test(ch.status||''))))return'';
+ const retry=ch&&ch.retry;
+ if(d.state!=='OPEN'||(!hasNeeds&&(!ch||(!/^(BUILD-FAILED|BLOCKED)$/.test(ch.status||'')&&!(retry&&retry.auto_retry)))))return'';
  const ev=ch&&ch.handoff_event&&typeof ch.handoff_event==='object'?ch.handoff_event:null;
  const why=String((ev&&ev.why)||(ch&&ch.why)||'').trim();
  const when=(ev&&ev.at)?since(ev.at):(ch&&ch.updated?since(ch.updated):'');
  const actor=ev&&ev.by?ev.by:'pr-chain';
  const change=ev?`<code>${esc(actor)}</code> changed status <code>${esc(ev.from||'none')}</code> → <code>${esc(ev.to||ch.status||'')}</code>${ev.branch?` on <code>${esc(ev.branch)}</code>`:''}`
   :(ch&&ch.status?`<code>${esc(actor)}</code> stopped in <code>${esc(ch.status)}</code>${ch.branch?` on <code>${esc(ch.branch)}</code>`:''}`:'<code>chain/needs-person</code> is set on this issue.');
- return `<div class="at"><div class="ah"><span class="warn">Needs Your Attention</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>The issue builder will not retry this issue until the blocker is addressed${hasNeeds?' and <code>chain/needs-person</code> is removed':''}.</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
+ let retryText;
+ if(!ch)retryText=`No failed build is recorded for this issue. To start one, run <code>pr-chain issue ${d.n}</code>.`;
+ else if(!retry)retryText=`The automatic retry policy is unavailable. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
+ else if(retry.on_issue_edit||retry.on_main_change){
+  const count=retry.retries_left,remaining=`${count} ${count===1?'retry remains':'retries remain'}`;
+  const cooldown=retry.cooldown_seconds>0?` after the ${Math.ceil(retry.cooldown_seconds/60)} minute cooldown`:'';
+  if(retry.on_issue_edit){
+   const edited=retry.edit_scope==='text'?'its title or description changes':'the GitHub issue is updated (a comment, label or edit)';
+   retryText=`The issue builder can retry this issue when ${edited}${cooldown}; ${remaining}.`;
+   if(retry.on_main_change)retryText+=` A relevant main branch change can also trigger a retry${retry.main_change_hours?` within ${retry.main_change_hours} hours`:''}.`;
+  }else retryText=`An issue edit will not trigger a retry. A relevant main branch change${retry.main_change_hours?` within ${retry.main_change_hours} hours after this failure`:''} can trigger reconsideration${cooldown}; ${remaining}.`;
+  retryText+=` To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
+ }else if(retry.auto_retry){
+  const cooldown=retry.cooldown_seconds>0?` after the ${Math.ceil(retry.cooldown_seconds/60)} minute launch cooldown`:' on the next chain pass';
+  retryText=`The chain can retry this issue automatically${cooldown}. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
+ }else retryText=`The issue builder will not retry this issue automatically. To retry manually, run <code>pr-chain issue ${d.n}</code>.`;
+ return `<div class="at"><div class="ah"><span class="warn">${retry&&retry.auto_retry?'Retry Pending':'Needs Your Attention'}</span>${when?`<span class="f">stopped ${when}</span>`:''}</div><div class="dim">${change}</div><div>${retryText}</div>${why?`<div class="why">Stop reason: ${esc(why)}</div>`:''}</div>`;
 }
 function detHtml(){const d=det;if(!d||d.error)$('dh').innerHTML='';if(!d){$('det').innerHTML=`<div class="empty">${sel?'Loading #'+sel+' from GitHub…':'Select an issue to see its properties and conversation.'}</div>`;return}
  if(d.error){$('det').innerHTML=`<div class="empty"><a class="link" id="back">Back To List</a> <span class="warn">${esc(d.error)}</span></div>`;return}

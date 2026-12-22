@@ -9,6 +9,12 @@ from pathlib import Path
 # What a failed landing says when the base branch moved under the pull request: land_pr.py's "#N is BEHIND" and GitHub's
 # own refusal. The land step and the batch step fold the base in again on it instead of ending the run.
 LAND_DRIFT = re.compile(r"is (BEHIND|DIRTY)\b|not up to date with the base branch")
+# The "first" or "retry" marker agent-kit/land/fold.py writes when the fold time budget ran out before a test, or its rerun, started.
+FOLD_BUDGET_NOT_RUN = "not run: fold time budget used up"
+# The tail agent-kit/land/fold.py adds to a rerun's "timed out after N s" marker when the fold time budget, not the test's
+# own timeout, stopped that rerun.
+FOLD_BUDGET_CUT = "cut short by the fold time budget"
+FIXER_DID_NOT_RUN = "fixer did not run:"
 
 
 def init(ctx):
@@ -171,7 +177,6 @@ def agent_redesign(ctx, args):
     # whack-a-mole that the class note did not end: one strong agent redesigns the whole class before the PR is called STUCK
     pc, pr = ctx.pc, ctx.pr
     tries = (ctx.st0.get("redesigns") or 0) + 1
-    pc.set_state(pr, redesigns=tries)
     hv = pc.WORK / "prs" / str(pr) / f"rd{tries}-history.md"
     hv.write_text(f"FAIL\nhead {ctx.first_head}\nFindings:\n" + "\n".join(pc.finding_history(pr, 25)) + "\n")
     selected = getattr(ctx.a, "redesign_model", None) or pc.REDESIGN_MODEL
@@ -179,8 +184,12 @@ def agent_redesign(ctx, args):
     model = pc.resolve_cmd(selected) if not pc.DRY else selected
     new_head, note = pc.fix(pr, f"rd{tries}", model, hv, ctx.first_head, None, prompt="redesign.md")
     pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.first_head, note)
+    pc.set_state(pr, redesigns=tries)
     if new_head and new_head != "DISPUTE":
         pc.set_state(pr, rest_total=0, rests={}, head=new_head)
         ctx.rested, ctx.first_head, ctx.head = 0, new_head, new_head
@@ -257,8 +266,45 @@ def fold_main(ctx, args):
         ctx.head = _head(ctx)
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-fold-red.md"
         base_ref = pc.base_remote_ref()
-        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
-                          f"merge {base_ref}, reproduce, fix; say BLOCKED when {pc.CFG.branch} alone fails the same way\n"
+        fold_test_results = []
+        for line in str(folded).splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(event, dict) and event.get("stage") == "fold-test-result"
+                    and isinstance(event.get("test"), str)
+                    and event.get("result") in ("timeout", "failed")):
+                fold_test_results.append(event)
+        if fold_test_results:
+            findings = []
+            for event in fold_test_results:
+                test = event["test"]
+                if event["result"] == "timeout" and event.get("first") == FOLD_BUDGET_NOT_RUN:
+                    # The fold ran out of time before this test started: the fold has to fit its budget, the test is not at fault.
+                    findings.append(f"- P1 fold-timeout:{test} - {test} did not run: the fold time budget ran out first; "
+                                    f"the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout" and event.get("retry") == FOLD_BUDGET_NOT_RUN:
+                    # The test ran and timed out or failed, but the fold time budget ran out before its rerun.
+                    findings.append(f"- P1 fold-timeout:{test} - the rerun of {test} did not run: the fold time budget ran out "
+                                    f"first; the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout" and FOLD_BUDGET_CUT in str(event.get("retry")):
+                    findings.append(f"- P1 fold-timeout:{test} - the rerun of {test} was cut short when the fold time budget "
+                                    f"ran out; the fold must fit its time budget; say BLOCKED if {pc.CFG.branch} alone needs more time")
+                elif event["result"] == "timeout":
+                    findings.append(f"- P1 fold-timeout:{test} - {test} did not finish in the fold after "
+                                    f"{base_ref} was merged; rerun and fix it, or say BLOCKED when "
+                                    f"{pc.CFG.branch} alone times out the same way")
+                else:
+                    findings.append(f"- P1 fold-test:{test} - {test} still failed on its isolated fold retry after "
+                                    f"{base_ref} was merged; reproduce and fix it, or say BLOCKED when "
+                                    f"{pc.CFG.branch} alone fails the same way")
+            finding_text = "\n".join(findings) + "\n"
+        else:
+            finding_text = (f"- P1 fold:0 - tests fail once {base_ref} is merged into this branch - "
+                            f"merge {base_ref}, reproduce, fix; say BLOCKED when "
+                            f"{pc.CFG.branch} alone fails the same way\n")
+        ctx.vp.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n" + finding_text
                           + "\n".join("    " + ln for ln in str(folded).splitlines()[-40:]) + "\n")
         ctx.verdict, ctx.src = "FAIL", "review replaced by red tests in the fold"
         return "dry" if _verdict(ctx) else "tests_red"
@@ -451,6 +497,9 @@ def agent_ui_fix(ctx, args):
     new_head, note = pc.fix(pr, tag, _model(ctx, args), ctx.uvp, ctx.uhead or ctx.head, None)
     pc.log(f"#{pr} UI fix {n}: {new_head or 'none'} ({note})")
     pc.ledger(pr=pr, stage="ui-fix", n=n, head=new_head, note=note[:160])
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.uhead or ctx.head, note)
     if new_head is None or new_head == "DISPUTE":
@@ -505,7 +554,7 @@ def agent_fix(ctx, args):
     pc, pr, rnd, model = ctx.pc, ctx.pr, _rnd(ctx), _model(ctx, args)
     if ctx.fixed_in:
         new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, done_in=ctx.fixed_in)
-        if new_head is None and not (note or "").startswith("fixer said BLOCKED"):
+        if new_head is None and not (note or "").startswith(("fixer said BLOCKED", FIXER_DID_NOT_RUN)):
             pc.log(f"#{pr} round {rnd} review-fix gave nothing usable ({note}); the plain fixer takes it")
             new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
     else:
@@ -513,6 +562,9 @@ def agent_fix(ctx, args):
     pc.log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "DISPUTE":
         if ctx.src == "human feedback":
             pc.dismiss_human_feedback(pr, ctx.vp)
@@ -620,12 +672,15 @@ def agent_land_fix(ctx, args):
         pc.set_state(pr, head=cur)
         ctx.why = f"{ctx.how} of the moved head failed after {nfix} landing fixes at {cur[:8]}; see {ctx.gp}"
         return "cap"
-    pc.set_state(pr, land_fixes={cur: nfix + 1}, head=cur)
     new_head, note = pc.fix(pr, f"land{tries}", _model(ctx, args), ctx.gp, cur, None)
     pc.log(f"#{pr} landing fix {nfix + 1} of {pc.LAND_FIX_CAP}: {new_head or 'none'} ({note})")
     pc.ledger(pr=pr, stage="land-fix", n=nfix + 1, head=new_head, note=(note or "")[:160])
+    if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
+        ctx.why = note
+        return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, cur, note)
+    pc.set_state(pr, land_fixes={cur: nfix + 1}, head=cur)
     if new_head is None or new_head == "DISPUTE":
         ctx.why = (f"{ctx.how} of the moved head: FAIL; the landing fixer "
                    + (f"disputed the findings; see {ctx.gp}" if new_head else f"produced nothing usable: {note}"))

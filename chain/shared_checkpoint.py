@@ -69,6 +69,14 @@ _PRIVATE_COMPONENTS = {
     "known_hosts",
 }
 _PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+# Committed templates such as .env.example; their content is still scanned for secrets (#539).
+_ENV_TEMPLATE_SUFFIXES = {".example", ".sample", ".template"}
+# secrets.py, credentials.ts and app/secrets/route.ts hold code; a data file such as secrets.yaml does not (#539).
+_SOURCE_SUFFIXES = {
+    ".c", ".cc", ".cjs", ".cpp", ".cs", ".go", ".h", ".java", ".js", ".jsx", ".kt", ".mjs", ".php", ".py", ".pyi",
+    ".rb", ".rs", ".swift", ".ts", ".tsx",
+}
+_SOURCE_DIRECTORIES = {"secrets", "credentials"}
 _SECRET_PATTERNS = (
     # The whole block, so a key body swapped under an inherited header is a new match (#517).
     re.compile(
@@ -225,6 +233,23 @@ def _safe_relative(value: str) -> str:
     return path.as_posix()
 
 
+def _has_key_suffix(basename: str) -> bool:
+    """Whether a key or keystore suffix appears anywhere in the name, as in .env.jks.example."""
+    return not _PRIVATE_SUFFIXES.isdisjoint(PurePosixPath(basename.lower()).suffixes)
+
+
+def _is_env_template(basename: str) -> bool:
+    name = basename.lower()
+    return (name.startswith(".env.") and PurePosixPath(name).suffix in _ENV_TEMPLATE_SUFFIXES
+            and not _has_key_suffix(name))
+
+
+def _is_source_module(basename: str) -> bool:
+    name = basename.lower()
+    return (PurePosixPath(name).suffix in _SOURCE_SUFFIXES and not name.startswith(".env")
+            and not _has_key_suffix(name))
+
+
 def _is_private_path(path: str) -> bool:
     parts = PurePosixPath(path).parts
     lower_parts = tuple(part.lower() for part in parts)
@@ -232,11 +257,12 @@ def _is_private_path(path: str) -> bool:
     joined = "/".join(lower_parts)
     if ".config/gcloud/" in f"/{joined}/":
         return True
-    if any(part in _PRIVATE_COMPONENTS for part in lower_parts):
+    private_parts = _PRIVATE_COMPONENTS.intersection(lower_parts)
+    if private_parts and not (private_parts <= _SOURCE_DIRECTORIES and _is_source_module(basename)):
         return True
     if (
         basename == ".env"
-        or basename.startswith(".env.")
+        or (basename.startswith(".env.") and not _is_env_template(basename))
         or basename in {".envrc", "env.secret"}
     ):
         return True
@@ -273,7 +299,12 @@ def _secret_matches(data: bytes) -> set[bytes]:
 
 
 def _check_content(
-    path: str, mode: str, data: bytes, max_file_bytes: int, before: bytes = b""
+    path: str,
+    mode: str,
+    data: bytes,
+    max_file_bytes: int,
+    before: bytes = b"",
+    before_versions: Iterable[bytes] = (),
 ) -> None:
     if len(data) > max_file_bytes:
         raise CheckpointPolicyError(
@@ -284,9 +315,12 @@ def _check_content(
         return
     if mode not in {"100644", "100755"}:
         raise CheckpointPolicyError(f"unsupported Git file mode {mode} at {path}")
-    # Only secret-like strings the previous version lacked count: a test fixture's
-    # fake key already in the base is not a leak (#517).
-    if _secret_matches(data) - _secret_matches(before):
+    # Only newly introduced secret-like strings count. Prior tree contents are
+    # matched separately so key fragments cannot be assembled across parents.
+    previous_matches = _secret_matches(before)
+    for previous in before_versions:
+        previous_matches.update(_secret_matches(previous))
+    if _secret_matches(data) - previous_matches:
         raise CheckpointPolicyError(
             f"secret-like content blocks checkpoint capture: {path}"
         )
@@ -348,6 +382,7 @@ def _check_tree(
     max_file_bytes: int,
     count_total: list[int] | None = None,
     inherited: Mapping[str, tuple[str, str, str]] | None = None,
+    content_baseline: Mapping[str, tuple[str, str, str]] | None = None,
 ) -> tuple[int, int]:
     base = _tree_entries(repo, base_oid)
     tree = _tree_entries(repo, tree_oid)
@@ -382,14 +417,23 @@ def _check_tree(
                 f"checkpoint file exceeds {max_file_bytes} bytes: {path}"
             )
         data = _git(repo, "cat-file", "blob", oid)
-        old = base.get(path)
         before = b""
-        if (
-            old and old[1] == "blob" and _secret_matches(data)
-            and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
-        ):
-            before = _git(repo, "cat-file", "blob", old[2])
-        _check_content(path, mode, data, max_file_bytes, before)
+        before_versions = []
+        if _secret_matches(data):
+            old = base.get(path)
+            if (
+                old and old[1] == "blob"
+                and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
+            ):
+                before = _git(repo, "cat-file", "blob", old[2])
+            for baseline in (inherited, content_baseline):
+                old = baseline.get(path) if baseline is not None else None
+                if (
+                    old and old[1] == "blob"
+                    and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
+                ):
+                    before_versions.append(_git(repo, "cat-file", "blob", old[2]))
+        _check_content(path, mode, data, max_file_bytes, before, before_versions)
         total += size
         symlinks += mode == "120000"
     if count_total is not None:
@@ -406,11 +450,16 @@ def _tree_inventory(
     max_file_bytes: int,
     max_total_bytes: int,
     inherited_oid: str | None = None,
+    content_baseline_oid: str | None = None,
 ) -> tuple[int, int, int]:
     sizes: dict[str, int] = {}
     symlinks: set[str] = set()
     base = _tree_entries(repo, base_oid)
     inherited = _tree_entries(repo, inherited_oid) if inherited_oid is not None else None
+    content_baseline = (
+        _tree_entries(repo, content_baseline_oid)
+        if content_baseline_oid is not None else None
+    )
     for tree_oid in tree_oids:
         _check_tree(
             repo,
@@ -419,6 +468,7 @@ def _tree_inventory(
             exclusions=exclusions,
             max_file_bytes=max_file_bytes,
             inherited=inherited,
+            content_baseline=content_baseline,
         )
         tree = _tree_entries(repo, tree_oid)
         for path in _changed_paths(base, tree, inherited=inherited):
@@ -540,19 +590,12 @@ def fetch_checkpoint(
             )
         _git(root, "cat-file", "-e", f"{expected_oid}^{{commit}}")
         return expected_oid
-    fetched = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            remote,
-            f"+{checkpoint_ref}:{local_ref}",
-        ],
-        check=False,
-        capture_output=True,
+    from shared_authority import run_git  # bounded and never prompting (#524)
+
+    fetched = run_git(
+        ["git", "-C", str(root), "fetch", "--no-tags", "--no-write-fetch-head",
+         remote, f"+{checkpoint_ref}:{local_ref}"],
+        text=False,
     )
     if fetched.returncode:
         detail = fetched.stderr.decode("utf-8", errors="replace").strip()
@@ -967,7 +1010,7 @@ def _load_artifact(
     resource: Mapping[str, Any] | None,
     generation: str | None,
     run_id: str | None,
-    config_version: str | None,
+    config_version: str | tuple[str, ...] | None,
     exclusions: Iterable[str],
     max_file_bytes: int,
     max_total_bytes: int,
@@ -1057,7 +1100,8 @@ def _load_artifact(
         raise CheckpointIntegrityError(
             "checkpoint run ID does not match the confirmed record"
         )
-    if config_version is not None and manifest["config_version"] != config_version:
+    accepted = (config_version,) if isinstance(config_version, str) else config_version
+    if accepted is not None and manifest["config_version"] not in accepted:
         raise CheckpointConfigurationMismatch(
             "checkpoint configuration version does not match"
         )
@@ -1111,7 +1155,7 @@ def validate_checkpoint(
     resource: Any,
     generation: str,
     run_id: str,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1157,7 +1201,7 @@ def restore_checkpoint(
     resource: Any,
     generation: str,
     run_id: str,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1230,7 +1274,7 @@ def restore_for_resource(
     destination: str | Path,
     *,
     worktree_root: str | Path,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -1358,7 +1402,7 @@ def read_checkpoint_manifest_for_resource(
     authority: Any,
     resource: Any,
     *,
-    config_version: str | None = None,
+    config_version: str | tuple[str, ...] | None = None,
     exclusions: Iterable[str] = DEFAULT_EXCLUSIONS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,

@@ -25,18 +25,21 @@ a clone use `python3 -B bin/pr-chain ...`. Every project-specific value lives in
 | Worktree cleanup for non-chain lanes | `bin/worktree-janitor` |
 | Design history and known weak spots | `docs/design.md` |
 
+The `bin/pr-chain` and `bin/worktree-janitor` help options are available before `pr-chain init` creates a configuration.
+
 When `[ui] frontend_dir` is set, stage worktrees with the checkout's lockfile share a cached `npm ci` install.
 Stages with a different lockfile install their own dependencies. Shared installs are stored under the work folder
 and retained when the checkout lockfile changes, so stages already using an older install can finish safely.
 
 `[accounts]` must be a TOML table; a scalar setting such as `accounts = "broken"` is rejected at startup with a
-configuration error. `[accounts] checks` must be a TOML string list; a scalar string is also rejected. Names containing
-commas stay intact. The chain passes the list to agent-kit as a `json:`-prefixed JSON array in `KIT_CHECKS`; existing
-comma-separated `KIT_CHECKS` values remain supported.
+configuration error. `[accounts] checks` must be a TOML string list; a scalar string is also rejected. Empty and
+whitespace-only check names are rejected. Names containing commas stay intact. The chain passes the list to agent-kit as a
+`json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
 `chain/merge_flow.py --checks` accepts comma-separated names or a `json:`-prefixed array. In the shell, quote the
 entire argument so the JSON quotes reach the parser, for example `--checks 'json:["package", "tests (ubuntu-latest, 3.14)"]'`.
 `chain/merge_flow.py --prs` accepts a comma-separated list of positive PR numbers and reports malformed lists as a usage error.
+When opening a merge window, merge-flow ignores issue references from landed PR bodies that cannot be converted to issue numbers.
 
 At landing, the helper reads the active required status checks for the PR's base branch from GitHub, including branch
 protection and rulesets. If GitHub reports that rulesets require a plan upgrade or a public repository, the helper
@@ -44,8 +47,8 @@ uses classic branch protection when it is available. If the same exact plan-upgr
 sources unavailable, the helper requires the chain's configured checks on the PR head. Other ruleset or classic
 protection API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
-Merge-flow requires every distinct check run sharing a required name to pass; with no required names,
-every reported check must pass.
+Merge-flow requires the newest run for each required check name to pass; with no required names, at least one check
+must be reported and the newest run for every reported check name must pass.
 A batch PR with a null body, malformed merge-flow marker JSON, or an unterminated marker is rejected as an invalid window.
 
 ## GitHub access for a shared organization instance
@@ -109,11 +112,13 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
 3. FAIL → FIX (new agent, red-first, commits locally; the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
    When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
-   the pinned base in its private checkout. The controller verifies that the fix includes that base before publishing the branch.
+   the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
+   content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
 4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). PASS →
+   blank or unreadable screenshots are re-shot once; if any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
    error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
@@ -137,11 +142,19 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
 file and exit code even when the test exits without output. Adapt its test path to your project.
-For a check named `python-suite` using that `FAILED <file>.py exit <code>` final line, fold reruns the
-reported Python files individually in the same environment, within one additional check timeout. If they
-all pass, the fold continues; each passing retry is recorded as `fold-flake` in the ledger and filed or
-appended to an existing issue for that file. A failed or timed-out retry remains a failure and includes both
-outputs for the fixer. Failures without a recognized file remain failures.
+For a check named `python-suite`, fold runs only changed `test_*.py` scripts, one at a time; source-only
+changes defer the full suite to required CI after the merge is pushed. A nonzero result or timeout is rerun
+once by itself with a fresh check timeout. If that retry passes after the suite budget is used, remaining
+changed test scripts defer to required CI. A passing retry is recorded as `fold-flake` in the ledger and filed
+or appended to an existing issue for that file. A persistent timeout or failure names its test in the finding,
+so a different test or failure type does not count as the same finding on the next round. Required CI remains
+responsible for the full test suite.
+
+Before a merge check starts, fold acquires a host-wide file-lock slot shared by all repositories. Set
+`PR_CHAIN_CHECK_SLOTS` to the slot count (default `1`) consistently for every loop on the host. The lock directory
+defaults to `/tmp/pr-chain-check-slots`; `PR_CHAIN_CHECK_SLOT_DIR` selects another shared writable directory. A waiting
+check logs the occupied slots and its acquired slot. The check timeout starts after acquisition, and the operating
+system releases the lock when its holder exits, so stale lock files need no cleanup.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
@@ -182,13 +195,13 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop picks it up after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
-| `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
+| `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it with fresh per-run counters. A park whose reason names a missing capability or configuration is reconsidered after that configuration or the chain version changes. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry |
 | `BATCH-READY` | approved at the audited head; batch mode waits for batch landing | `resume` lands it in a batch PR in batch mode. In PR mode, it rechecks the head and approval, then resumes the chain; a moved head starts a fresh chain, and withdrawn approval waits for a person |
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
 | `CI-TIMEOUT` / `CI-RED` | required checks did not go green (a base flake was already rerun once) | nothing: the loop runs it again (3 per head); red required checks go to the fixer before any review |
 | `STACK-DOWN` | the scratch UI stack did not start, the UI reviewer answered `STACK-BROKEN`, or no `[ui] stack_script` is configured | the loop retries (3 per head); with no `[ui] stack_script` it does not retry until one is configured. `BUILD-FAILED` is a state of an issue, not a PR: see [Failed and Blocked Issue Builds](#failed-and-blocked-issue-builds) |
-| `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state | run `pr-chain run <n>` to restart it explicitly; the loop starts a fresh review when the PR head changes |
+| `RECOVERY-RETRY` | shared resume could not continue the saved PR workflow state, or an isolated fixer worker could not start | the loop retries at the same head up to 3 times; after that, read `why` and use **Reset Retries** on the `/prs` page. A GitHub rate limit still wakes when the limit ends |
 | `LAND-STOPPED` | merge refused; `why` holds the reason (example: PR body has no `Fixes #N` link) | fix the named thing on the PR; `resume` lands it again once the PR changed, 3 times per head |
 | `MAIN-MOVING` | still behind base after 3 folds | run it again later |
 | `NO-VERDICT` / `UI-NO-VERDICT` / `ERROR` | the machinery failed, not the PR | nothing: `pick` hands it out again at the same head, 3 times per head; after that read that folder's `out.jsonl` tail. A GitHub rate limit, an HTTP 5xx or a timeout is marked `transient, not counted` and uses none of the 3, up to 10 times per head |
@@ -218,6 +231,7 @@ pr-chain run 970 --land       # the loop: review/fix/audit/UI/CI/merge
 pr-chain land 970 --land      # skip review/fix: gate + land at the current head
 pr-chain auto --land          # first free PR; none free: build an issue; none: scout (what the loop starts)
 pr-chain issue 54             # build issue 54 into a DRAFT PR with one fresh builder
+pr-chain accept 54            # add status/accepted to open issue 54 so the background loop builds it in its normal order
 pr-chain scout                # one scout reads the code and files up to --scout-max well-evidenced issues; removes its worktree, also when the issue-list read fails
 pr-chain resume               # PRs waiting on a person
 pr-chain status               # one line per PR the chain has touched
@@ -274,9 +288,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
   are shown as unknown. These estimates cover agent runtime and allocated storage only; they do not represent a bill.
 - A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
-- Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; malformed issue keys remain unassociated. CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
-  scouts. A `NO-BUILD` file in the work folder switches issue building off.
+  scouts. `--count 0` returns without starting an auto cycle. A `NO-BUILD` file in the work folder switches
+  issue building off.
 - An issue-named remote branch holds an open issue while its PR is open, or while it has no PR and its last
   commit is newer than `[issues] branch_without_pr_days` (3 days by default). A merged PR keeps the issue out
   of the build queue and appears on the Issues board as a merged PR with the issue's open state. Closed,
@@ -315,6 +330,7 @@ and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This mani
 `models`, `prompts`, `github`, `approval`, `environments` and `security`
 sections relative to the manifest. Model profiles define all nine roles, including
 escalation. The board and CLI load prompts from the same referenced Markdown files.
+Workflow limit values must be finite supported numbers (or `-1` where unlimited); oversized JSON integers are rejected as configuration errors.
 The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 
 For an isolated Codex worker, a ChatGPT workspace that supports Codex access
@@ -333,7 +349,7 @@ Pre-node visibility checks wait for a same-resource checkpoint or heartbeat post
 
 In the generated `github.json`, map the claim time, worker, heartbeat, checkpoint and PR number to issue field IDs belonging to the repository owner. The run ID and working branch have optional mappings. Use a `text` field for UTC millisecond timestamps to preserve every digit. The live sandbox recovered all 13 digits from its Text field. Its Number field accepted 42 but returned an error for the same kind of millisecond timestamp. The authoritative claim keeps its integer timestamp. Use `number` or `text` for PR numbers and `text` for the other values. A null ID skips that field. The controller updates only the mapped fields. After handoff the issue keeps its original claim timestamp and receives updates from the active PR. [Manage issue fields](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-and-managing-issue-fields) and [issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#add-issue-field-values-to-an-issue).
 
-Run `pr-chain validate-config DIR/config.json --github-fields` with the controller’s GitHub credentials before rollout. It lists the fields visible on the configured repository, including their numeric IDs and types. Run it once to find the IDs, enter them in `github.json`, and run it again to verify the mappings. A missing ID, a type mismatch, or an unreadable repository fails validation. The command only reads GitHub. To verify write access, run the sandbox rehearsal and check the values on its issue after handoff. [Issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#list-issue-field-values-for-an-issue)
+Run `pr-chain validate-config DIR/config.json --github-fields` with the controller’s GitHub credentials before rollout. It lists the fields visible on the configured repository, including their numeric IDs and types. Run it once to find the IDs, enter them in `github.json`, and run it again to verify the mappings. A configured field ID must be a positive integer; booleans are invalid. A missing ID, a type mismatch, or an unreadable repository fails validation. The command only reads GitHub. To verify write access, run the sandbox rehearsal and check the values on its issue after handoff. [Issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#list-issue-field-values-for-an-issue)
 
 Set `PR_CHAIN_ENVIRONMENT_ID` on each machine if you want a recognizable name in the worker field. Otherwise the controller generates an installation ID in its work directory. Heartbeats update the issue fields even between progress comments. Set `github.progress_update_interval_seconds` to control comment frequency. The controller creates each configured stage label the first time it needs it and leaves the settings of existing labels intact. For an installation-token publisher, set `github.publisher_app_slug` to the GitHub App's slug so a replacement controller can identify its posts and PRs. [GitHub labels API](https://docs.github.com/en/rest/issues/labels).
 
@@ -351,7 +367,10 @@ An isolated worker gets a brief in which every host path of a mounted folder is 
 
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
 
+For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
+
 To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.
+On restart, the controller keeps a valid persisted stale-observation clock. It discards malformed, non-finite, out-of-order, or deadlines that do not match the configured stale interval and starts the interval again.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
 
@@ -399,15 +418,15 @@ is missing from this page or the README.
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
 | | `term_shots_script` | unset | terminal-screenshot helper for PRs that add tmux specs |
 | | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
-| `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing |
+| `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
 | | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
-| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable` (absolute paths, default `[]`), `network` (`true`), `env_allowlist` (unset), `home` (`"inherit"`), `permission_mode` (`"read-only"`) and `backend` (`"auto"`) |
-| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; selected profiles require Linux bubblewrap, while unlisted stages keep the existing behavior |
+| | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable`, `network`, `env_allowlist`, `home`, `permission_mode`, `backend`, and optional `egress_allowlist` of exact public host names matched to the TLS server name (container runner only; command stages only; RUNNERS.md has the shared-CDN limit) |
+| | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; local profiles use Linux bubblewrap; egress profiles require the container runner; unlisted stages keep existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
@@ -418,12 +437,12 @@ is missing from this page or the README.
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
-| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; none = ruff + pytest |
+| `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` runs only changed `test_*.py` scripts; none = ruff + pytest |
 | `[runner]` | `type` | `"local"` | stage execution location: `local`, `container` or `ssh` |
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
 | | `tools` | `[]` | tools available in the container image |
-| | `network` | `"default"` | container network name |
+| | `network` | `"default"` | container network name; with an egress profile this is the proxy sidecar's outbound network |
 | | `runtime` | `"docker"` | Docker-compatible container CLI |
 | | `hosts` | required for `ssh` | SSH config hosts available for stage work |
 | | `per_host_limit` | `1` | maximum concurrent stages per SSH host |
@@ -444,10 +463,13 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   Only list names you control; the proxy must forward the listed Host header. Origin and JSON checks still apply.
 - While a new agent run is starting, the feed says “No agent output yet.” until its first transcript is written.
 - Start the loop from a shell whose `python3` is your system interpreter, not an activated project venv.
-- Each loop lap starts `resume` when a resume slot is due, then runs `pick` and starts `run <PR> --land` for free PRs
-  up to the thread count, and starts `auto` if a slot is free and issue building is on. When no chain is running,
+- Each loop lap starts `resume` when a resume slot is due. A resume child advances ready parked PRs concurrently up
+  to the configured thread count, with the shared claim guarding each PR; the loop then runs `pick` and starts
+  `run <PR> --land` for free PRs up to the thread count, and starts `auto` if a slot is free and issue building is on.
+  When no chain is running,
   the loop looks again after 20 seconds. When a PR runs again is decided by its rest back-off and per-head retry caps.
-- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. The second starts only
+- The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
+  continuations up to the configured thread count. The second starts only
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds, and only one child at a time runs the batch landing step. Output goes to `<work>/logs/resume.log`
@@ -455,11 +477,14 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
+  It skips valid JSON ledger lines whose top-level value is not an object, then continues reading later rows.
   The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.
   The Board page shows the repository's open issue and pull request totals in its title.
   The Config page reports failed configuration requests and offers Retry; it also retries on its normal refresh.
   Pull request details include closing links and issue references in the description. A missing issue is flagged only when the definition-of-done gate exists on `origin/main`.
   Long chain notes on the Pull Requests and Issues pages start with a short preview; select “Show full note” to read or copy the complete text.
+  On `/issues`, Accept issue (next to Build issue) runs `pr-chain accept N`: it adds `status/accepted` so the background loop builds the issue in its turn, instead of building it at once.
+  On `/issues`, Build Failed filters failed builds, and search includes chain build status and its reason. Failed-build details explain the automatic retry triggers, retries remaining, and the `pr-chain issue N` manual command.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
@@ -472,6 +497,8 @@ nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
   before enabling or recovering a held run.
 
 ![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
+
+![Issues board filtering failed builds and showing retry guidance](images/issue-446-build-failed.png)
   When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ### Per-issue spend budgets
@@ -518,6 +545,7 @@ An enabled managed loop checks the latest stable GitHub release at most every `[
 Invalid, non-positive, or excessively large intervals fall back to six hours; positive intervals below one minute use one minute.
 Even when `[updates] enabled = false`, managed loops and boards still perform check-only discovery (staging the release
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
+Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactive and pruned during managed update checks.
 
 - **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain across all
   loops sharing the managed installation, waits until in-flight chains finish (`active_chains == 0`), activates and
@@ -537,6 +565,8 @@ Previous versions are retained for rollback. CLI controls: `pr-chain updates sta
 `pr-chain updates cancel` (cancel an active drain before activation), `pr-chain updates enable`, and
 `pr-chain updates disable`. See [the managed update spec](specs/17-managed-updates.md) for trust, coordination,
 migration schema, recovery, and unsupported-platform details.
+The status command treats loop heartbeat timestamps outside the supported range as stale, so an invalid timestamp
+does not prevent status from completing.
 Each action accepts only its documented arguments: `install` takes one destination directory and all other actions take
 none; extra arguments show usage instead of running the action.
 
@@ -647,6 +677,10 @@ To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml
 When an issue build ends `BUILD-FAILED` or `BLOCKED`, the chain posts a comment on the issue with the state, the reason,
 the branch if there is one, and how to retry. It posts once for each distinct state and reason. A dry run posts nothing.
 
+A build that ends `BLOCKED cannot reproduce` also closes the issue as not planned. The closing comment lists what the
+builder tried (its `Checks run`) and what it could not try (its `Not done`). Reopening the issue puts it back in the queue.
+A generated main-red report is the exception: it stays open for the retry described below.
+
 The loop does not pick a `BUILD-FAILED` or `BLOCKED` issue again, with one exception described below. To retry any such
 issue by hand, fix or clarify what the reason names, then run `pr-chain issue <N>`. Issue building must be on
 (no `NO-BUILD` file in the work folder).
@@ -657,7 +691,7 @@ The loop can pick a `BUILD-FAILED` issue again by itself only when all of these 
 - The issue has been reconsidered fewer than 2 times.
 - At least 15 minutes have passed since the failure.
 - One of the following is true:
-  - The issue title or body changed since the build. This needs the text fingerprint that the build saved.
+  - The issue title or body changed since the build. This needs the text fingerprint that the build saved. A cannot-reproduce failure saved without a fingerprint also qualifies when GitHub reports an issue update after the failure.
   - The reason is `cannot reproduce`, the default branch moved since the build, and the issue is an unedited generated
     main-red report whose failed run is explained by cancelled jobs while CI passed on the current head of the default
     branch. A failure recorded without a text fingerprint qualifies this way only within 24 hours of the failure.

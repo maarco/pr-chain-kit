@@ -45,7 +45,8 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
       Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
       top level of {{SHOTS}} are posted on the PR.
       Run only the scenario(s) this PR adds or changes. A proof needs no running stack, so it works even when the stack is broken.
-   c. Your own staging on the given stack: copy {{UI_SHOOT}} into {{DIR}}, edit the copy (the page object is `pg`), and use
+   c. Your own staging on the given stack: copy {{UI_SHOOT}} and `{{WT}}/chain/screenshot_quality.py` into {{DIR}}, edit
+      the shooter copy (the page object is `pg`), and use
       Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
    d. Terminal (Kind C): the script already ran the tmux specs this PR adds or changes and saved every checked screen as
       {{SHOTS}}/term-*.png (see Terminal screenshots above). For a state those specs do not reach, write a spec: copy one
@@ -60,7 +61,9 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   It writes dark and light at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
+   It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
+   blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
+   at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
    every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
    can reach is shot before you judge. Never write a P0, P1 or P2 about a shot you did not take (the one exception is the
@@ -90,6 +93,12 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    {{FE}}/tests/ or a tmux spec with capture steps in the specs folder the project section names, that stages <the behavior>`.
    The fixer adds it and the next UI review runs it. Never PASS without THE shot.
 
+   Cut off or out of reach? A still shot shows that content is clipped, never that it cannot be reached. Before you write
+   that something cannot scroll or cannot be reached, in a finding or a follow-up, scroll it for real at that viewport: wheel
+   over the region, and a touch drag with a coarse pointer, then read the scroll container's scrollTop and whether the hidden
+   element's getBoundingClientRect() comes inside the viewport. Name the container and both readings in the bullet. Content
+   that comes into view by wheel or by touch is no finding.
+
    Whose defect is it? `git -C {{WT}} diff --name-only {{MAIN}}...{{HEAD}}` lists what this PR touches. A problem in markup or
    styles the PR does not touch is on {{BASE_BRANCH}} too: it is NOT this PR's defect and never makes the verdict FAIL. Put it under
    `Follow-up:` with its P level (P0 or P1 when it stops a person from reading or doing something); the script files each one as its own issue and harmful ones are built first. For a Kind B PR that covers every layout, clipping and contrast
@@ -102,6 +111,11 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    `Checked:` (one line per checklist item, ok or the problem), `Findings:` at most 6 bullets in this exact shape:
    `- P<0-3> <shot file>: <element> - <what is wrong> - <fix in one clause>`
    then `Earlier findings:` one line per earlier finding listed in the block about this PR (`confirmed in <shot>` or `not seen in <shot>`), or `Earlier findings: none listed`,
-   then `Follow-up:` with problems {{BASE_BRANCH}} already has, in the same bullet shape, or `Follow-up: none`,
+   then `Follow-up:` with problems {{BASE_BRANCH}} already has, in the same bullet shape, or `Follow-up: none`. Each
+   follow-up is filed as an issue and built by an agent that never saw your screenshots, so under each bullet put one line
+   indented two spaces: `  Repro: <page or route>, <viewport width>px, <light or dark>, <the clicks or commands that reach
+   the state>`. A follow-up with no Repro line is built blind and comes back "cannot reproduce". Before you list one,
+   read {{DIR}}/open-issues.txt (the open issues; you cannot reach GitHub yourself). When an open issue already covers
+   the same problem, keep the bullet and put `  Dup: #<number>` under it in place of the Repro line: nothing new is filed.
    then `Summary:` two plain sentences a person can read next to the screenshots. Plain sentences. No AI attribution. Do not quote any person.
 7. Your last output line: `UI VERDICT: ` and the same word as line 1, then a one-line reason.

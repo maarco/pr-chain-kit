@@ -22,7 +22,9 @@ merge gate rejects, which costs a whole fixer round before any review starts.
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
 2. Reproduce by running code, not by reading it. Find the shortest command or test that shows the wrong behavior on {{BASE_BRANCH}} at {{MAIN}}.
    If you cannot reproduce it, build nothing: write the report with the commands and their output and end
-   `BLOCKED cannot reproduce`.
+   `BLOCKED cannot reproduce`. That ending closes the issue as not reproducible, with your `## Checks run` and `## Not done`
+   as the closing comment, so first follow the issue's own steps to reproduce, on every viewport and input it names, and list
+   each attempt and what you saw under `## Checks run`. Anything you could not try goes under `## Not done`.
 3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change
    and every sibling file with the same pattern, and pick the one place where a change fixes all of them. Fix every sibling
    you can prove; list the ones you could not prove under `Not done` in the report.

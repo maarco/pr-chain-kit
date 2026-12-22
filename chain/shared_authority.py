@@ -16,8 +16,10 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -40,6 +42,8 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 
 
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
+GIT_TIMEOUT_RC = 124  # returncode a timed-out _git(check=False) call reports
+GIT_TIMEOUT_SECONDS = 60  # ponytail: one wall-clock ceiling for every git call; a healthy transfer slower than this gets cut, add per-call timeouts then
 
 
 class SharedAuthorityError(RuntimeError):
@@ -112,7 +116,7 @@ class ResourceIdentity:
         return cls(
             str(value["repository"]),
             ResourceKind(value["kind"]),
-            None if number is None else int(number),
+            number,
         )
 
     @property
@@ -281,6 +285,63 @@ class RefStore(Protocol):
     ) -> bool: ...
 
 
+def _kill_and_reap(proc: subprocess.Popen[str]) -> None:
+    """Kill git's process group, reap git, and close our pipe ends."""
+    # ponytail: a setsid() descendant outlives this kill; add a session or cgroup sweep if they pile up
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    # No communicate() after the kill: a descendant still holding the pipes would stall this call until it exits.
+    proc.wait()
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            stream.close()
+
+def run_git(command: list[str], *, input_text: str | None = None, text: bool = True) -> subprocess.CompletedProcess:
+    """Run a git command that may talk to a remote: bounded, never prompting, and fully killed on timeout.
+
+    A timeout returns returncode GIT_TIMEOUT_RC with the reason in stderr; it never raises TimeoutExpired.
+    """
+    env = dict(os.environ)
+    # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection.
+    env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+    env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+    # Unattended: never prompt on a terminal or through an ssh askpass program. No GIT_SSH_COMMAND default,
+    # which would override a host's core.sshCommand; the timeout bounds anything else.
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    env["SSH_ASKPASS_REQUIRE"] = "never"  # forced: an inherited "force" would open an askpass nobody answers
+    # Own process group, so a timeout also kills git's transport child (git-remote-https, ssh).
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=text,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(input_text, timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill_and_reap(proc)
+        message = f"git {' '.join(command[3:6])} timed out after {GIT_TIMEOUT_SECONDS}s"
+        return subprocess.CompletedProcess(command, GIT_TIMEOUT_RC, "" if text else b"",
+                                           message if text else message.encode())
+    except BaseException:
+        _kill_and_reap(proc)
+        raise
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
+def _parse_observation_json_int(value: str) -> int | str:
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+
 class GitPushRefStore:
     """Git object/ref store using remote atomic push and exact old-value leases.
 
@@ -316,13 +377,10 @@ class GitPushRefStore:
         self.observation_store_path = self.observation_store_path.resolve()
 
     def _git(self, *args: str, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(
-            ["git", "-C", str(self.repo_path), *args],
-            input=input_text,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        command = ["git", "-C", str(self.repo_path), *args]
+        result = run_git(command, input_text=input_text)
+        if result.returncode == GIT_TIMEOUT_RC and check:
+            raise RefStoreError(result.stderr)
         if check and result.returncode:
             raise RefStoreError(
                 f"git {' '.join(args[:3])} failed ({result.returncode}): "
@@ -427,7 +485,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
             try:
-                value = json.loads(path.read_text(encoding="utf-8"))
+                value = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 return {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -468,7 +526,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
-                current = json.loads(path.read_text(encoding="utf-8"))
+                current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -492,7 +550,7 @@ class GitPushRefStore:
         with lock_path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
-                current = json.loads(path.read_text(encoding="utf-8"))
+                current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
             except (OSError, json.JSONDecodeError) as exc:
@@ -578,18 +636,28 @@ class GitPushRefStore:
         pushed = self._git(*push_args, check=False)
         if pushed.returncode == 0:
             return True
+        timed_out = pushed.returncode == GIT_TIMEOUT_RC
 
         # Reconcile a dropped response, or establish that an expected-old check
         # failed. Never translate an unrelated server/permission error to false.
-        observed = {ref: self.read_ref(ref) for ref in normalized}
+        try:
+            observed = {ref: self.read_ref(ref) for ref in normalized}
+        except RefStoreError as exc:
+            if timed_out:
+                raise UnknownRefOutcome(
+                    f"push to {self.remote} timed out and the remote could not be re-read"
+                ) from exc
+            raise
         if all(observed[ref] == target for ref, (_, target) in normalized.items()):
             return True
-        if any(
+        # A killed push may still land later, so after a timeout nothing short of
+        # the target proves the outcome: only a real rejection is a lost race.
+        if not timed_out and any(
             observed[ref] not in (expected, target)
             for ref, (expected, target) in normalized.items()
         ):
             return False
-        if any(
+        if not timed_out and any(
             observed[ref] != expected
             for ref, (expected, _) in normalized.items()
         ):
@@ -637,6 +705,8 @@ class GitPushRefStore:
 
     def _has_object(self, oid: str) -> bool:
         result = self._git("cat-file", "-e", f"{oid}^{{commit}}", check=False)
+        if result.returncode == GIT_TIMEOUT_RC:
+            raise RefStoreError(result.stderr)
         return result.returncode == 0
 
 
@@ -1971,7 +2041,18 @@ class SharedAuthority:
                 observed_since = float(value["observed_since_monotonic"])
                 last_observed = float(value["last_observed_monotonic"])
                 ready_at = float(value["ready_at_monotonic"])
-                if now < observed_since or now < last_observed or now - last_observed > self._max_observation_gap:
+                required = self.heartbeat_interval_seconds * self.missed_heartbeat_count
+                if not all(math.isfinite(clock) for clock in (observed_since, last_observed, ready_at)):
+                    continue
+                # The writer computes this deadline with the same interval formula.
+                if (
+                    last_observed < observed_since
+                    or ready_at <= observed_since
+                    or ready_at != observed_since + required
+                    or now < observed_since
+                    or now < last_observed
+                    or now - last_observed > self._max_observation_gap
+                ):
                     continue
                 loaded[resource] = StaleObservation(
                     resource=resource,
@@ -1985,7 +2066,7 @@ class SharedAuthority:
                     takeover_operation_id=str(value["takeover_operation_id"]),
                     takeover_generation=str(value["takeover_generation"]),
                 )
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, OverflowError, TypeError, ValueError):
                 continue
         self._observations = loaded
 

@@ -76,8 +76,9 @@ COMMANDS_FILE = MODELS_FILE.with_name("commands.json")  # named full commands; a
 PROVIDERS_FILE = MODELS_FILE.with_name("providers.json")
 RATES_FILE = MODELS_FILE.with_name("rates.json")
 # keep in sync with MODEL_ROLES in bin/pr-chain
-BUILTIN_MODELS = {"review": "haiku", "fix": "haiku", "gate": "opus", "ui": "opus", "build": "haiku", "scout": "haiku",
-                  "redesign": "opus", "escalate": "opus", "addendum": "opus"}
+BUILTIN_MODELS = {"review": "cmd:codex-luna-max", "fix": "cmd:codex-luna-max", "gate": "cmd:codex-luna-max",
+                  "ui": "cmd:codex-luna-max", "build": "cmd:codex-luna-max", "scout": "cmd:codex-luna-max",
+                  "redesign": "cmd:codex-luna-max", "escalate": "cmd:codex-luna-max", "addendum": "cmd:codex-luna-max"}
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
@@ -853,7 +854,9 @@ def ledger_rows(n=400):
     rows = []
     for ln in tail(WORK / "ledger.jsonl", 200000).splitlines()[-n:]:
         try:
-            rows.append(json.loads(ln))
+            row = json.loads(ln)
+            if isinstance(row, dict):
+                rows.append(row)
         except ValueError:
             pass
     return rows
@@ -1120,6 +1123,8 @@ def spend_runs():
                     r = json.loads(ln)
                 except ValueError:
                     continue
+                if not isinstance(r, dict):
+                    continue
                 if r.get("stage") == "agent":
                     runs.append(dict(pr=r.get("pr"), ts=r.get("ts", ""), end=False, role=r.get("role", ""), model=r.get("model", ""),
                                      compute_usd=r.get("compute_usd"), compute_unknown=r.get("compute_unknown", CONF.compute_enabled),
@@ -1196,6 +1201,10 @@ def lane_info(n, led):
     return dict(pr=n, step=step, round=st.get("round"), ui=row.get("ui", False), done=done)
 
 
+# File times can lag the run start by a few milliseconds (#520); keep the allowance narrow so prior-run files stay hidden.
+MTIME_SLACK = 0.02
+
+
 def state(pick_pr=None):
     refresh_pick()
     cur, since = None, 0.0
@@ -1238,7 +1247,7 @@ def state(pick_pr=None):
     loop_on = bool(loop_command)
     # the loop sends each chain's output to logs/run-<pr>.log: show it once this chain has written there, else loop.log as before
     run_log = WORK / "logs" / f"run-{cur}.log"
-    lines = log_lines(run_log if cur is not None and run_log.exists() and run_log.stat().st_mtime >= since else None)
+    lines = log_lines(run_log if cur is not None and run_log.exists() and run_log.stat().st_mtime >= since - MTIME_SLACK else None)
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
@@ -1287,7 +1296,7 @@ def state(pick_pr=None):
     step = step_of(mine[-1].split("] ", 1)[-1]) if mine else None
     stage_dirs = sorted([p for p in d.glob("*") if p.is_dir() and ".old" not in p.name], key=lambda p: p.stat().st_mtime)
     agent = dict(dir="", events=[], idle=None, role="")
-    if stage_dirs and (cur not in shared_prs or stage_dirs[-1].stat().st_mtime >= since):
+    if stage_dirs and (cur not in shared_prs or stage_dirs[-1].stat().st_mtime >= since - MTIME_SLACK):
         sd = stage_dirs[-1]
         # the agent's transcript is the bigger of the two: Codex streams to err.txt, claude -p streams stream-json to
         # out.jsonl (its err.txt holds only startup warnings)
@@ -2257,14 +2266,21 @@ def issue_chain(n):
     """What pr-chain recorded when it built this issue into a pull request (None: never tried)."""
     try:
         st = json.loads((WORK / "issues" / str(n) / "STATE.json").read_text())
+        try:
+            mod = _chain_mod()
+            retry = mod.issue_retry_policy(st, time.time(), issue=n) if mod and hasattr(mod, "issue_retry_policy") else None
+        except Exception:  # noqa: BLE001 -- a retry-policy error must not hide the recorded build status
+            retry = None
         return {
             "status": str(st.get("status") or ""),
             "why": str(st.get("why") or "")[:300],
+            "search_why": str(st.get("why") or ""),
             "pr": st.get("pr"),
             "updated": st.get("updated") or "",
             "branch": str(st.get("branch") or ""),
             "base": str(st.get("base") or ""),
             "handoff_event": st.get("handoff_event") if isinstance(st.get("handoff_event"), dict) else None,
+            "retry": retry,
         }
     except Exception:
         return None
@@ -2359,7 +2375,8 @@ def issue_row(r, referenced_prs=(), branch_status=""):
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
-                chain=build.get("status", ""), branch_status=branch_status)
+                chain=build.get("status", ""), chain_why=build.get("search_why", build.get("why", "")),
+                branch_status=branch_status)
 
 
 def issue_rows(which):
@@ -2718,7 +2735,9 @@ def _full_ledger():
     try:
         for ln in (WORK / "ledger.jsonl").read_text(errors="replace").splitlines():
             try:
-                rows.append(json.loads(ln))
+                row = json.loads(ln)
+                if isinstance(row, dict):
+                    rows.append(row)
             except ValueError:
                 pass
     except OSError:

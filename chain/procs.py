@@ -43,12 +43,18 @@ def pid_alive(pid):
     if isinstance(pid, str):
         if not pid.isascii() or not pid.isdecimal():
             return False
-        pid = int(pid)
+        try:
+            pid = int(pid)
+        except ValueError:
+            return False
     elif isinstance(pid, bool) or not isinstance(pid, int):
         return False
     if pid <= 0:
         return False
-    os.kill(pid, 0)
+    try:
+        os.kill(pid, 0)
+    except OverflowError:
+        return False
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except OSError:

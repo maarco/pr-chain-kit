@@ -16,7 +16,7 @@ lanes), everything else is the real file with names swapped for placeholders.
 | `.github/workflows/auto-merge-relay.yml` | Relay that re-runs CI on main after a merge by the bot (GITHUB_TOKEN pushes trigger nothing) | yes, if you use `auto-merge.yml` |
 | `.github/workflows/ci-after-auto-merge.yml` | CI against main itself after each merge by the bot | recommended |
 | `.github/workflows/pr-overlap.yml` + `.github/scripts/pr_overlap_detector.py` | Marks two open PRs that edit the same lines so the chain picks one | recommended |
-| `.github/workflows/stale-pr-sweeper.yml` + `.github/scripts/stale_pr_sweeper.py` | Lists PRs with no activity for 5+ days and labels them `status/stale`; never comments on or closes a PR | optional |
+| `.github/workflows/stale-pr-sweeper.yml` + `.github/scripts/stale_pr_sweeper.py` | Lists PRs with no activity for 5+ days and labels them `status/stale`; never comments on or closes a PR ([details](docs/stale-pr-sweeper.md)) | optional |
 | `.github/scripts/setup-branch-protection.sh` | One command to configure branch protection, required checks, CODEOWNERS review; `--check` verifies | yes (run once) |
 | `.github/CODEOWNERS` | Code-owner review; the two accounts in pr-chain.toml `[accounts]` own everything | yes |
 | `scripts/changelog.py` + `changes/README.md` | The changelog-fragment rule: a PR adds `changes/<issue>.<section>.md`, never edits `CHANGELOG.md`; `check` enforces it in CI | yes — matches pr-chain.toml `[changelog]` |

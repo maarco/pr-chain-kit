@@ -36,6 +36,9 @@ FIX_MINUTES = 8.4  # estimate: one fix agent run
 FIX_AGENTS = 4
 OPEN_PR_LIMIT = 1000
 _ENV = {
+    # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection (#524).
+    "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
+    "GIT_HTTP_LOW_SPEED_TIME": "30",
     **os.environ,
     "GIT_AUTHOR_NAME": "merge-flow",
     "GIT_AUTHOR_EMAIL": "merge-flow@users.noreply.github.com",
@@ -198,18 +201,50 @@ def plan(repo: Path, base: str, heads: list[Head], agents: int = FIX_AGENTS) -> 
 
 
 def latest_results(checks: list[dict[str, Any]]) -> dict[str, str | None]:
-    """Aggregate results by name without hiding distinct identified check runs."""
-    runs: dict[tuple[str, Any], str | None] = {}
-    for check in sorted(
-        checks, key=lambda c: (c.get("startedAt") is None, c.get("startedAt") or "")
-    ):  # queued = newest
+    """Select the newest result per name, failing closed when its order is ambiguous."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for check in checks:
         name = check.get("name") or check.get("context") or ""
-        run_id = check.get("databaseId") if check.get("__typename") == "CheckRun" else None
-        runs[name, run_id] = check.get("conclusion") or check.get("state")
+        grouped.setdefault(name, []).append(check)
+
     latest: dict[str, str | None] = {}
-    for (name, _), result in runs.items():
-        if name not in latest or latest[name] == "SUCCESS":
-            latest[name] = result
+    for name, events in grouped.items():
+        results = [check.get("conclusion") or check.get("state") for check in events]
+        if all(result == "SUCCESS" for result in results):
+            latest[name] = "SUCCESS"
+            continue
+        if len(events) == 1:
+            latest[name] = results[0]
+            continue
+
+        is_check_runs = all(check.get("__typename") == "CheckRun" for check in events)
+        run_ids = [check.get("databaseId") for check in events]
+        if is_check_runs and all(isinstance(run_id, int) and not isinstance(run_id, bool) for run_id in run_ids):
+            newest_id = max(run_ids)
+            newest_results = [result for run_id, result in zip(run_ids, results) if run_id == newest_id]
+            latest[name] = newest_results[0] if all(result == newest_results[0] for result in newest_results) else None
+            continue
+
+        if all(check.get("createdAt") is not None for check in events):
+            time_key = "createdAt"
+        else:
+            latest[name] = None
+            continue
+
+        newest_time = max(check[time_key] for check in events)
+        newest_events = [check for check in events if check[time_key] == newest_time]
+        newest_results = [check.get("conclusion") or check.get("state") for check in newest_events]
+        tied_ids = [check.get("databaseId") for check in newest_events]
+        if all(check.get("__typename") == "CheckRun" for check in newest_events) and all(
+            isinstance(run_id, int) and not isinstance(run_id, bool) for run_id in tied_ids
+        ):
+            newest_id = max(tied_ids)
+            tied_results = [result for run_id, result in zip(tied_ids, newest_results) if run_id == newest_id]
+            latest[name] = tied_results[0] if all(result == tied_results[0] for result in tied_results) else None
+        elif all(result == newest_results[0] for result in newest_results):
+            latest[name] = newest_results[0]
+        else:
+            latest[name] = None
     return latest
 
 
@@ -297,7 +332,11 @@ def _linked_issues(repo: str, heads: dict[int, str]) -> list[int]:
     for number in heads:
         pr = json.loads(_gh("pr", "view", str(number), "--repo", repo, "--json", "closingIssuesReferences,body"))
         issues.update(item["number"] for item in pr.get("closingIssuesReferences", []))
-        issues.update(int(match) for match in re.findall(r"\b(?:Fixes|Closes|Resolves|Refs)\s+#(\d+)\b", pr.get("body") or "", re.IGNORECASE))
+        for match in re.findall(r"\b(?:Fixes|Closes|Resolves|Refs)\s+#(\d+)\b", pr.get("body") or "", re.IGNORECASE):
+            try:
+                issues.add(int(match))
+            except ValueError:
+                continue
     return sorted(issues - set(heads))
 
 
