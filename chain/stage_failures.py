@@ -19,7 +19,7 @@ NOTIFICATION_RETRY_SECONDS = 300
 PROBE_LEASE_SECONDS = 2 * 60 * 60
 
 
-def normalize_reason(reason: str) -> str:
+def normalize_reason(reason: str, *, max_length: int | None = 400) -> str:
     """Remove item-specific identifiers and timing noise while keeping the failure itself distinct."""
     text = str(reason or "unknown machine failure").casefold()
     text = re.sub(r"\b(pull request|pr|issue)\s*#?\s*\d+\b", r"\1 #item", text)
@@ -29,11 +29,12 @@ def normalize_reason(reason: str) -> str:
         "<time>",
         text,
     )
-    return " ".join(text.split())[:400]
+    normalized = " ".join(text.split())
+    return normalized if max_length is None else normalized[:max_length]
 
 
 def failure_key(stage: str, reason: str) -> str:
-    canonical = f"{str(stage).strip().casefold()}\0{normalize_reason(reason)}"
+    canonical = f"{str(stage).strip().casefold()}\0{normalize_reason(reason, max_length=None)}"
     return hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
@@ -104,8 +105,8 @@ def record_failure(
 ) -> dict:
     """Record one completed machine failure and trip after three distinct items within a day."""
     stage = str(stage or "unknown").strip()[:100] or "unknown"
+    key = failure_key(stage, reason)
     normalized = normalize_reason(reason)
-    key = failure_key(stage, normalized)
     item = _item(kind, number)
     stamp = time.time() if now is None else float(now)
     delay = max(0, int(retry_delay_seconds))
