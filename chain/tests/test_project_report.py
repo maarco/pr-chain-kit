@@ -100,6 +100,22 @@ def test_failed_issue_builder_attempt_does_not_inherit_retry_pr():
     assert (rows[1]["pr"], rows[1]["outcome"]) == (70, "MERGED")
 
 
+def test_interrupted_issue_builder_attempt_does_not_inherit_retry_pr():
+    rows = report.project_rows([
+        {"issue": 7, "stage": "issue-start"},
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "issue-start"},
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"issue": 7, "stage": "issue-end", "status": "PR-OPENED", "pr": 70},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+    ])
+
+    assert [(row["pr"], row["outcome"]) for row in rows] == [
+        ("unknown", "unknown"), (70, "MERGED"),
+    ]
+
+
 def test_repeated_issue_builds_keep_agent_rows_with_each_linked_pr():
     rows = report.project_rows([
         {"pr": "i7", "stage": "agent", "role": "build", "cost": 0.5},
