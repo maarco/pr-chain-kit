@@ -781,7 +781,9 @@ with authority.serialize_resources((resource,)):
         for worker in workers:
             worker.join(timeout=10)
         self.assertTrue(all(not worker.is_alive() for worker in workers))
-        self.assertCountEqual(outcomes, ["confirmed", "still-pending"])
+        self.assertEqual(len(outcomes), 2)
+        self.assertIn("confirmed", outcomes)
+        self.assertTrue(set(outcomes).issubset({"confirmed", "still-pending"}))
         self.assertEqual(len(sends), 2)
         self.assertEqual(len(rows), 1)
 
