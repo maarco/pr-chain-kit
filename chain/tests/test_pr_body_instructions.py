@@ -42,6 +42,14 @@ def main():
     for name in ("CONTRIBUTING.md", "SOFTWARE_DEVELOPMENT_LIFECYCLE.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert not [w for w in REQUIRED if w not in text], (name, [w for w in REQUIRED if w not in text])
+    starter = (ROOT / "starter-pack/README.md").read_text(encoding="utf-8")
+    starter_sections = (
+        "Every PR body has `Fixes #N`, `## Fix brief` (`Root cause:` and "
+        "`Regression test:`), and `## How to see it`."
+    )
+    assert starter_sections in starter, "starter-pack README omits required PR body sections"
+    adopt_template = "Copy `.github/CODEOWNERS`, `.github/pull_request_template.md`"
+    assert adopt_template in starter, "starter-pack README does not tell adopters to copy the template"
     sdlc = (ROOT / "SOFTWARE_DEVELOPMENT_LIFECYCLE.md").read_text(encoding="utf-8")
     assert not re.search(r'--body "Fixes #\d+"', sdlc), "the gh pr create example has a body the gate rejects"
     body_file_copy = "cp .github/pull_request_template.md pr-body.md"
