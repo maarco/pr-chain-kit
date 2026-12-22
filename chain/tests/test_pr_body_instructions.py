@@ -2,6 +2,7 @@
 import importlib.util
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -211,6 +212,33 @@ def main():
     )
     for example in escaped_code_only_examples:
         assert not dod._has_fix_brief(example), "an active delimiter after an escaped backslash passed the gate"
+    long_inline_run = (
+        "Preamble `" + "`" * 8191 + "\n\n"
+        "## Fix brief\nRoot cause: visible\nRegression test: test_example.py\n"
+    )
+    performance_script = "\n".join(
+        (
+            "import importlib.util",
+            "import sys",
+            f"source = {str(ROOT / 'starter-pack/scripts/pr_gates_dod.py')!r}",
+            "spec = importlib.util.spec_from_file_location('dod_perf', source)",
+            "dod = importlib.util.module_from_spec(spec)",
+            "sys.modules[spec.name] = dod",
+            "spec.loader.exec_module(dod)",
+            f"body = {long_inline_run!r}",
+            "assert dod._has_fix_brief(body)",
+        )
+    )
+    try:
+        subprocess.run(
+            [sys.executable, "-B", "-c", performance_script],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            timeout=2,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError("a long unmatched backtick run stalled Fix brief checking") from exc
     print("PR body instructions: templates and docs state the required sections: ok")
 
 
