@@ -1,5 +1,6 @@
 """Shared intake chooses among available resources before starting workers."""
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -134,6 +135,31 @@ class SharedIntakeTest(unittest.TestCase):
         self.ctx.external_entry, self.ctx.external_context = "issue", {"requested_issue": 3}
         self.ctx.pr = None
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
+
+    def test_updated_bug_description_is_seen_on_the_next_selector_pass(self):
+        import github
+
+        responses = iter(("No details yet.", "Repro: run the command."))
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            body = next(responses)
+            payload = json.dumps({"body": body})
+            output = f'HTTP/2.0 200 OK\r\nETag: "{len(calls)}"\r\n\r\n{payload}'
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+        with patch.object(github, "login_for", return_value="fixture"), patch.object(
+            github, "run", side_effect=fake_run
+        ):
+            client = github.Client(self.pc.REPO, self.root, env={})
+            client.dry = False
+            self.pc.gh_client = lambda: client
+            issue = {"number": 34, "labels": [{"name": "bug"}]}
+
+            self.assertFalse(shared_steps._has_repro(self.ctx, issue))
+            self.assertTrue(shared_steps._has_repro(self.ctx, issue))
+            self.assertEqual(len(calls), 2)
 
     def add_issue(self, n, *labels):
         self.issues.append({"number": n, "labels": list(labels)})
