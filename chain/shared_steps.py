@@ -2673,6 +2673,8 @@ def _reconcile_dependency_readiness(ctx):
         add = "status/ready-for-agent" not in names
         remove = dependency_blocked_label in names
         if add or remove:
+            if getattr(ctx.pc, "DRY", False):
+                return "verified"
             command = ["gh", "issue", "edit", str(number), "-R", ctx.pc.REPO]
             if add:
                 command.extend(("--add-label", "status/ready-for-agent"))
