@@ -429,7 +429,8 @@ def _reconcile_pending_effect(ctx, snapshot):
     authority = _authority(ctx)
     try:
         from shared_publisher import reconcile_pending_publication
-        if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {})):
+        if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {}),
+                                             resend=not _read_only_observer(ctx)):
             return False
         latest = authority.read(snapshot.record.resource)
         if latest is None or latest.record.generation != snapshot.record.generation:
@@ -616,16 +617,9 @@ def _start_supervisor(ctx, owner):
             return SimpleNamespace(status="pending", detail=str(exc)[:160])
 
     def worker_alive():
-        if owner.stopped:
-            return False
-        check = getattr(ctx.pc, "shared_worker_alive", None)
-        if callable(check):
-            return bool(check(owner))
-        _path, pid = _active_worker_observation(ctx, owner)
-        if pid:
-            probe = getattr(ctx.pc, "pid_alive", None)
-            return bool(probe(pid)) if callable(probe) else True
-        return os.getpid() > 0 and not bool(getattr(ctx.shared, "engine_exited", False))
+        # This process holds the claim. An agent's exit is a normal stage end that the stage itself collects, so its pid
+        # says nothing about ownership (it reads as dead just before the stage clears it).
+        return not owner.stopped
 
     owner.stopped = False
     owner.supervisor = shared_checkpoint.WorkerSupervisor(
@@ -761,7 +755,13 @@ def _final_parked_checkpoint(ctx, owner):
                     check=False,
                     capture_output=True,
                 )
-                if ancestor.returncode:
+                shared_history = ancestor.returncode == 1 and subprocess.run(
+                    ["git", "-C", str(repo), "merge-base", base, head], check=False, capture_output=True
+                ).returncode == 0
+                if shared_history:  # a fixer's commits lost to another push; the run just finished at this head (#662)
+                    commits = _checkpoint_git(repo, "log", "--format=%h %s", "-5", f"{head}..{base}")
+                    ctx.pc.log(f"replacing diverged checkpoint; old-only commits: {commits or '(none)'}")
+                elif ancestor.returncode:
                     raise SharedStepError("prior checkpoint cannot be advanced to the current PR head")
 
         with tempfile.TemporaryDirectory(prefix="pr-chain-final-checkpoint-") as temporary:
@@ -780,9 +780,6 @@ def _final_parked_checkpoint(ctx, owner):
                         resource=owner.resource,
                         generation=manifest["generation"],
                         run_id=manifest["run_id"],
-                        config_version=_checkpoint_config_version_for_resource(
-                            ctx, owner.resource
-                        ),
                         exclusions=checkpoint_settings.get("exclusions") or (),
                         max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                         max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -909,44 +906,14 @@ def _checkpoint_state_path(ctx, resource):
     return Path(work) / folder / str(number) / "STATE.json"
 
 
-def _checkpoint_adopted_for_current_config(ctx, resource, config_version):
-    path = _checkpoint_state_path(ctx, resource)
-    if path is None:
-        return False
-    try:
-        state = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return False
-    return (
-        isinstance(state, dict)
-        and state.get("checkpoint_adopted_config_version") == config_version
-    )
-
-
-def accepted_checkpoint_config_versions(manifest):
-    """Versions a saved checkpoint may carry under this configuration: current plus legacy formulas (#540)."""
-    return tuple(dict.fromkeys((
-        checkpoint_config_version(manifest),
-        checkpoint_config_version(manifest, with_runner=True),
-        checkpoint_config_version(manifest, with_checks=True),
-        checkpoint_config_version(manifest, with_checks=True, with_runner=True),
-    )))
-
-
-def _checkpoint_config_version_for_resource(ctx, resource):
-    config_version = checkpoint_config_version(ctx.shared.config)
-    if _checkpoint_adopted_for_current_config(ctx, resource, config_version):
-        return None
-    return accepted_checkpoint_config_versions(ctx.shared.config)
-
-
 def _read_remote_checkpoint(ctx, resource):
     import shared_checkpoint
 
     settings = (ctx.shared.workflow or {}).get("parallel_services", {}).get("checkpoint", {})
-    config_version = _checkpoint_config_version_for_resource(ctx, resource)
+    # The saved configuration version is a record, never a gate: a model or settings change must not strand saved work (#613).
+    # Identity, digest and content checks still apply, and the current settings govern everything that runs after the resume.
     return shared_checkpoint.read_checkpoint_manifest_for_resource(
-        _authority(ctx), resource, config_version=config_version,
+        _authority(ctx), resource,
         exclusions=settings.get("exclusions") or (),
         max_file_bytes=int(settings.get("max_file_bytes", 8 * 1024 * 1024)),
         max_total_bytes=int(settings.get("max_total_bytes", 64 * 1024 * 1024)),
@@ -1333,6 +1300,67 @@ def _is_configuration_park(ctx, state, reason=None):
     return not isinstance(saved_version, str) or saved_version != _needs_person_configuration_version(ctx)
 
 
+def _cap_has_room(ctx, number):
+    """A cap park is released only by a readable, non-empty ledger that shows runs under the cap (#640)."""
+    try:
+        if ctx.pc.LEDGER.stat().st_size == 0:
+            return False
+        count = ctx.pc.agent_run_count(number)
+        return 0 < count < ctx.pc.agent_run_cap(number)
+    except (Exception, SystemExit):  # noqa: BLE001 -- a missing, empty or unreadable ledger is not a release
+        return False
+
+
+def _person_park(ctx, number, snapshot):
+    """(reason, epoch seconds) of the NEEDS-PERSON park this PR is in, or None (#640).
+
+    A waiting claim names its park. NEEDS-PERSON is a stopped end, so most parks have a released claim; the ledger's
+    latest end row names those, and only when it ended the claim's own generation: another host may have run the PR
+    since. With no claim at all, only a run from before shared claims counts ("end", not "shared-end")."""
+    lifecycle = "released" if snapshot is None else _claim_lifecycle(snapshot)
+    if lifecycle == "released":
+        end = ctx.pc.last_end(number)
+        if snapshot is None:
+            ours = end.get("stage") == "end"
+        else:
+            generation = _record_value(snapshot, "generation")
+            ours = bool(generation) and end.get("generation") == generation
+        return (str(end.get("why") or ""), end["at"]) if ours and end.get("status") == "NEEDS-PERSON" else None
+    if lifecycle != "waiting":
+        return None
+    wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")
+    condition = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
+    if condition != "NEEDS-PERSON" or type(wake_ms) is not int:
+        return None
+    return str(_record_value(snapshot, "park_reason") or ""), wake_ms / 1000
+
+
+def _park_released(ctx, number, snapshot):
+    """Whether a person released a NEEDS-PERSON park (#640). Selection, the claim gate and the wake all decide here.
+
+    Released only when a fresh GitHub read has a label list without chain/needs-person, GitHub's issue timeline has its
+    latest chain/needs-person event 'unlabeled' and newer than the park (a removal before the park, or a park whose label
+    never landed, is not a release), and a cap park has ledger room. The saved checkpoint is not read, so a stale one
+    cannot block a release. Unreadable data is never a release.
+    """
+    label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
+    try:
+        park = _person_park(ctx, number, snapshot)
+        if park is None:
+            return False
+        reason, parked = park
+        cap_reason = getattr(ctx.pc, "AGENT_CAP_WHY", "total agent-run cap reached")
+        if reason.startswith(cap_reason) and not _cap_has_room(ctx, number):
+            return False
+        row = ctx.pc.pr_info(number, fresh=True)
+        if not isinstance(row, dict) or not isinstance(row.get("labels"), list) or label in _label_names(row):
+            return False
+        events = ctx.pc.label_events(number)
+    except Exception:  # noqa: BLE001 -- the ledger, GitHub or the timeline unreadable: not a release
+        return False
+    return bool(events) and events[-1][0] == "unlabeled" and events[-1][1] > parked
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1361,7 +1389,13 @@ def _pr_is_candidate(ctx, pr):
     ):
         return False
     if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
-        return False
+        # The list row only filters. The claim and GitHub's timeline decide a release, the same way the claim gate does.
+        labels = pr.get("labels")
+        if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
+            return False
+        status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
+        if status != "ready" or not _park_released(ctx, n, snapshot):
+            return False
     if (
         state.get("status") == "RESTING"
         and state.get("head") == pr.get("headRefOid")
@@ -1564,6 +1598,8 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
         route, snapshot, _resource_id = _read_candidate_claim(ctx, "issue", number)
         if route != "handoff_retry":
             continue
+        if not _has_repro(ctx, issue):
+            continue
         details = _confirmed_handoff_retry(ctx, snapshot, automatic=True)
         if details is None:
             continue
@@ -1578,8 +1614,31 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
     return [item for _, item in sorted(candidates, key=lambda pair: pair[0])]
 
 
+_REPRO = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:#{1,6}[ \t]*|\*\*)?(?:exact |minimal )?"
+                    r"(?:steps to reproduce|how to reproduce|reproduce|reproduction|repro|(?:root )?cause)\b"
+                    r"|^<!-- main-red:[0-9a-f]{40} -->")
+
+
+def _has_repro(ctx, issue):
+    """Whether the automatic selector may build this issue: a bug needs reproduction steps or a named cause in its description.
+
+    Nothing is claimed or labelled, so the issue is picked up by itself once the steps are added.
+    """
+    if "bug" not in _label_names(issue):
+        return True
+    number = issue["number"]
+    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
+                                  project=lambda data: {"body": data.get("body")})["body"]
+    if _REPRO.search(body or ""):
+        return True
+    ctx.pc.log(f"issue #{number} not picked: its description has no reproduction steps and names no cause")
+    return False
+
+
 def _first_available(ctx, kind, rows):
     for row in rows:
+        if kind == "issue" and not _has_repro(ctx, row):
+            continue
         state, snapshot, _ = _read_candidate_claim(ctx, kind, row["number"])
         if state == "unresolved":
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
@@ -1793,13 +1852,12 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     """
     parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
     limited = _limit_park(ctx, snapshot)
-    if (
-        parked == "NEEDS-PERSON"
-        and state.get("status") == "NEEDS-PERSON"
-    ):
-        return _is_configuration_park(
+    if parked == "NEEDS-PERSON":
+        if state.get("status") == parked and _is_configuration_park(
             ctx, state, _record_value(snapshot, "park_reason") or state.get("why")
-        )
+        ):
+            return True
+        return _park_released(ctx, selected["number"], snapshot)
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
         return None
     if state.get("status") in _HELD:
@@ -2084,7 +2142,7 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (condition not in wakes and not config_park)
+        or (condition not in wakes and condition != "NEEDS-PERSON" and not config_park)
         or _record_value(snapshot, "pending_effect")
     ):
         return False
@@ -2276,10 +2334,9 @@ def shared_pick_issue(ctx, args):
     issue = selected.get("issue")
     if issue is None:
         prs = [row for row in _open_prs(ctx) if _pr_is_candidate(ctx, row)]
-        issues = _eligible_issues(ctx, prs)
-        if not issues:
+        issue = next((row for row in _eligible_issues(ctx, prs) if _has_repro(ctx, row)), None)
+        if issue is None:
             return "pr_fallback" if prs else "none_free"
-        issue = issues[0]
     number = issue.get("number")
     selected["branch"] = _issue_branch(issue)
     route = _route_candidate(ctx, "issue", number)
@@ -2520,9 +2577,6 @@ def _restore(ctx, kind):
                 / ("issues" if kind == "issue" else "prs")
                 / str(ctx.shared.owner.number),
                 worktree_root=ctx.pc.WT_ROOT,
-                config_version=_checkpoint_config_version_for_resource(
-                    ctx, ctx.shared.owner.resource
-                ),
                 exclusions=checkpoint_settings.get("exclusions") or (),
                 max_file_bytes=int(checkpoint_settings.get("max_file_bytes", 8 * 1024 * 1024)),
                 max_total_bytes=int(checkpoint_settings.get("max_total_bytes", 64 * 1024 * 1024)),

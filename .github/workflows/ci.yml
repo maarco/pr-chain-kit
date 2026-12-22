@@ -84,6 +84,37 @@ jobs:
           if [ -d starter-pack/tests ]; then targets+=(starter-pack/tests); fi
           python -m pytest -q "${targets[@]}"
 
+  # The real `pr-chain` program against a stand-in GitHub: each test stops a run one way and a later run must finish the
+  # pull request. They take minutes, so they run side by side here and are skipped in the `tests` job.
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      # The chain runs its agents in Bubblewrap. Ubuntu blocks the user namespaces that needs; this runner is thrown away.
+      - name: Let the chain start its isolated workers
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Stop the chain in each way and let a later run continue
+        env:
+          RECOVERY_E2E: "1"
+          RECOVERY_DOCKER: "1"
+        run: |
+          logs="$(mktemp -d "$RUNNER_TEMP/recovery.XXXXXX")"
+          tests=$(grep -oE "def test_[a-z_]+" chain/tests/test_recovery_e2e.py | cut -d" " -f2)
+          printf '%s\n' $tests |
+            xargs -P 4 -I{} sh -c 'python -B chain/tests/test_recovery_e2e.py -k "$1" > "$2/$1.log" 2>&1 || touch "$2/$1.failed"' _ {} "$logs"
+          fail=0
+          for t in $tests; do
+            # A skipped or missing test must not count as passed.
+            if [ -e "$logs/$t.failed" ] || ! tail -1 "$logs/$t.log" | grep -qx OK; then echo "FAIL $t"; tail -40 "$logs/$t.log"; fail=1; else echo "ok   $t"; fi
+          done
+          exit $fail
+
   package:
     runs-on: ubuntu-latest
     steps:
@@ -99,13 +130,15 @@ jobs:
   ci-tests:
     name: ci/tests
     if: ${{ always() }}
-    needs: [tests, package]
+    needs: [tests, recovery, package]
     runs-on: ubuntu-latest
     steps:
       - name: Require CI jobs to pass
         env:
           TESTS_RESULT: ${{ needs.tests.result }}
+          RECOVERY_RESULT: ${{ needs.recovery.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
         run: |
           test "$TESTS_RESULT" = success
+          test "$RECOVERY_RESULT" = success
           test "$PACKAGE_RESULT" = success

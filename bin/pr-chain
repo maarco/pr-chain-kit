@@ -881,6 +881,40 @@ def agent_run_count(pr):
     return count
 
 
+def last_end(pr):
+    """The ledger row of this PR's latest finished run plus "at" (its time in epoch seconds), or {}. Read from the ledger
+    because a stopped run releases its claim, and later writes move STATE.json's time (#640). Raises when unreadable."""
+    for line in reversed(LEDGER.read_text().splitlines()):
+        if 'end"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") in ("end", "shared-end") and str(row.get("pr")) == str(pr):
+            return dict(row, at=time.mktime(time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")))
+    return {}
+
+
+def label_events(pr):
+    """(event, epoch seconds) for each chain/needs-person event on one PR, oldest first, from the issue timeline (#640).
+    Raises on any failure: a timeline that cannot be read is never a release."""
+    from datetime import datetime, timezone
+
+    r = sh("gh", "api", f"repos/{REPO}/issues/{pr}/events", "--paginate", "--jq",
+           '.[] | select(.event == "labeled" or .event == "unlabeled") | [.event, .label.name, .created_at] | @tsv')
+    if r.returncode != 0:
+        raise RuntimeError(f"issue timeline unreadable: {(r.stderr or r.stdout)[:120]}")
+    events = []
+    for line in r.stdout.splitlines():
+        kind, name, created = line.split("\t")
+        if name == NEEDS_PERSON_LABEL:
+            at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+            events.append((kind, at))
+    return events
+
+
+AGENT_CAP_WHY = "total agent-run cap reached"  # NEEDS-PERSON reason at the agent-run cap; releases read it (#640)
 RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
 
 
@@ -920,7 +954,7 @@ def cap_stop(pr):
     if runs < cap:
         return None
     findings = repeated_findings(pr)
-    why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+    why = (f"{AGENT_CAP_WHY} ({runs} of {cap:g} across all runs and heads); "
            f"repeated findings: {'; '.join(findings) if findings else 'none recorded'}")
     ceiling = LIM["agent_runs_ceiling"]
     if runs >= ceiling:
@@ -2128,6 +2162,8 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             workspace_writable=shared_workspace_writable(role, profile, report_only),
             network=worker_network, model_credentials=credential_names,
             backend=runner_type if runner_type in ("host", "container") else "bwrap",
+            dependency_dir=f"{CFG.ui_frontend_dir}/node_modules" if CFG.ui_frontend_dir else None,
+            dependency_copies=WORK / "frontend-deps" / "worker-copies",
             allow_untracked=checkpoint.get("allow_untracked", ()),
             exclusions=checkpoint.get("exclusions", ()),
             max_file_bytes=int(checkpoint.get("max_file_bytes", 8 * 1024 * 1024)),
@@ -5824,10 +5860,6 @@ BATCH_STRIKES = 2  # closes that would repeat (see batch_strikes) at the same he
 merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's gh ([tools] gh); a failure is a RuntimeError
 
 
-def _shared_batch_config_version():
-    return chain_engine.shared_steps.accepted_checkpoint_config_versions(config.SHARED_CONFIG)
-
-
 def _shared_batch_authority():
     validate = globals().get("shared_validate_repository")
     if callable(validate):
@@ -5850,7 +5882,7 @@ def _shared_batch_manifest(authority, resource, snapshot):
     import shared_checkpoint
 
     confirmed = shared_checkpoint.read_checkpoint_manifest_for_resource(
-        authority, resource, config_version=_shared_batch_config_version(),
+        authority, resource,
     )
     if confirmed is None:
         return None
@@ -5945,7 +5977,7 @@ def _shared_batch_open_members(authority, batch):
             if record.pending_effect:
                 from shared_publisher import reconcile_pending_publication
 
-                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"]):
+                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"], resend=not DRY):
                     raise RuntimeError("pending shared effect is not confirmed")
                 snapshot = authority.read(resource)
                 if snapshot is None:
@@ -7024,6 +7056,32 @@ def command_lock_key(a):
     return f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
 
 
+def lock_held(lk):
+    """True while the process that took this lock runs. It holds an flock on the folder, which the system drops when it
+    dies, so a reused process number or another container is never taken for the owner (#666)."""
+    folder = os.open(lk, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(folder)
+    # a lock taken by a version before #666 has no flock: its process number is all there is to go by
+    return not (lk / "flock").exists() and pid_alive((lk / "pid").read_text().strip() if (lk / "pid").exists() else "")
+
+
+@contextmanager
+def lock_guard():
+    """One process at a time takes or drops a lock, so nobody sees a lock folder without its owner in it."""
+    LOCKS.mkdir(parents=True, exist_ok=True)
+    folder = os.open(LOCKS, os.O_RDONLY)  # the folder itself is the guard: a dry run must leave no file behind
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
 def with_lock(fn, key="ops", if_held=_RAISE):
     """One chain per key: locks/<pr> for a single PR, locks/ops for commands that
     touch several PRs (auto, issue, scout). Chains on different PRs may
@@ -7034,24 +7092,27 @@ def with_lock(fn, key="ops", if_held=_RAISE):
         pid = (LOCK / "pid").read_text().strip() if (LOCK / "pid").exists() else ""
         if not pid_alive(pid):
             shutil.rmtree(LOCK, ignore_errors=True)
-    LOCKS.mkdir(parents=True, exist_ok=True)
     lk = LOCKS / str(key)
-    try:
+    with lock_guard():
+        if lk.exists():
+            if lock_held(lk):
+                if if_held is not _RAISE:
+                    return if_held
+                scope = "another chain" if key != "ops" else "a multi-PR command"
+                pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else "unknown"
+                raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
+            shutil.rmtree(lk)
         lk.mkdir()
-    except FileExistsError:
-        pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
-        if pid_alive(pid):
-            if if_held is not _RAISE:
-                return if_held
-            scope = "another chain" if key != "ops" else "a multi-PR command"
-            raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
-        shutil.rmtree(lk)
-        lk.mkdir()
-    (lk / "pid").write_text(str(os.getpid()))
+        (lk / "flock").touch()
+        (lk / "pid").write_text(str(os.getpid()))
+        owner = os.open(lk, os.O_RDONLY)  # not inherited by the agents a chain starts
+        fcntl.flock(owner, fcntl.LOCK_EX)
     try:
         return fn()
     finally:
-        shutil.rmtree(lk, ignore_errors=True)
+        with lock_guard():
+            shutil.rmtree(lk, ignore_errors=True)
+        os.close(owner)
 
 
 def backup_config():

@@ -452,7 +452,7 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
             resource = shared_authority.ResourceIdentity(REPO, shared_authority.ResourceKind.PR, PR)
             pending = auth.read(resource)
             assert pending.record.pending_effect["details"]["base"] == target
-            ctx = SimpleNamespace(shared=SimpleNamespace(authority=auth, config=pc.config.SHARED_CONFIG, owner=None))
+            ctx = SimpleNamespace(pc=pc, shared=SimpleNamespace(authority=auth, config=pc.config.SHARED_CONFIG, owner=None))
             github.set_spawn(pc._spawn)
             assert not shared_steps._reconcile_pending_effect(ctx, pending)
             state["pr"].update(merged=True, state="MERGED")

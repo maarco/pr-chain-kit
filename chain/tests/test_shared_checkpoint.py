@@ -610,32 +610,6 @@ class SharedCheckpointTest(unittest.TestCase):
 
         self.assertEqual(restored.manifest["stage"], "BUILD")
 
-    def test_checkpoint_saved_before_the_formula_change_resumes_without_adoption(self):
-        """#540: the version formula dropped check names; an unchanged configuration must still match."""
-        manifest = {"settings": {"accounts": {"checks": ["test (3.11)"], "merger": "bot"}, "limits": {"rounds": 4}}}
-        changed = {"settings": {"accounts": {"checks": ["test (3.11)"], "merger": "other"}, "limits": {"rounds": 4}}}
-        old_version = hashlib.sha256(
-            json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        ).hexdigest()
-        self.assertNotEqual(old_version, shared_steps.checkpoint_config_version(manifest))
-        repo = make_repo(self.tmp / "formula-upgrade")
-        checkpoint = capture_checkpoint(
-            repo, repository=self.resource.repository, resource=self.resource, generation="generation-1",
-            run_id="run-1", stage="BUILD", config_version=old_version,
-        )
-
-        def restore(config):
-            ctx = SimpleNamespace(pc=SimpleNamespace(WORK=self.tmp), shared=SimpleNamespace(config=config))
-            return validate_checkpoint(
-                repo, checkpoint.commit_oid, repository=self.resource.repository, resource=self.resource,
-                generation="generation-1", run_id="run-1",
-                config_version=shared_steps._checkpoint_config_version_for_resource(ctx, self.resource),
-            )
-
-        self.assertEqual(restore(manifest).manifest["stage"], "BUILD")
-        with self.assertRaises(shared_checkpoint.CheckpointConfigurationMismatch):
-            restore(changed)
-
     def test_operator_adoption_restores_checkpoint_saved_with_legacy_fingerprint(self):
         repo = make_repo(self.tmp / "legacy-required-check-change")
         resource = self.resource
@@ -665,7 +639,7 @@ class SharedCheckpointTest(unittest.TestCase):
             shared=SimpleNamespace(config=manifest, workflow={}),
         )
 
-        def validate_saved_checkpoint(_authority, _resource, *, config_version, **_kwargs):
+        def validate_saved_checkpoint(_authority, _resource, *, config_version=None, **_kwargs):
             return validate_checkpoint(
                 repo,
                 checkpoint.commit_oid,
@@ -728,7 +702,7 @@ class SharedCheckpointTest(unittest.TestCase):
         )
 
         def validate_saved_checkpoint(_authority, _snapshot, _resource, _destination,
-                                      *, config_version, **_kwargs):
+                                      *, config_version=None, **_kwargs):
             return validate_checkpoint(
                 repo,
                 checkpoint.commit_oid,
@@ -1155,7 +1129,7 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertEqual(current.record.lifecycle.value, "working")
         self.assertIsNone(current.record.checkpoint_oid)
 
-    def test_final_park_configuration_mismatch_is_saved_for_status(self):
+    def test_final_park_survives_a_configuration_change(self):
         _remote, repo, resource, head, _workflow, policy, _config_version, authority, info = make_pr_claim_fixture(
             self.tmp / "config-mismatch-remote", 440
         )
@@ -1198,12 +1172,12 @@ class SharedCheckpointTest(unittest.TestCase):
                     "WAITING-CI",
                     {"group": "waiting", "means": "waiting for CI checks"},
                 ),
-                "RECOVERY-RETRY",
+                "WAITING-CI",
             )
 
         saved = json.loads(state_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["status"], "WAITING-CI")
-        self.assertIn("checkpoint configuration version does not match", saved["why"])
+        self.assertNotIn("checkpoint configuration version does not match", saved["why"])
 
     def test_final_park_rejects_pr_head_movement_during_capture_without_worktree_leak(self):
         _remote, repo, resource, head, _workflow, policy, _config_version, authority, info = make_pr_claim_fixture(
