@@ -517,6 +517,7 @@ def _strip_container_code(text: str) -> str:
     html_state: tuple[int, int] | None = None
     comment_state: tuple[int, int] | None = None
     indent_state: int | None = None
+    list_context: list[tuple[int, int]] = []
     for raw_line in text.splitlines(keepends=True):
         has_newline = raw_line.endswith("\n")
         line = raw_line[:-1] if has_newline else raw_line
@@ -654,11 +655,6 @@ def _strip_container_code(text: str) -> str:
                         fence_state = None
                     continue
 
-        if quote_depth and re.match(r"^(?: {4,}|\t)", content):
-            indent_state = quote_depth
-            visible.append("\n" if has_newline else "")
-            continue
-
         list_match = re.match(r"^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(.*)$", content)
         list_indent = 0
         if list_match:
@@ -667,13 +663,59 @@ def _strip_container_code(text: str) -> str:
                 + len(list_match.group(2))
                 + len(list_match.group(3).expandtabs(4))
             )
+            while list_context and (
+                quote_depth < list_context[-1][0]
+                or (quote_depth == list_context[-1][0] and list_indent <= list_context[-1][1])
+            ):
+                list_context.pop()
+            list_context.append((quote_depth, list_indent))
+        else:
+            while list_context and quote_depth < list_context[-1][0]:
+                list_context.pop()
+            if content.strip():
+                indentation = 0
+                for char in content:
+                    if char == " ":
+                        indentation += 1
+                    elif char == "\t":
+                        indentation += 4 - indentation % 4
+                    else:
+                        break
+                while (
+                    list_context
+                    and quote_depth == list_context[-1][0]
+                    and indentation < list_context[-1][1]
+                ):
+                    list_context.pop()
+            if list_context and quote_depth >= list_context[-1][0]:
+                list_indent = list_context[-1][1]
+
+        if quote_depth and re.match(r"^(?: {4,}|\t)", content):
+            indent_state = quote_depth
+            visible.append("\n" if has_newline else "")
+            continue
+
+        if list_match:
             content = list_match.group(4)
-        comment = re.match(r"^ {0,3}<!--", content) if quote_depth or list_match else None
+        elif list_indent:
+            consumed = 0
+            offset = 0
+            while offset < len(content) and consumed < list_indent:
+                if content[offset] == " ":
+                    consumed += 1
+                elif content[offset] == "\t":
+                    consumed += 4 - consumed % 4
+                else:
+                    break
+                offset += 1
+            if consumed >= list_indent:
+                content = content[offset:]
+        comment = re.match(r"^ {0,3}<!--", content) if quote_depth or list_indent else None
         if comment and "-->" not in content[comment.end() :]:
             comment_state = (quote_depth, list_indent)
             visible.append("\n" if has_newline else "")
             continue
-        if list_match and not comment:
+        if list_indent and not comment:
             html = re.match(
                 r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$))",
                 content,
@@ -682,7 +724,7 @@ def _strip_container_code(text: str) -> str:
                 html_state = (quote_depth, list_indent)
                 visible.append("\n" if has_newline else "")
                 continue
-        if quote_depth or list_match:
+        if quote_depth or list_indent:
             opener = re.match(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$", content)
             if opener:
                 run = opener.group("fence")
@@ -719,6 +761,19 @@ def _strip_inline_code_and_comments(text: str) -> str:
         r"(?:[*+-]|\d{1,9}[.)])[ \t])| {4,}|\t)",
         re.MULTILINE,
     )
+    comment_block_boundary = re.compile(
+        r"\n[ \t]*\n|"
+        r"\n {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|>|"
+        r"(?:[*+-]|\d{1,9}[.)])[ \t]|"
+        r"(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*$|"
+        r"<!--|<\?|<![A-Z]|<!\[CDATA\[|"
+        r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
+        r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+        r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|noframes|"
+        r"ol|optgroup|option|p|param|pre|script|section|source|style|summary|table|tbody|td|"
+        r"textarea|tfoot|th|thead|title|tr|track|ul)(?=[ \t/>]|$))",
+        re.MULTILINE,
+    )
 
     def mask(start: int, end: int) -> None:
         for position in range(start, end):
@@ -748,6 +803,19 @@ def _strip_inline_code_and_comments(text: str) -> str:
                     continue
                 end = len(text)
             else:
+                line_start = text.rfind("\n", 0, comment_start) + 1
+                line_prefix = text[line_start:comment_start].strip()
+                line_end = text.find("\n", comment_start)
+                line = text[line_start : line_end if line_end >= 0 else len(text)]
+                if line_prefix and (
+                    re.match(r"^ {0,3}#{1,6}[ \t]", line)
+                    and (line_end < 0 or comment_end > line_end)
+                    or comment_block_boundary.search(
+                        text, comment_start + len("<!--"), comment_end
+                    )
+                ):
+                    cursor = comment_start + len("<!--")
+                    continue
                 end = comment_end + len("-->")
             mask(comment_start, end)
             cursor = end
