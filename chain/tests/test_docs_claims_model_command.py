@@ -20,6 +20,7 @@ def test_wrong_readme_model_command_fails_docs_gate():
             "chain/commands.json",
             "chain/tests/test_docs_claims.py",
             "bin/pr-chain",
+            "pr_chain_kit/cli.py",
         )
         for name in names:
             dest = root / name

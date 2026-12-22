@@ -19,6 +19,7 @@ def test_unrelated_ui_text_does_not_count_as_a_model_role():
             "chain/commands.json",
             "chain/tests/test_docs_claims.py",
             "bin/pr-chain",
+            "pr_chain_kit/cli.py",
         )
         for name in names:
             dest = root / name
