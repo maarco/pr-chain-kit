@@ -195,6 +195,8 @@ def main():
         "<span>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</span>\n"
     )
     assert not dod._has_fix_brief(inline_html_block), "a Fix brief inside a raw HTML block passed the gate"
+    multiline_html_block = "<div\n>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</div>\n"
+    assert not dod._has_fix_brief(multiline_html_block), "a Fix brief inside a multiline raw HTML block passed the gate"
     escaped_code_only_examples = (
         "\\\\`## Fix brief\nRoot cause: sample\nRegression test: test_example.py`",
         "\\\\<!-- hidden\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n",
