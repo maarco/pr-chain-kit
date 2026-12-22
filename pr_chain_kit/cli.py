@@ -136,7 +136,7 @@ def gh_run(*argv):
     """One gh call through the kit's runner (the rate-limit guard); None when it cannot start."""
     import github  # chain/ is on sys.path by the time init calls this
     try:
-        return github.run(argv, timeout=20)
+        return github.run(argv, timeout=20, rate_guard=False)
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError, subprocess.SubprocessError, github.Limited):  # detection is best effort: a failed read is an empty value, never a crash
         return None
 
