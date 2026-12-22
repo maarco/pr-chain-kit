@@ -217,6 +217,12 @@ def child(mode: str, root: Path, clone: Path, controller_dir: Path) -> None:
         }
 
     class FakeGitHub:
+        def issue(self, _number, **_kwargs):
+            return issue_json()
+
+        def issue_dependency_counts(self, **_kwargs):
+            return {ISSUE: 0}
+
         def prs(self, **_kwargs):
             return read_json(database)["prs"]
 

@@ -159,6 +159,8 @@ class SharedCliEntryTests(unittest.TestCase):
                 "if args[:2]==['api','graphql']:\n"
                 " emit({'data':{'repository':{'pullRequests':{'nodes':[{'number':71,'reviewDecision':None,"
                 "'mergeStateStatus':'CLEAN','closingIssuesReferences':{'nodes':[]}}],"
+                "'pageInfo':{'hasNextPage':False,'endCursor':None}},"
+                "'issues':{'nodes':[{'number':17,'issueDependenciesSummary':{'blockedBy':0}}],"
                 "'pageInfo':{'hasNextPage':False,'endCursor':None}}}}}); raise SystemExit(0)\n"
                 "if args[:1]==['api']:\n"
                 " path=next((x for x in args[1:] if x=='user' or x.startswith('repos/') or x=='rate_limit'),'')\n"
