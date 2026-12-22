@@ -26,6 +26,8 @@ class SharedIntakeTest(unittest.TestCase):
         self.blockers[20] = [{"number": 42, "state": "CLOSED"}]
         self.blockers[21] = [{"number": 42, "state": "CLOSED"}, {"number": 43, "state": "OPEN"}]
 
+        candidates = shared_steps._eligible_issues(self.ctx, self.prs)
+        self.assertEqual([issue["number"] for issue in candidates], [20])
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 20)
 
     def test_dependency_read_failure_fails_closed_and_logs_retry_reason(self):
