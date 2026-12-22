@@ -6,8 +6,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+import chain_engine  # noqa: E402
+
 TEMPLATE_DIR = ROOT / "docs/specs/github-coordination/proposed"
 CONFIG_CHECK = ROOT / "bin/pr-chain-check-config"
 AGENT_NODES = ("fix", "ui_fix", "land_fix", "redesign")
@@ -43,28 +47,39 @@ class MachineFailureWorkflowTest(unittest.TestCase):
                     "RECOVERY-RETRY",
                 )
 
-    def test_config_check_rejects_existing_workflow_missing_route(self):
-        source = json.loads((TEMPLATE_DIR / "workflow.json").read_text(encoding="utf-8"))
-        for agent_name in AGENT_NODES:
-            source["nodes"][agent_name]["next"]["machine_failure"] = "RECOVERY-RETRY"
-
+    def check_config(self, directory, route):
+        """Run the config check on a copy of the template whose agent nodes have this machine_failure route (None: no route)."""
+        config_dir = Path(directory) / "config"
+        shutil.copytree(TEMPLATE_DIR, config_dir)
+        path = config_dir / "workflow.json"
+        workflow = json.loads(path.read_text(encoding="utf-8"))
         for name in AGENT_NODES:
-            with self.subTest(node=name), tempfile.TemporaryDirectory() as directory:
-                config = Path(directory) / "config"
-                shutil.copytree(TEMPLATE_DIR, config)
-                workflow = json.loads(json.dumps(source))
-                del workflow["nodes"][name]["next"]["machine_failure"]
-                (config / "workflow.json").write_text(json.dumps(workflow), encoding="utf-8")
+            workflow["nodes"][name]["next"].pop("machine_failure")
+            if route:
+                workflow["nodes"][name]["next"]["machine_failure"] = route
+        path.write_text(json.dumps(workflow), encoding="utf-8")
+        result = subprocess.run([sys.executable, str(CONFIG_CHECK), str(config_dir / "config.example.json")],
+                                capture_output=True, check=False, text=True)
+        return workflow, result
 
-                result = subprocess.run(
-                    [sys.executable, str(CONFIG_CHECK), str(config / "config.example.json")],
-                    capture_output=True,
-                    check=False,
-                    text=True,
-                )
+    def test_workflow_saved_before_the_route_existed_still_loads_and_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, result = self.check_config(directory, None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.dumps(workflow)
+        with mock.patch.object(chain_engine.config, "SHARED_CONFIG", {"workflow": workflow}):
+            flow = chain_engine.load_flow()
+        for name in AGENT_NODES:
+            with self.subTest(node=name):
+                self.assertEqual(flow["nodes"][name]["next"].get("machine_failure"), "RECOVERY-RETRY")
+        self.assertEqual(json.dumps(workflow), saved, "the saved workflow is part of every checkpoint's fingerprint")
 
-                self.assertNotEqual(result.returncode, 0, name)
-                self.assertIn(f"{name}.machine_failure", result.stderr)
+    def test_config_check_rejects_another_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, result = self.check_config(directory, "RESTING")
+        self.assertNotEqual(result.returncode, 0)
+        for name in AGENT_NODES:
+            self.assertIn(f"{name}.machine_failure", result.stderr)
 
 
 if __name__ == "__main__":
