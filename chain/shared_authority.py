@@ -2041,11 +2041,14 @@ class SharedAuthority:
                 observed_since = float(value["observed_since_monotonic"])
                 last_observed = float(value["last_observed_monotonic"])
                 ready_at = float(value["ready_at_monotonic"])
+                required = self.heartbeat_interval_seconds * self.missed_heartbeat_count
                 if not all(math.isfinite(clock) for clock in (observed_since, last_observed, ready_at)):
                     continue
+                # The writer computes this deadline with the same interval formula.
                 if (
                     last_observed < observed_since
                     or ready_at <= observed_since
+                    or ready_at != observed_since + required
                     or now < observed_since
                     or now < last_observed
                     or now - last_observed > self._max_observation_gap
