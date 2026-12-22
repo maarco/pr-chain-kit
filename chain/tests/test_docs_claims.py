@@ -29,6 +29,27 @@ def check(name, got, want):
         fails.append(name)
 
 
+def workflow_run_script(workflow, name):
+    marker = f"      - name: {name}\n"
+    step_start = workflow.find(marker)
+    if step_start < 0:
+        return None
+    step_end = workflow.find("\n      - name: ", step_start + len(marker))
+    step = workflow[step_start:step_end if step_end >= 0 else len(workflow)]
+    run = re.search(r"(?m)^        run: \|\n", step)
+    if run is None:
+        return None
+    lines = []
+    for line in step[run.end():].splitlines():
+        if line.startswith("          "):
+            lines.append(line[10:])
+        elif not line.strip():
+            lines.append("")
+        else:
+            break
+    return "\n".join(lines).strip()
+
+
 # ---- rule 1: the README Layout block lists real paths and every top-level directory
 layout = re.search(r"^## Layout\n\n```\n(.*?)\n```", readme, re.DOTALL | re.MULTILINE)
 check("found the README Layout block", layout is not None, True)
@@ -147,24 +168,32 @@ check("found the README Tests section", tests is not None, True)
 if tests:
     test_section = tests.group(1)
     ci = (root / ".github/workflows/ci.yml").read_text()
-    active_ci = "\n".join(
-        re.split(r"\s+#", line, maxsplit=1)[0]
-        for line in ci.splitlines()
-        if not line.lstrip().startswith("#")
-    )
+    tests_script = workflow_run_script(ci, "Tests")
+    pytest_script = workflow_run_script(ci, "Pytest tests")
+    check("found CI test scripts", tests_script is not None and pytest_script is not None, True)
+    expected_tests_script = "\n".join((
+        'run_dir="$(mktemp -d "$RUNNER_TEMP/pr-chain-tests.XXXXXX")"',
+        'mkdir -p "$run_dir/chain/tests"',
+        'jobs="$(getconf _NPROCESSORS_ONLN)"',
+        'if [ "$SELF_HOSTED" = true ]; then jobs=$(( (jobs + 1) / 2 )); fi',
+        "printf '%s\\n' chain/tests/test_*.py |",
+        '  xargs -P "$jobs" -I{} sh -c \'python -B "$1" > "$2/$1.log" 2>&1 || touch "$2/$1.failed"\' _ {} "$run_dir"',
+        'fail=0',
+        'for t in chain/tests/test_*.py; do',
+        '  if [ -e "$run_dir/$t.failed" ]; then echo "FAIL $t"; tail -40 "$run_dir/$t.log"; fail=1; else echo "ok   $t"; fi',
+        'done',
+        'exit $fail',
+    ))
+    expected_pytest_script = "\n".join((
+        "targets_text=$(python -B chain/check_test_discovery.py)",
+        "targets=($targets_text)",
+        "if [ -d starter-pack/tests ]; then targets+=(starter-pack/tests); fi",
+        'python -m pytest -q "${targets[@]}"',
+    ))
     configured_targets = {
-        "chain/tests/test_*.py": bool(re.search(
-            r"printf '%s\\n' chain/tests/test_\*\.py\s*\|\s*xargs\b.*?python -B \"\$1\"",
-            active_ci,
-            re.DOTALL,
-        )),
-        "chain/check_test_discovery.py": bool(re.search(
-            r"targets_text=\$\(python -B chain/check_test_discovery\.py\)", active_ci
-        )) and 'python -m pytest -q "${targets[@]}"' in active_ci,
-        "starter-pack/tests": bool(re.search(
-            r"if \[ -d starter-pack/tests \]; then targets\+=\(starter-pack/tests\); fi", active_ci
-        )) and 'python -m pytest -q "${targets[@]}"' in active_ci
-        and (root / "starter-pack/tests").is_dir(),
+        "chain/tests/test_*.py": tests_script == expected_tests_script,
+        "chain/check_test_discovery.py": pytest_script == expected_pytest_script,
+        "starter-pack/tests": pytest_script == expected_pytest_script and (root / "starter-pack/tests").is_dir(),
     }
     documented_targets = {target for target in configured_targets if target in test_section}
     ci_targets = {target for target, configured in configured_targets.items() if configured}
