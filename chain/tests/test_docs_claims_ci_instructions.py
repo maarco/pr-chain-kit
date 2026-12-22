@@ -145,8 +145,45 @@ def test_docs_gate_rejects_disabled_ci_test_steps():
         )
 
 
+def test_docs_gate_rejects_conditional_or_ignored_ci_test_steps():
+    source = Path(__file__).resolve().parents[2]
+    cases = (
+        ("Tests", "        if: false\n"),
+        ("Pytest tests", "        if: false\n"),
+        ("Tests", "        continue-on-error: true\n"),
+        ("Pytest tests", "        continue-on-error: true\n"),
+        ("tests job", "    if: false\n"),
+    )
+    for name, condition in cases:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
+            with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+                bundle.extractall(root, filter="data")
+
+            workflow_path = root / ".github/workflows/ci.yml"
+            workflow = workflow_path.read_text()
+            marker = "  tests:\n" if name == "tests job" else f"      - name: {name}\n"
+            assert marker in workflow
+            workflow_path.write_text(workflow.replace(marker, marker + condition, 1))
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            result = subprocess.run(
+                [sys.executable, "-B", str(root / "chain/tests/test_docs_claims.py")],
+                cwd=root,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            assert result.returncode != 0 and "CI test steps are unconditionally enforced" in result.stdout, (
+                f"README test targets passed with {name} disabled or allowed to fail:\n" + result.stdout
+            )
+
+
 if __name__ == "__main__":
     test_docs_gates_reject_missing_readme_test_targets()
     test_docs_gate_rejects_removed_ci_test_targets()
     test_docs_gate_rejects_commented_out_ci_test_targets()
     test_docs_gate_rejects_disabled_ci_test_steps()
+    test_docs_gate_rejects_conditional_or_ignored_ci_test_steps()
