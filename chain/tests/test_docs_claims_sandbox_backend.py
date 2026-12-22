@@ -21,8 +21,16 @@ def test_removed_sandbox_backend_is_rejected_by_docs_gate():
 
         cli_path = root / "bin/pr-chain"
         cli = cli_path.read_text()
-        assert "linux-bwrap-ro-bind-v1" in cli
-        cli_path.write_text(cli.replace("linux-bwrap-ro-bind-v1", "linux-read-only-v1"))
+        policy = (
+            'READ_ONLY_POLICY = ("macos-path-write-deny-v1" if shutil.which("sandbox-exec") else\n'
+            '                    "linux-bwrap-ro-bind-v1" if shutil.which("bwrap") else "post-run-clean-check-v1")'
+        )
+        assert policy in cli
+        cli_path.write_text(cli.replace(
+            policy,
+            'READ_ONLY_POLICY = ("macos-path-write-deny-v1" if shutil.which("sandbox-exec") else '
+            '"post-run-clean-check-v1")',
+        ))
 
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
