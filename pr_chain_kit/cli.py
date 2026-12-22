@@ -255,15 +255,17 @@ def init(args):
     if not Path(checkout).expanduser().is_absolute():
         checkout = str(Path(checkout).absolute())
     text = (KIT / "pr-chain.toml").read_text()
-    q = lambda xs: "[" + ", ".join(json.dumps(x.strip()) for x in xs if x.strip()) + "]"
-    for a, b in (('slug = "owner/name"', f"slug = {json.dumps(slug)}"),
-                 ('checkout = "~/dev/name"', f"checkout = {json.dumps(checkout)}"),
+    def q(xs):
+        return "[" + ", ".join(json.dumps(x.strip(), ensure_ascii=False) for x in xs if x.strip()) + "]"
+    for a, b in (('slug = "owner/name"', f"slug = {json.dumps(slug, ensure_ascii=False)}"),
+                 ('checkout = "~/dev/name"', f"checkout = {json.dumps(checkout, ensure_ascii=False)}"),
                  ('authors = ["you", "your-bot"]', f"authors = {q([author, merger])}"), ('trusted = ["you"]', f"trusted = {q([author])}"),
-                 ('merger = "your-bot"', f"merger = {json.dumps(merger)}"),
+                 ('merger = "your-bot"', f"merger = {json.dumps(merger, ensure_ascii=False)}"),
                  ('approver_of = { "your-bot" = "you" }',
-                  f"approver_of = {{ {json.dumps(merger)} = {json.dumps(author)}, {json.dumps(author)} = {json.dumps(merger)} }}"),
-                 ('checks = ["ci/tests"]', f"checks = {json.dumps(checks)}"),
-                 ('models_file = ""  ', f"models_file = {json.dumps(str(USER_CFG.parent / 'models.json'))}  "),
+                  f"approver_of = {{ {json.dumps(merger, ensure_ascii=False)} = {json.dumps(author, ensure_ascii=False)}, "
+                  f"{json.dumps(author, ensure_ascii=False)} = {json.dumps(merger, ensure_ascii=False)} }}"),
+                 ('checks = ["ci/tests"]', f"checks = {json.dumps(checks, ensure_ascii=False)}"),
+                 ('models_file = ""  ', f"models_file = {json.dumps(str(USER_CFG.parent / 'models.json'), ensure_ascii=False)}  "),
                  ('# daily_token_cap = 500000', 'daily_token_cap = 500000')):
         assert a in text, a
         text = text.replace(a, b, 1)
