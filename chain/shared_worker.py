@@ -353,7 +353,16 @@ def _sweep_dead_workers(parent: Path) -> None:
             try:
                 handle = (old / "lock").open("rb")
             except FileNotFoundError:
-                if time.time() - max(info.st_mtime, *(e.lstat().st_mtime for e in old.iterdir()), 0) > 24 * 60 * 60:
+                latest_change = info.st_mtime
+                pending = [old]
+                while pending and time.time() - latest_change > 24 * 60 * 60:
+                    directory = pending.pop()
+                    for entry in directory.iterdir():
+                        entry_info = entry.lstat()
+                        latest_change = max(latest_change, entry_info.st_mtime)
+                        if stat.S_ISDIR(entry_info.st_mode):
+                            pending.append(entry)
+                if time.time() - latest_change > 24 * 60 * 60:
                     shutil.rmtree(old, ignore_errors=True)
                 continue
             with handle:
