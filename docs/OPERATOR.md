@@ -209,6 +209,8 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
 
+When a `fix`, `ui_fix`, `land_fix` or `redesign` agent cannot start, the chain retries it (`machine_failure` to `RECOVERY-RETRY`). A `workflow.json` saved before that route existed still works: the chain adds the route when it loads the file and leaves the file as it is. Startup and `pr-chain-check-config` reject any other target.
+
 When a cached PR list does not show `chain/needs-person`, the picker checks the current label before releasing a parked PR. If that read fails, the PR stays parked until a later check succeeds.
 
 Folder names under `prs/<n>/`: `r2-review` = round 2 review, `r1a1-gate` = round 1 audit 1, `r2-ui` =

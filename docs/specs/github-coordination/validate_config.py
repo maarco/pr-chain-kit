@@ -113,6 +113,11 @@ def _preserved_graph_errors(graph, original):
         # This route is intercepted before the terminal human gate so a configured
         # screenshot model can make only the opt-in, head-bound UI decision.
         ("mark_ready", "human_gate"): "shared_screenshot_approval",
+        # A worker that cannot start an agent retries without spending an attempt.
+        ("fix", "machine_failure"): "RECOVERY-RETRY",
+        ("ui_fix", "machine_failure"): "RECOVERY-RETRY",
+        ("land_fix", "machine_failure"): "RECOVERY-RETRY",
+        ("redesign", "machine_failure"): "RECOVERY-RETRY",
     }
     intentional_end_state_updates = {
         # The shared issue builder now reaches this terminal from its failed edge.

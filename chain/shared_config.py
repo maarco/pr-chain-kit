@@ -12,6 +12,7 @@ from atomic import write_json_atomic
 SECTIONS = {"settings", "workflow", "models", "prompts", "github", "approval", "environments", "security"}
 ROLES = {"build", "fix", "gate", "review", "scout", "ui", "redesign", "escalate", "addendum"}
 AGENT_CALL_ROLES = ROLES | {"steward"}
+AGENT_RETRY_NODES = ("fix", "ui_fix", "land_fix", "redesign")  # an agent that cannot start here is retried (#612)
 
 
 def is_finite_number(value):
@@ -449,6 +450,13 @@ def validate_workflow(flow):
         ):
             if pick_routes.get(outcome) != target:
                 errors.append(f"shared_pick_issue.{outcome} must route to {target}")
+    for name in AGENT_RETRY_NODES:
+        node = nodes.get(name)
+        if isinstance(node, dict):
+            routes = node.get("next", {})
+            # A workflow saved before #612 has no such route; chain_engine.load_flow adds it.
+            if not isinstance(routes, dict) or routes.get("machine_failure", "RECOVERY-RETRY") != "RECOVERY-RETRY":
+                errors.append(f"{name}.machine_failure must route to RECOVERY-RETRY")
     for name, node in nodes.items():
         settings = node.get("settings", {})
         if not isinstance(settings, dict):
