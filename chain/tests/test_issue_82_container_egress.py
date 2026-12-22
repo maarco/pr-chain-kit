@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
+import errno
 import importlib
 import importlib.machinery
 import importlib.util
@@ -238,9 +238,12 @@ class SniTunnelTest(unittest.TestCase):
                 client.sendall(b"CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
                 status = client.recv(4096).split(b"\r\n", 1)[0]
                 client.sendall(first_bytes)
-                with contextlib.suppress(OSError):  # a denied tunnel may already be closed; macOS then refuses the shutdown
+                try:
                     client.shutdown(socket.SHUT_WR)
-                client.recv(4096)
+                    client.recv(4096)
+                except OSError as closed:  # the proxy may close a denied tunnel first; macOS then refuses both calls
+                    if closed.errno not in (errno.ENOTCONN, errno.ECONNRESET):
+                        raise
         finally:
             server.shutdown()
             server.server_close()
