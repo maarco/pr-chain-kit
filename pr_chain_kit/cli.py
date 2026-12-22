@@ -242,6 +242,7 @@ def init(args):
         merger = opts.approver or ask("Account that approves and merges (a bot or second account)")
         check_input = opts.checks if opts.checks is not None else ask(
             "Required CI checks (comma-separated or a JSON array for names containing commas)", default_checks or "ci/tests")
+    check_input = check_input.strip()
     if check_input.startswith("["):
         check_input = "json:" + check_input
     try:
