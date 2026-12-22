@@ -207,7 +207,13 @@ def _steward_settings(raw):
         raise SystemExit("settings [steward].labels.hold must be a non-empty label")
 
     interval = raw.get("interval_hours", 2)
-    if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
+    if type(interval) not in (int, float):
+        raise SystemExit("settings [steward].interval_hours must be a finite positive number")
+    try:
+        interval = float(interval)
+    except OverflowError as exc:
+        raise SystemExit("settings [steward].interval_hours must be a finite positive number") from exc
+    if not math.isfinite(interval) or interval <= 0:
         raise SystemExit("settings [steward].interval_hours must be a finite positive number")
     caps = {}
     for key, default in (("max_writes_per_pass", 10), ("max_model_calls_per_pass", 3),
@@ -216,7 +222,7 @@ def _steward_settings(raw):
         if type(value) is not int or value < 0:
             raise SystemExit(f"settings [steward].{key} must be a nonnegative integer")
         caps[key] = value
-    return {"interval_hours": float(interval), "jobs": modes,
+    return {"interval_hours": interval, "jobs": modes,
             "labels": {"hold": hold_label.strip(), "types": dict(types)}, **caps}
 
 
