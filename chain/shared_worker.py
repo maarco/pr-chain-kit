@@ -7,6 +7,7 @@ Unsupported platforms and remote runner transports fail closed.
 """
 from __future__ import annotations
 
+import fcntl
 import ctypes
 import hashlib
 import json
@@ -327,8 +328,9 @@ def _validate_workspace_trees(
     )
 
 
-def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies: Path, worker: Path) -> Path | None:
-    """Give a worker checkout its own copy of an installed dependency folder; return the folder that ``close`` removes.
+def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies: Path, worker: Path):
+    """Give a worker checkout its own copy of an installed dependency folder. Return the copy and its held lock, which
+    ``close`` releases, or None when nothing is installed.
 
     The copy lives in ``copies``, beside the shared install, so a copy-on-write filesystem stores it almost for free and
     it does not fill a memory-backed temp folder. Links into the shared install are not enough: `npm ci` empties a linked
@@ -338,12 +340,19 @@ def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies:
     if not installed.is_dir() or not link.parent.is_dir() or link.exists() or link.is_symlink():
         return None
     copies.mkdir(parents=True, exist_ok=True)
-    for old in copies.iterdir():  # a killed worker never removed its copy; its private folder is gone with it
-        if old.name.startswith("pr-chain-worker-") and not (worker.parent / old.name).exists():
-            shutil.rmtree(old, ignore_errors=True)
+    for old in copies.glob("pr-chain-worker-*"):  # a killed worker never removed its copy
+        # The lock ends with the controller that holds it, on every temp folder setting. A copy still being made has none yet.
+        try:
+            with (old / "lock").open("rb") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            continue
     private = copies / worker.name
     try:
         private.mkdir()
+        lock = (private / "lock").open("wb")
+        fcntl.flock(lock, fcntl.LOCK_EX)
         installed.resolve().copy(private / "node_modules", follow_symlinks=False, preserve_metadata=True)
         exclude = workspace / ".git" / "info" / "exclude"
         if exclude.parent.parent.is_dir():  # `node_modules/` in .gitignore does not match a link
@@ -354,7 +363,7 @@ def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies:
     except BaseException:
         shutil.rmtree(private, ignore_errors=True)
         raise
-    return private
+    return private, lock
 
 
 def _private_git_copy(
@@ -733,7 +742,7 @@ class IsolatedCommand:
         self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-"))
         os.chmod(self.root, 0o700)
         self._closed = False
-        self.dependency_copy: Path | None = None
+        self.dependency_copy = None
         self.mounts: list[_Mount] = []
         self.workspace_allow_untracked = tuple(allow_untracked)
         self.workspace_exclusions = tuple(exclusions)
@@ -1127,7 +1136,9 @@ class IsolatedCommand:
         if not self._closed:
             self._closed = True
             if self.dependency_copy is not None:
-                shutil.rmtree(self.dependency_copy, ignore_errors=True)
+                private, lock = self.dependency_copy
+                shutil.rmtree(private, ignore_errors=True)
+                lock.close()
             shutil.rmtree(self.root, ignore_errors=True)
 
     def __enter__(self) -> Self:
