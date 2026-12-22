@@ -67,6 +67,30 @@ class CheckpointFakeSecretTest(unittest.TestCase):
             ).stdout
             self.assertEqual(captured, content)
 
+    def test_staged_repeated_character_aws_fixture_is_captured(self):
+        with tempfile.TemporaryDirectory(prefix="issue-646-checkpoint-") as temporary:
+            repo = self.make_repo(Path(temporary))
+            content = "AWS_ACCESS_KEY_ID = 'AKIA" + "A" * 16 + "'\n"
+            fixture = repo / "fixture.py"
+            fixture.write_text(content, encoding="utf-8")
+            git(repo, "add", "fixture.py")
+
+            checkpoint = self.capture(repo)
+
+            captured = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "show",
+                    f"{checkpoint.commit_oid}:staged/fixture.py",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertEqual(captured, content)
+
     def test_staged_varied_github_token_shape_is_still_rejected(self):
         with tempfile.TemporaryDirectory(prefix="issue-646-checkpoint-") as temporary:
             repo = self.make_repo(Path(temporary))
