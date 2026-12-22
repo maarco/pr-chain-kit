@@ -482,9 +482,13 @@ class Sandbox:
         (clock / "sitecustomize.py").write_text(
             f"import sys, time\n_now, _ticks, _ahead = time.time, time.monotonic, [{hours_later * 3600}]\n"
             "time.time = lambda: _now() + _ahead[0]\ntime.monotonic = lambda: _ticks() + _ahead[0]\n"
-            # the landing helper gives a merge bot four minutes before it merges itself: its waits move its clock instead
-            "if any(arg.endswith('land_pr.py') for arg in sys.orig_argv):\n"
-            "    time.sleep = lambda seconds: _ahead.__setitem__(0, _ahead[0] + seconds)\n", encoding="utf-8")
+            # The landing helper gives a merge bot four minutes before it merges itself: those 15-second waits move its clock
+            # instead. Short waits stay real: `subprocess` polls with them, and a skipped poll would use up its time limit.
+            "_sleep = time.sleep\n"
+            "def _wait(seconds):\n"
+            "    if seconds < 3: return _sleep(seconds)\n"
+            "    _ahead[0] += seconds\n"
+            "if any(arg.endswith('land_pr.py') for arg in sys.orig_argv): time.sleep = _wait\n", encoding="utf-8")
         return {"PYTHONPATH": str(clock), "PATH": path, "HOME": str(self.home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "GIT_CONFIG_GLOBAL": str(self.gitconfig), "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "not-a-token",
                 "PR_CHAIN_CONFIG": self.config,
