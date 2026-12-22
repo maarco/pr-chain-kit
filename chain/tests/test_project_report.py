@@ -87,6 +87,22 @@ def test_issue_builder_agent_rows_resolve_linked_pr_outcomes():
     assert rows[0]["outcome"] == "MERGED"
 
 
+def test_issue_builder_agent_rows_resolve_shared_end_outcomes(tmp_path):
+    work = tmp_path
+    rows = [
+        {"pr": "i7", "stage": "agent", "role": "build", "model": "model-x", "secs": 60, "cost": 0.5},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "shared-end", "status": "MERGED"},
+    ]
+    (work / "ledger.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    output = io.StringIO()
+
+    assert report.run(work, use_git=False, export="csv", out=output) == 0
+
+    exported = list(csv.DictReader(output.getvalue().splitlines()))
+    assert (exported[0]["pr"], exported[0]["outcome"]) == ("70", "MERGED")
+
+
 def test_live_issue_builder_attempt_does_not_inherit_previous_pr():
     rows = report.project_rows([
         {"issue": 7, "stage": "build", "pr": 70},
