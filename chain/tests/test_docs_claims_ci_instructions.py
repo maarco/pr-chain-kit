@@ -181,9 +181,52 @@ def test_docs_gate_rejects_conditional_or_ignored_ci_test_steps():
             )
 
 
+def test_docs_gate_rejects_inactive_duplicate_test_step_outside_tests_job():
+    source = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp) / "repo"
+        root.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+            bundle.extractall(root, filter="data")
+
+        workflow_path = root / ".github/workflows/ci.yml"
+        workflow = workflow_path.read_text()
+        marker = "      - name: Tests\n"
+        start = workflow.index(marker)
+        end = workflow.index("\n      - name: Pytest tests", start)
+        decoy = workflow[start:end].replace(marker, marker + "        if: false\n", 1)
+        tests_job = workflow.index("  tests:\n")
+        workflow = workflow[:tests_job] + (
+            "  docs-decoy:\n    runs-on: ubuntu-latest\n    steps:\n" + decoy + "\n"
+            + workflow[tests_job:]
+        )
+
+        tests_job = workflow.index("  tests:\n")
+        start = workflow.index(marker, tests_job)
+        run = workflow.index("        run: |\n", start)
+        end = workflow.index("\n      - name: Pytest tests", run)
+        workflow_path.write_text(workflow[:run] + "        run: echo 'tests skipped'" + workflow[end:])
+
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        result = subprocess.run(
+            [sys.executable, "-B", str(root / "chain/tests/test_docs_claims.py")],
+            cwd=root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode != 0 and "README test targets match CI workflow" in result.stdout, (
+            "README test targets passed with only a disabled duplicate Tests step outside the tests job:\n"
+            + result.stdout
+        )
+
+
 if __name__ == "__main__":
     test_docs_gates_reject_missing_readme_test_targets()
     test_docs_gate_rejects_removed_ci_test_targets()
     test_docs_gate_rejects_commented_out_ci_test_targets()
     test_docs_gate_rejects_disabled_ci_test_steps()
     test_docs_gate_rejects_conditional_or_ignored_ci_test_steps()
+    test_docs_gate_rejects_inactive_duplicate_test_step_outside_tests_job()
