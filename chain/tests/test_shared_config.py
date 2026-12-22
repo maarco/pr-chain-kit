@@ -364,9 +364,9 @@ class TestManifest(unittest.TestCase):
         ):
             with self.subTest(changes=changes):
                 invalid = shared_config.read_object(self.dir / "workflow.json")
-                invalid["nodes"]["shared_pick_issue"]["settings"].update(
-                    dependency_managed_label="managed", dependency_blocked_label="dependency-blocked", **changes
-                )
+                settings = {"dependency_managed_label": "managed", "dependency_blocked_label": "dependency-blocked"}
+                settings.update(changes)
+                invalid["nodes"]["shared_pick_issue"]["settings"].update(settings)
                 with self.assertRaisesRegex(ValueError, expected):
                     shared_config.validate_workflow(invalid)
 

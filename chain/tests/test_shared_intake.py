@@ -36,7 +36,7 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertTrue(any("issue #671" in line and "dependency" in line for line in self.logs), self.logs)
 
     def test_dependency_managed_label_does_not_override_independent_holds(self):
-        self.add_issue(671, "managed", "dependency-blocked", "status/blocked")
+        self.add_issue(671, "managed", "dependency-blocked", "blocked")
         self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
 
         self.assertIsNone(shared_steps._choose(self.ctx))
@@ -84,7 +84,7 @@ class SharedIntakeTest(unittest.TestCase):
             self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
             self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
         self.assertEqual(len(self.label_updates), 1)
-        self.assertEqual(set(self.issues[0]["labels"]), {"managed", "ready"})
+        self.assertEqual(set(self.issues[0]["labels"]), {"managed", "status/ready-for-agent"})
 
     def test_failed_issue_wakes_only_with_changed_evidence_and_same_claim(self):
         parked = self.explicit_parked_issue(checkpoint_oid=None)
@@ -199,10 +199,14 @@ class SharedIntakeTest(unittest.TestCase):
         for blockers in self.blockers.values():
             if isinstance(blockers, Exception):
                 raise blockers
+        numbers = {issue["number"] for issue in self.issues} | set(self.blockers)
+        selected = self.ctx.shared.selected or {}
+        if type(selected.get("number")) is int:
+            numbers.add(selected["number"])
         return {
-            issue["number"]: sum(str(blocker.get("state", "")).upper() == "OPEN" for blocker in
-                                 self.blockers.get(issue["number"], []))
-            for issue in self.issues
+            number: sum(str(blocker.get("state", "")).upper() == "OPEN" for blocker in
+                        self.blockers.get(number, []))
+            for number in numbers
         }
 
     def issue_details(self, number, **kwargs):
