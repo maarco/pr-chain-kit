@@ -1,0 +1,73 @@
+{
+  "publisher_app_slug": null,
+  "branch_field_id": null,
+  "run_field_id": null,
+  "claim_field_id": null,
+  "worker_field_id": null,
+  "heartbeat_field_id": null,
+  "checkpoint_field_id": null,
+  "pr_field_id": null,
+  "label_namespace": "pr-chain/",
+  "stage_labels": {
+    "review": "pr-chain/review",
+    "fix": "pr-chain/fix",
+    "audit": "pr-chain/audit",
+    "ui_review": "pr-chain/ui-review",
+    "human_gate": "pr-chain/human-gate",
+    "needs_person": "chain/needs-person",
+    "claim": "pr-chain/claim",
+    "build": "pr-chain/build",
+    "handoff": "pr-chain/handoff",
+    "recover": "pr-chain/recover",
+    "carry": "pr-chain/carry",
+    "update_branch": "pr-chain/update-branch",
+    "redesign": "pr-chain/redesign",
+    "escalate": "pr-chain/escalate",
+    "ci": "pr-chain/ci",
+    "land": "pr-chain/land",
+    "ready": "pr-chain/ready",
+    "batch_ready": "pr-chain/batch-ready",
+    "resting": "pr-chain/resting",
+    "screenshot_approval": "pr-chain/screenshot-approval"
+  },
+  "progress_update_interval_seconds": 900,
+  "reconciliation": {
+    "publisher": "controlled_publisher",
+    "operation_key": [
+      "resource",
+      "generation",
+      "event_sequence"
+    ],
+    "on_ambiguous_write": "read_remote_effect_before_retry",
+    "stage_labels": "replace_only_managed_stage_labels",
+    "progress_comment": "timeline_event_with_operation_marker",
+    "on_partial_update": "retry_missing_issue_or_pr_projection"
+  },
+  "issue_field_types": {
+    "claim": "text",
+    "worker": "text",
+    "heartbeat": "text",
+    "checkpoint": "text",
+    "pr": "number",
+    "branch": "text",
+    "run": "text"
+  },
+  "stage_aliases": {
+    "shared_build": "build",
+    "shared_handoff": "handoff",
+    "shared_recover": "recover",
+    "fold": "update_branch",
+    "carry_review": "carry",
+    "carry_cover": "carry",
+    "land_cover": "audit",
+    "land_audit": "audit",
+    "ui_audit": "audit",
+    "ui_fix": "fix",
+    "land_fix": "fix",
+    "ui_final": "ui_review",
+    "ci_pending": "ci",
+    "ci_pending_land": "ci",
+    "wait_ci": "ci",
+    "shared_screenshot_approval": "screenshot_approval"
+  }
+}
