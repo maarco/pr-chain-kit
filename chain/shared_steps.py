@@ -755,7 +755,21 @@ def _final_parked_checkpoint(ctx, owner):
                     check=False,
                     capture_output=True,
                 )
-                if ancestor.returncode:
+                if ancestor.returncode == 1:
+                    unreachable = _checkpoint_git(
+                        repo, "rev-list", base, "--not", head
+                    ).splitlines()
+                    log = getattr(ctx.pc, "log", None)
+                    if not unreachable or not callable(log):
+                        raise SharedStepError(
+                            "diverged prior checkpoint cannot be logged before replacement"
+                        )
+                    log(
+                        "final parked checkpoint replacing divergent checkpoint; "
+                        "commits not on current PR head: "
+                        + ", ".join(unreachable)
+                    )
+                elif ancestor.returncode:
                     raise SharedStepError("prior checkpoint cannot be advanced to the current PR head")
 
         with tempfile.TemporaryDirectory(prefix="pr-chain-final-checkpoint-") as temporary:
