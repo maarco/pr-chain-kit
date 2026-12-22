@@ -881,6 +881,24 @@ def agent_run_count(pr):
     return count
 
 
+def label_events(pr):
+    """(event, epoch seconds) for each chain/needs-person event on one PR, oldest first, from the issue timeline (#640).
+    Raises on any failure: a timeline that cannot be read is never a release."""
+    from datetime import datetime, timezone
+
+    r = sh("gh", "api", f"repos/{REPO}/issues/{pr}/events", "--paginate", "--jq",
+           '.[] | select(.event == "labeled" or .event == "unlabeled") | [.event, .label.name, .created_at] | @tsv')
+    if r.returncode != 0:
+        raise RuntimeError(f"issue timeline unreadable: {(r.stderr or r.stdout)[:120]}")
+    events = []
+    for line in r.stdout.splitlines():
+        kind, name, created = line.split("\t")
+        if name == NEEDS_PERSON_LABEL:
+            at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+            events.append((kind, at))
+    return events
+
+
 AGENT_CAP_WHY = "total agent-run cap reached"  # NEEDS-PERSON reason at the agent-run cap; releases read it (#640)
 RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
 

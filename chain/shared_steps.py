@@ -1301,35 +1301,47 @@ def _is_configuration_park(ctx, state, reason=None):
     return not isinstance(saved_version, str) or saved_version != _needs_person_configuration_version(ctx)
 
 
-def _cap_park(ctx, state):
-    return state.get("status") == "NEEDS-PERSON" and str(state.get("why") or "").startswith(getattr(ctx.pc, "AGENT_CAP_WHY", "total agent-run cap reached"))
+def _cap_has_room(ctx, number):
+    """A cap park is released only by a readable, non-empty ledger that shows runs under the cap (#640)."""
+    try:
+        if ctx.pc.LEDGER.stat().st_size == 0:
+            return False
+        count = ctx.pc.agent_run_count(number)
+        return 0 < count < ctx.pc.agent_run_cap(number)
+    except (Exception, SystemExit):  # noqa: BLE001 -- a missing, empty or unreadable ledger is not a release
+        return False
 
 
-def _label_park_released(ctx, state, row):
-    """Whether a person released a NEEDS-PERSON or POLICY-HOLD park (#640).
+def _park_released(ctx, number, snapshot):
+    """Whether a person released a NEEDS-PERSON park (#640). Selection, the claim gate and the wake all decide here.
 
-    Released when the PR's label list (required on the row) no longer has chain/needs-person and either the PR-wide
-    agent-run cap has room again (Allow More Runs, or a higher limit) or the chain recorded that it applied the label.
-    An unreadable label list, or a label the chain never recorded, is never a release."""
-    if state.get("status") not in ("NEEDS-PERSON", "POLICY-HOLD") or not isinstance(row, dict) or "labels" not in row:
+    The claim names the park: wake condition, park reason and wake time. Released only when a fresh GitHub read has a
+    label list without chain/needs-person, GitHub's issue timeline has its latest chain/needs-person event 'unlabeled'
+    and newer than the wake time (a removal before the park, or a park whose label never landed, is not a release), and a
+    cap park has ledger room. The saved state is not read, so a stale checkpoint cannot block a release. Unreadable data
+    is never a release.
+    """
+    if _claim_lifecycle(snapshot) != "waiting":
+        return False
+    if (_record_value(snapshot, "wake_condition") or "").removeprefix("status:") != "NEEDS-PERSON":
+        return False
+    wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")
+    if type(wake_ms) is not int:
         return False
     label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
-    if label in _label_names(row):
-        return False
-    if _cap_park(ctx, state):
-        try:
-            return ctx.pc.agent_run_count(row["number"]) < ctx.pc.agent_run_cap(row["number"])
-        except (Exception, SystemExit):  # noqa: BLE001 -- an unreadable ledger is not a release
-            return False
-    return state.get("chain_label") == label
-
-
-def _released_by_person(ctx, number, state):
     try:
         row = ctx.pc.pr_info(number, fresh=True)
-    except Exception:  # noqa: BLE001 -- GitHub does not answer: not a release
+        if not isinstance(row, dict) or not isinstance(row.get("labels"), list) or label in _label_names(row):
+            return False
+        events = ctx.pc.label_events(number)
+    except Exception:  # noqa: BLE001 -- GitHub or the timeline unreadable: not a release
         return False
-    return _label_park_released(ctx, state, dict(row, number=number))
+    if not events or events[-1][0] != "unlabeled" or events[-1][1] <= wake_ms / 1000:
+        return False
+    cap_reason = getattr(ctx.pc, "AGENT_CAP_WHY", "total agent-run cap reached")
+    if str(_record_value(snapshot, "park_reason") or "").startswith(cap_reason):
+        return _cap_has_room(ctx, number)
+    return True
 
 
 def _pr_is_candidate(ctx, pr):
@@ -1355,13 +1367,18 @@ def _pr_is_candidate(ctx, pr):
         return False
     if state.get("operator_stopped") or state.get("status") in (
         "STUCK",
+        "POLICY-HOLD",
         "MERGED",
     ):
         return False
-    if state.get("status") in ("NEEDS-PERSON", "POLICY-HOLD") and not (
-        _is_configuration_park(ctx, state) or _label_park_released(ctx, state, pr)
-    ):
-        return False
+    if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
+        # The list row only filters. The claim and GitHub's timeline decide a release, the same way the claim gate does.
+        labels = pr.get("labels")
+        if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
+            return False
+        status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
+        if status != "ready" or snapshot is None or not _park_released(ctx, n, snapshot):
+            return False
     if (
         state.get("status") == "RESTING"
         and state.get("head") == pr.get("headRefOid")
@@ -1818,10 +1835,12 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     """
     parked = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
     limited = _limit_park(ctx, snapshot)
-    if parked in ("NEEDS-PERSON", "POLICY-HOLD") and state.get("status") == parked:
-        if _is_configuration_park(ctx, state, _record_value(snapshot, "park_reason") or state.get("why")):
+    if parked == "NEEDS-PERSON":
+        if state.get("status") == parked and _is_configuration_park(
+            ctx, state, _record_value(snapshot, "park_reason") or state.get("why")
+        ):
             return True
-        return _released_by_person(ctx, selected["number"], state)
+        return _park_released(ctx, selected["number"], snapshot)
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
         return None
     if state.get("status") in _HELD:
@@ -2106,7 +2125,7 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (condition not in wakes and not config_park)
+        or (condition not in wakes and condition != "NEEDS-PERSON" and not config_park)
         or _record_value(snapshot, "pending_effect")
     ):
         return False
@@ -3429,8 +3448,6 @@ def finish(ctx, status, end):
         if retryable:
             needs_label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
             state_fields["chain_label"] = needs_label if (retry_cap_hit and vis_ok) else ""
-        elif status in ("NEEDS-PERSON", "POLICY-HOLD"):  # the stage label applied here is what a person removes (#640)
-            state_fields["chain_label"] = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") if vis_ok else ""
         # Existing local state and ledger remain useful on this host. The shared claim itself is the durable lifecycle
         # record; a publisher projection is a separate operation and must not be guessed on ambiguous responses.
         if owner.kind == "pr":
