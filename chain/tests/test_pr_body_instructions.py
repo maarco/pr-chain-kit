@@ -168,6 +168,15 @@ def main():
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
     )
     assert dod._has_fix_brief(inline_html_before_brief), "inline HTML hid a visible Fix brief"
+    inline_html_in_paragraph = (
+        "Preamble\n<span>\ninline marker\n</span>\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+    )
+    assert dod._has_fix_brief(inline_html_in_paragraph), "inline HTML in a paragraph hid a visible Fix brief"
+    inline_html_block = (
+        "<span>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</span>\n"
+    )
+    assert not dod._has_fix_brief(inline_html_block), "a Fix brief inside a raw HTML block passed the gate"
     escaped_code_only_examples = (
         "\\\\`## Fix brief\nRoot cause: sample\nRegression test: test_example.py`",
         "\\\\<!-- hidden\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n",
