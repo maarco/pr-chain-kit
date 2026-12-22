@@ -343,7 +343,7 @@ def _hold_folder(folder: Path):
 def _sweep_dead_workers(parent: Path) -> None:
     """Remove worker folders whose process is gone. A killed process never removes its own (#659).
 
-    A folder without a lock is still being made, or an older version made it: it goes after a day without a change.
+    A folder without a lock is still being made, or an older version made it: it goes after a day without a change inside.
     """
     for old in parent.glob("pr-chain-worker-*"):
         try:
@@ -1164,6 +1164,14 @@ class IsolatedCommand:
                 if _file_digest(path) != _file_digest(previous):
                     changed.append(rel.as_posix())
         return tuple(sorted(changed))
+
+    @property
+    def pass_fds(self) -> tuple[int, ...]:
+        """Locks a host agent inherits: it outlives a killed controller and still works in these folders (#659)."""
+        if self.backend != "host":  # bwrap ends its agent with the controller; the container supervisor takes the lock itself
+            return ()
+        copy_lock = (self.dependency_copy[1].fileno(),) if self.dependency_copy is not None else ()
+        return (self._root_lock.fileno(), *copy_lock)
 
     def close(self) -> None:
         if not self._closed:

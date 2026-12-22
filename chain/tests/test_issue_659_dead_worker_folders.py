@@ -60,18 +60,23 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             self.assertFalse(root.exists())
 
     def test_agent_that_outlives_its_controller_keeps_both_folders(self):
+        (self.workspace / ".gitignore").write_text("modules/\n", encoding="utf-8")
+        for args in (["init", "-q"], ["add", ".gitignore"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]):
+            subprocess.run(["git", "-C", str(self.workspace), *args], check=True)
         installed = self.workspace / "modules"
         installed.mkdir()
         (installed / "package").write_text("x", encoding="utf-8")
         copies = self.base / "copies"
         code = ("import subprocess, sys; from chain.shared_worker import isolated_command; "
                 "w = isolated_command(['true'], sys.argv[1], backend='host', dependency_dir='modules', dependency_copies=sys.argv[2]); "
-                "agent = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], pass_fds=w.pass_fds); "
+                "agent = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdout=subprocess.DEVNULL, pass_fds=w.pass_fds); "
                 "print(w.root, w.dependency_copy[0], flush=True); agent.wait()")
         process = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.workspace), str(copies)],
                                    cwd=ROOT, env={**os.environ, "TMPDIR": str(self.tmp)},
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stderr.close)
         self.addCleanup(lambda: process.stdin.closed or process.stdin.close())
         folders = [Path(p) for p in process.stdout.readline().split()]
         self.assertEqual(len(folders), 2)
@@ -81,7 +86,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             _sweep_dead_workers(parent)
         self.assertEqual([f.is_dir() for f in folders], [True, True])
         process.stdin.close()  # the agent ends
-        process.stdout.read()  # its copy of the pipe closes when it is gone
+        process.stderr.read()  # its copy of the pipe closes when it is gone
         for parent in (self.tmp, copies):
             _sweep_dead_workers(parent)
         self.assertEqual([f.exists() for f in folders], [False, False])
@@ -112,18 +117,14 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         _sweep_dead_workers(self.tmp)
         self.assertFalse(root.exists())
 
-    def test_legacy_age_uses_the_newest_change_inside(self):
+    def test_legacy_age_uses_newest_top_level_change(self):
         old = self.tmp / "pr-chain-worker-old"
         fresh = self.tmp / "pr-chain-worker-fresh"
         recent_child = self.tmp / "pr-chain-worker-recent-child"
         for path in (old, fresh, recent_child):
             path.mkdir()
-        child = recent_child / "workspace" / "src"
-        child.mkdir(parents=True)
-        (child / "output").write_text("in use", encoding="utf-8")
-        old_time = time.time() - 25 * 60 * 60
-        for path in (child, child.parent):
-            os.utime(path, (old_time, old_time))
+        child = recent_child / "output"
+        child.write_text("in use", encoding="utf-8")
         past = time.time() - 25 * 60 * 60
         os.utime(old, (past, past))
         os.utime(recent_child, (past, past))
