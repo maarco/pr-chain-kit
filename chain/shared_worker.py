@@ -327,6 +327,20 @@ def _validate_workspace_trees(
     )
 
 
+def _link_dependencies(source: Path, destination: Path) -> None:
+    """Give a worker checkout an installed dependency folder: a real folder whose entries link to the shared install.
+
+    Tools read the shared packages. A reinstall removes only the links, and a tool cache is written in the worker's copy.
+    """
+    if not source.is_dir() or not destination.parent.is_dir() or destination.exists():
+        return
+    installed = source.resolve()
+    destination.mkdir()
+    for entry in installed.iterdir():
+        if entry.name not in (".vite", ".vite-temp", ".cache"):
+            (destination / entry.name).symlink_to(entry)
+
+
 def _private_git_copy(
     source: Path,
     destination: Path,
@@ -694,7 +708,7 @@ class IsolatedCommand:
                  network: bool = True, model_credentials: Iterable[str] = (),
                  allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                  max_file_bytes: int = 8 * 1024 * 1024, max_total_bytes: int = 64 * 1024 * 1024,
-                 backend: str = "bwrap"):
+                 backend: str = "bwrap", dependency_dir: str | None = None):
         if backend not in ("bwrap", "container", "host"):
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
@@ -734,6 +748,10 @@ class IsolatedCommand:
                     self.workspace_allow_untracked,
                     self.workspace_exclusions,
                 )
+            # Only a host worker can follow links out of its copy. The other backends hide the host's files.
+            if dependency_dir and backend == "host":
+                relative = _safe_relative(dependency_dir)
+                _link_dependencies(self.workspace_original / relative, work_copy / relative)
         except BaseException:
             self.close()
             raise
@@ -1070,6 +1088,8 @@ class IsolatedCommand:
             # pytest's own temporary tree is never a stage output (#541).
             if len(rel.parts) > 1 and rel.parts[0].startswith("pytest-of-"):
                 continue
+            if "node_modules" in rel.parts:  # an agent's own package install is never a stage output either
+                continue
             if path.is_symlink():
                 if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
                     continue
@@ -1115,7 +1135,7 @@ def isolated_command(command: Sequence[str], workspace: str | os.PathLike[str],
                      allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                      max_file_bytes: int = 8 * 1024 * 1024,
                      max_total_bytes: int = 64 * 1024 * 1024,
-                     backend: str = "bwrap") -> IsolatedCommand:
+                     backend: str = "bwrap", dependency_dir: str | None = None) -> IsolatedCommand:
     """Prepare a worker command in a minimal Linux namespace.
 
     All input directories are copied. The caller must explicitly select files
@@ -1128,7 +1148,7 @@ def isolated_command(command: Sequence[str], workspace: str | os.PathLike[str],
                            workspace_writable=workspace_writable, network=network,
                            model_credentials=model_credentials, allow_untracked=allow_untracked,
                            exclusions=exclusions, max_file_bytes=max_file_bytes,
-                           max_total_bytes=max_total_bytes, backend=backend)
+                           max_total_bytes=max_total_bytes, backend=backend, dependency_dir=dependency_dir)
 
 
 def _docker_runtime_environment(runtime: str) -> dict[str, str]:

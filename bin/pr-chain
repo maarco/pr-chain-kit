@@ -2128,6 +2128,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             workspace_writable=shared_workspace_writable(role, profile, report_only),
             network=worker_network, model_credentials=credential_names,
             backend=runner_type if runner_type in ("host", "container") else "bwrap",
+            dependency_dir=f"{CFG.ui_frontend_dir}/node_modules" if CFG.ui_frontend_dir else None,
             allow_untracked=checkpoint.get("allow_untracked", ()),
             exclusions=checkpoint.get("exclusions", ()),
             max_file_bytes=int(checkpoint.get("max_file_bytes", 8 * 1024 * 1024)),
