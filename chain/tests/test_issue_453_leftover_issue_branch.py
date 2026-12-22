@@ -153,6 +153,18 @@ class IssueBranchPicker(unittest.TestCase):
 
         self.assertEqual([branch["branch"] for branch in branches], ["fix/issue-36-stale"])
 
+    def test_issue_number_may_be_followed_by_an_underscore_but_not_a_letter_or_digit(self):
+        output = "\n".join((
+            f"{'a' * 40}\trefs/heads/fix/issue-34_owner",
+            f"{'b' * 40}\trefs/heads/fix/issue-35",
+            f"{'c' * 40}\trefs/heads/fix/issue-36b",
+        ))
+
+        branches = pc.issue_branches.remote_issue_branches(output)
+
+        self.assertEqual([(branch["number"], branch["branch"]) for branch in branches],
+                         [(34, "fix/issue-34_owner"), (35, "fix/issue-35")])
+
 
 if __name__ == "__main__":
     unittest.main()
