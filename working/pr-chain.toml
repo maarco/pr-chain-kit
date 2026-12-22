@@ -1,0 +1,210 @@
+# To select the shared workflow, point PR_CHAIN_CONFIG at its versioned JSON manifest.
+# pr-chain.toml — every project-specific value the chain uses, in one file.
+# Env vars always win over this file (KIT_REPO, KIT_CHECKOUT, KIT_WORK, PR_CHAIN_WT_ROOT,
+# PR_CHAIN_MODELS_FILE, PR_CHAIN_FLOW, PR_CHAIN_CONFIG — the same names the scripts already read).
+# Fold checks share host slots: PR_CHAIN_CHECK_SLOTS defaults to 1 and PR_CHAIN_CHECK_SLOT_DIR defaults to
+# /tmp/pr-chain-check-slots. Set the slot count consistently for all loops sharing a host.
+# `pr-chain init` writes a filled-in copy to ~/.config/pr-chain/pr-chain.toml. ~ expands; a relative path
+# resolves next to the config file when it exists there, else inside the kit (e.g. examples/kit_ui_stack.py).
+
+[repo]
+slug = "owner/name"            # the GitHub repo the chain works on
+default_branch = "main"
+checkout = "~/dev/name"        # a local checkout of slug; its default branch stays read-only
+python = ""                    # interpreter with the repo's dev deps; empty = <checkout>/.venv/bin/python
+import_guard = ""              # a module name; if set, tests in a worktree must import it FROM the worktree
+src_globs = ["src"]            # PYTHONPATH roots, globbed inside a worktree (e.g. ["packages/*/src", "src"])
+rules_doc = "CONTRIBUTING.md"  # the repo rules file every agent skims (repo-relative)
+run_prefix = []                # prefix for the merge-time lint/test commands, {wt} = the worktree (e.g. ["uv", "run", "--project", "{wt}", "--"]); empty = python
+
+[accounts]
+authors = ["you", "your-bot"]  # the chain only ever works on PRs these accounts opened
+trusted = ["you"]              # only these accounts can approve or give feedback at the human gate
+merger = "your-bot"            # the gh account that merges and writes labels
+approver_of = { "your-bot" = "you" }  # the non-author account named as approver per PR author (fallback: merger)
+checks = ["ci/tests"]          # required CI checks the chain waits for
+
+[paths]
+work = ""                            # ledger.jsonl, prs/<n>/, logs/, scratch-home/; empty = ~/.local/state/pr-chain/work
+worktree_root = ""                   # one worktree per stage; empty = ~/.local/state/pr-chain/wt
+lane_status_dir = ""                 # optional: <dir>/*<pr>*/STATUS.md notes from other writers; a fresh one without DONE/BLOCKED keeps the PR off-limits
+lane_root = ""                       # where sibling lane worktrees live (stale-lane detection); empty = worktree_root's parent
+models_file = ""                     # models.json (commands.json, profiles.json beside it); empty = chain/models.json
+
+# Checks the fold runs on each PR merged with main, before it pushes. None = the Python default (ruff E9/F63/F7/F82
+# on changed .py files, pytest on changed test_*.py files). Each check runs once, in the merged worktree, when any
+# changed path matches one of its globs; "{files}" in cmd expands to the matching files. [repo] run_prefix wraps cmd.
+# [[merge_checks]]
+# name = "clippy"
+# match = ["*.rs", "Cargo.toml"]
+# cmd = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
+# timeout = 900
+# `python-suite` locally runs only changed standalone test scripts; required CI runs the full suite.
+# `{files}` expands to each changed test file, and a failed or timed-out file is retried by itself once.
+# [[merge_checks]]
+# name = "python-suite"
+# match = ["*.py"]
+# cmd = ["python", "-B", "{files}"]
+# timeout = 900
+
+[labels]
+human_approved = "human-approved"    # label that sends an AWAIT-HUMAN PR to CI + merge
+blocked = ["wontfix", "duplicate", "invalid", "question", "status/blocked", "status/needs-info",
+           "status/needs-repro", "status/ready-for-human"]   # the chain never picks issues with these
+
+[changelog]
+# Files no fixer or builder may edit (the project's changelog(s)), plus the fragment rule: a PR that
+# closes an issue must add <fragment_dir>/<issue>.<section>.md with a "- ... (#issue)" bullet.
+forbidden = ["CHANGELOG.md"]
+fragment_dir = "changes"
+
+# [land]
+# mode = "pr"                    # "pr": land each approved PR on its own (merging main in first). "batch": a chain ends
+#                                # BATCH-READY (approved, branch left alone) and `resume` lands ready PRs through one
+#                                # batch PR built on current main. Roll back with "pr".
+# max_base_age_hours = 48        # batch mode: a PR whose base (merge-base with main) is older than this takes main once
+# batch_branch_prefix = "merge-flow/batch"   # the batch PR's branch is <prefix>-<UTC yyyymmdd-HHMMSS>
+
+# [board]
+# allowed_hosts = ["board.example:8443"] # additional exact Host headers for proxy or VPN access
+
+[ui]
+enabled = true                       # false: no UI vision review, no screenshots, no stack
+paths_regex = '(\.tsx$|\.css$|\.html$)'   # a diff touching these paths needs a UI review
+proof_regex = 'frontend/tests/.+\.mjs$'   # browser-proof test files the UI reviewer is told to run
+frontend_dir = ""                    # frontend folder inside the repo; matching lockfiles share installed dependencies
+stamp_file = ""                      # the stack stamps this file; a dirty stamp alone never blocks a worktree drop
+stack_script = "examples/kit_ui_stack.py" # seeded copy of this kit's board for UI review
+shoot_script = ""                    # screenshot helper (default: chain/ui_shoot.py)
+term_shots_script = ""               # terminal-screenshot helper for PRs that add tmux specs (provide your own term-shots script)
+playwright_browsers_path = ""        # browser cache for agents with a scratch HOME; empty = let playwright find it
+
+[tools]
+# The gh binary. Unset = the first gh on PATH, then /opt/homebrew/bin/gh, then /usr/local/bin/gh.
+# gh = "/usr/local/bin/gh"
+
+[agent]
+# Linux user-systemd only; opt in after all chain processes use this version.
+supervised_controls = false
+# Extra env every agent command runs with (the app's "don't touch my real config" switches).
+env = {}
+# Extra variable prefixes a stage agent never inherits, added to GH_/GITHUB_/KIT_/PR_CHAIN_ (e.g. your app's own settings).
+# env_deny_prefixes = ["MYAPP_"]
+# Opt-in: when set, a stage agent sees ONLY these parent variables plus [agent] env (GH_/GITHUB_/KIT_/PR_CHAIN_ are
+# still stripped), and any value starting ghp_, github_pat_, gho_, ghs_ or ghu_ is dropped whatever its name. Unset = off.
+# env_allowlist = ["PATH", "LANG", "TERM", "TMPDIR", "USER", "SHELL"]
+# "per-stage": every stage agent gets a fresh empty HOME under the work folder, removed when it finishes (it will not see
+# the parent's CLI logins). Unset = the parent's HOME.
+# home = "per-stage"
+# Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec or Linux bubblewrap (bwrap) with writes to
+# the checkout denied. Without either they refuse to start unless this is false; then only the post-run clean-worktree
+# check guards.
+require_sandbox = true
+# Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
+# recover_runs = true
+# Optional named profiles; selected stage profiles require Linux bubblewrap. Unselected stages keep legacy behavior.
+# [agent.sandbox_profiles.restricted]
+# writable = ["/tmp/pr-chain-output"]
+# network = false
+# env_allowlist = ["PATH", "LANG", "TERM"]
+# egress_allowlist = ["api.example.com"] # container runner only; empty list denies all egress
+# home = "per-stage" # or "inherit"
+# permission_mode = "read-only" # or "read-write"
+# backend = "auto" # bubblewrap only; unsupported backends stop the stage before launch
+# [agent.stage_profiles]
+# review = "restricted"
+# fix = "restricted"
+
+[runner]
+# Stage agents run on this controller unless an alternate runner is explicitly selected.
+# type = "local"             # local, container, or ssh
+# Shared workflow only: type = "host" uses trusted local commands and their existing sign-ins.
+# Container template: image supplies the configured tools; size is a Docker CPU count.
+# type = "container"
+# image = "python:3.13"
+# size = "2"
+# tools = ["git", "pytest"]
+# network = "bridge"
+# runtime = "docker"         # Docker-compatible CLI
+# SSH hosts are user-managed machines; SSH keys are configured by your SSH client.
+# type = "ssh"
+# hosts = ["worker-a", "worker-b"]
+# per_host_limit = 1
+
+[tripwire]
+# Settings file watched for damage while an agent runs: gone/unreadable, a setting removed, or a
+# credential/endpoint/repo key changed stops every chain. Empty settings_file disables the tripwire.
+settings_file = ""
+
+[project]
+# Per-project section for the agents' shared field guide: repo map, local check commands, forbidden
+# paths/ports. The generic guide (chain/prompts/field-guide.md) plus this file is what every stage reads.
+field_guide = ""
+
+[limits]
+# Overrides for chain/flow.json limits (the names are the keys of its "limits" block). Kept here so an upgrade of
+# the kit never loses them, while the flow itself stays the kit's current version. Only -1 means no limit.
+# prs_at_once = 3        # PRs the chain works on at the same time
+# max_rounds = 4         # review/fix rounds per run
+# max_agent_runs_per_pr = 24 # agent runs for one PR across all runs and heads
+# agent_runs_ceiling = 48 # at the run cap an escalation agent may allow more runs, never past this many
+# agent_timeout_minutes = 60 # minutes before an agent process group is stopped; -1 disables the timeout
+# daily_token_cap = 500000 # tokens per local calendar day; -1 disables the cap (usage must be present in ledger.jsonl)
+
+[compute]
+enabled = false                    # opt in to per-agent instance and storage estimates on the Spend page
+instance_type = ""                  # key in chain/compute-rates.json; empty or unpriced types show unknown
+# storage_gb = 100                  # provisioned storage allocated to each agent stage
+
+[budgets]
+# Per-issue budgets are opt-in; when enabled, issue builds estimate a size before the builder starts.
+enabled = false
+# Customize these amounts to match recorded spend in your organization before enabling budgets.
+# [budgets.sizes.small]
+# usd = 2.0
+# tokens = 100000
+# [budgets.sizes.medium]
+# usd = 10.0
+# tokens = 500000
+# [budgets.sizes.large]
+# usd = 25.0
+# tokens = 1250000
+# [budgets.sizes.extra_large]
+# usd = 50.0
+# tokens = 2500000
+# [budgets.sizes.extra_extra_large]
+# usd = 100.0
+# tokens = 5000000
+# [budgets.tags.ui]
+# steps = 1
+# [budgets.tags."tests:deep"]
+# steps = 2
+# Per-issue size overrides: [budgets.overrides] then "123" = "large"
+
+[notify]
+command = ""                         # pages you when the loop is down (called with one message argument); empty = off
+
+[updates]
+enabled = false                       # opt in to automatic drain-and-upgrade for non-breaking stable GitHub releases (managed installs only)
+# check_interval_hours = 6            # how often managed loops and boards check for new stable GitHub releases (hours)
+
+[dependencies]
+# Automated dependency-update bot accounts (still authorized via [accounts].authors).
+# Matching PRs skip linked-issue/Fix-brief demands and use dependency-focused review.
+authors = ["dependabot[bot]", "app/dependabot", "renovate[bot]", "app/renovate"]
+# How reviewed & audited dependency PRs land:
+#   "major_human"  — auto-land minor/patch/digest bumps; park major or unknown bumps at AWAIT-HUMAN (default)
+#   "auto"         — auto-land all bumps (unless human_paths_regex matches)
+#   "always_human" — park every dependency PR at AWAIT-HUMAN
+land_policy = "major_human"
+# Optional regex over changed paths that always require human approval on dependency PRs.
+human_paths_regex = ""
+
+# Optional board buttons. Commands run only after a person clicks and confirms the button;
+# argv is an argument array, not a shell command. The working directory is [repo].checkout.
+# Use scope "global", "pr", or "issue". A whole argument may be "{pr}" or "{issue}".
+# [[board.actions]]
+# id = "prepare-release"
+# label = "Prepare release"
+# scope = "global"
+# argv = ["./scripts/prepare-release.sh"]
