@@ -756,18 +756,32 @@ def _final_parked_checkpoint(ctx, owner):
                     capture_output=True,
                 )
                 if ancestor.returncode == 1:
-                    unreachable = _checkpoint_git(
-                        repo, "rev-list", base, "--not", head
-                    ).splitlines()
+                    merge_base = subprocess.run(
+                        ["git", "-C", str(repo), "merge-base", base, head],
+                        check=False,
+                        capture_output=True,
+                    )
+                    if merge_base.returncode == 0:
+                        commits = _checkpoint_git(
+                            repo, "log", "--format=%H %s", "-5", f"{head}..{base}"
+                        )
+                    elif merge_base.returncode == 1:
+                        commits = _checkpoint_git(
+                            repo, "rev-list", base, "--not", head
+                        )
+                    else:
+                        raise SharedStepError(
+                            "prior checkpoint cannot be advanced to the current PR head"
+                        )
                     log = getattr(ctx.pc, "log", None)
-                    if not unreachable or not callable(log):
+                    if not commits or not callable(log):
                         raise SharedStepError(
                             "diverged prior checkpoint cannot be logged before replacement"
                         )
                     log(
                         "final parked checkpoint replacing divergent checkpoint; "
-                        "commits not on current PR head: "
-                        + ", ".join(unreachable)
+                        "old-only commits: "
+                        + commits
                     )
                 elif ancestor.returncode:
                     raise SharedStepError("prior checkpoint cannot be advanced to the current PR head")
