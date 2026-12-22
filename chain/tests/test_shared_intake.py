@@ -164,6 +164,17 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertEqual(len(self.label_updates), 1)
         self.assertEqual(set(self.issues[0]["labels"]), {"managed", "status/ready-for-agent"})
 
+    def test_handoff_retry_reconciles_managed_readiness_when_blockers_close(self):
+        self.ctx.shared.issue_number = 671
+        self.ctx.shared.selected = {"kind": "issue", "number": 671, "handoff_retry": True}
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = []
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"):
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+
+        self.assertEqual(set(self.issues[0]["labels"]), {"managed", "status/ready-for-agent"})
+
     def test_dry_run_does_not_publish_managed_readiness(self):
         self.pc.DRY = True
         self.ctx.shared.issue_number = 671
