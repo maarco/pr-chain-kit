@@ -180,7 +180,8 @@ class FinalParkCheckpointTest(unittest.TestCase):
             owner = SimpleNamespace(
                 supervisor=None, authority=authority, resource="pr:1"
             )
-            ctx = SimpleNamespace(pc=SimpleNamespace(), info=None)
+            logs = []
+            ctx = SimpleNamespace(pc=SimpleNamespace(log=logs.append), info=None)
 
             def publish(_ctx, _owner, worktree, *, pinned_head):
                 self.assertEqual(pinned_head, head)
@@ -206,6 +207,13 @@ class FinalParkCheckpointTest(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "unrelated root")
             unrelated_head = git("rev-parse", "HEAD")
+            def publish_unrelated(_ctx, _owner, worktree, *, pinned_head):
+                self.assertEqual(pinned_head, unrelated_head)
+                self.assertEqual((worktree / "file").read_text(), "unrelated root")
+                self.assertFalse((worktree / "probe.txt").exists())
+                self.assertIn(base, " ".join(logs))
+                return SimpleNamespace(status="confirmed")
+
             with patch.object(
                 shared_steps, "_verify_final_pr_head", return_value=({}, unrelated_head)
             ), patch.object(
@@ -217,12 +225,11 @@ class FinalParkCheckpointTest(unittest.TestCase):
             ), patch.object(
                 shared_steps,
                 "_publish_checkpoint_from_worktree",
-                side_effect=AssertionError("unrelated head must not be published"),
+                side_effect=publish_unrelated,
             ):
-                rejected = shared_steps._final_parked_checkpoint(ctx, owner)
+                accepted = shared_steps._final_parked_checkpoint(ctx, owner)
 
-            self.assertEqual(rejected.status, "rejected")
-            self.assertIn("cannot be advanced", rejected.detail)
+            self.assertEqual(accepted.status, "confirmed")
 
 
 if __name__ == "__main__":
