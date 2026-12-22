@@ -144,6 +144,33 @@ if policy:
             documented_backends.add("post-run clean-worktree check")
         check("README sandbox backends match READ_ONLY_POLICY",
               sorted(set(backends) ^ documented_backends), [])
+    config_source = (root / "chain/config.py").read_text()
+    sandbox_default = re.search(r'self\.require_sandbox = bool\(agent\.get\("require_sandbox", (True|False)\)\)',
+                                config_source)
+    fallback = re.search(r"if not sandbox and not bwrap:\s+if not CFG\.require_sandbox:\s+return cmd\b.*?"
+                         r"\s+raise RuntimeError\(", cli, re.DOTALL)
+    requires_sandbox_without_backend = (fallback is not None and sandbox_default is not None
+                                        and sandbox_default.group(1) == "True")
+    check("found source require_sandbox fallback behavior", requires_sandbox_without_backend, True)
+    table_claim = "Set this to `false` only when neither is installed" in flat_readme
+    paragraph_claim = "When neither is installed they refuse to start unless `[agent] require_sandbox = false`" \
+        in flat_readme
+    check("README sandbox fallback claim matches source",
+          requires_sandbox_without_backend and table_claim and paragraph_claim, True)
+    template = " ".join((root / "pr-chain.toml").read_text().split())
+    template_claim = "Without either they refuse to start unless this is false; then only the post-run clean-worktree" \
+        in template
+    check("config template sandbox fallback claim matches source",
+          requires_sandbox_without_backend and template_claim, True)
+    sandbox_tools = {backend for backend in backends if backend != "post-run clean-worktree check"}
+    config_comment = re.search(r"self\.require_sandbox = .*?# (.*)", config_source)
+    check("found the config require_sandbox comment", config_comment is not None, True)
+    template_comment = " ".join((root / "pr-chain.toml").read_text().split())
+    if config_comment:
+        check("chain/config.py comment names each reviewer sandbox backend",
+              sorted(backend for backend in sandbox_tools if backend not in config_comment.group(1)), [])
+    check("config template names each reviewer sandbox backend",
+          sorted(backend for backend in sandbox_tools if backend not in template_comment), [])
 
 # ---- rule 4: the README [land] defaults match chain/config.py
 cfg = (root / "chain/config.py").read_text()
