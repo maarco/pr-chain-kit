@@ -510,6 +510,7 @@ def _has_feature_spec(data: PRData) -> bool:
 
 
 def _has_fix_brief(text: str) -> bool:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     syntax = re.compile(
         r"(?sm)(?P<fenced>^ {0,3}(?P<fence_char>`|~)(?P<fence>(?P=fence_char){2,})[^\n]*\n.*?"
         r"(?:^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$|\Z))|"
