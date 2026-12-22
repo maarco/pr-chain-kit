@@ -1564,6 +1564,8 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
         route, snapshot, _resource_id = _read_candidate_claim(ctx, "issue", number)
         if route != "handoff_retry":
             continue
+        if not _has_repro(ctx, issue):
+            continue
         details = _confirmed_handoff_retry(ctx, snapshot, automatic=True)
         if details is None:
             continue
