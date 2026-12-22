@@ -101,7 +101,7 @@ class ConflictFixerFakeSecretTest(unittest.TestCase):
                 self.assertEqual(checkpoint.digest, verified.digest)
 
                 (worker.workspace_root / "untrusted-secret.txt").write_text(
-                    "github_pat_" + "y" * 45 + "\n", encoding="utf-8"
+                    "github_pat_" + "yZ2" * 15 + "\n", encoding="utf-8"
                 )
                 git(worker.workspace_root, "add", "untrusted-secret.txt")
                 untrusted_tree = git(worker.workspace_root, "write-tree")
