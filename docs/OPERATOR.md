@@ -132,7 +132,11 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    commit). A person's approval (the `[labels] human_approved` label after the gate comment) stands for
    the gate head and any base-only move of it on every later run. If that approver cannot write commit
    statuses, `land` posts `review/independent` as the merger account instead. The approver still approves
-   the PR, and the merger account must have write access.
+   the PR, and the merger account must have write access. If GitHub CLI refuses the final merge because
+   the head is behind the base, the run treats that as main moving and folds the base in before retrying.
+   If a merge reply is lost, reconciliation clears its pending request when GitHub reports the PR open at
+   a different head; `--match-head-commit` means the old request cannot merge that head. Disconnects and
+   server errors stay pending until GitHub confirms an outcome.
    A push that changes no UI file (`[ui] paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
@@ -193,7 +197,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `running` | a chain process owns it now | wait; read the newest round folder |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
 | `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
-| `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop picks it up after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
+| `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
 | `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it on the next scheduled lap with fresh per-run counters, once GitHub's issue timeline shows the label removed after the park (a park whose label never landed, or whose timeline cannot be read, stays parked). A cap park also needs runs under the cap: Allow More Runs gives that. A park whose reason names a missing capability or configuration is reconsidered after that configuration or the chain version changes. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry it, and removing `chain/needs-person` does not restart it |
@@ -255,6 +259,10 @@ pr-chain path                 # where the kit's own files live
 
 The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
 
+Automatic issue selection also checks GitHub's native **Blocked by** relationships. An open blocker keeps an issue out of automatic selection even when it has an eligible label. Selection reads a bounded dependency summary for the configured repository, using the existing issue-list limit of up to 1,000 pages; it includes cross-repository blockers visible to the controller. A missing count skips that issue; an unreadable or incomplete summary skips candidates in that scan. The selector logs the reason and retries on a later lap. A blocker counts as satisfied only when its native issue state is closed; a ready label or a newly opened PR is not evidence that it closed or merged.
+
+Projects can opt individual issues into readiness-label reconciliation by applying the configured `dependency_managed_label` (default `status/dependency-managed`) and `dependency_blocked_label` (default `status/blocked-by-dependency`). Apply the blocked label when the issue should become ready after its native blockers close. Once the last blocker is closed, the normal shared issue claim is acquired and verified; the selector then removes only the configured dependency-blocked label and adds `status/ready-for-agent` if needed. This label pair does not clear any other configured blocked label, human or triage hold, assignment, active PR, or shared claim. Keep those labels in `blocked_labels`. The selector does not create an approval label or treat dependency closure as approval.
+
 ### Upgrading from a pr-chain.toml
 
 An install that still has a `pr-chain.toml` upgrades with no manual step, from the board's **Upgrade** button or
@@ -294,7 +302,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
   are shown as unknown. These estimates cover agent runtime and allocated storage only; they do not represent a bill.
 - A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
-- Project exports use only ledger data. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; malformed issue keys remain unassociated. CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. An issue-builder agent row with an `i<n>` key inherits the PR and final outcome when a build row links that same attempt to a PR. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; malformed issue keys remain unassociated. CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. `--count 0` returns without starting an auto cycle. A `NO-BUILD` file in the work folder switches
   issue building off.
@@ -332,7 +340,9 @@ and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This mani
 `models`, `prompts`, `github`, `approval`, `environments` and `security`
 sections relative to the manifest. Model profiles define all nine roles, including
 escalation. The board and CLI load prompts from the same referenced Markdown files.
+Existing manifests can omit prompt files added in later kit releases.
 Workflow limit values must be finite supported numbers (or `-1` where unlimited); oversized JSON integers are rejected as configuration errors.
+When an older `workflow.json` omits a limit entry, the loader fills it from the current kit defaults in `chain/flow.json`.
 The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 
 For an isolated Codex worker, a ChatGPT workspace that supports Codex access
@@ -343,7 +353,7 @@ service's secret store. The worker receives this model credential through its
 environment. The controller's GitHub credentials and Codex home remain outside
 the worker. See [Codex access tokens](https://developers.openai.com/docs/enterprise/access-tokens).
 
-In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed.
+In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed. Its content scanner rejects known credential formats but ignores obvious repeated-character placeholders; use a varied token-shaped value when testing that rejection.
 
 When a fixer advances the PR head before a run parks, final parking snapshots the new head and drops leftover uncommitted files from the finished stage. The prior checkpoint must still be based on an ancestor of the current head.
 
@@ -456,6 +466,9 @@ Check one copy of each is enough: `pgrep -fl "pr-chain-loop|pr-chain-board"`.
 nohup pr-chain loop >> "<work>/logs/loop.log" 2>&1 &
 nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
+
+When a `STOP` request is active, the Board shows **Resume Loop** while the loop is running. It clears `STOP` so the
+current loop can continue; when the loop is stopped, **Start Loop** clears the request and starts a new loop.
 
 - The board binds directly to its configured address without resolving a fully qualified hostname at startup.
 - Board writes accept `127.0.0.1:<board port>` by default. For a proxy or VPN, add each external
@@ -617,7 +630,7 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
 - When a fixer disputes findings the chain wrote itself (tests red after merging main, red CI, a conflict, the merge gates) instead of changing code, the same escalation agent reads the findings, the fixer's evidence and the PR's history (`chain/prompts/escalate-dispute.md`). `CONTINUE` (a flaky test, a host failure, a failure outside the PR) runs the next round with the fixer's evidence; `ESCALATE` stops it at `NEEDS-PERSON` with the agent's reason. Each decision is an `escalation` ledger row with `kind: dispute`.
 - The `agent_calls` budgets in `flow.json` are instructions in agent prompts, not enforced call counters. For these budgets and the agent timeout, use `-1` for unlimited or a nonnegative number; other negative and non-finite values are rejected. `CHAIN_AGENT_TIMEOUT` overrides the timeout in seconds and follows the same rule.
 - Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it; other negative values are rejected. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
-- A head someone else pushed is left alone for `limits.head_min_age_minutes` from `flow.json` (45 by default); `pick` and the round-cap reason show that configured age.
+- A head someone else pushed is left alone for a five-minute quiet period by default, so follow-up commits can land before the chain picks it. `limits.head_min_age_minutes` in `flow.json` controls the wait; `pick` and the round-cap reason show the configured age.
 - The tripwire (when `[tripwire] settings_file` is set): every setting in that file is snapshotted before
   and after each agent as names and digests, never values. It stops every chain only on damage: the file
   gone or unreadable, a setting removed, or a credential/endpoint/repo setting changed. Any other edit is
@@ -713,3 +726,10 @@ For an unchanged generated main-red report, the builder checks the linked same-r
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
 
 When a retryable error reaches the per-head retry cap, investigate the stop reason and use **Reset Retries** on the pull request’s `/prs` page to let that head run again. The board removes `chain/needs-person` when necessary. If applying the label failed, the chain retries it on a later lap; the board action remains available in the meantime. This retry counter is separate from the PR-wide agent-run limit and **Allow More Runs**.
+
+## Recovery matrix (contributors)
+
+`chain/flow.json` lists every end state. `chain/tests/test_recovery_matrix.py` reads that list and fails until each end
+state has one row: a recovery proof (the test that reaches the state and the test that shows the chain taking the work up again), an
+exit reason, or a filed gap. A change that adds an end state adds its row in the same change. Every test a row names
+must live in a `test_*.py` file that CI runs.

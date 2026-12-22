@@ -6,11 +6,12 @@ workflow = (root / ".github/workflows/ci.yml").read_text()
 required_gate = """  ci-tests:
     name: ci/tests
     if: ${{ always() }}
-    needs: [tests, package]
+    needs: [tests, recovery, package]
 """
 assert required_gate in workflow, (
-    "CI must publish the required ci/tests check after tests and package finish"
+    "CI must publish the required ci/tests check after tests, recovery and package finish"
 )
 assert '          test "$TESTS_RESULT" = success' in workflow
+assert '          test "$RECOVERY_RESULT" = success' in workflow
 assert '          test "$PACKAGE_RESULT" = success' in workflow
 print("CI required check: ok")
