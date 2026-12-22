@@ -45,10 +45,13 @@ class FinalParkCheckpointTest(unittest.TestCase):
             git(repo, "remote", "add", "origin", str(remote))
             git(repo, "push", "-q", "-u", "origin", "pr")
 
-            (repo / "fixer.txt").write_text("F")
-            git(repo, "add", ".")
-            git(repo, "commit", "-qm", "fixer commit F")
-            fixer_commit = git(repo, "rev-parse", "HEAD")
+            fixer_commits = []
+            for index in range(6):
+                (repo / f"fixer-{index}.txt").write_text(f"F{index}")
+                git(repo, "add", ".")
+                git(repo, "commit", "-qm", f"fixer commit F{index}")
+                fixer_commits.append(git(repo, "rev-parse", "HEAD"))
+            fixer_commit = fixer_commits[-1]
             fixer_tree = git(repo, "rev-parse", "HEAD^{tree}")
 
             subprocess.check_call(
@@ -94,8 +97,8 @@ class FinalParkCheckpointTest(unittest.TestCase):
             def publish(_ctx, _owner, worktree, *, pinned_head):
                 self.assertEqual(pinned_head, head)
                 self.assertEqual((worktree / "branch.txt").read_text(), "B")
-                self.assertFalse((worktree / "fixer.txt").exists())
-                self.assertIn(fixer_commit, " ".join(logs))
+                for index in range(6):
+                    self.assertFalse((worktree / f"fixer-{index}.txt").exists())
                 return SimpleNamespace(status="confirmed")
 
             with patch.object(
@@ -110,6 +113,8 @@ class FinalParkCheckpointTest(unittest.TestCase):
                 result = shared_steps._final_parked_checkpoint(ctx, owner)
 
             self.assertEqual(result.status, "confirmed")
+            for commit in fixer_commits:
+                self.assertIn(commit, " ".join(logs))
 
             with patch.object(
                 shared_steps, "_verify_final_pr_head", return_value=({}, head)
