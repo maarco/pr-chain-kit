@@ -14,13 +14,12 @@ TESTS = ROOT / "chain" / "tests"
 FLOW = json.loads((ROOT / "chain" / "flow.json").read_text(encoding="utf-8"))
 END_STATES = FLOW["end_states"]
 FAMILY = "test_recovery_retry_family.py"
+E2E = "test_recovery_e2e.py"  # the real program, twice: one run stops, a later run finishes the pull request
 
 # state -> (reach, recover): the test that makes the state happen, and the test that proves the chain continues.
 RECOVERY = {
-    "WAITING-CI": (("test_flow.py", "text:flow CI wait: pending checks park at WAITING-CI"),
-                   ("test_flow.py", "text:flow CI wait: completed checks continue into review")),
-    "RESTING": (("test_shared_checkpoint.py", "test_resting_finalization_records_and_doubles_same_head_backoff"),
-                ("test_shared_checkpoint.py", "test_resting_checkpoint_starts_a_fresh_run_without_losing_pr_counters")),
+    "WAITING-CI": ((E2E, "test_waiting_ci_continues_on_a_later_run"), (E2E, "test_waiting_ci_continues_on_a_later_run")),
+    "RESTING": ((E2E, "test_resting_continues_after_the_rest_clears"), (E2E, "test_resting_continues_after_the_rest_clears")),
     "ERROR": (("test_issue_250_transient.py", "scenario_transient"),
               ("test_issue_353_limit_never_parks.py", "scenario_doctor_gives_a_retry_back")),
     "NO-VERDICT": (("test_drift.py", "text:I missing verdict still stops as NO-VERDICT"),
@@ -34,12 +33,12 @@ RECOVERY = {
     "CI-TIMEOUT": (("test_scenarios.py", "text:CI timeout (replay)"), (FAMILY, "test_each_retryable_end_state_wakes_until_cap_then_parks")),
     "STACK-DOWN": (("test_scenarios.py", "text:ui_review maps STACK-BROKEN to STACK-DOWN"),
                    ("test_issue_547_shared_retries.py", "test_stack_down_without_ui_stack_does_not_auto_retry")),
-    "RECOVERY-RETRY": (("test_issue_612_workflow_machine_failure.py", "test_agent_machine_failure_routes_to_recovery_retry"),
-                       ("test_issue_577_machine_fix_retry.py", "test_fix_step_machine_failure_edge_is_retryable")),
-    "LAND-STOPPED": (("test_scenarios.py", "text:merge refused by the DoD gate (replay #970)"),
-                     (FAMILY, "test_parked_end_states_wake_when_the_head_moves")),
+    "RECOVERY-RETRY": ((E2E, "test_recovery_retry_continues_once_the_claim_is_answered"), (E2E, "test_recovery_retry_continues_once_the_claim_is_answered")),
+    "LAND-STOPPED": ((E2E, "test_land_stopped_continues_on_a_later_run"), (E2E, "test_land_stopped_continues_on_a_later_run")),
     "BATCH-READY": (("test_batch_land.py", "park_batch_ready"),
                     ("test_issue_464_resume.py", "test_eligible_batch_ready_resumes_through_the_chain_with_its_approval")),
+    "NEEDS-PERSON": (("test_scenarios.py", "text:STUCK lifted twice already: the next STUCK cycle ends NEEDS-PERSON"),
+                     ("test_issue_640_release_restart.py", "test_label_park_restarts_when_a_person_removes_the_label")),
 }
 
 # state -> (reach, why it ends here, proof that a later run leaves it alone or None)
@@ -55,10 +54,8 @@ EXIT = {
 }
 
 # state -> issue number: the recovery proof is missing and the gap is filed.
-# A PR parked at NEEDS-PERSON, STUCK, POLICY-HOLD or AWAIT-HUMAN is not proven to restart: the intake path refuses it.
-# Re-point these four to the PR that fixes them once it exists.
 GAPS = {"READY": 634, "STOPPED": 635, "BUILD-FAILED": 636, "CI-HEAD-MOVED": 639,
-        "NEEDS-PERSON": 640, "STUCK": 640, "POLICY-HOLD": 640, "AWAIT-HUMAN": 640}
+        "STUCK": 576, "POLICY-HOLD": 664, "AWAIT-HUMAN": 665}
 
 # flow.json marks these unused; the matrix checks that no node routes to them.
 UNUSED = {"HOLD-UI": "flow.json marks it unused"}
