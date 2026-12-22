@@ -93,6 +93,14 @@ def main():
         r = init(env, repo, "--yes", "--approver", "review-bot")
         assert r.returncode != 0 and "--checks" in r.stdout and "build" in r.stdout and not config.exists(), r.stdout
 
+        # neither the clone nor GitHub can supply a default branch: --yes must ask for it explicitly
+        (base / "d").mkdir()
+        env, repo, config = setup(base / "d")
+        subprocess.run(["git", "-C", str(repo), "symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+                       check=True, env=env)
+        r = init(env, repo, "--yes", "--approver", "review-bot", "--checks", "ci/tests")
+        assert r.returncode != 0 and "--default-branch" in r.stdout + r.stderr and not config.exists(), r.stdout + r.stderr
+
         # the questions still work, with detected values as their defaults
         (base / "c").mkdir()
         env, repo, config = setup(base / "c")
