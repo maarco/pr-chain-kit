@@ -1382,10 +1382,13 @@ def _pr_is_candidate(ctx, pr):
     # that saw its closure should agree with a fresh host when GitHub reports OPEN.
     if state.get("status") == "CLOSED" and pr.get("state") != "OPEN":
         return False
-    if state.get("operator_stopped") or state.get("status") in (
-        "STUCK",
-        "POLICY-HOLD",
-        "MERGED",
+    if (
+        state.get("operator_stopped")
+        or (
+            state.get("status") == "STOPPED"
+            and str(state.get("why") or "").startswith("STOP file")
+        )
+        or state.get("status") in ("STUCK", "POLICY-HOLD", "MERGED")
     ):
         return False
     if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
