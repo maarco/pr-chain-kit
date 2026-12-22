@@ -119,6 +119,13 @@ def main():
         assert r.returncode == 0, r.stdout + r.stderr
         settings = json.loads((config / "settings.json").read_text())
         assert settings["repo"]["checkout"] == str(checkout), settings["repo"]
+
+        (base / "f").mkdir()
+        env, repo, config = setup(base / "f")
+        r = init(env, repo, "--yes", "--approver", "review-bot", "--checks", ' ["ci/tests", "lint"]')
+        assert r.returncode == 0, r.stdout + r.stderr
+        settings = json.loads((config / "settings.json").read_text())
+        assert settings["accounts"]["checks"] == ["ci/tests", "lint"], settings["accounts"]["checks"]
     print("init flags: detect, --yes, refusals and detected defaults: ok")
 
 
