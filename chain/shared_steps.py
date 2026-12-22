@@ -1662,7 +1662,27 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
         }
         candidate = dict(issue, handoff_retry=True, handoff_pr=details["pr"])
         candidates.append(((_priority(issue, order), *(ranks[key] for key in ties), number), candidate))
-    return [item for _, item in sorted(candidates, key=lambda pair: pair[0])]
+    if not candidates:
+        return []
+    try:
+        dependency_counts = _native_dependency_counts(ctx)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable dependency state cannot pass the handoff gate
+        for _, issue in candidates:
+            _dependency_read_failure(ctx, issue["number"], exc)
+        return []
+
+    available = []
+    for key, issue in candidates:
+        try:
+            open_blockers = _open_native_blocker_count(dependency_counts, issue["number"])
+        except SharedStepError as exc:
+            _dependency_read_failure(ctx, issue["number"], exc)
+            continue
+        if open_blockers:
+            ctx.pc.log(f"issue #{issue['number']} skipped: {open_blockers} open native blocker(s)")
+            continue
+        available.append((key, issue))
+    return [item for _, item in sorted(available, key=lambda pair: pair[0])]
 
 
 _REPRO = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:#{1,6}[ \t]*|\*\*)?(?:exact |minimal )?"
