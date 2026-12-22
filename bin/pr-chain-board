@@ -11,6 +11,7 @@ The /config model rows render the real per-stage command through agent_cmd() loa
 Run: pr-chain-board [port]
 """
 import hashlib
+import importlib
 import json
 import math
 import shlex
@@ -54,6 +55,7 @@ from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 import board_actions  # noqa: E402
 import procs  # noqa: E402
 import shared_activity  # noqa: E402
+stage_failures = importlib.import_module("stage_failures")
 config.ensure_standalone()
 
 WORK = CONF.work
@@ -1263,6 +1265,28 @@ def state(pick_pr=None):
         out["problems"] = json.loads((WORK / "doctor.json").read_text()).get("rows", [])
     except (OSError, ValueError):
         out["problems"] = []
+    out["stage_failures"] = stage_failures.summaries(WORK)
+    for failure in out["stage_failures"]:
+        affected = ", ".join(
+            f"{item.get('kind', 'pr')} #{item.get('number')}"
+            for item in failure.get("affected_items", [])
+            if isinstance(item, dict)
+        )
+        probe = failure.get("probe_item") or {}
+        due = float(failure.get("next_retry_at") or 0)
+        when = "now" if due <= time.time() else time.strftime("%Y-%m-%d %H:%M", time.localtime(due))
+        out["problems"].append(
+            {
+                "kind": "stage-broken",
+                "key": failure.get("key"),
+                "what": (
+                    f"{failure.get('stage')} failed for {affected}: "
+                    f"{failure.get('reason_display') or failure.get('reason')}. "
+                    f"One retry of {probe.get('kind', 'pr')} #{probe.get('number')} is due at {when}."
+                ),
+                "action": "Retry one item now",
+            }
+        )
     out["ended"] = [dict(pr=r.get("pr"), status=r.get("status"), why=(r.get("why") or "")[:140], ts=r.get("ts", "")[5:16].replace("T", " "),
                          tok=sp["by_end"].get(f"{r.get('pr')}@{r.get('ts', '')}", 0),
                          usd=sp["by_end_usd"].get(f"{r.get('pr')}@{r.get('ts', '')}", 0))
@@ -1529,6 +1553,7 @@ function feed(a){const el=$('feed'),ev=(a&&a.events)||[];
 const BUILD='__BUILD__';
 let agPick=0;
 document.addEventListener('click',e=>{const b=e.target.closest('#agsw button');if(!b)return;agPick=+b.dataset.pr;feedKey='';tick()});
+document.addEventListener('click',async e=>{const b=e.target.closest('.stage-retry');if(!b)return;b.disabled=true;b.textContent='Retry queued';try{const r=await fetch('/api/stage-breaks/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:b.dataset.key})});const d=await r.json();if(!r.ok)b.textContent='Failed: '+(d.error||r.status)}catch(_e){b.textContent='Failed'}setTimeout(tick,250)});
 window.startLoop=async function(b){  // module script: inline onclick needs it on window
 b.disabled=true;b.textContent='Starting';try{const r=await fetch('/api/loop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"action":"start"}'});if(!r.ok)b.textContent='Failed: '+((await r.json()).error||r.status)}catch(e){b.textContent='Failed'}setTimeout(tick,1500)}
 let tickStarted=0,tickApplied=0;
@@ -1553,7 +1578,7 @@ function paintState(s){window.lastS=s;
  $('log-panel').hidden=!s.log.length;
  $('queue').innerHTML=q.length?'<table>'+q.map(x=>{const free=x.owner==='FREE',n=free&&!nx;if(n)nx=true;
   return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">'+(s.github_paused_until?pausedText(s.github_paused_until):'Loading the PR list…')+'</div>';
- $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>`<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}</div></td><td class="f k">${esc(q.action)}</td></tr>`).join('')+'</table>':'<div class="why">No Problems Found</div>';
+ $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>`<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}</div></td><td class="f k">${q.kind==='stage-broken'?`<button class="board-action stage-retry" data-key="${esc(q.key)}">${esc(q.action)}</button>`:esc(q.action)}</td></tr>`).join('')+'</table>':'<div class="why">No Problems Found</div>';
  $('ended').innerHTML='<table>'+s.ended.map(e=>`<tr><td class="k"><a href="/prs#${e.pr}">#${e.pr}</a></td><td class="k ${e.status==='MERGED'?'ok':/HUMAN|POLICY/.test(e.status)?'warn':/RESTING|CLOSED/.test(e.status)?'dim':'bad'}">${esc(String(e.status).toLowerCase())}</td><td class="f k">${esc(e.ts)}</td><td class="f k" title="Tokens this chain run used, with its API-rate estimate">${e.tok?tk(e.tok)+us(e.usd):''}</td><td><div class="why">${esc(e.why)}</div></td></tr>`).join('')+'</table>';
  const lg=$('log'),bot=lg.scrollHeight-lg.scrollTop-lg.clientHeight<30;lg.textContent=s.log.map(l=>l.replace(/cwd=\S+/,'').slice(0,150)).join('\n');if(bot)lg.scrollTop=lg.scrollHeight}
 const root=document.documentElement,side=document.querySelector('.side'),grid=document.querySelector('.grid');
@@ -3297,7 +3322,8 @@ class H(BaseHTTPRequestHandler):
         runs_match = re.fullmatch(r"/api/pr/(\d+)/runs", route)
         retries_match = re.fullmatch(r"/api/pr/(\d+)/retries", route)
         control_match = re.fullmatch(r"/api/pr/(\d+)/control", route)
-        if route not in ("/api/config", "/api/loop", "/api/actions") and not approve_match and not updates_post and not runs_match and not retries_match and not control_match:
+        stage_retry = route == "/api/stage-breaks/retry"
+        if route not in ("/api/config", "/api/loop", "/api/actions") and not approve_match and not updates_post and not runs_match and not retries_match and not control_match and not stage_retry:
             self.send_error(404)
             return
         hosts = self.headers.get_all("Host", [])
@@ -3331,6 +3357,11 @@ class H(BaseHTTPRequestHandler):
                 status, data = allow_runs(int(runs_match.group(1)), body)
             elif retries_match:
                 status, data = reset_retries(int(retries_match.group(1)), body)
+            elif stage_retry:
+                row = stage_failures.manual_retry(WORK, body.get("key"))
+                item = row.get("probe_item") or {}
+                ok, msg = True, f"Retry queued for {row.get('stage')} on {item.get('kind', 'pr')} #{item.get('number')}"
+                data = {"stage": row.get("stage"), "probe_item": item}
             elif route == "/api/loop":
                 ok, msg = start_loop() if body.get("action") == "start" else (False, "action must be start")
                 data = {} if ok else {"error": msg}

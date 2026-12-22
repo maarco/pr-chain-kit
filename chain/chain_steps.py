@@ -89,7 +89,20 @@ def start_run(ctx, args):
     pc, sp = ctx.pc, ctx.pc.state_path(ctx.pr)
     ctx.prev = json.loads(sp.read_text()) if sp.exists() else {}  # how the last run ended
     if not pc.DRY:
-        pc.set_state(ctx.pr, status="running", started=pc.now(), why="", last_verdict="", ci_wait="", ci_settled=False, operator_stopped=False)
+        pc.set_state(
+            ctx.pr,
+            status="running",
+            started=pc.now(),
+            why="",
+            last_verdict="",
+            ci_wait="",
+            ci_settled=False,
+            operator_stopped=False,
+            stage_failure_key="",
+            stage_failure_stage="",
+            stage_failure_kind="",
+            stage_failure_reason="",
+        )
         pc.chain_label(ctx.pr, None)  # the parked state clears while a chain runs; die() labels it again if it parks
     ctx.info = pc.pr_info(ctx.pr)
     return "ok"

@@ -195,7 +195,12 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
 
 
 def _finish(ctx, status, end):
+    recorder = getattr(ctx.pc, "stage_failure_ended", None)
+    if callable(recorder):
+        recorder(ctx, status)
     result = shared_steps.finish(ctx, status, end)
+    if result != status and callable(recorder):
+        recorder(ctx, result)
     if getattr(ctx, "limited", None) is not None:
         raise ctx.limited  # finished and parked for resume; the run itself still stops LIMITED (#513)
     return result
@@ -243,6 +248,14 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             activity.clear()
             at = "CLAIMED"
             continue
+        gate = getattr(pc, "stage_failure_gate", None)
+        waiting = gate(ctx, node) if callable(gate) else None
+        if waiting:
+            activity.clear()
+            ctx.stage_failure_wait = waiting
+            ctx.why = waiting.get("why") or f"stage {at} is waiting for its shared machine failure to clear"
+            at = "STAGE-BROKEN"
+            continue
         activity.update(ctx.shared.owner, at)
         # chain_steps holds the workflow's handlers (claim, seed, fold_main, land, ...), so it is looked up first.
         # The shared registry contains only the split-manifest handlers, while validation uses the merged registry above.
@@ -252,6 +265,10 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         try:
             ctx.a = stage_arguments(a, node)
             outcome = handler(ctx, node.get("args") or {})
+            completed = getattr(pc, "stage_failure_succeeded", None)
+            if callable(completed):
+                next_state = ctx.ended if outcome == "ended" else node["next"].get(outcome)
+                completed(ctx, at, outcome, next_state)
         except Exception as exc:
             ctx.why = f"shared workflow step {at} failed safely: {str(exc)[:160]}"
             pc.log(f"#{pr} {ctx.why}")

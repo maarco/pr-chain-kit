@@ -113,7 +113,8 @@
    "do": "stop_file",
    "next": {
     "stop": "STOPPED",
-    "go": "start_run"
+    "go": "start_run",
+    "stage_broken": "STAGE-BROKEN"
    }
   },
   "start_run": {
@@ -653,6 +654,12 @@
    "retryable": true,
    "means": "the workflow or a stage worker could not finish safely",
    "then": "retried at the same head up to retry_cap"
+  },
+  "STAGE-BROKEN": {
+   "group": "parked",
+   "means": "a shared machine failure paused this workflow stage",
+   "then": "one item is retried after the delay; success resumes waiting items",
+   "exit_by": "the shared stage failure circuit breaker or a manual retry"
   },
   "FETCH-FAILED": {
    "group": "parked",

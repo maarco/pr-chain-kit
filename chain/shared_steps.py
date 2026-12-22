@@ -295,6 +295,10 @@ def _safe_saved_state(ctx):
         "pr",
         "posted",
         "budget",
+        "stage_failure_key",
+        "stage_failure_stage",
+        "stage_failure_kind",
+        "stage_failure_reason",
     )
     return {key: state[key] for key in keep if key in state}
 
@@ -470,6 +474,9 @@ def _activate(ctx, kind, number, snapshot):
             previous.supervisor.release()
     ctx.shared.owner = owner
     ctx.shared.verified = True
+    ctx.stage_failure_run_id = owner.run_id
+    ctx.stage_failure_item_kind = kind
+    ctx.stage_failure_item_number = number
     ctx.shared.issue_number = number if kind == "issue" else ctx.shared.issue_number
     ctx.shared.pr_number = number if kind == "pr" else ctx.shared.pr_number
     ctx.pr = number if kind == "pr" else ctx.pr
@@ -1411,6 +1418,9 @@ def remote_resume_candidates(ctx):
             state.get("status") in statuses
             or (_limit_park(ctx, current) and state.get("status") not in _HELD)
         ):
+            breaker = getattr(ctx.pc, "stage_failure_resume_decision", None)
+            if callable(breaker) and not breaker("pr", number, state).get("allowed", True):
+                continue
             results.append((number, state))
     return sorted(results, key=lambda item: item[0])
 
@@ -1427,7 +1437,9 @@ def _resume_candidates(ctx):
             number = int(state_path.parent.name)
         except (OSError, ValueError):
             continue
-        if number not in excluded and state.get("status") in ctx.pc.RESUME_OWNED:
+        breaker = getattr(ctx.pc, "stage_failure_resume_decision", None)
+        stage_allowed = not callable(breaker) or breaker("pr", number, state).get("allowed", True)
+        if number not in excluded and stage_allowed and state.get("status") in ctx.pc.RESUME_OWNED:
             candidates[number] = state
     for number, state in remote_resume_candidates(ctx):
         if number not in excluded:
@@ -1586,6 +1598,7 @@ def _first_available(ctx, kind, rows):
                 str(_record_value(snapshot, "wake_condition") or "").startswith(
                     ("preflight-pr:", "build-error-until:")
                 )
+                or str(_record_value(snapshot, "wake_condition") or "").startswith("stage-break:")
                 or (
                     _record_value(snapshot, "wake_condition") == "status:BUILD-FAILED"
                     and ctx.pc.local_issue_reconsiderable(row["number"])
@@ -1845,6 +1858,27 @@ def _wake_satisfied(ctx, selected, snapshot):
         return True, _issue_rate_limit_wakes(ctx, snapshot)
     if not condition:
         return False, False
+    breaker = getattr(ctx.pc, "stage_failure_resume_decision", None)
+    if callable(breaker) and type(selected.get("number")) is int:
+        kind = snapshot.record.resource.kind.value
+        try:
+            state_path = (
+                ctx.pc.state_path(selected["number"])
+                if kind == "pr"
+                else ctx.pc.WORK / "issues" / str(selected["number"]) / "STATE.json"
+            )
+            state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        except (OSError, ValueError):
+            return True, False
+        machine_status = state.get("status") in (
+            "STACK-DOWN", "ERROR", "RECOVERY-RETRY", "STAGE-BROKEN"
+        )
+        if condition.startswith("stage-break:") or (machine_status and state.get("stage_failure_key")):
+            decision = breaker(kind, selected["number"], state)
+            if decision.get("cleared") or decision.get("probe"):
+                return True, True
+            if not decision.get("allowed", True):
+                return True, False
     cooldown = re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition)
     if cooldown and snapshot.record.resource.kind.value == "issue":
         try:
@@ -1938,14 +1972,24 @@ def _wake_satisfied(ctx, selected, snapshot):
                     writer(resource.number, why=ctx.why)
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
-    if callable(checker):
-        return True, bool(checker(condition, selected))
     if state is None:
         try:
             state_path = ctx.pc.state_path(selected["number"])
             state = json.loads(state_path.read_text()) if state_path.exists() else {}
         except (OSError, ValueError):
             return True, False
+    if callable(breaker) and type(selected.get("number")) is int:
+        machine_status = state.get("status") in (
+            "STACK-DOWN", "ERROR", "RECOVERY-RETRY", "STAGE-BROKEN"
+        )
+        if condition.startswith("stage-break:") or machine_status:
+            decision = breaker(snapshot.record.resource.kind.value, selected["number"], state)
+            if decision.get("cleared") or decision.get("probe"):
+                return True, True
+            if not decision.get("allowed", True):
+                return True, False
+    if callable(checker):
+        return True, bool(checker(condition, selected))
     status = state.get("status")
     if snapshot.record.resource.kind.value == "pr":
         wakes = _machine_park_wakes(ctx, selected, snapshot, state)
@@ -2076,7 +2120,7 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (condition not in wakes and not config_park)
+        or (condition not in wakes and not config_park and not condition.startswith("stage-break:"))
         or _record_value(snapshot, "pending_effect")
     ):
         return False
@@ -2125,6 +2169,13 @@ def _explicit_issue_pick_outcome(ctx, number, route):
     condition = _record_value(snapshot, "wake_condition") or ""
     if lifecycle == "waiting" and re.fullmatch(r"build-error-until:([1-9][0-9]*)", condition):
         ctx.why = f"issue #{number} is waiting for its shared retry cooldown"
+        return "unavailable"
+    if lifecycle == "waiting" and condition.startswith("stage-break:"):
+        selected = ctx.shared.selected or {"kind": "issue", "number": number, "requested": True}
+        allowed, satisfied = _wake_satisfied(ctx, selected, snapshot)
+        if allowed and satisfied:
+            return "picked"
+        ctx.why = f"issue #{number} is waiting for its shared machine-failure stage retry"
         return "unavailable"
     if lifecycle in _LIVE_CLAIM_LIFECYCLES:
         if _record_value(snapshot, "pending_effect"):
@@ -3135,7 +3186,7 @@ def shared_resume_dispatch(ctx, args):
         return "unknown"
     restored = getattr(ctx.shared, "restored_state", {}) or {}
     restored_saved = restored.get("saved_state")
-    restart_statuses = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
+    restart_statuses = ("RESTING", "STAGE-BROKEN", *getattr(ctx.pc, "RETRYABLE", ()))
     if isinstance(restored_saved, dict) and (
         not state or restored_saved.get("status") in restart_statuses
     ):
@@ -3356,7 +3407,11 @@ def finish(ctx, status, end):
             )
             _deactivate(ctx)
             return "CLAIMED"
-        retryable = owner.kind == "pr" and status in getattr(ctx.pc, "RETRYABLE", ())
+        retryable = (
+            owner.kind == "pr"
+            and status in getattr(ctx.pc, "RETRYABLE", ())
+            and not getattr(ctx, "stage_failure_probe", False)
+        )
         state_fields = {}
         if owner.kind == "pr":
             state_fields = (
@@ -3372,6 +3427,16 @@ def finish(ctx, status, end):
                 state_fields["needs_person_config_version"] = (
                     _needs_person_configuration_version(ctx)
                 )
+        stage_failure_key = getattr(ctx, "stage_failure_key", None)
+        if stage_failure_key:
+            state_fields.update(
+                stage_failure_key=stage_failure_key,
+                stage_failure_stage=getattr(ctx, "stage_failure_stage", None) or ctx.node,
+                stage_failure_kind=getattr(ctx, "stage_failure_kind", None) or owner.kind,
+                stage_failure_reason=(
+                    getattr(ctx, "stage_failure_wait", {}) or {}
+                ).get("reason") or why,
+            )
         retry_cap = getattr(ctx.pc, "RETRY_CAP", None)
         tried = max((state_fields.get("retries") or {}).values(), default=0) if retryable else 0
         retry_cap_hit = retryable and type(retry_cap) is int and retry_cap > 0 and tried >= retry_cap
@@ -3388,6 +3453,7 @@ def finish(ctx, status, end):
             "RESTING": "resting",
             "CI-HEAD-MOVED": "ci",
             "LAND-STOPPED": "land",
+            "STAGE-BROKEN": "machine_failure",
         }.get(status, "complete")
         vis_ok = _visibility(
             ctx,
@@ -3411,7 +3477,11 @@ def finish(ctx, status, end):
             )
         elif owner.kind == "issue":
             ctx.pc.issue_set(
-                owner.number, status=status, why=why, shared_generation=owner.generation
+                owner.number,
+                status=status,
+                why=why,
+                shared_generation=owner.generation,
+                **state_fields,
             )
         parked = end.get("group") in ("waiting", "parked")
         if parked and owner.kind == "pr":
@@ -3502,7 +3572,9 @@ def finish(ctx, status, end):
                 owner.generation,
                 owner.run_id,
                 reason=why,
-                wake_condition=(f"preflight-pr:{ctx.shared.preflight_wait_pr}"
+                wake_condition=(f"stage-break:{stage_failure_key}"
+                                if getattr(ctx, "stage_failure_wait", None) and stage_failure_key else
+                                f"preflight-pr:{ctx.shared.preflight_wait_pr}"
                                 if status == "WAITING-PR" else
                                 f"build-error-until:{ctx.shared.build_error_retry_at}"
                                 if status == "BUILD-ERROR" else f"status:{status}"),

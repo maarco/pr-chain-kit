@@ -236,7 +236,8 @@ pr-chain issue 54             # build issue 54 into a DRAFT PR with one fresh bu
 pr-chain accept 54            # add status/accepted to open issue 54 so the background loop builds it in its normal order
 pr-chain scout                # one scout reads the code and files up to --scout-max well-evidenced issues; removes its worktree, also when the issue-list read fails
 pr-chain resume               # PRs waiting on a person
-pr-chain status               # one line per PR the chain has touched
+pr-chain status               # PR states and any shared broken stage
+pr-chain retry-stage <key>    # retry the selected probe item at a broken stage now
 pr-chain models               # effective model per stage and its source
 pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]   # read-only effectiveness report from the ledger; DAYS must be zero or greater
 pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix-model sonnet --gate-model opus \
@@ -252,6 +253,8 @@ pr-chain path                 # where the kit's own files live
 ```
 
 The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
+
+If three distinct items end at the same stage with the same normalized machine failure within 24 hours, `pr-chain` marks that repository stage broken. Items waiting for that stage do not spend agent runs or per-PR retries; other stages continue. One affected item is retried after an hour. A successful completion at that stage, including a real review `FAIL`, clears the shared state and lets waiting items resume. The configured `[notify] command` receives one message with the stage, shared reason, and affected items. `pr-chain status` and the board's Problems panel show the breaker; use the printed `pr-chain retry-stage <key>` command or the board's “Retry one item now” action to bring the probe forward.
 
 ### Upgrading from a pr-chain.toml
 
@@ -428,7 +431,7 @@ is missing from this page or the README.
 | | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; local profiles use Linux bubblewrap; egress profiles require the container runner; unlisted stages keep existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
-| `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
+| `[notify]` | `command` | `""` | pages you when the loop is down or a workflow stage is broken, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
