@@ -46,7 +46,7 @@ Provide a scheduled, bounded pass that reports or adds labels from title prefixe
 - An unreadable shared-claim scan stops the pass; it is never treated as an empty claim set.
 - A GitHub rate-limit response returns a limited result and is recorded for scheduling.
 - A malformed ledger row is ignored when checking the interval; unreadable ledger storage keeps the pass from being scheduled.
-- A failed label edit or comment remains visible as an error; a successful label followed by a failed comment records the partial write.
+- A comment failure remains visible as an error before any label write. If the comment succeeds but the label edit fails, the partial write is recorded; the next pass sees the comment marker and retries the label without posting another comment.
 - A missing target label is a skip, not an attempt to create a repository label.
 - Concurrent passes serialize on the work directory lock. Act passes also acquire and release the shared issue or PR claim before refreshing and writing an item, so independent hosts cannot act on it at the same time.
 
