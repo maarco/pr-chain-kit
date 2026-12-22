@@ -327,18 +327,34 @@ def _validate_workspace_trees(
     )
 
 
-def _link_dependencies(source: Path, destination: Path) -> None:
-    """Give a worker checkout an installed dependency folder: a real folder whose entries link to the shared install.
+def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies: Path, worker: Path) -> Path | None:
+    """Give a worker checkout its own copy of an installed dependency folder; return the folder that ``close`` removes.
 
-    Tools read the shared packages. A reinstall removes only the links, and a tool cache is written in the worker's copy.
+    The copy lives in ``copies``, beside the shared install, so a copy-on-write filesystem stores it almost for free and
+    it does not fill a memory-backed temp folder. Links into the shared install are not enough: `npm ci` empties a linked
+    package folder through the link (#631).
     """
-    if not source.is_dir() or not destination.parent.is_dir() or destination.exists():
-        return
-    installed = source.resolve()
-    destination.mkdir()
-    for entry in installed.iterdir():
-        if entry.name not in (".vite", ".vite-temp", ".cache"):
-            (destination / entry.name).symlink_to(entry)
+    link = workspace / relative
+    if not installed.is_dir() or not link.parent.is_dir() or link.exists() or link.is_symlink():
+        return None
+    copies.mkdir(parents=True, exist_ok=True)
+    for old in copies.iterdir():  # a killed worker never removed its copy; its private folder is gone with it
+        if old.name.startswith("pr-chain-worker-") and not (worker.parent / old.name).exists():
+            shutil.rmtree(old, ignore_errors=True)
+    private = copies / worker.name
+    try:
+        private.mkdir()
+        installed.resolve().copy(private / "node_modules", follow_symlinks=False, preserve_metadata=True)
+        exclude = workspace / ".git" / "info" / "exclude"
+        if exclude.parent.parent.is_dir():  # `node_modules/` in .gitignore does not match a link
+            exclude.parent.mkdir(exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as handle:
+                handle.write(f"\n/{relative.as_posix()}\n")
+        link.symlink_to(private / "node_modules")
+    except BaseException:
+        shutil.rmtree(private, ignore_errors=True)
+        raise
+    return private
 
 
 def _private_git_copy(
@@ -708,7 +724,8 @@ class IsolatedCommand:
                  network: bool = True, model_credentials: Iterable[str] = (),
                  allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                  max_file_bytes: int = 8 * 1024 * 1024, max_total_bytes: int = 64 * 1024 * 1024,
-                 backend: str = "bwrap", dependency_dir: str | None = None):
+                 backend: str = "bwrap", dependency_dir: str | None = None,
+                 dependency_copies: str | os.PathLike[str] | None = None):
         if backend not in ("bwrap", "container", "host"):
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
@@ -716,6 +733,7 @@ class IsolatedCommand:
         self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-"))
         os.chmod(self.root, 0o700)
         self._closed = False
+        self.dependency_copy: Path | None = None
         self.mounts: list[_Mount] = []
         self.workspace_allow_untracked = tuple(allow_untracked)
         self.workspace_exclusions = tuple(exclusions)
@@ -748,10 +766,11 @@ class IsolatedCommand:
                     self.workspace_allow_untracked,
                     self.workspace_exclusions,
                 )
-            # Only a host worker can follow links out of its copy. The other backends hide the host's files.
-            if dependency_dir and backend == "host":
+            # Only a host worker can follow a link out of its copy. The other backends hide the host's files.
+            if dependency_dir and dependency_copies and backend == "host":
                 relative = _safe_relative(dependency_dir)
-                _link_dependencies(self.workspace_original / relative, work_copy / relative)
+                self.dependency_copy = _copy_dependencies(
+                    self.workspace_original / relative, work_copy, relative, Path(dependency_copies), self.root)
         except BaseException:
             self.close()
             raise
@@ -1107,6 +1126,8 @@ class IsolatedCommand:
     def close(self) -> None:
         if not self._closed:
             self._closed = True
+            if self.dependency_copy is not None:
+                shutil.rmtree(self.dependency_copy, ignore_errors=True)
             shutil.rmtree(self.root, ignore_errors=True)
 
     def __enter__(self) -> Self:
@@ -1135,7 +1156,8 @@ def isolated_command(command: Sequence[str], workspace: str | os.PathLike[str],
                      allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                      max_file_bytes: int = 8 * 1024 * 1024,
                      max_total_bytes: int = 64 * 1024 * 1024,
-                     backend: str = "bwrap", dependency_dir: str | None = None) -> IsolatedCommand:
+                     backend: str = "bwrap", dependency_dir: str | None = None,
+                     dependency_copies: str | os.PathLike[str] | None = None) -> IsolatedCommand:
     """Prepare a worker command in a minimal Linux namespace.
 
     All input directories are copied. The caller must explicitly select files
@@ -1148,7 +1170,8 @@ def isolated_command(command: Sequence[str], workspace: str | os.PathLike[str],
                            workspace_writable=workspace_writable, network=network,
                            model_credentials=model_credentials, allow_untracked=allow_untracked,
                            exclusions=exclusions, max_file_bytes=max_file_bytes,
-                           max_total_bytes=max_total_bytes, backend=backend, dependency_dir=dependency_dir)
+                           max_total_bytes=max_total_bytes, backend=backend, dependency_dir=dependency_dir,
+                           dependency_copies=dependency_copies)
 
 
 def _docker_runtime_environment(runtime: str) -> dict[str, str]:
