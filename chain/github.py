@@ -737,10 +737,10 @@ class Client:
                                 "issues(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
                                 "nodes{number issueDependenciesSummary{blockedBy}}}}}")
 
-    def issue_dependency_counts(self, max_pages=10, max_age=15):
-        """Map every open issue number to its count of open native blockers, bounded to ten pages of 100 issues."""
-        if type(max_pages) is not int or not 1 <= max_pages <= 10:
-            raise ValueError("issue dependency page limit must be from 1 through 10")
+    def issue_dependency_counts(self, max_pages=1000, max_age=15):
+        """Map every open issue to its open native blocker count, bounded to 1,000 pages of 100 issues."""
+        if type(max_pages) is not int or not 1 <= max_pages <= 1000:
+            raise ValueError("issue dependency page limit must be from 1 through 1000")
         key = f"graphql:issue-dependency-counts:{self.repo}"
         entry = self._load(key)
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:

@@ -22,7 +22,7 @@ This does not infer approval or merge from issue closure, labels, or PR creation
 
 ## Contract
 
-- `chain/github.py:Client.issue_dependency_counts()` reads `Issue.issueDependenciesSummary.blockedBy` for open issues in bounded pages of 100, up to ten pages. Counts include native blockers across repositories visible to the controller. A missing page, issue count or API response is an error.
+- `chain/github.py:Client.issue_dependency_counts()` reads `Issue.issueDependenciesSummary.blockedBy` for open issues in bounded pages of 100, up to one thousand pages, matching the existing issue-list limit. Counts include native blockers across repositories visible to the controller. A missing page, issue count or API response is an error.
 - `chain/shared_steps.py:_eligible_issues()` gates eligible issues on a fresh count map. The shared claim step reads the map again before acquiring an issue. Issue verification reads it again before starting the worker.
 - `shared_pick_issue` accepts `dependency_managed_label` (default `status/dependency-managed`) and `dependency_blocked_label` (default `status/blocked-by-dependency`). Applying both labels opts an issue into automatic readiness reconciliation. Keep the dependency-blocked label out of `blocked_labels`; validation rejects that conflict. Other blocked labels remain holds on managed issues.
 - Once the issue is open, has no open native blockers, and has no independent hold, assignment or active PR, the verified issue owner removes the dependency-blocked label and adds `status/ready-for-agent` if either change is needed. The write happens while the verified shared issue claim is held.
@@ -41,14 +41,14 @@ This does not infer approval or merge from issue closure, labels, or PR creation
 
 - GraphQL transport or permission failure: eligible issues are skipped, the reason is logged and selection retries later.
 - GitHub schema does not return dependency summaries: fail closed; never interpret the missing field as zero.
-- More than ten issue pages or a missing cursor: reject the incomplete result rather than return a partial map.
+- More than one thousand issue pages or a missing cursor: reject the incomplete result rather than return a partial map.
 - A blocker opens between selection and acquisition: the claim step rejects the issue before acquisition.
 - A blocker or hold appears between acquisition and verification: the current claim is conditionally released before build work starts.
 - A label write fails: verification returns an error through the existing shared workflow; the worker does not start.
 
 ## Decisions
 
-- Use one paginated GraphQL dependency-count query rather than one request per candidate, keeping a scan to at most ten dependency requests.
+- Use one paginated GraphQL dependency-count query rather than one request per candidate, keeping a scan to at most one thousand dependency requests and matching the issue-list limit.
 - Read counts again at claim and verification because selector state can change between workflow steps.
 - Reconcile labels only after the existing issue claim is verified, so writes stay fenced by the current publisher.
 - Give the dependency manager a dedicated blocked label; never remove a general `status/blocked` or project hold label.

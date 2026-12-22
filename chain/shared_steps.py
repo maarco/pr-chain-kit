@@ -1204,7 +1204,7 @@ def _open_prs(ctx, *, links=True, files=False):
 
 
 def _open_issues(ctx):
-    return ctx.pc.gh_client().issues(state="open", max_pages=10, max_age=0)
+    return ctx.pc.gh_client().issues(state="open", max_pages=1000, max_age=0)
 
 
 def _native_dependency_counts(ctx):
@@ -1212,7 +1212,7 @@ def _native_dependency_counts(ctx):
     read = getattr(client, "issue_dependency_counts", None)
     if not callable(read):
         raise SharedStepError("GitHub client cannot read native issue dependency state")
-    counts = read(max_pages=10, max_age=0)
+    counts = read(max_pages=1000, max_age=0)
     if not isinstance(counts, dict):
         raise SharedStepError("GitHub returned an invalid native issue dependency map")
     return counts
