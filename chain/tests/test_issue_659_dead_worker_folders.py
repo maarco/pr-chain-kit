@@ -57,6 +57,8 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             self.assertFalse(root.exists())
 
     def test_agent_that_outlives_its_controller_keeps_both_folders(self):
+        from chain.shared_worker import _sweep_dead_workers
+
         (self.workspace / ".gitignore").write_text("modules/\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", ".gitignore"],
                      ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]):
