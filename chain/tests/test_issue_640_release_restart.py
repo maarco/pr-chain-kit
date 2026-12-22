@@ -246,7 +246,7 @@ class ReleaseRestartTest(unittest.TestCase):
     def test_policy_hold_restarts_on_a_new_head(self):
         save_state(status="POLICY-HOLD", why=POLICY_WHY, head=HEAD, chain_label=LABEL)
         self.gh.applied(PARKED - 600)
-        self.gh.pr_info = lambda _number, **_kw: self.gh.row(head=NEW_HEAD)
+        self.gh.pr_info = lambda _number, *_args, **_kw: self.gh.row(head=NEW_HEAD)
         held = snapshot("status:POLICY-HOLD", POLICY_WHY)
         self.assertEqual(self.select("auto", held, self.gh.row(head=NEW_HEAD)), "pr", "the new head lifts the hold")
 
@@ -308,7 +308,7 @@ class ReleaseRestartTest(unittest.TestCase):
 
     def test_stuck_restarts_after_a_new_push(self):
         save_state(status="STUCK", why="same area failed", head=HEAD, chain_label="", stuck_head=HEAD)
-        self.gh.pr_info = lambda _number, **_kw: self.gh.row(head=NEW_HEAD)
+        self.gh.pr_info = lambda _number, *_args, **_kw: self.gh.row(head=NEW_HEAD)
         stuck = snapshot("status:STUCK", "same area failed")
         self.assertEqual(self.select("auto", stuck, self.gh.row(head=NEW_HEAD)), "pr", "the new head gets a fresh review")
 
