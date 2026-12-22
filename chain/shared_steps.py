@@ -763,7 +763,7 @@ def _final_parked_checkpoint(ctx, owner):
                     )
                     if merge_base.returncode == 0:
                         commits = _checkpoint_git(
-                            repo, "log", "--format=%H %s", "-5", f"{head}..{base}"
+                            repo, "log", "--format=%H %s", f"{head}..{base}"
                         )
                     elif merge_base.returncode == 1:
                         commits = _checkpoint_git(
