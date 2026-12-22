@@ -704,11 +704,11 @@ class RealProgramKill(unittest.TestCase):
         self.assertEqual(result(early), "RECOVERY-RETRY", tail(early))
         pickup = sb.run_docker(hours_later=2)
         self.assertEqual(result(pickup), "MERGED", tail(pickup))
-        # The review agent ran twice: the killed call, then the pickup. The second one finished the interrupted round 1.
+        # The killed review counts as a round: the pickup reviews again in round 2, and only that review approved the merge.
         reviews = sb.calls("review")
         self.assertEqual(len(reviews), 2, f"review agent ran {len(reviews)} times, want 2")
-        self.assertFalse(sb.round_verdict("r2-review").exists(), "the pickup started a new round")
-        self.assertEqual(sb.round_verdict("r1-review").read_text(encoding="utf-8").splitlines()[0], "PASS")
+        self.assertFalse(sb.round_verdict("r1-review").exists(), "the killed review left a verdict")
+        self.assertEqual(sb.round_verdict("r2-review").read_text(encoding="utf-8").splitlines()[0], "PASS")
         self.assertEqual(sb.merges(), [PR])
 
 
