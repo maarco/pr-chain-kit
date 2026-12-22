@@ -14,6 +14,12 @@ from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 
 class SharedIntakeTest(unittest.TestCase):
+    def test_automatic_picker_skips_issue_with_open_native_blocker(self):
+        self.add_issue(671, "ready")
+        self.blockers[671] = [{"number": 42, "state": "OPEN"}]
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
     def test_failed_issue_wakes_only_with_changed_evidence_and_same_claim(self):
         parked = self.explicit_parked_issue(checkpoint_oid=None)
         parked.record.linked_resources = ()
@@ -86,6 +92,7 @@ class SharedIntakeTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.prs, self.issues, self.claims = [], [], {}
+        self.blockers = {}
         self.bodies = {}
         self.pc = SimpleNamespace(
             REPO="sample/example", BLOCK_LABELS=set(), CFG=SimpleNamespace(branch="main"),
@@ -93,7 +100,12 @@ class SharedIntakeTest(unittest.TestCase):
             excluded_issues=dict, build_history=dict, local_issue_work=lambda *args, **kwargs: None,
             local_issue_reconsiderable=lambda number: False,
             linked_issues=lambda pr: pr.get("links", []), NO_BUILD=self.root / "NO-BUILD",
-            gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues, get=self.get_issue),
+            gh_client=lambda: SimpleNamespace(
+                prs=lambda **kw: self.prs,
+                issues=lambda **kw: self.issues,
+                issue_blockers=lambda number, **kw: self.blockers[number],
+                get=self.get_issue,
+            ),
             log=lambda message: None,
         )
         self.pc.STOPFILE = self.root / "STOP"
