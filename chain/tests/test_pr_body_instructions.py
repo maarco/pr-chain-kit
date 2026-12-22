@@ -114,6 +114,20 @@ def main():
         commits_behind_base=0,
     )
     assert not dod._check_spec_or_fix_brief(inline_data), "inline code hid a visible Fix brief"
+    escaped_visible_examples = (
+        "\\` is a literal backtick.\n\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n`",
+        "\\<!-- is a literal HTML opener.\n\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
+    )
+    for example in escaped_visible_examples:
+        assert dod._has_fix_brief(example), "an escaped literal delimiter hid a visible Fix brief"
+    escaped_code_only_examples = (
+        "\\\\`## Fix brief\nRoot cause: sample\nRegression test: test_example.py`",
+        "\\\\<!-- hidden\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n",
+    )
+    for example in escaped_code_only_examples:
+        assert not dod._has_fix_brief(example), "an active delimiter after an escaped backslash passed the gate"
     print("PR body instructions: templates and docs state the required sections: ok")
 
 
