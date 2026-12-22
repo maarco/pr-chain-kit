@@ -86,19 +86,19 @@ cli = (root / "bin/pr-chain").read_text()
 policy = re.search(r"READ_ONLY_POLICY\s*=\s*\((.*?)\)\n", cli, re.DOTALL)
 check("found READ_ONLY_POLICY in bin/pr-chain", policy is not None, True)
 if policy:
-    backends = []
-    if "sandbox-exec" in policy.group(1):
-        backends.append("sandbox-exec")
-    if "bwrap" in policy.group(1):
-        backends.append("bwrap")
+    backends = re.findall(r'shutil\.which\("([^"]+)"\)', policy.group(1))
     if "post-run-clean-check" in policy.group(1):
         backends.append("post-run clean-worktree check")
     check("found the reviewer sandbox backends", bool(backends), True)
     flat_readme = " ".join(readme.split())
-    documented_backends = {backend for backend in ("sandbox-exec", "bwrap", "post-run clean-worktree check")
-                           if backend in flat_readme}
-    check("README sandbox backends match READ_ONLY_POLICY",
-          sorted(set(backends) ^ documented_backends), [])
+    reviewer_claim = re.search(r"^.*Reviewers run under.*$", readme, re.MULTILINE)
+    check("found the README reviewer sandbox claim", reviewer_claim is not None, True)
+    if reviewer_claim:
+        documented_backends = set(re.findall(r"`([^`]+)`", reviewer_claim.group()))
+        if "post-run clean-worktree check" in flat_readme:
+            documented_backends.add("post-run clean-worktree check")
+        check("README sandbox backends match READ_ONLY_POLICY",
+              sorted(set(backends) ^ documented_backends), [])
 
 # ---- rule 4: the README [land] defaults match chain/config.py
 cfg = (root / "chain/config.py").read_text()
