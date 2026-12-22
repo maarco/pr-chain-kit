@@ -512,10 +512,14 @@ def _has_feature_spec(data: PRData) -> bool:
 def _has_fix_brief(text: str) -> bool:
     text = re.sub(
         r"(?sm)(^ {0,3}(?P<fence_char>`|~)(?P<fence>(?P=fence_char){2,})[^\n]*\n.*?"
-        r"^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$)|"
+        r"(?:^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$|\Z))|"
         r"(?<!`)(?P<ticks>`+)(?:(?!(?P=ticks)).)*?(?<!`)(?P=ticks)(?!`)|"
         r"<!--.*?(?:-->|\Z)",
-        lambda match: match.group(1) or (match.group(0) if match.group("ticks") else ""),
+        lambda match: (
+            "\n" * match.group(0).count("\n")
+            if match.group(1) or match.group("ticks")
+            else ""
+        ),
         text,
     )  # template guidance is not a filled brief
     heading = re.search(r"(?im)^\s*(?P<level>#{1,6})\s+fix brief\s*:?\s*$", text)
