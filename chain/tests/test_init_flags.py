@@ -115,10 +115,11 @@ def main():
         # the questions still work, with detected values as their defaults
         (base / "c").mkdir()
         env, repo, config = setup(base / "c")
-        r = init(env, repo, answers="\n\n\nreview-bot\n\n")
+        r = init(env, repo, answers="\n\n\n\n\n")
         assert r.returncode == 0, r.stdout + r.stderr
         settings = json.loads((config / "settings.json").read_text())
         assert settings["repo"]["slug"] == "owner/project" and settings["accounts"]["trusted"] == ["alice"], settings
+        assert settings["accounts"]["merger"] == "review-bot", settings["accounts"]
 
         (base / "e").mkdir()
         env, repo, config = setup(base / "e")
