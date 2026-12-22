@@ -1138,6 +1138,8 @@ def chain_label_lock(pr):
 def set_state(pr, **kw):
     if not pr:  # no PR to record on (#348): nothing is written
         return {}
+    if kw.get("status") == "STOPPED":
+        kw["operator_stopped"] = True
     p = state_path(pr)
     cur = json.loads(p.read_text()) if p.exists() else {}
     cur.update(kw, updated=now())

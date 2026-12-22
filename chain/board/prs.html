@@ -151,8 +151,8 @@ function blocks(s){const out=[];let para=[],list=null;
   para.push(l)});fp();fl();return out.join('')}
 const vcls=v=>/PASS|APPROVED|^READY|BATCH-READY|SUCCESS|MERGED|CLEAN/.test(v)?'ok':/FAIL|CHANGES|NOT READY|ERROR|DIRTY|CONFLICT/.test(v)?'bad':/HUMAN|BEHIND|BLOCKED|TIMEOUT|UNSTABLE|REVIEW_REQUIRED|DRAFT/.test(v)?'warn':'dim';
 function ck(p){return p.fail?`<span class="bad">${p.fail} failing</span>`:p.wait?`<span class="warn">${p.wait} running</span>`:p.ok?`<span class="ok">checks pass</span>`:'no checks'}
-const attention=/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|RESTING|POLICY-HOLD|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/;
-const blockerLabel=s=>({'AWAIT-HUMAN':'Human Review','NEEDS-PERSON':'Needs Person','STUCK':'Stuck','RESTING':'Resting','POLICY-HOLD':'Policy Hold','HOLD-UI':'UI Review','LAND-STOPPED':'Merge Stopped','CI-TIMEOUT':'CI Timeout','ERROR':'Chain Error','MAIN-MOVING':'Main Moving','UI-FAILED':'UI Review Failed'}[s]||s);
+const attention=/^(AWAIT-HUMAN|NEEDS-PERSON|STUCK|RESTING|STOPPED|POLICY-HOLD|HOLD-UI|LAND-STOPPED|CI-TIMEOUT|ERROR|MAIN-MOVING|UI-FAILED)$/;
+const blockerLabel=s=>({'AWAIT-HUMAN':'Human Review','NEEDS-PERSON':'Needs Person','STUCK':'Stuck','RESTING':'Resting','STOPPED':'Operator Stopped','POLICY-HOLD':'Policy Hold','HOLD-UI':'UI Review','LAND-STOPPED':'Merge Stopped','CI-TIMEOUT':'CI Timeout','ERROR':'Chain Error','MAIN-MOVING':'Main Moving','UI-FAILED':'UI Review Failed'}[s]||s);
 function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=>(!q||('#'+p.n+' '+p.title+' '+p.branch+' '+p.author+' '+p.chain+' '+p.chain_why).toLowerCase().includes(q))&&(!P.flt.human||(p.state==='OPEN'&&attention.test(p.chain||'')))&&(!P.flt.fail||p.fail)&&(!P.flt.ui||p.ui));
  if(P.sort==='number')rows.sort((a,b)=>b.n-a.n);else if(P.sort==='size')rows.sort((a,b)=>b.add+b.rem-a.add-a.rem);
  $('tools').innerHTML=`<a data-sort title="Click To Change The Order">Sort: ${{updated:'Updated',number:'Number',size:'Size'}[P.sort]}</a>${[['human','Needs Human'],['fail','Failing'],['ui','UI']].map(([k,l])=>`<a data-f="${k}"${P.flt[k]?' class="on"':''}>${l}</a>`).join('')}<span class="cnt">${rows.length===prs.length?'':rows.length+' of '+prs.length}</span>`;
@@ -187,6 +187,8 @@ function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.s
   steps=[`Look at the screenshots: ${shots?`<a data-attn="s">View Screens (${shots})</a>`:'<a data-attn="g">Show Them Here</a>'} or ${gh('Open Them On GitHub',d.url+(ch.gate_comment?'#issuecomment-'+ch.gate_comment:''))}.`,
    `They look right: ${shots?'<a data-attn="a">Approve Screens</a> adds the label '+cp(d.human_label||'human-approved')+', or add it '+gh('on GitHub',d.url):`${gh('on GitHub',d.url)}, add the label ${cp('human-approved')}`}. The loop then waits for CI and merges on its next lap.`,
    `They look wrong: leave a comment on the pull request saying what to change. The fixer takes the comment on the next lap and the reviews start over.`]}
+ else if(ch.status==='STOPPED'){what='The operator stop switch ended this chain run. The PR stays parked until the switch is removed.';
+  steps=['Remove the STOP file from the chain work folder.',`Run the chain again: ${cp('pr-chain run '+n+' --land')}`]}
  else if(ch.status==='STUCK'){what='The chain stopped: this pull request came back with repeated findings in the same area and the redesign agent could not close it. It carries the chain/stuck label and a comment saying why.';
   steps=['Read the design issue the chain filed and decide the approach.',`Push a change that is more than a merge of main: the next lap starts the chain again. After 2 such restarts it waits for you as NEEDS-PERSON.`]}
  else if(ch.status==='POLICY-HOLD'){what='The chain stopped on a POLICY-HOLD and applied chain/needs-person because fixing this pull request requires an action project rules forbid.';
