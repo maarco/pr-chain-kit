@@ -89,6 +89,7 @@ class LockOwner(unittest.TestCase):
         seen = pc.with_lock(lambda: ((self.lock / "pid").read_text(), (self.lock / "start").read_text()), key="101")
         self.assertEqual(seen, (str(os.getpid()), process_start(os.getpid())))
         self.assertFalse(self.lock.exists())
+        self.assertEqual(list(pc.LOCKS.iterdir()), [], "a finished command leaves nothing in the locks folder")
 
 
 if __name__ == "__main__":
