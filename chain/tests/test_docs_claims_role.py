@@ -1,9 +1,12 @@
 """README model roles must appear in the model-role list (#573)."""
+import io
+import json
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 
@@ -56,5 +59,39 @@ def test_unrelated_ui_text_does_not_count_as_a_model_role():
         )
 
 
+def test_command_family_does_not_skip_role_list_validation():
+    source = pathlib.Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as temp:
+        root = pathlib.Path(temp) / "repo"
+        root.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+            bundle.extractall(root, filter="data")
+
+        models_path = root / "chain/models.json"
+        models = json.loads(models_path.read_text())
+        models_path.write_text(json.dumps({role: "cmd:claude-sonnet-high" for role in models}))
+        readme_path = root / "README.md"
+        readme = readme_path.read_text().replace("Codex (`codex-luna-max`)", "Claude (`claude-sonnet-high`)")
+        roles = "(build, scout, review, fix, gate, addendum, ui, escalate, redesign)"
+        assert roles in readme
+        readme_path.write_text(readme.replace(roles, roles.replace(", ui,", ",")))
+
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        result = subprocess.run(
+            [sys.executable, "-B", str(root / "chain/tests/test_docs_claims.py")],
+            cwd=root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode != 0 and "README model roles match models.json" in result.stdout, (
+            "docs gate accepted an omitted role when the command family bypassed the role-list check:\n"
+            + result.stdout
+        )
+
+
 if __name__ == "__main__":
     test_unrelated_ui_text_does_not_count_as_a_model_role()
+    test_command_family_does_not_skip_role_list_validation()
