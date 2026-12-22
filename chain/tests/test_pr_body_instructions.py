@@ -78,6 +78,19 @@ def main():
         "Regression test: test_example.py\n"
     )
     assert dod._has_fix_brief(longer_fenced_example), "a longer valid closing fence hides a visible Fix brief"
+    line_ending_example = (
+        "Example:\n"
+        "```html\n"
+        "<!-- unclosed comment marker in the fenced example\n"
+        "```\n"
+        "## Fix brief\n"
+        "Root cause: visible behavior\n"
+        "Regression test: test_example.py\n"
+    )
+    for line_ending in ("\r\n", "\r"):
+        assert dod._has_fix_brief(line_ending_example.replace("\n", line_ending)), (
+            f"a {line_ending!r} line ending hides a visible Fix brief after a fence"
+        )
     code_only_examples = (
         "```markdown\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n```\n",
         "```markdown\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n",
