@@ -83,7 +83,8 @@
       "next": {
         "landed": "ui_seed",
         "failed": "stuck_report",
-        "fetch_failed": "FETCH-FAILED"
+        "fetch_failed": "FETCH-FAILED",
+        "machine_failure": "RECOVERY-RETRY"
       },
       "settings": {
         "enabled": true,
@@ -360,7 +361,8 @@
       "next": {
         "fixed": "ui_review",
         "nothing": "RESTING",
-        "fetch_failed": "FETCH-FAILED"
+        "fetch_failed": "FETCH-FAILED",
+        "machine_failure": "RECOVERY-RETRY"
       },
       "settings": {
         "enabled": true,
@@ -423,7 +425,8 @@
         "blocked_policy": "POLICY-HOLD",
         "blocked_metadata": "NEEDS-PERSON",
         "nothing": "RESTING",
-        "fetch_failed": "FETCH-FAILED"
+        "fetch_failed": "FETCH-FAILED",
+        "machine_failure": "RECOVERY-RETRY"
       },
       "settings": {
         "enabled": true,
@@ -508,7 +511,8 @@
         "cap": "RESTING",
         "nothing": "RESTING",
         "pushed_code": "RESTING",
-        "fetch_failed": "FETCH-FAILED"
+        "fetch_failed": "FETCH-FAILED",
+        "machine_failure": "RECOVERY-RETRY"
       },
       "settings": {
         "enabled": true,
