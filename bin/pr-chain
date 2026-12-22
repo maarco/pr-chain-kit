@@ -7054,6 +7054,15 @@ def lock_held(pid, folder):
     return current is None or current == saved
 
 
+@contextmanager
+def lock_guard():
+    """One process at a time takes or drops a lock, so nobody sees a lock folder without its owner in it."""
+    LOCKS.mkdir(parents=True, exist_ok=True)
+    with open(LOCKS / ".guard", "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        yield
+
+
 def with_lock(fn, key="ops", if_held=_RAISE):
     """One chain per key: locks/<pr> for a single PR, locks/ops for commands that
     touch several PRs (auto, issue, scout). Chains on different PRs may
@@ -7064,25 +7073,24 @@ def with_lock(fn, key="ops", if_held=_RAISE):
         pid = (LOCK / "pid").read_text().strip() if (LOCK / "pid").exists() else ""
         if not pid_alive(pid):
             shutil.rmtree(LOCK, ignore_errors=True)
-    LOCKS.mkdir(parents=True, exist_ok=True)
     lk = LOCKS / str(key)
-    try:
+    with lock_guard():
+        if lk.exists():
+            pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
+            if lock_held(pid, lk):
+                if if_held is not _RAISE:
+                    return if_held
+                scope = "another chain" if key != "ops" else "a multi-PR command"
+                raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
+            shutil.rmtree(lk)
         lk.mkdir()
-    except FileExistsError:
-        pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
-        if lock_held(pid, lk):
-            if if_held is not _RAISE:
-                return if_held
-            scope = "another chain" if key != "ops" else "a multi-PR command"
-            raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
-        shutil.rmtree(lk)
-        lk.mkdir()
-    (lk / "start").write_text(process_start(os.getpid()) or "")  # before pid: a reader that finds the pid finds this too
-    (lk / "pid").write_text(str(os.getpid()))
+        (lk / "start").write_text(process_start(os.getpid()) or "")
+        (lk / "pid").write_text(str(os.getpid()))
     try:
         return fn()
     finally:
-        shutil.rmtree(lk, ignore_errors=True)
+        with lock_guard():
+            shutil.rmtree(lk, ignore_errors=True)
 
 
 def backup_config():
