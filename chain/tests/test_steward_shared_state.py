@@ -95,6 +95,29 @@ class SharedStateTest(unittest.TestCase):
         ).stdout.splitlines()
         self.assertEqual(refs, [])
 
+    def test_report_does_not_persist_shared_claim_cache_refs(self):
+        authority = SharedAuthority(GitPushRefStore(self.clones[0]))
+        authority.acquire(ResourceIdentity("sample/repo", ResourceKind.ISSUE, 4), "seed", "seed-run")
+        row = {"number": 4, "title": "fix: report issue", "labels": [], "author": {"login": "chain-bot"}}
+
+        def runner(args, **_kwargs):
+            if args[:2] == ["label", "list"]:
+                value = [{"name": name} for name in ("bug", "enhancement", "documentation")]
+            elif args[:2] == ["issue", "list"]:
+                value = [row]
+            elif args[:2] == ["pr", "list"]:
+                value = []
+            else:
+                raise AssertionError(args)
+            return subprocess.CompletedProcess(["gh"], 0, json.dumps(value), "")
+
+        steward.run(self._cfg(self.clones[0], mode="report"), self.root / "work-report", runner=runner)
+        refs = self._run(
+            "git", "-C", str(self.clones[0]), "for-each-ref", "--format=%(refname)",
+            "refs/pr-chain-cache/steward",
+        ).stdout.splitlines()
+        self.assertEqual(refs, [])
+
     def test_act_passes_from_distinct_workdirs_coordinate_through_shared_claims(self):
         row = {
             "number": 2,
