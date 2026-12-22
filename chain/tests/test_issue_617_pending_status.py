@@ -40,7 +40,7 @@ class PendingTimelineStatusTests(unittest.TestCase):
                 "kind": "github-timeline",
                 "operation_id": "audit-comment",
                 "started_at_utc_ms": 1_800_000_000_000,
-                "details": {"repository": "sample/example", "action": "comment", "number": 536,
+                "details": {"repository": pc.REPO, "action": "comment", "number": 536,
                             "marker": "<!-- publication -->", "login": "controller", "body": "audit"},
             }
             authority = SimpleNamespace(

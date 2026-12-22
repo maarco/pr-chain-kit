@@ -725,6 +725,36 @@ with authority.serialize_resources((resource,)):
                                                 operation_id=f"timeline-{number}", read=read)
                     self.assertEqual(len(sends), 1)
 
+    def test_old_timeline_effect_expires_from_its_claim_commit_time(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        import shared_timeline
+        from shared_publisher import Unknown, reconcile_pending_command
+
+        snapshot = self.claim(73)
+        authority = self.hosts[0]
+        details = {"repository": self.slug, "action": "comment", "number": 73,
+                   "marker": "<!-- old publication -->", "login": "controller"}
+        authority.begin_effect(snapshot, "timeline-old", "github-timeline", details)
+        current = authority.read(snapshot.record.resource)
+        old_pending = {key: value for key, value in current.record.pending_effect.items()
+                       if key != "started_at_utc_ms"}
+        self.assertTrue(authority._commit_one(current, replace(current.record, pending_effect=old_pending)))
+        legacy = authority.read(snapshot.record.resource)
+        commit_seconds = subprocess.run(
+            ["git", "-C", str(authority.store.repo_path), "show", "-s", "--format=%ct", legacy.oid],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        retry_delay_ms = 24 * 60 * 60 * 1000
+        now = [int(commit_seconds) * 1000 + retry_delay_ms - 1]
+        authority._utc_ms_clock = lambda now=now: now[0]
+        with patch.object(shared_timeline, "observe", return_value=Unknown):
+            self.assertFalse(reconcile_pending_command(authority, legacy))
+            now[0] += 1
+            self.assertTrue(reconcile_pending_command(authority, legacy))
+        self.assertIsNone(authority.read(snapshot.record.resource).record.pending_effect)
+
     def test_scout_issue_and_gate_comment_recover_receipts_after_lost_reply(self):
         from unittest.mock import patch
 
