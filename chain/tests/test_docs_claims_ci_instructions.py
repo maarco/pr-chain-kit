@@ -47,6 +47,8 @@ def test_docs_gate_rejects_removed_ci_test_targets():
         archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             bundle.extractall(root, filter="data")
+        shutil.copyfile(source / "chain/tests/test_docs_claims.py",
+                        root / "chain/tests/test_docs_claims.py")
 
         workflow_path = root / ".github/workflows/ci.yml"
         workflow = workflow_path.read_text()

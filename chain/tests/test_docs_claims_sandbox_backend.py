@@ -1,6 +1,7 @@
 """README sandbox claims must track the available reviewer policy (#573)."""
 import io
 import pathlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,6 +16,8 @@ def test_removed_sandbox_backend_is_rejected_by_docs_gate():
         archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             bundle.extractall(root, filter="data")
+        shutil.copyfile(source / "chain/tests/test_docs_claims.py",
+                        root / "chain/tests/test_docs_claims.py")
 
         cli_path = root / "bin/pr-chain"
         cli = cli_path.read_text()
