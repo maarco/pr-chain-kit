@@ -2656,6 +2656,52 @@ def shared_claim(ctx, args):
         ctx.why = f"shared claim failed: {str(exc)[:160]}"
         return "error"
     if result == "unavailable":
+        candidate_prs = getattr(ctx.shared, "candidate_prs", ())
+        if kind != "pr" or selected.get("requested") or ctx.external_entry == "resume" or not candidate_prs:
+            return result
+        next_index = next(
+            (
+                index + 1
+                for index, candidate in enumerate(candidate_prs)
+                if candidate["number"] == number
+            ),
+            len(candidate_prs),
+        )
+        for candidate in candidate_prs[next_index:]:
+            next_selected = {
+                "kind": "pr",
+                "number": candidate["number"],
+                "pr": candidate,
+                "requested": False,
+            }
+            ctx.shared.selected = next_selected
+            ctx.shared.candidate_pr = candidate
+            status = _route_candidate(ctx, "pr", candidate["number"])
+            snapshot = ctx.shared.pr_snapshot
+            if status == "unavailable":
+                continue
+            if status == "unresolved":
+                return "error"
+            if status == "stale":
+                return "stale"
+            if status != "ready":
+                return "error"
+            if (
+                snapshot is not None
+                and _claim_lifecycle(snapshot) == "waiting"
+                and not _resting_claim_wake_satisfied(ctx, next_selected, snapshot)
+            ):
+                continue
+            try:
+                result = _acquire(ctx, "pr", candidate["number"])
+            except Exception as exc:  # noqa: BLE001 -- claim storage and transport failures become an explicit error outcome
+                ctx.why = f"shared claim failed: {str(exc)[:160]}"
+                return "error"
+            if result == "unavailable":
+                continue
+            if result != "acquired":
+                return "error"
+            return "pr_acquired"
         return result
     if result != "acquired":
         return "error"
