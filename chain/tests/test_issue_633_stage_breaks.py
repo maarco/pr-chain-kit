@@ -148,6 +148,22 @@ class StageBreakTest(unittest.TestCase):
         ):
             self.assertEqual(pc.shared_resume_all(SimpleNamespace()), [])
 
+    def test_missing_breakers_bucket_does_not_abort_resume_scan(self):
+        (pc.WORK / "stage-failures.json").write_text("{}", encoding="utf-8")
+        state_file = pc.WORK / "prs" / "708" / "STATE.json"
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(
+            json.dumps({"status": "RECOVERY-RETRY", "stage_failure_key": "a" * 16}),
+            encoding="utf-8",
+        )
+
+        with (
+            mock.patch.object(pc, "pr_state_files", return_value=[state_file]),
+            mock.patch.object(chain_engine.shared_steps, "init"),
+            mock.patch.object(chain_engine.shared_steps, "remote_resume_candidates", return_value=[]),
+        ):
+            self.assertEqual(pc.shared_resume_all(SimpleNamespace()), [])
+
     @staticmethod
     def flow():
         return {
