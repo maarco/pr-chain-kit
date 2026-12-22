@@ -81,6 +81,7 @@ import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import runners  # noqa: E402
+from recovery import process_start  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import install_hook
@@ -7042,6 +7043,17 @@ def command_lock_key(a):
     return f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
 
 
+def lock_held(pid, folder):
+    """True while the process that took this lock runs. Process numbers are reused after a reboot and in every new
+    container, so a live process with another start marker is not the owner (#666). A lock without a marker, or a
+    marker that cannot be read now, counts as held: two chains on one PR are worse than a wait."""
+    if not pid_alive(pid):
+        return False
+    saved = (folder / "start").read_text().strip() if (folder / "start").exists() else ""
+    current = process_start(int(pid)) if saved else None
+    return current is None or current == saved
+
+
 def with_lock(fn, key="ops", if_held=_RAISE):
     """One chain per key: locks/<pr> for a single PR, locks/ops for commands that
     touch several PRs (auto, issue, scout). Chains on different PRs may
@@ -7058,13 +7070,14 @@ def with_lock(fn, key="ops", if_held=_RAISE):
         lk.mkdir()
     except FileExistsError:
         pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
-        if pid_alive(pid):
+        if lock_held(pid, lk):
             if if_held is not _RAISE:
                 return if_held
             scope = "another chain" if key != "ops" else "a multi-PR command"
             raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
         shutil.rmtree(lk)
         lk.mkdir()
+    (lk / "start").write_text(process_start(os.getpid()) or "")  # before pid: a reader that finds the pid finds this too
     (lk / "pid").write_text(str(os.getpid()))
     try:
         return fn()
