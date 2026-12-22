@@ -124,7 +124,7 @@
       "count": "rounds",
       "limit": "max_rounds",
       "on_limit": "RESTING",
-      "why": "round cap: no audited PASS after {limit} rounds; the last fix is pushed and not reviewed yet; nothing to do by hand, the loop runs this PR again once its head is 45 min old",
+      "why": "round cap: no audited PASS after {limit} rounds; the last fix is pushed and not reviewed yet; nothing to do by hand, the loop runs this PR again after the configured fresh-push wait",
       "next": {
         "ok": "round_stop"
       },
@@ -1309,7 +1309,7 @@
     },
     "head_min_age_minutes": {
       "value": 5,
-      "what": "a head someone else pushed is left alone this long"
+      "what": "brief quiet period after a human push so follow-up commits can land"
     },
     "prs_at_once": {
       "value": -1,
