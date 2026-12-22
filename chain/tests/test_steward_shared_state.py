@@ -3,8 +3,10 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "chain") not in sys.path:
@@ -86,6 +88,74 @@ class SharedStateTest(unittest.TestCase):
             "refs/pr-chain-cache/steward",
         ).stdout.splitlines()
         self.assertEqual(refs, [])
+
+    def test_act_passes_from_distinct_workdirs_coordinate_through_shared_claims(self):
+        row = {
+            "number": 2,
+            "title": "fix: concurrent stewards",
+            "labels": [],
+            "author": {"login": "chain-bot"},
+        }
+        list_barrier = Barrier(2)
+        view_barrier = Barrier(2)
+        lock = threading.Lock()
+        writes = []
+        errors = []
+        results = []
+
+        def runner(args, **_kwargs):
+            if args[:2] == ["label", "list"]:
+                value = [{"name": name} for name in ("bug", "enhancement", "documentation")]
+            elif args[:2] == ["issue", "list"]:
+                with lock:
+                    value = [{**row, "labels": [dict(label) for label in row["labels"]]}]
+                list_barrier.wait(timeout=2)
+            elif args[:2] == ["pr", "list"]:
+                value = []
+            elif args[:2] == ["issue", "view"]:
+                with lock:
+                    value = {**row, "labels": [dict(label) for label in row["labels"]]}
+                try:
+                    view_barrier.wait(timeout=0.2)
+                except BrokenBarrierError:
+                    pass
+            elif args[:2] == ["issue", "edit"]:
+                label = args[args.index("--add-label") + 1]
+                with lock:
+                    if label not in {entry["name"] for entry in row["labels"]}:
+                        row["labels"].append({"name": label})
+                    writes.append(("label", label))
+                value = None
+            elif args[:2] == ["issue", "comment"]:
+                with lock:
+                    writes.append(("comment", args[args.index("--body") + 1]))
+                value = None
+            else:
+                raise AssertionError(args)
+            return subprocess.CompletedProcess(["gh"], 0, json.dumps(value), "")
+
+        def act(index):
+            try:
+                results.append(
+                    steward.run(
+                        self._cfg(self.clones[index]),
+                        self.root / f"work-{index}",
+                        runner=runner,
+                    )
+                )
+            except Exception as exc:  # pragma: no cover - asserted empty below
+                errors.append(exc)
+
+        workers = [threading.Thread(target=act, args=(index,)) for index in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=5)
+
+        self.assertFalse(any(worker.is_alive() for worker in workers), "steward pass did not finish")
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual([write[0] for write in writes].count("comment"), 1)
 
 
 if __name__ == "__main__":
