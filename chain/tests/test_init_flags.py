@@ -96,6 +96,12 @@ def main():
         r = init(env, repo, "--yes", "--approver", "review-bot")
         assert r.returncode != 0 and "--checks" in r.stdout and "build" in r.stdout and not config.exists(), r.stdout
 
+        # whitespace is not an explicit answer to the required checks question
+        (base / "blank-checks").mkdir()
+        env, repo, config = setup(base / "blank-checks", rules=[])
+        r = init(env, repo, "--yes", "--approver", "review-bot", "--checks", " ")
+        assert r.returncode != 0 and "--checks" in r.stdout and not config.exists(), r.stdout
+
         # classic branch protection keeps required checks outside the rulesets endpoint
         (base / "classic").mkdir()
         env, repo, config = setup(base / "classic", rules=[], protection={"contexts": ["legacy/required"], "checks": []})
