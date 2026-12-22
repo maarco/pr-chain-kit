@@ -29,7 +29,11 @@ def test_issue_path_guard_rejects_removed_cli_subcommands():
         commands = 'for name in ("run", "auto", "land", "issue", "scout", "resume"):'
         assert commands in cli
         cli_path.write_text(cli.replace(
-            commands, 'for name in ("run", "auto", "land", "issue", "resume"):'))
+            commands,
+            'for name in ("run", "auto", "land", "issue", "resume"):\n'
+            '# migration note: sub.add_parser("scout") used to exist',
+            1,
+        ))
 
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
