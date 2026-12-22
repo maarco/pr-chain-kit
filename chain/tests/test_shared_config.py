@@ -351,6 +351,25 @@ class TestManifest(unittest.TestCase):
         flow["nodes"]["shared_select"]["settings"]["urgent_issue_priorities"] = []
         shared_config.validate_workflow(flow)
 
+    def test_dependency_readiness_labels_are_validated(self):
+        flow = shared_config.read_object(self.dir / "workflow.json")
+        settings = flow["nodes"]["shared_pick_issue"]["settings"]
+        settings.update(dependency_managed_label="managed", dependency_blocked_label="dependency-blocked")
+        shared_config.validate_workflow(flow)
+
+        for changes, expected in (
+            ({"dependency_managed_label": True}, "dependency_managed_label must be a nonempty string"),
+            ({"dependency_blocked_label": ""}, "dependency_blocked_label must be a nonempty string"),
+            ({"dependency_blocked_label": "managed"}, "dependency-managed labels must be distinct"),
+        ):
+            with self.subTest(changes=changes):
+                invalid = shared_config.read_object(self.dir / "workflow.json")
+                invalid["nodes"]["shared_pick_issue"]["settings"].update(
+                    dependency_managed_label="managed", dependency_blocked_label="dependency-blocked", **changes
+                )
+                with self.assertRaisesRegex(ValueError, expected):
+                    shared_config.validate_workflow(invalid)
+
     def test_bad_ref_and_duplicate_key_rejected(self):
         self.write("config", {"schema_version": 1, "files": dict.fromkeys(shared_config.SECTIONS, "../outside.json")})
         with self.assertRaisesRegex(SystemExit, "outside"):
