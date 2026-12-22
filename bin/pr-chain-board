@@ -1266,8 +1266,30 @@ def state(pick_pr=None):
         out["problems"] = json.loads((WORK / "doctor.json").read_text()).get("rows", [])
     except (OSError, ValueError):
         out["problems"] = []
-    out["stage_failures"] = stage_failures.summaries(WORK)
+    try:
+        out["stage_failures"] = stage_failures.summaries(WORK)
+    except RuntimeError:
+        out["stage_failures"] = []
+        out["problems"].append(
+            {
+                "kind": "stage-failure-unreadable",
+                "what": "Shared breaker state is unreadable; affected work remains parked.",
+                "action": "Inspect the breaker state file",
+            }
+        )
     for failure in out["stage_failures"]:
+        if failure.get("state_invalid"):
+            out["problems"].append(
+                {
+                    "kind": "stage-failure-unreadable",
+                    "what": (
+                        f"{failure.get('stage')} breaker state is unreadable; "
+                        "affected work remains parked."
+                    ),
+                    "action": "Inspect the breaker state file",
+                }
+            )
+            continue
         affected = ", ".join(
             f"{item.get('kind', 'pr')} #{item.get('number')}"
             for item in failure.get("affected_items", [])

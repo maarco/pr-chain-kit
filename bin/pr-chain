@@ -1017,7 +1017,16 @@ def retry_stage_failure(key):
 
 def stage_failure_status_lines():
     lines = []
-    for row in stage_failures.summaries(WORK):
+    try:
+        failures = stage_failures.summaries(WORK)
+    except RuntimeError:
+        return ["Stage failure state is unreadable; affected work remains parked."]
+    for row in failures:
+        if row.get("state_invalid"):
+            lines.append(
+                f"Stage failure state for {row.get('stage')} is unreadable; affected work remains parked."
+            )
+            continue
         affected = ", ".join(
             f"{item.get('kind', 'pr')} #{item.get('number')}"
             for item in row.get("affected_items", [])
@@ -5761,7 +5770,15 @@ def doctor():
     else:
         build_paged = None
     if CFG.notify_cmd:
-        for failure in stage_failures.summaries(WORK):
+        try:
+            failures = stage_failures.summaries(WORK)
+        except RuntimeError as exc:
+            failures = []
+            log(f"stage failure state is unreadable; notification retry skipped: {exc}")
+        for failure in failures:
+            if failure.get("state_invalid"):
+                log(f"stage failure state for {failure.get('stage')} is unreadable; work remains parked")
+                continue
             if failure.get("notification_sent_at") is None:
                 state = stage_failures.notify_once(
                     WORK, failure["key"], shlex.split(CFG.notify_cmd), sh
@@ -7495,7 +7512,7 @@ def main():
     elif a.cmd == "retry-stage":
         try:
             print(retry_stage_failure(a.key))
-        except ValueError as exc:
+        except (RuntimeError, ValueError) as exc:
             raise SystemExit(f"pr-chain retry-stage: {exc}") from exc
     elif a.cmd == "adopt-checkpoint":
         cmd_adopt_checkpoint(a)

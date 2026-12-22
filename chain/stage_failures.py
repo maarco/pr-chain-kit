@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import re
 import subprocess
 import time
@@ -81,6 +82,85 @@ def _same_item(left: dict, right: dict) -> bool:
     return left.get("kind") == right.get("kind") and left.get("number") == right.get("number")
 
 
+def _valid_item(value) -> bool:
+    return (
+        isinstance(value, dict)
+        and value.get("kind") in ("pr", "issue")
+        and type(value.get("number")) is int
+        and value["number"] >= 1
+    )
+
+
+def _valid_timestamp(value) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _validate_breakers(data: dict) -> None:
+    """Reject persisted rows whose values cannot support safe gate or resume decisions."""
+    for key, row in data["breakers"].items():
+        if (
+            not isinstance(row, dict)
+            or not isinstance(key, str)
+            or row.get("key") != key
+            or not isinstance(row.get("stage"), str)
+            or type(row.get("broken")) is not bool
+        ):
+            raise RuntimeError("stage failure state has an invalid shape")
+
+        for field in (
+            "last_failure_at",
+            "broken_at",
+            "cleared_at",
+            "next_retry_at",
+            "probe_started_at",
+            "notification_sent_at",
+        ):
+            value = row.get(field)
+            if value is not None and not _valid_timestamp(value):
+                raise RuntimeError("stage failure state has an invalid shape")
+
+        affected = row.get("affected_items", [])
+        if not isinstance(affected, list) or any(not _valid_item(item) for item in affected):
+            raise RuntimeError("stage failure state has an invalid shape")
+        probe = row.get("probe_item")
+        if probe is not None and not _valid_item(probe):
+            raise RuntimeError("stage failure state has an invalid shape")
+        if row.get("broken") is True and (
+            row.get("cleared_at") is not None
+            or not isinstance(row.get("affected_items"), list)
+            or not _valid_item(probe)
+            or not _valid_timestamp(row.get("next_retry_at"))
+        ):
+            raise RuntimeError("stage failure state has an invalid shape")
+
+        run_id = row.get("probe_run_id")
+        if run_id is not None and not isinstance(run_id, str):
+            raise RuntimeError("stage failure state has an invalid shape")
+        if (run_id is None) != (row.get("probe_started_at") is None):
+            raise RuntimeError("stage failure state has an invalid shape")
+        events = row.get("events", [])
+        if not isinstance(events, list) or any(
+            not isinstance(event, dict)
+            or not _valid_item(event)
+            or not _valid_timestamp(event.get("at"))
+            or not isinstance(event.get("status"), str)
+            for event in events
+        ):
+            raise RuntimeError("stage failure state has an invalid shape")
+        attempt = row.get("notification_attempt")
+        if attempt is not None and (
+            not isinstance(attempt, dict)
+            or not _valid_timestamp(attempt.get("at"))
+            or not isinstance(attempt.get("id"), str)
+        ):
+            raise RuntimeError("stage failure state has an invalid shape")
+
+
 def _active_for_stage(data: dict, stage: str) -> list[dict]:
     return [
         row
@@ -112,6 +192,7 @@ def record_failure(
     delay = max(0, int(retry_delay_seconds))
     result = {}
     with _locked(work) as data:
+        _validate_breakers(data)
         breakers = data["breakers"]
         active = _active_for_stage(data, stage)
         if active:
@@ -181,6 +262,7 @@ def clear_stage(work: Path | str, stage: str, *, now: float | None = None) -> li
     cleared = []
     changed = False
     with _locked(work) as data:
+        _validate_breakers(data)
         for key, row in list(data["breakers"].items()):
             if not isinstance(row, dict) or row.get("stage") != stage:
                 continue
@@ -214,6 +296,7 @@ def gate(
     if not _path(work).exists():
         return None
     with _locked(work) as data:
+        _validate_breakers(data)
         active = _active_for_stage(data, stage)
         if not active:
             return None
@@ -259,6 +342,7 @@ def resume_decision(
     if not _path(work).exists():
         return {"allowed": True, "cleared": False, "probe": False}
     with _locked(work) as data:
+        _validate_breakers(data)
         breakers = data["breakers"]
         referenced = breakers.get(key) if isinstance(key, str) else None
         if waiting_status and isinstance(referenced, dict) and referenced.get("cleared_at") is not None:
@@ -303,6 +387,7 @@ def manual_retry(work: Path | str, key: str, *, now: float | None = None) -> dic
     if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{16}", key):
         raise ValueError("stage failure key must be 16 lowercase hexadecimal characters")
     with _locked(work) as data:
+        _validate_breakers(data)
         row = data["breakers"].get(key)
         if not isinstance(row, dict) or row.get("broken") is not True:
             raise ValueError("no active broken stage has that key")
@@ -320,9 +405,20 @@ def summaries(work: Path | str, *, now: float | None = None) -> list[dict]:
     changed = False
     with _locked(work) as data:
         for key, row in list(data["breakers"].items()):
-            if not isinstance(row, dict):
-                del data["breakers"][key]
-                changed = True
+            try:
+                _validate_breakers({"breakers": {key: row}})
+            except RuntimeError:
+                stage = row.get("stage") if isinstance(row, dict) else None
+                result.append(
+                    {
+                        "stage": stage if isinstance(stage, str) and stage else "unknown",
+                        "reason_display": "breaker state is unreadable; affected items remain parked",
+                        "affected_items": [],
+                        "probe_item": {},
+                        "next_retry_at": None,
+                        "state_invalid": True,
+                    }
+                )
                 continue
             cleared_at = row.get("cleared_at")
             if isinstance(cleared_at, (int, float)) and stamp - cleared_at > WINDOW_SECONDS:
@@ -331,8 +427,6 @@ def summaries(work: Path | str, *, now: float | None = None) -> list[dict]:
                 continue
             if row.get("broken") is True:
                 summary = dict(row)
-                if not isinstance(summary.get("affected_items"), list):
-                    summary["affected_items"] = []
                 result.append(summary)
         if changed:
             _save(work, data)
@@ -344,6 +438,7 @@ def notify_once(work: Path | str, key: str, command: list[str], runner, *, now: 
     stamp = time.time() if now is None else float(now)
     token = uuid.uuid4().hex
     with _locked(work) as data:
+        _validate_breakers(data)
         row = data["breakers"].get(key)
         if not isinstance(row, dict) or row.get("broken") is not True:
             return "cleared"
