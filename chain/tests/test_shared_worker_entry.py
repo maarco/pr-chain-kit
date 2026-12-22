@@ -79,7 +79,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
     def _patched_cli(self, script: str, timeout: int = 12, *, runner_config=None,
                      credentials=(), executable="/usr/bin/python3"):
         pc = self.pc
-        cfg = SimpleNamespace(
+        cfg = SimpleNamespace(ui_frontend_dir="", 
             runner=runner_config or {"type": "local"},
             supervised_controls=False,
             recover_runs=False,
