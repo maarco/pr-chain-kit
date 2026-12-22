@@ -176,8 +176,8 @@ def load_manifest(path):
     if not isinstance(limits, dict):
         raise TypeError("workflow.limits must be an object")
     required_limits = read_object(Path(__file__).with_name("flow.json"))["limits"]
-    if missing := required_limits.keys() - limits.keys():
-        raise ValueError(f"workflow.limits is missing: {', '.join(sorted(missing))}")
+    for name in required_limits.keys() - limits.keys():
+        limits[name] = required_limits[name]
     for name, entry in limits.items():
         value = entry.get("value") if isinstance(entry, dict) else None
         if not is_finite_number(value) or (value < 0 and value != -1):
