@@ -457,6 +457,9 @@ nohup pr-chain loop >> "<work>/logs/loop.log" 2>&1 &
 nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
 
+When a `STOP` request is active, the Board shows **Resume Loop** while the loop is running. It clears `STOP` so the
+current loop can continue; when the loop is stopped, **Start Loop** clears the request and starts a new loop.
+
 - The board binds directly to its configured address without resolving a fully qualified hostname at startup.
 - Board writes accept `127.0.0.1:<board port>` by default. For a proxy or VPN, add each external
   authority (hostname or IP address and port as sent in the HTTP `Host` header) to `allowed_hosts` in `pr-chain.toml`,
