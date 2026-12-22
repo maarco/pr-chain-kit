@@ -332,6 +332,7 @@ and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This mani
 `models`, `prompts`, `github`, `approval`, `environments` and `security`
 sections relative to the manifest. Model profiles define all nine roles, including
 escalation. The board and CLI load prompts from the same referenced Markdown files.
+Existing manifests can omit prompt files added in later kit releases.
 Workflow limit values must be finite supported numbers (or `-1` where unlimited); oversized JSON integers are rejected as configuration errors.
 The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 

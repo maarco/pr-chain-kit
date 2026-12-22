@@ -187,9 +187,6 @@ def load_manifest(path):
     templates = sections["prompts"].get("templates")
     if not isinstance(templates, dict) or not templates:
         raise ValueError("prompts.templates must name the prompt files")
-    required = {p.stem for p in Path(__file__).with_name("prompts").glob("*.md")} - {"issue-preflight"}
-    if missing := required - templates.keys():
-        raise ValueError(f"prompts.templates is missing: {', '.join(sorted(missing))}")
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) for name in templates):
         raise ValueError("prompt names must contain only lowercase letters, digits and hyphens")
     if "issue-preflight" in templates and "shared_build" in flow.get("nodes", {}):
