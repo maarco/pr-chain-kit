@@ -2253,7 +2253,8 @@ def allow_runs(n, body):
         return 200, {"saved": f"{saved}, but the {chain.NEEDS_PERSON_LABEL} label is still on: {str(e)[:160]}; remove it on GitHub"}
     gh_cache.pop(f"pr:{n}", None)
     gh_save()
-    return 200, {"saved": f"{saved}; the {chain.NEEDS_PERSON_LABEL} label is off and the next lap starts it"}
+    return 200, {"saved": f"{saved}; the {chain.NEEDS_PERSON_LABEL} label is off; the next scheduled lap restarts the PR "
+                          "once GitHub shows the label removed after the park"}
 
 
 
@@ -2283,7 +2284,7 @@ def reset_retries(n, body):
         chain.set_state(n, retries=retries, chain_label="", chain_label_pending="")
     gh_cache.pop(f"pr:{n}", None)
     gh_save()
-    return 200, {"saved": "Retries reset for this head; the next lap can start it again"}
+    return 200, {"saved": "Retries reset for this head; the next scheduled lap can start it again"}
 
 
 def issue_chain(n):

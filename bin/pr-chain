@@ -1030,6 +1030,40 @@ def stage_failure_status_lines():
     return lines
 
 
+def last_end(pr):
+    """The ledger row of this PR's latest finished run plus "at" (its time in epoch seconds), or {}. Read from the ledger
+    because a stopped run releases its claim, and later writes move STATE.json's time (#640). Raises when unreadable."""
+    for line in reversed(LEDGER.read_text().splitlines()):
+        if 'end"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") in ("end", "shared-end") and str(row.get("pr")) == str(pr):
+            return dict(row, at=time.mktime(time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")))
+    return {}
+
+
+def label_events(pr):
+    """(event, epoch seconds) for each chain/needs-person event on one PR, oldest first, from the issue timeline (#640).
+    Raises on any failure: a timeline that cannot be read is never a release."""
+    from datetime import datetime, timezone
+
+    r = sh("gh", "api", f"repos/{REPO}/issues/{pr}/events", "--paginate", "--jq",
+           '.[] | select(.event == "labeled" or .event == "unlabeled") | [.event, .label.name, .created_at] | @tsv')
+    if r.returncode != 0:
+        raise RuntimeError(f"issue timeline unreadable: {(r.stderr or r.stdout)[:120]}")
+    events = []
+    for line in r.stdout.splitlines():
+        kind, name, created = line.split("\t")
+        if name == NEEDS_PERSON_LABEL:
+            at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+            events.append((kind, at))
+    return events
+
+
+AGENT_CAP_WHY = "total agent-run cap reached"  # NEEDS-PERSON reason at the agent-run cap; releases read it (#640)
 RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
 
 
@@ -1069,7 +1103,7 @@ def cap_stop(pr):
     if runs < cap:
         return None
     findings = repeated_findings(pr)
-    why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+    why = (f"{AGENT_CAP_WHY} ({runs} of {cap:g} across all runs and heads); "
            f"repeated findings: {'; '.join(findings) if findings else 'none recorded'}")
     ceiling = LIM["agent_runs_ceiling"]
     if runs >= ceiling:
@@ -2277,6 +2311,8 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             workspace_writable=shared_workspace_writable(role, profile, report_only),
             network=worker_network, model_credentials=credential_names,
             backend=runner_type if runner_type in ("host", "container") else "bwrap",
+            dependency_dir=f"{CFG.ui_frontend_dir}/node_modules" if CFG.ui_frontend_dir else None,
+            dependency_copies=WORK / "frontend-deps" / "worker-copies",
             allow_untracked=checkpoint.get("allow_untracked", ()),
             exclusions=checkpoint.get("exclusions", ()),
             max_file_bytes=int(checkpoint.get("max_file_bytes", 8 * 1024 * 1024)),
@@ -6086,7 +6122,7 @@ def _shared_batch_open_members(authority, batch):
             if record.pending_effect:
                 from shared_publisher import reconcile_pending_publication
 
-                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"]):
+                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"], resend=not DRY):
                     raise RuntimeError("pending shared effect is not confirmed")
                 snapshot = authority.read(resource)
                 if snapshot is None:
