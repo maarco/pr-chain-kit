@@ -1,9 +1,7 @@
 """README must explain the commands that start the issue path (#573)."""
 import io
-import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -26,9 +24,6 @@ def test_issue_path_guard_rejects_removed_cli_subcommands():
         archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             bundle.extractall(root, filter="data")
-        shutil.copyfile(source / "chain/tests/test_docs_claims_issue_path.py",
-                        root / "chain/tests/test_docs_claims_issue_path.py")
-
         cli_path = root / "bin/pr-chain"
         cli = cli_path.read_text()
         commands = 'for name in ("run", "auto", "land", "issue", "scout", "resume"):'
@@ -39,11 +34,10 @@ def test_issue_path_guard_rejects_removed_cli_subcommands():
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
         result = subprocess.run(
-            [sys.executable, "-B", str(root / "chain/tests/test_docs_claims_issue_path.py")],
+            [sys.executable, "-B", str(root / "chain/tests/test_docs_claims.py")],
             cwd=root,
             text=True,
             capture_output=True,
-            env={**os.environ, "PR_CHAIN_DOCS_CLAIMS_NO_MUTATION": "1"},
             check=False,
         )
         assert result.returncode != 0 and "README issue commands match CLI" in result.stdout, (
@@ -51,5 +45,5 @@ def test_issue_path_guard_rejects_removed_cli_subcommands():
         )
 
 
-if __name__ == "__main__" and not os.environ.get("PR_CHAIN_DOCS_CLAIMS_NO_MUTATION"):
+if __name__ == "__main__":
     test_issue_path_guard_rejects_removed_cli_subcommands()
