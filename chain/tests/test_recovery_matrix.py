@@ -79,6 +79,11 @@ def _unresolved(ref):
 
 
 class RecoveryMatrix(unittest.TestCase):
+    def test_error_has_a_real_program_recovery_proof(self):
+        reach, recover = RECOVERY["ERROR"]
+        self.assertEqual(reach[0], E2E, "ERROR needs a real-program reach case")
+        self.assertEqual(recover[0], E2E, "ERROR needs a real-program recovery case")
+
     def test_every_end_state_has_exactly_one_row(self):
         rows = [set(RECOVERY), set(EXIT), set(GAPS), set(UNUSED)]
         for i, first in enumerate(rows):
