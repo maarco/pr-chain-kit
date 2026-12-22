@@ -458,7 +458,7 @@ class SharedCheckpointTest(unittest.TestCase):
     def test_secret_like_content_oversize_file_and_escaping_symlink_are_rejected(self):
         repo = make_repo(self.tmp / "repo")
         (repo / "plain.txt").write_text(
-            "github_pat_" + "x" * 45 + "\n", encoding="utf-8"
+            "github_pat_" + "xY2" * 15 + "\n", encoding="utf-8"
         )
         with self.assertRaisesRegex(CheckpointPolicyError, "secret-like"):
             capture(repo, self.resource)
