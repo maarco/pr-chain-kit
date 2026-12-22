@@ -1,5 +1,6 @@
 """Shared intake chooses among available resources before starting workers."""
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -85,13 +86,15 @@ class SharedIntakeTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.prs, self.issues, self.claims = [], [], {}
+        self.bodies = {}
         self.pc = SimpleNamespace(
             REPO="sample/example", BLOCK_LABELS=set(), CFG=SimpleNamespace(branch="main"),
             is_our_author=lambda _: True, exclusion=lambda *_: None, batch_pr_reason=lambda *_: None, state_path=lambda n: self.root / str(n),
             excluded_issues=dict, build_history=dict, local_issue_work=lambda *args, **kwargs: None,
             local_issue_reconsiderable=lambda number: False,
             linked_issues=lambda pr: pr.get("links", []), NO_BUILD=self.root / "NO-BUILD",
-            gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues),
+            gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues, get=self.get_issue),
+            log=lambda message: None,
         )
         self.pc.STOPFILE = self.root / "STOP"
         self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
@@ -105,6 +108,97 @@ class SharedIntakeTest(unittest.TestCase):
         state = SimpleNamespace(enabled=True, workflow={"nodes": nodes}, authority=self.authority, selected=None,
                                 config={}, verification_delay=10)
         self.ctx = SimpleNamespace(pc=self.pc, shared=state, external_entry="auto", external_context={}, node="shared_select")
+
+    def get_issue(self, path, **kw):
+        return {"body": self.bodies.get(int(path.rsplit("/", 1)[1]), "## Steps to reproduce\n1. run it")}
+
+    def test_bug_without_reproduction_steps_is_passed_over_until_it_has_them(self):
+        self.add_issue(1, "ready", "bug")
+        self.add_issue(2, "ready", "bug")
+        self.bodies[1] = "It breaks sometimes. ## Evidence\nA log line."
+        for body in ("## Steps to reproduce\n1. x", "### Reproduce\n`cmd`", "Repro: run `cmd`",
+                     "- Exact reproduction: run `cmd`", "<!-- main-red:" + "a" * 40 + " -->",
+                     "## Root cause\nThe lock is read twice.", "## Cause\nx", "Root cause: x"):
+            self.bodies[2] = body
+            self.assertEqual(shared_steps._choose(self.ctx)["number"], 2, body)
+        self.bodies[1] = "Repro: run `cmd`"
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+
+    def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
+        self.add_issue(1, "ready")
+        self.bodies[1] = "Add concurrency tests."
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.issues.clear()
+        self.add_issue(3, "ready", "bug")
+        self.bodies[3] = "no steps"
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.ctx.external_entry, self.ctx.external_context = "issue", {"requested_issue": 3}
+        self.ctx.pr = None
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
+
+    def test_updated_bug_description_is_seen_on_the_next_selector_pass(self):
+        import github
+
+        responses = iter(("No details yet.", "Repro: run the command."))
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            body = next(responses)
+            payload = json.dumps({"body": body})
+            output = f'HTTP/2.0 200 OK\r\nETag: "{len(calls)}"\r\n\r\n{payload}'
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+        with patch.object(github, "login_for", return_value="fixture"), patch.object(
+            github, "run", side_effect=fake_run
+        ):
+            client = github.Client(self.pc.REPO, self.root, env={})
+            client.dry = False
+            self.pc.gh_client = lambda: client
+            issue = {"number": 34, "labels": [{"name": "bug"}]}
+
+            self.assertFalse(shared_steps._has_repro(self.ctx, issue))
+            self.assertTrue(shared_steps._has_repro(self.ctx, issue))
+            self.assertEqual(len(calls), 2)
+
+    def test_long_bug_description_does_not_stall_automatic_selection(self):
+        root = Path(__file__).resolve().parents[2]
+        script = f"""
+import sys
+sys.path.insert(0, {str(root / 'chain')!r})
+from types import SimpleNamespace
+from chain.shared_steps import _has_repro
+body = "\\n" * 4000 + "No reproduction steps or named cause."
+ctx = SimpleNamespace(pc=SimpleNamespace(
+    REPO="sample/example",
+    gh_client=lambda: SimpleNamespace(get=lambda *args, **kwargs: {{"body": body}}),
+    log=lambda message: None,
+))
+assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
+"""
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", script], cwd=root, capture_output=True, text=True, timeout=3,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("a long bug description stalled automatic selection")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_handoff_retry_bug_waits_for_reproduction_details(self):
+        _, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready", "bug")
+        self.bodies[34] = "No reproduction steps or named cause."
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+            self.assertNotEqual(selected and selected["kind"], "issue")
+            self.bodies[34] = "Repro: run `cmd`."
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["number"], 34)
+        self.assertTrue(selected["handoff_retry"])
 
     def add_issue(self, n, *labels):
         self.issues.append({"number": n, "labels": list(labels)})
