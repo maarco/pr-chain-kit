@@ -429,7 +429,8 @@ def _reconcile_pending_effect(ctx, snapshot):
     authority = _authority(ctx)
     try:
         from shared_publisher import reconcile_pending_publication
-        if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {})):
+        if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {}),
+                                             resend=not _read_only_observer(ctx)):
             return False
         latest = authority.read(snapshot.record.resource)
         if latest is None or latest.record.generation != snapshot.record.generation:
