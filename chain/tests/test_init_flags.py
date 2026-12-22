@@ -108,6 +108,17 @@ def main():
         assert r.returncode == 0, r.stdout + r.stderr
         settings = json.loads((config / "settings.json").read_text())
         assert settings["repo"]["slug"] == "owner/project" and settings["accounts"]["trusted"] == ["alice"], settings
+
+        (base / "e").mkdir()
+        env, repo, config = setup(base / "e")
+        checkout = base / "e" / "🚀 checkout"
+        checkout.mkdir()
+        r = init(env, repo, "--yes", "--repo", "owner/project", "--checkout", str(checkout),
+                 "--default-branch", "trunk", "--author", "alice", "--approver", "review-bot",
+                 "--checks", "ci/tests")
+        assert r.returncode == 0, r.stdout + r.stderr
+        settings = json.loads((config / "settings.json").read_text())
+        assert settings["repo"]["checkout"] == str(checkout), settings["repo"]
     print("init flags: detect, --yes, refusals and detected defaults: ok")
 
 
