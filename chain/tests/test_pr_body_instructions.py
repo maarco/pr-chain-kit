@@ -231,6 +231,55 @@ def main():
             False,
             "a Fix brief inside a list HTML comment passed the gate",
         ),
+        (
+            (
+                "Preamble <!-- inline marker in this paragraph\n\n"
+                "## Fix brief\nRoot cause: visible behavior\n"
+                "Regression test: test_example.py\n\n"
+                "This is another paragraph with literal marker -->\n"
+            ),
+            True,
+            "an inline comment crossed a blank paragraph boundary",
+        ),
+        (
+            (
+                "## Fix brief <!-- marker inside the heading\n"
+                "Root cause: visible behavior\n"
+                "Regression test: test_example.py\n"
+                "This is another line with literal marker -->\n"
+            ),
+            True,
+            "an inline comment crossed an ATX heading boundary",
+        ),
+        (
+            (
+                "> Preamble <!-- inline marker in this quote paragraph\n\n"
+                "## Fix brief\nRoot cause: visible behavior\n"
+                "Regression test: test_example.py\n\n"
+                "This is outside the quote: -->\n"
+            ),
+            True,
+            "an inline comment crossed a blockquote boundary",
+        ),
+        (
+            (
+                "- Preamble <!-- inline marker in this list paragraph\n\n"
+                "## Fix brief\nRoot cause: visible behavior\n"
+                "Regression test: test_example.py\n\n"
+                "This is outside the list: -->\n"
+            ),
+            True,
+            "an inline comment crossed a list boundary",
+        ),
+        (
+            (
+                "## Fix brief\nVisible context <!-- an active comment\n"
+                "Root cause: hidden behavior\n"
+                "Regression test: hidden_test.py -->\n"
+            ),
+            False,
+            "a Fix brief inside a same-paragraph inline comment passed the gate",
+        ),
     )
     for example, expected, message in comment_scope_examples:
         assert dod._has_fix_brief(example) is expected, message
