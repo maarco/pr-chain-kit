@@ -405,7 +405,7 @@ def project_rows(rows):
                 started_issues.add(issue)
             else:
                 started_issues.discard(issue)
-        if row.get("stage") == "end" and pr is not None:
+        if row.get("stage") in ("end", "shared-end") and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
         if key and row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
             review_fails.add(key)
