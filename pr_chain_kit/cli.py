@@ -221,7 +221,8 @@ def init(args):
     default_checks = json.dumps(found["checks"]) if found["checks"] else ""
     if opts.yes:
         slug, checkout, author = found["repo"], found["checkout"], found["author"]
-        merger, check_input = opts.approver or "", opts.checks if opts.checks is not None else default_checks
+        merger = opts.approver or ""
+        check_input = opts.checks.strip() if opts.checks is not None else default_checks
         need = [flag for flag, value in (("--repo owner/name", slug), ("--checkout PATH", checkout),
                                          ("--default-branch BRANCH", found["default_branch"]), ("--author ACCOUNT", author),
                                          ("--approver ACCOUNT", merger), ("--checks NAMES", check_input)) if not value]
