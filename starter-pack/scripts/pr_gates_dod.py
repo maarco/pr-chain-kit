@@ -515,6 +515,7 @@ def _strip_container_code(text: str) -> str:
     visible: list[str] = []
     fence_state: tuple[str, int, int, int] | None = None
     html_state: tuple[int, int] | None = None
+    comment_state: tuple[int, int] | None = None
     indent_state: int | None = None
     for raw_line in text.splitlines(keepends=True):
         has_newline = raw_line.endswith("\n")
@@ -524,6 +525,38 @@ def _strip_container_code(text: str) -> str:
         while match := re.match(r"^ {0,3}>[ \t]?", content):
             quote_depth += 1
             content = content[match.end() :]
+
+        if comment_state is not None:
+            expected_quote_depth, list_indent = comment_state
+            if quote_depth < expected_quote_depth:
+                comment_state = None
+            else:
+                comment_content = line
+                for _ in range(expected_quote_depth):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", comment_content)
+                    if quote_prefix is None:
+                        break
+                    comment_content = comment_content[quote_prefix.end() :]
+                if not comment_content.strip():
+                    visible.append("\n" if has_newline else "")
+                    continue
+                consumed = 0
+                offset = 0
+                while offset < len(comment_content) and consumed < list_indent:
+                    if comment_content[offset] == " ":
+                        consumed += 1
+                    elif comment_content[offset] == "\t":
+                        consumed += 4 - consumed % 4
+                    else:
+                        break
+                    offset += 1
+                if consumed < list_indent:
+                    comment_state = None
+                else:
+                    if "-->" in comment_content[offset:]:
+                        comment_state = None
+                    visible.append("\n" if has_newline else "")
+                    continue
 
         if indent_state is not None:
             if quote_depth < indent_state:
@@ -635,8 +668,14 @@ def _strip_container_code(text: str) -> str:
                 + len(list_match.group(3).expandtabs(4))
             )
             content = list_match.group(4)
+        comment = re.match(r"^ {0,3}<!--", content) if quote_depth or list_match else None
+        if comment and "-->" not in content[comment.end() :]:
+            comment_state = (quote_depth, list_indent)
+            visible.append("\n" if has_newline else "")
+            continue
+        if list_match and not comment:
             html = re.match(
-                r"^ {0,3}(?:<!--|<\?|<![A-Z]|<!\[CDATA\[|</?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$))",
+                r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$))",
                 content,
             )
             if html:
@@ -701,7 +740,15 @@ def _strip_inline_code_and_comments(text: str) -> str:
                 cursor = comment_start + len("<!--")
                 continue
             comment_end = text.find("-->", comment_start + len("<!--"))
-            end = len(text) if comment_end < 0 else comment_end + len("-->")
+            if comment_end < 0:
+                line_start = text.rfind("\n", 0, comment_start) + 1
+                line_prefix = text[line_start:comment_start].strip()
+                if line_prefix and not re.fullmatch(r"\\+", line_prefix):
+                    cursor = comment_start + len("<!--")
+                    continue
+                end = len(text)
+            else:
+                end = comment_end + len("-->")
             mask(comment_start, end)
             cursor = end
             run_index = bisect_right(run_starts, end - 1)
@@ -749,6 +796,7 @@ def _has_fix_brief(text: str) -> bool:
         r"(?:^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$|\Z))|"
         r"(?P<indented>(?:^ {0,3}\t|^ {4,})[^\n]*(?:\n|\Z)"
         r"(?:(?:^ {0,3}\t|^ {4,}|^[ \t]*$)[^\n]*(?:\n|\Z))*)|"
+        r"(?P<html_comment>^ {0,3}<!--.*?(?:-->|\Z))|"
         r"(?P<raw_html>(?is:^ {0,3}<(?P<html_tag>script|pre|style|textarea)\b[^>]*>"
         r".*?(?:</(?P=html_tag)\s*>|\Z)))|"
         r"(?P<block_html>(?m:^ {0,3}(?:"
