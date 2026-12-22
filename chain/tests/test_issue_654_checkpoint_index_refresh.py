@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,7 @@ class CheckpointIndexRefreshTests(unittest.TestCase):
         git(self.repo, "config", "user.email", "test@example.invalid")
         for name in ("package.json", "one.txt", "two.txt"):
             (self.repo / name).write_text(f"{name}\n", encoding="utf-8")
+        (self.repo / "large.bin").write_bytes(b"x" * 500)
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "base")
         (self.repo / "package.json").write_text("build stamp\n", encoding="utf-8")
@@ -39,8 +41,8 @@ class CheckpointIndexRefreshTests(unittest.TestCase):
         self.restored = self.root / "restored"
         restore_checkpoint(self.repo, first.commit_oid, self.restored, **RUN)
 
-    def capture(self, worktree: Path):
-        return capture_checkpoint(worktree, stage="ui_review", config_version="1", **RUN)
+    def capture(self, worktree: Path, **limits):
+        return capture_checkpoint(worktree, stage="ui_review", config_version="1", **RUN, **limits)
 
     def test_a_restored_checkpoint_is_captured_again_without_writing_the_index(self):
         index = Path(git(self.restored, "rev-parse", "--path-format=absolute", "--git-path", "index"))
@@ -48,6 +50,12 @@ class CheckpointIndexRefreshTests(unittest.TestCase):
         again = self.capture(self.restored)
         self.assertEqual(index.read_bytes(), before)
         self.assertEqual(git(self.repo, "show", f"{again.commit_oid}:working/package.json"), "build stamp")
+
+    def test_an_unchanged_file_with_a_stale_timestamp_is_not_a_change(self):
+        limits = {"max_file_bytes": 100, "max_total_bytes": 1000}  # large.bin is over the limit, and nobody changed it
+        self.capture(self.restored, **limits)
+        os.utime(self.repo / "large.bin", (1, 1))
+        self.capture(self.repo, **limits)
 
     def test_an_index_change_by_another_process_is_still_refused(self):
         real = shared_checkpoint._fingerprint
