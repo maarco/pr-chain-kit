@@ -243,6 +243,31 @@ class ReleaseRestartTest(unittest.TestCase):
         self.assertEqual(self.select("auto", held), "pr", "the scheduled lap restarts it")
         self.assertEqual(steps.start_run(self.ctx, None), "ok")
 
+    def test_policy_hold_release_resets_per_run_counters(self):
+        save_state(
+            status="POLICY-HOLD",
+            why=POLICY_WHY,
+            head=HEAD,
+            chain_label=LABEL,
+            retries={HEAD: 2},
+            rest_total=3,
+            rests={HEAD: 2},
+            redesigns=1,
+            stuck_lifts=2,
+            stuck_head=HEAD,
+        )
+        self.ctx = self.ctx_for("auto")
+        self.ctx.prev = load_state()
+        self.ctx.first_head = HEAD
+        self.assertEqual(steps.lift_or_release(self.ctx, None), "ok")
+        state = load_state()
+        self.assertEqual(state["retries"], {})
+        self.assertEqual(state["rest_total"], 0)
+        self.assertEqual(state["rests"], {})
+        self.assertEqual(state["redesigns"], 0)
+        self.assertEqual(state["stuck_lifts"], 0)
+        self.assertEqual(state["stuck_head"], "")
+
     def test_policy_hold_restarts_on_a_new_head(self):
         save_state(status="POLICY-HOLD", why=POLICY_WHY, head=HEAD, chain_label=LABEL)
         self.gh.applied(PARKED - 600)
