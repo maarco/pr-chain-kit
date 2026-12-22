@@ -18,9 +18,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from chain.shared_worker import (  # noqa: E402
-    _container_supervisor,
-    _hold_folder,
-    _sweep_dead_workers,
     isolated_command,
 )
 
@@ -41,7 +38,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
     def worker(self):
         return isolated_command(["true"], self.workspace, backend="host")
 
-    def test_killed_controller_root_is_removed(self):
+    def test_00_killed_controller_root_is_removed(self):
         code = ("import sys; from chain.shared_worker import isolated_command; "
                 "w = isolated_command(['true'], sys.argv[1], backend='host'); "
                 "print(w.root, flush=True); sys.stdin.read()")
@@ -65,6 +62,8 @@ class DeadWorkerFoldersTest(unittest.TestCase):
                 self.assertTrue(live.root.is_dir())
 
     def test_folder_held_only_by_the_supervisor_survives(self):
+        from chain.shared_worker import _container_supervisor, _hold_folder, _sweep_dead_workers
+
         root = self.tmp / "pr-chain-worker-orphan"
         root.mkdir()
         _hold_folder(root).close()  # the controller is gone
@@ -110,6 +109,18 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         with self.worker():
             self.assertTrue(link.is_symlink())
             self.assertTrue((target / "keep").is_file())
+
+    def test_recent_nested_legacy_write_keeps_root(self):
+        root = self.tmp / "pr-chain-worker-legacy"
+        output = root / "workspace" / "results.txt"
+        output.parent.mkdir(parents=True)
+        output.write_text("started", encoding="utf-8")
+        old = time.time() - 25 * 60 * 60
+        os.utime(root, (old, old))
+        os.utime(output.parent, (old, old))
+        output.write_text("worker still running", encoding="utf-8")
+        with self.worker():
+            self.assertTrue(root.is_dir(), "recent worker output was deleted with its no-lock root")
 
 
 if __name__ == "__main__":
