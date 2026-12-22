@@ -632,7 +632,7 @@ def _has_fix_brief(text: str) -> bool:
         r"menuitem|meta|noframes|ol|optgroup|option|p|param|section|source|summary|table|"
         r"tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t/>])"
         r"(?:[ \t]+[^>\n]*)?[ \t]*/?>|<\?|<![A-Z]|<!\[CDATA\[)[^\n]*"
-        r"|</?[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[^>\n]*)?[ \t]*/?>[ \t]*)"
+        r"|(?P<generic_html_tag></?[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[^>\n]*)?[ \t]*/?>)[ \t]*)"
         r"(?:\n(?:(?!^[ \t]*$)[^\n]*(?:\n|\Z))*)?))|"
         r"(?<!`)(?P<ticks>`+)(?:(?!(?P=ticks)).)*?(?<!`)(?P=ticks)(?!`)|"
         r"(?P<comment><!--.*?(?:-->|\Z))"
@@ -641,6 +641,32 @@ def _has_fix_brief(text: str) -> bool:
     cursor = 0
     scan = 0
     while match := syntax.search(text, scan):
+        generic_html_tag = match.group("generic_html_tag")
+        if generic_html_tag:
+            line_start = text.rfind("\n", 0, match.start("generic_html_tag")) + 1
+            previous_lines = text[:line_start].splitlines()
+            context_line = previous_lines[-1] if previous_lines else ""
+            while context_line:
+                quote = re.match(r"^ {0,3}>[ \t]?", context_line)
+                if quote:
+                    context_line = context_line[quote.end() :]
+                    continue
+                list_item = re.match(r"^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(.*)$", context_line)
+                if list_item:
+                    context_line = list_item.group(4)
+                    continue
+                break
+            context_line_starts_block = bool(
+                re.match(
+                    r"^(?: {4,}| {0,3}\t| {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|<!--|<\?|<![A-Z]|<!\[CDATA\[))",
+                    context_line,
+                )
+                or re.match(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$", context_line)
+                or re.match(r"^ {0,3}(?:=+|-+)[ \t]*$", context_line)
+            )
+            if context_line.strip() and not context_line_starts_block:
+                scan = match.end("generic_html_tag")
+                continue
         ticks = match.group("ticks")
         is_comment = match.group("comment") is not None
         delimiter_length = len(ticks) if ticks else len("<!--") if is_comment else 0
