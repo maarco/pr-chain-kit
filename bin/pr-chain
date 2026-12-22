@@ -1002,7 +1002,11 @@ def stage_failure_ended(ctx, status):
 
 
 def stage_failure_resume_decision(kind, number, state=None):
-    return stage_failures.resume_decision(WORK, kind, number, state)
+    try:
+        return stage_failures.resume_decision(WORK, kind, number, state)
+    except RuntimeError as exc:
+        log(f"{exc}; {kind} #{number} remains parked until breaker state is readable")
+        return {"allowed": False, "cleared": False, "probe": False}
 
 
 def retry_stage_failure(key):
