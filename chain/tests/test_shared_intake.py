@@ -982,6 +982,61 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
         self.authority.acquire.assert_not_called()
 
+    def test_simultaneous_auto_selectors_scan_past_claimed_prs(self):
+        for number in (1, 2, 3):
+            self.add_pr(number, "low")
+        self.pc.NO_BUILD.touch()
+        workers = [
+            SimpleNamespace(
+                pc=self.pc,
+                shared=SimpleNamespace(**vars(self.ctx.shared)),
+                external_entry="auto",
+                external_context={},
+                node="shared_select",
+            )
+            for _ in range(3)
+        ]
+        choices = [shared_steps._choose(worker) for worker in workers]
+        self.assertEqual([choice["number"] for choice in choices], [1, 1, 1])
+
+        claimed = []
+        for worker, choice in zip(workers, choices):
+            with patch.object(shared_steps, "_register_environment"), patch.object(
+                shared_steps, "_choose", return_value=choice
+            ):
+                self.assertEqual(shared_steps.shared_select(worker, {}), "pr")
+            number = worker.shared.selected["number"]
+            self.assertNotIn(number, claimed)
+            claimed.append(number)
+            self.occupy(ResourceKind.PR, number)
+
+        self.assertEqual(claimed, [1, 2, 3])
+
+    def test_auto_selector_keeps_claim_read_errors_on_fallback(self):
+        self.add_pr(1, "low")
+        self.add_pr(2, "low")
+        self.pc.NO_BUILD.touch()
+        reads = {}
+
+        def read_claim(resource):
+            number = resource.number
+            reads[number] = reads.get(number, 0) + 1
+            if number == 1 and reads[number] == 2:
+                return SimpleNamespace(record=SimpleNamespace(
+                    lifecycle=ClaimLifecycle.WORKING, pending_effect=None, linked_resources=()
+                ))
+            if number == 2:
+                raise OSError("claim store unavailable")
+            return None
+
+        self.authority.read.side_effect = read_claim
+        with patch.object(shared_steps, "_register_environment"):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "error")
+        self.assertEqual(reads, {1: 2, 2: 1})
+        self.assertIn("cannot read shared pr ownership", self.ctx.why)
+
     def test_pause_at_claim_boundary_retries_selection_and_finds_pr(self):
         self.add_pr(12, "low")
         self.add_issue(2, "ready", "high")
