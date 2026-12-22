@@ -240,7 +240,7 @@ class SniTunnelTest(unittest.TestCase):
                 client.sendall(first_bytes)
                 with contextlib.suppress(OSError):  # a denied tunnel may already be closed; macOS then refuses the shutdown
                     client.shutdown(socket.SHUT_WR)
-                    client.recv(4096)
+                client.recv(4096)
         finally:
             server.shutdown()
             server.server_close()
