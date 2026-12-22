@@ -156,6 +156,28 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         with self.worker():
             self.assertTrue(root.is_dir(), "recent worker output was deleted with its no-lock root")
 
+    def test_active_legacy_root_survives(self):
+        from chain.shared_worker import _sweep_dead_workers
+
+        root = self.tmp / "pr-chain-worker-active-legacy"
+        work = root / "workspace"
+        work.mkdir(parents=True)
+        (work / "input").write_text("worker data", encoding="utf-8")
+        old = time.time() - 25 * 60 * 60
+        for path in (root, work, work / "input"):
+            os.utime(path, (old, old))
+        worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=work)
+
+        def stop_worker():
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=10)
+
+        self.addCleanup(stop_worker)
+        _sweep_dead_workers(self.tmp)
+        self.assertIsNone(worker.poll())
+        self.assertTrue(root.is_dir(), "an active legacy worker lost its idle root")
+
 
 if __name__ == "__main__":
     unittest.main()
