@@ -1,0 +1,162 @@
+{
+  "repo": {
+    "slug": "example/project",
+    "default_branch": "main",
+    "checkout": "~/pr-chain/example/repo",
+    "python": "python3",
+    "import_guard": "",
+    "src_globs": [],
+    "rules_doc": "CONTRIBUTING.md",
+    "run_prefix": []
+  },
+  "accounts": {
+    "authors": [
+      "example-owner",
+      "review-bot"
+    ],
+    "trusted": [
+      "example-owner",
+      "review-bot"
+    ],
+    "merger": "example-owner",
+    "approver_of": {
+      "review-bot": "example-owner",
+      "example-owner": "review-bot"
+    },
+    "checks": [
+      "package",
+      "tests (macos-latest, 3.14)",
+      "tests (ubuntu-latest, 3.14)"
+    ]
+  },
+  "paths": {
+    "work": "~/pr-chain/example/work",
+    "worktree_root": "~/pr-chain/example/wt",
+    "lane_root": "~/pr-chain/example/wt",
+    "board_config": "",
+    "lane_status_dir": null,
+    "train": "~/pr-chain/example/pr-chain-train"
+  },
+  "labels": {
+    "human_approved": "human-approved",
+    "blocked": [
+      "wontfix",
+      "duplicate",
+      "invalid",
+      "question",
+      "status/blocked",
+      "status/needs-info",
+      "status/needs-repro",
+      "status/ready-for-human"
+    ]
+  },
+  "steward": {
+    "interval_hours": 2,
+    "jobs": {
+      "type_labels": "report",
+      "unreproduced": "report",
+      "stuck": "report"
+    },
+    "max_writes_per_pass": 10,
+    "max_model_calls_per_pass": 3,
+    "max_model_calls_per_day": 12,
+    "extra_retries": 1,
+    "extra_rounds": 2,
+    "labels": {
+      "hold": "steward-hold",
+      "types": {
+        "fix": "bug",
+        "feat": "enhancement",
+        "docs": "documentation"
+      }
+    }
+  },
+  "changelog": {
+    "forbidden": [],
+    "fragment_dir": ""
+  },
+  "ui": {
+    "enabled": true,
+    "stack_script": "examples/kit_ui_stack.py",
+    "paths_regex": "(\\.tsx$|\\.css$|\\.html$)",
+    "playwright_browsers_path": null,
+    "term_shots_script": null,
+    "frontend_dir": "",
+    "proof_regex": "frontend/tests/.+\\.mjs$",
+    "shoot_script": "chain/ui_shoot.py",
+    "stamp_file": ""
+  },
+  "agent": {
+    "require_sandbox": true,
+    "name": "pr-chain",
+    "env": {},
+    "home": "",
+    "env_allowlist": null,
+    "env_deny_prefixes": [],
+    "recover_runs": false,
+    "sandbox_profiles": {},
+    "stage_profiles": {},
+    "supervised_controls": false
+  },
+  "merge_checks": [
+    {
+      "name": "python-suite",
+      "match": [
+        "*.py",
+        "pyproject.toml"
+      ],
+      "cmd": [
+        "sh",
+        "-c",
+        "export TMPDIR=/var/tmp; S=$(mktemp -d); trap \"rm -r $S\" EXIT; export PR_CHAIN_STATE_DIR=$S XDG_STATE_HOME=$S; for t in chain/tests/test_*.py; do python3 -B \"$t\" || exit $?; done"
+      ],
+      "timeout": 1800
+    }
+  ],
+  "board": {
+    "allowed_hosts": [
+      "localhost:8795"
+    ],
+    "actions": []
+  },
+  "updates": {
+    "enabled": true,
+    "check_interval_hours": 0.25
+  },
+  "land": {
+    "batch_branch_prefix": "merge-flow/batch",
+    "mode": "pr",
+    "max_base_age_hours": 48.0
+  },
+  "budgets": {
+    "enabled": false,
+    "sizes": {},
+    "tags": {},
+    "overrides": {}
+  },
+  "compute": {
+    "enabled": false,
+    "instance_type": "",
+    "storage_gb": null
+  },
+  "dependencies": {
+    "authors": [
+      "dependabot[bot]",
+      "app/dependabot",
+      "renovate[bot]",
+      "app/renovate"
+    ],
+    "human_paths_regex": "",
+    "land_policy": "major_human"
+  },
+  "tools": {
+    "gh": ""
+  },
+  "notify": {
+    "command": ""
+  },
+  "runner": {},
+  "tripwire": {
+    "settings_file": null
+  }
+}
