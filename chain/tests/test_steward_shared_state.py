@@ -167,17 +167,12 @@ class SharedStateTest(unittest.TestCase):
         config.SHARED_CONFIG = {
             "shared": {
                 "remote": "origin",
-                "heartbeat_interval_seconds": 0.01,
+                "heartbeat_interval_seconds": 0.1,
                 "missed_heartbeat_count": 1,
             }
         }
         clone = self.clones[0]
         authority = SharedAuthority(GitPushRefStore(clone))
-        authority.acquire(
-            ResourceIdentity("sample/repo", ResourceKind.ISSUE, 3),
-            "steward",
-            "steward-interrupted-run",
-        )
         row = {
             "number": 3,
             "title": "fix: recover an interrupted act",
@@ -185,13 +180,22 @@ class SharedStateTest(unittest.TestCase):
             "author": {"login": "chain-bot"},
         }
         writes = []
+        claimed = False
 
         def runner(args, **_kwargs):
+            nonlocal claimed
             if args[:2] == ["label", "list"]:
                 value = [{"name": name} for name in ("bug", "enhancement", "documentation")]
             elif args[:2] == ["issue", "list"]:
                 value = [row]
             elif args[:2] == ["pr", "list"]:
+                if not claimed:
+                    authority.acquire(
+                        ResourceIdentity("sample/repo", ResourceKind.ISSUE, 3),
+                        "steward",
+                        "steward-interrupted-run",
+                    )
+                    claimed = True
                 value = []
             elif args[:2] == ["issue", "view"]:
                 value = row
@@ -205,7 +209,7 @@ class SharedStateTest(unittest.TestCase):
         work = self.root / "work-recovery"
         first = steward.run(self._cfg(clone), work, runner=runner)
         self.assertEqual(first["items"][0]["status"], "skip_shared_claim")
-        time.sleep(0.03)
+        time.sleep(0.15)
         later = steward.run(self._cfg(clone), work, runner=runner)
         self.assertEqual(later["items"][0]["status"], "labeled")
         self.assertEqual(writes.count("comment"), 1)
