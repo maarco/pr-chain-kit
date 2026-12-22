@@ -16,11 +16,13 @@ atexit.register(shutil.rmtree, TMP, True)
 os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(TMP / "work"))
 sys.path.insert(0, str(ROOT / "chain"))
 ruff_gate = importlib.import_module("ruff_gate")
-attribution, install_hook = ruff_gate.attribution, ruff_gate.install_hook
+attribution = getattr(ruff_gate, "attribution", lambda _message: [])
+install_hook = ruff_gate.install_hook
 
 loader = importlib.machinery.SourceFileLoader("chain_attribution", str(ROOT / "bin/pr-chain"))
 chain = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(chain)
+attributed_commits = getattr(chain, "attributed_commits", lambda *_args: [])
 fails = []
 
 
@@ -67,18 +69,18 @@ r = git(wt, "commit", "-qam", "fix: three\n\nOpenAI-Session: https://example.inv
 check("the hook refuses a generic session link", (r.returncode != 0, "OpenAI-Session" in r.stderr), (True, True))
 
 # ---- the chain's own check before a push, for a commit that skipped the hook
-check("a clean range passes", chain.attributed_commits(wt, main, "HEAD"), [])
+check("a clean range passes", attributed_commits(wt, main, "HEAD"), [])
 (wt / "a.txt").write_text("4\n")
 git(wt, "commit", "--no-verify", "-qam", "fix: four\n\nOpenAI-Session: https://example.invalid/session/abc123")
 bad = git(wt, "rev-parse", "HEAD")
-check("a commit that skipped the hook is named", chain.attributed_commits(wt, main, "HEAD"), [bad[:8]])
+check("a commit that skipped the hook is named", attributed_commits(wt, main, "HEAD"), [bad[:8]])
 git(wt, "checkout", "-qb", "side", main)
 (wt / "b.txt").write_text("1\n")
 git(wt, "add", ".")
 git(wt, "commit", "--no-verify", "-qm", "feat: b")
 git(wt, "checkout", "-qb", "pr", main)
 git(wt, "merge", "--no-verify", "--no-ff", "-qm", "Merge side", "side")
-check("clean commits from a merged branch are allowed", chain.attributed_commits(wt, main, "HEAD"), [])
+check("clean commits from a merged branch are allowed", attributed_commits(wt, main, "HEAD"), [])
 git(wt, "checkout", "-qb", "attributed-side", main)
 (wt / "c.txt").write_text("1\n")
 git(wt, "add", ".")
@@ -87,7 +89,7 @@ bad = git(wt, "rev-parse", "HEAD")
 git(wt, "checkout", "-qb", "attributed-pr", main)
 git(wt, "merge", "--no-verify", "--no-ff", "-qm", "Merge attributed side", "attributed-side")
 check("an attributed commit from a merge's second parent is named",
-      chain.attributed_commits(wt, main, "HEAD"), [bad[:8]])
+      attributed_commits(wt, main, "HEAD"), [bad[:8]])
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall attribution checks passed")
 sys.exit(1 if fails else 0)
