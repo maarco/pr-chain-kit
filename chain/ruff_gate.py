@@ -64,8 +64,11 @@ def staged_findings(root, command):
     return bad
 
 
-# Agent commits are public text and carry no co-author, generated-by or session footer.
-ATTRIBUTION = re.compile(r"(?im)^\W*(?:co-authored-by:|generated (?:with|by) .+|claude-session:).*$")
+# Agent commits are public text and carry no co-author, generated-by or session-link footer.
+ATTRIBUTION = re.compile(
+    r"(?im)^\W*(?:co-authored-by:|generated (?:with|by) .+|"
+    r"[\w.-]*session(?:[-_ ]?(?:url|link))?:\s*[a-z][a-z0-9+.-]*://\S+).*$"
+)
 
 
 def attribution(message):
