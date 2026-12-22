@@ -33,8 +33,28 @@ def check(name, got, want):
 layout = re.search(r"^## Layout\n\n```\n(.*?)\n```", readme, re.DOTALL | re.MULTILINE)
 check("found the README Layout block", layout is not None, True)
 if layout:
-    layout_paths = [m.group(1) for line in layout.group(1).splitlines()
-                    if (m := re.match(r"^(\S+)\s{2,}", line))]
+    layout_paths = []
+    layout_base = pathlib.PurePosixPath(".")
+    for line in layout.group(1).splitlines():
+        row = re.match(r"^(\S+)\s{2,}(.*)$", line)
+        if row:
+            path = row.group(1)
+            layout_paths.append(path)
+            entry = pathlib.PurePosixPath(path)
+            layout_base = entry if path.endswith("/") else entry.parent
+            description = row.group(2)
+        else:
+            description = line
+        for token in re.findall(r"[^\s,;()]+", description):
+            token = token.strip("`[]{}\"'")
+            if not token or token.startswith(("*", ".")):
+                continue
+            if token.endswith("/") and token.count("/") == 1:
+                layout_paths.append(str(layout_base / token))
+            elif "/" in token:
+                layout_paths.append(token)
+            elif token.endswith((".toml", ".json", ".py", ".md", ".yml", ".yaml")):
+                layout_paths.append(str(layout_base / token))
     check("found the README Layout paths", len(layout_paths) >= 8, True)
     check("every README Layout path exists", sorted(p for p in layout_paths if not (root / p).exists()), [])
     tracked = subprocess.run(["git", "-C", str(root), "ls-files"], check=False, capture_output=True, text=True)

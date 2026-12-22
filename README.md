@@ -220,17 +220,25 @@ Roll back with `mode = "pr"`: `resume` then lands every `BATCH-READY` PR on its 
 pr-chain.toml        the commented config template
 pr_chain_kit/        the `pr-chain` command (init, migrate-config, board, loop, janitor, updates, validate-config, path;
                      the rest goes to bin/pr-chain)
-bin/                 pr-chain, pr-chain-loop, pr-chain-board, pr-chain-check-config, worktree-janitor
+bin/                 command-line executables and worktree helpers
+bin/pr-chain             main command-line entry point
+bin/pr-chain-loop        loop worker
+bin/pr-chain-board       board worker
+bin/pr-chain-check-config  validate a configuration before a run
+bin/worktree-janitor     clean worktree helper
 chain/               flow.json, prompts/, models.json, commands.json, board pages, tests/, ENGINE.md
 agent-kit/           helpers the chain imports: kit.py, land/ (fold, land_pr, changelog_merge)
 starter-pack/        CI workflows, DoD gate, branch protection, changelog-fragment rule
 vendor/three/        three.js r186 (MIT) for the board's loop drawing
 docs/                OPERATOR.md (running it), RUNNERS.md (stage runners), design.md (why it is built
                      this way), PROOF.md, specs/
-changes/             changelog fragments: <issue>.<added|changed|fixed>.md, folded into CHANGELOG.md
+changes/             issue-specific added, changed, or fixed fragments folded into the generated changelog
 examples/            kit_ui_stack.py, the template's example [ui] stack script
 tests/               browser proof scripts (.mjs) for board behavior
-.github/             CI workflows for this repository (ci.yml, nightly.yml, release.yml)
+.github/             CI workflows for this repository
+.github/workflows/ci.yml      continuous integration workflow
+.github/workflows/nightly.yml scheduled maintenance workflow
+.github/workflows/release.yml release workflow
 ```
 
 ## Tests
