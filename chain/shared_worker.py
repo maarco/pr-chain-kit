@@ -340,6 +340,48 @@ def _hold_folder(folder: Path):
     return handle
 
 
+def _legacy_worker_active(folder: Path) -> bool:
+    """Keep a lockless legacy folder while a process still has it as its working directory."""
+    try:
+        folder = folder.resolve()
+    except OSError:
+        return True
+    if sys.platform == "linux":
+        try:
+            for process in Path("/proc").iterdir():
+                if not process.name.isdecimal():
+                    continue
+                try:
+                    cwd = Path(os.readlink(process / "cwd"))
+                except OSError:
+                    continue
+                if cwd == folder or folder in cwd.parents:
+                    return True
+        except OSError:
+            return True
+        return False
+    if sys.platform == "darwin":
+        lsof = shutil.which("lsof")
+        if lsof is None:
+            return True
+        try:
+            result = subprocess.run(
+                [lsof, "-n", "-F0n", "-a", "-u", str(os.getuid()), "-d", "cwd"],
+                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+        if result.returncode != 0:
+            return True
+        for field in result.stdout.split("\0"):
+            if field.startswith("n"):
+                cwd = Path(field[1:])
+                if cwd == folder or folder in cwd.parents:
+                    return True
+        return False
+    return True
+
+
 def _sweep_dead_workers(parent: Path) -> None:
     """Remove worker folders whose process is gone. A killed process never removes its own (#659).
 
@@ -362,7 +404,8 @@ def _sweep_dead_workers(parent: Path) -> None:
                         latest_change = max(latest_change, entry_info.st_mtime)
                         if stat.S_ISDIR(entry_info.st_mode):
                             pending.append(entry)
-                if time.time() - latest_change > 24 * 60 * 60:
+                if (time.time() - latest_change > 24 * 60 * 60
+                        and not _legacy_worker_active(old)):
                     shutil.rmtree(old, ignore_errors=True)
                 continue
             with handle:
