@@ -116,6 +116,23 @@ class SharedIntakeTest(unittest.TestCase):
             self.ctx, 671, "issue #671 acquired an open native blocker before work started"
         )
 
+    def test_handoff_retry_rechecks_manual_holds_and_assignment(self):
+        self.pick["blocked_labels"].append("manual-hold")
+        for hold, assignees in (("manual-hold", []), (None, [{"login": "person"}])):
+            with self.subTest(hold=hold, assignees=assignees):
+                self.issues.clear()
+                self.add_issue(671, "managed", "dependency-blocked", *([hold] if hold else []))
+                self.issues[0]["assignees"] = assignees
+                self.blockers[671] = []
+                self.ctx.shared.issue_number = 671
+                self.ctx.shared.selected = {"kind": "issue", "number": 671, "handoff_retry": True}
+
+                with patch.object(shared_steps, "_verify_handler", return_value="verified"), \
+                        patch.object(shared_steps, "_release_issue_after_intake_check", return_value="lost") as release:
+                    self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "lost")
+
+                release.assert_called_once()
+
     def test_issue_verify_reconciles_managed_readiness_once(self):
         self.ctx.shared.issue_number = 671
         self.add_issue(671, "managed", "dependency-blocked")
