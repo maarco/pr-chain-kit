@@ -1161,8 +1161,5 @@ class SharedAuthorityTest(unittest.TestCase):
         self.assertEqual(self.store_b.read_json(oid, "environments.json"), {"schema_version": 1, "items": {"a": 1}})
 
 
-CLAIM_REF_PREFIX = "refs/heads/pr-chain-state"
-
-
 if __name__ == "__main__":
     unittest.main()
