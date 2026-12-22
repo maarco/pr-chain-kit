@@ -60,6 +60,13 @@ EXIT = {
 GAPS = {"READY": 634, "STOPPED": 635, "BUILD-FAILED": 636, "CI-HEAD-MOVED": 639,
         "NEEDS-PERSON": 640, "STUCK": 640, "POLICY-HOLD": 640, "AWAIT-HUMAN": 640}
 
+# state -> real-run proof: the real bin/pr-chain runs as child processes with stand-ins (test_recovery_e2e.py).
+REAL_RUN = {
+    "WAITING-CI": ("test_recovery_e2e.py", "waiting_ci_then_land"),
+    "RESTING": ("test_recovery_e2e.py", "resting_then_continue"),
+    "ERROR": ("test_recovery_e2e.py", "error_then_retry"),
+}
+
 # flow.json marks these unused; the matrix checks that no node routes to them.
 UNUSED = {"HOLD-UI": "flow.json marks it unused"}
 
@@ -101,6 +108,11 @@ class RecoveryMatrix(unittest.TestCase):
             if proof and _unresolved(proof):
                 problems.append(f"{state} leave-alone: {_unresolved(proof)}")
         self.assertEqual(problems, [])
+
+    def test_real_run_proofs_are_recovery_rows_and_resolve(self):
+        for state, ref in REAL_RUN.items():
+            self.assertIn(state, RECOVERY, f"{state} has a real-run proof but no recovery row")
+            self.assertIsNone(_unresolved(ref), f"{state} real-run proof: {_unresolved(ref)}")
 
     def test_gaps_name_a_filed_issue(self):
         for state, issue in GAPS.items():
