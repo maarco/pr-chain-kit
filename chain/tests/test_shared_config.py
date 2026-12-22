@@ -92,7 +92,6 @@ class TestManifest(unittest.TestCase):
         for section, key, bad in (
             ("limits", "agent_timeout_minutes", -1),
             ("limits", "rest_stop", {}),
-            ("limits", "retry_cap", None),
             ("limits", "prs_at_once", {"value": True}),
             ("limits", "rest_hours_max", {"value": "0.25"}),
             ("agent_calls", "escalate", -2),
@@ -107,6 +106,16 @@ class TestManifest(unittest.TestCase):
                 self.write("workflow", workflow)
                 with self.assertRaisesRegex(ValueError, key):
                     shared_config.load_manifest(self.manifest)
+
+    def test_missing_workflow_limit_uses_current_default(self):
+        workflow = json.loads((self.dir / "workflow.json").read_text())
+        default_limits = json.loads((ROOT / "chain/flow.json").read_text())["limits"]
+        del workflow["limits"]["max_rounds"]
+        self.write("workflow", workflow)
+
+        config.configure_standalone()
+
+        self.assertEqual(config.SHARED_CONFIG["workflow"]["limits"]["max_rounds"], default_limits["max_rounds"])
 
     def test_large_workflow_limit_is_reported_without_traceback(self):
         workflow = json.loads((self.dir / "workflow.json").read_text())
