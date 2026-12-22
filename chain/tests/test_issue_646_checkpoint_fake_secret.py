@@ -54,7 +54,13 @@ class CheckpointFakeSecretTest(unittest.TestCase):
             checkpoint = self.capture(repo)
 
             captured = subprocess.run(
-                ["git", "-C", str(repo), "show", f"{checkpoint.commit_oid}:fixture.py"],
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "show",
+                    f"{checkpoint.commit_oid}:staged/fixture.py",
+                ],
                 check=True,
                 capture_output=True,
                 text=True,
