@@ -227,7 +227,7 @@ def record_failure(
                 for event in row.get("events", [])
                 if isinstance(event, dict)
                 and isinstance(event.get("at"), (int, float))
-                and stamp - event["at"] <= WINDOW_SECONDS
+                and 0 <= stamp - event["at"] <= WINDOW_SECONDS
             ]
             events = [event for event in events if not _same_item(event, item)]
             events.append({**item, "at": stamp, "status": str(status)[:40]})

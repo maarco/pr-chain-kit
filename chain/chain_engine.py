@@ -279,8 +279,11 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             outcome = handler(ctx, node.get("args") or {})
             completed = getattr(pc, "stage_failure_succeeded", None)
             if callable(completed):
-                next_state = ctx.ended if outcome == "ended" else node["next"].get(outcome)
-                completed(ctx, at, outcome, next_state)
+                try:
+                    next_state = ctx.ended if outcome == "ended" else node["next"].get(outcome)
+                    completed(ctx, at, outcome, next_state)
+                except Exception as exc:  # noqa: BLE001 -- breaker bookkeeping must not change a completed step
+                    pc.log(f"shared stage success tracking could not finish safely at {at}: {str(exc)[:160]}")
         except Exception as exc:
             ctx.why = f"shared workflow step {at} failed safely: {str(exc)[:160]}"
             pc.log(f"#{pr} {ctx.why}")
