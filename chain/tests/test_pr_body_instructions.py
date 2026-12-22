@@ -82,6 +82,11 @@ def main():
         "```markdown\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n```\n",
         "```markdown\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n",
         "`## Fix brief\nRoot cause: sample\nRegression test: test_example.py`",
+        "    ## Fix brief\n    Root cause: sample\n    Regression test: test_example.py\n",
+        "\t## Fix brief\n\tRoot cause: sample\n\tRegression test: test_example.py\n",
+        "## Fix brief\n    Root cause: sample\n    Regression test: test_example.py\n",
+        "<pre>\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n</pre>\n",
+        "<div>\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n</div>\n",
     )
     for example in code_only_examples:
         code_only_data = dod.PRData(
@@ -97,6 +102,14 @@ def main():
             commits_behind_base=0,
         )
         assert dod._check_spec_or_fix_brief(code_only_data), "code example satisfied the Fix brief gate"
+    visible_after_code = (
+        "    <!-- unclosed marker inside an indented example\n\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
+        "<pre>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</pre>\n\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
+    )
+    for example in visible_after_code:
+        assert dod._has_fix_brief(example), "hidden example content hid a visible Fix brief"
     inline_code_example = (
         "`<!--` is the HTML comment opener.\n\n"
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
