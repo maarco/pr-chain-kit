@@ -3,11 +3,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_steps
 import shared_visibility
 from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
 from shared_visibility import Visibility, reconcile_pending
@@ -50,10 +52,10 @@ class PendingLabelRetry(unittest.TestCase):
         self.assertEqual(pending.record.pending_effect["kind"], "stage-label")
         return pending
 
-    def recover(self, pending, *, later):
+    def recover(self, pending, *, later, resend=True):
         now = time.time() + (shared_visibility.LABEL_RETRY_SECONDS + 60 if later else 0)
         with patch.object(shared_visibility.time, "time", return_value=now):
-            return reconcile_pending(self.hosts[1], pending, CONFIG, request=self.request)
+            return reconcile_pending(self.hosts[1], pending, CONFIG, request=self.request, resend=resend)
 
     def test_a_lost_label_is_sent_again_after_the_wait(self):
         pending = self.interrupted()
@@ -67,6 +69,18 @@ class PendingLabelRetry(unittest.TestCase):
         self.assertEqual(pending.record.pending_effect["details"]["action"], "remove")
         self.assertTrue(self.recover(pending, later=True))
         self.assertEqual((self.labels, self.writes), ({"chain/review"}, ["DELETE"]))
+
+    def test_a_dry_run_writes_nothing(self):
+        pending = self.interrupted()
+        for dry, sent in ((True, 0), (False, 1)):
+            ctx = types.SimpleNamespace(pc=types.SimpleNamespace(DRY=dry, REPO="sample/example"),
+                                        shared=types.SimpleNamespace(config={"github": CONFIG}))
+            with patch.object(shared_steps, "_authority", return_value=self.hosts[1]), \
+                    patch.object(shared_visibility.time, "time", return_value=time.time() + 7200), \
+                    patch.object(shared_visibility.reconcile_pending, "__kwdefaults__",
+                                 {"request": self.request, "resend": False}):
+                shared_steps._reconcile_pending_effect(ctx, pending)
+            self.assertEqual(len(self.writes), sent, f"dry run: {dry}")
 
     def test_a_recent_label_may_still_belong_to_a_live_worker(self):
         pending = self.interrupted()

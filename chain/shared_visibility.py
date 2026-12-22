@@ -259,8 +259,11 @@ def _observe_comment(request, path, marker, intent):
     return Unknown
 
 
-def reconcile_pending(authority, snapshot, github_config, *, request=_request):
-    """Confirm an interrupted projection on its resource or linked timeline by a read."""
+def reconcile_pending(authority, snapshot, github_config, *, request=_request, resend=False):
+    """Confirm an interrupted projection on its resource or linked timeline by a read.
+
+    With ``resend``, a label change that GitHub does not show is sent again once its worker is gone. A dry run never asks.
+    """
     pending = snapshot.record.pending_effect
     if not pending:
         return True
@@ -283,7 +286,7 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request):
             return details["label"].casefold() in {row["name"].casefold() for row in request("GET", path, pages=True)}
 
         shown = present() == adding
-        if not shown and time.time() * 1000 - snapshot.record.heartbeat_at_utc_ms >= LABEL_RETRY_SECONDS * 1000:
+        if resend and not shown and time.time() * 1000 - snapshot.record.heartbeat_at_utc_ms >= LABEL_RETRY_SECONDS * 1000:
             current = authority.read(resource)  # the worker may have moved on since this snapshot
             if current is not None and current.oid == snapshot.oid:
                 # Adding or removing one label twice has the same result as doing it once, unlike posting a comment.
