@@ -2618,8 +2618,7 @@ def _release_issue_after_intake_check(ctx, number, reason, outcome="lost"):
 
 
 def _reconcile_dependency_readiness(ctx):
-    if (ctx.shared.selected or {}).get("handoff_retry"):
-        return "verified"
+    handoff_retry = (ctx.shared.selected or {}).get("handoff_retry")
     number = ctx.shared.issue_number
     if type(number) is not int:
         ctx.why = "verified issue claim has no issue number"
@@ -2657,6 +2656,8 @@ def _reconcile_dependency_readiness(ctx):
         )
     if policy.get("exclude_assigned", True) and issue.get("assignees"):
         return _release_issue_after_intake_check(ctx, number, f"issue #{number} was assigned before work started")
+    if handoff_retry:
+        return "verified"
     try:
         active_pr = next((pr for pr in _open_prs(ctx)
                           if number in _linked_issue_numbers(ctx, pr, require_repository=True)), None)
