@@ -674,8 +674,10 @@ with authority.serialize_resources((resource,)):
             with self.subTest(scenario=scenario):
                 snapshot = self.claim(number)
                 authority = self.hosts[0]
+                recovery_authority = self.hosts[1]
                 now = [1_800_000_000_000]
                 authority._utc_ms_clock = lambda now=now: now[0]
+                recovery_authority._utc_ms_clock = lambda now=now: now[0]
                 rows, sends = [], []
                 url = f"https://github.com/{self.slug}/pull/{number}#issuecomment-{number + 1000}"
                 argv = ["gh", "pr", "comment", str(number), "-R", self.slug,
@@ -701,9 +703,11 @@ with authority.serialize_resources((resource,)):
                 with self.assertRaises(PendingEffect):
                     shared_timeline.publish(publisher, argv, send, repo=self.slug,
                                             operation_id=f"timeline-{number}", read=read)
-                pending = authority.read(snapshot.record.resource).record.pending_effect
+                pending_snapshot = recovery_authority.read(snapshot.record.resource)
+                pending = pending_snapshot.record.pending_effect
                 self.assertEqual(pending["started_at_utc_ms"], now[0])
                 self.assertEqual(pending["details"]["body"], "audit started — café")
+                publisher = Publisher(recovery_authority, pending_snapshot)
 
                 if scenario == "never":
                     now[0] += retry_delay_ms
@@ -724,6 +728,62 @@ with authority.serialize_resources((resource,)):
                         shared_timeline.publish(publisher, argv, send, repo=self.slug,
                                                 operation_id=f"timeline-{number}", read=read)
                     self.assertEqual(len(sends), 1)
+
+    def test_two_recovery_passes_reserve_only_one_timeline_retry(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect, Publisher
+
+        snapshot = self.claim(74)
+        first_authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        rows, sends, outcomes = [], [], []
+        retrying = [False]
+        barrier = threading.Barrier(2)
+        url = f"https://github.com/{self.slug}/pull/74#issuecomment-1074"
+        argv = ["gh", "pr", "comment", "74", "-R", self.slug, "--body", "audit started"]
+
+        def read(path, pages=False, env=None):
+            if path == "user":
+                return {"login": "controller"}
+            if retrying[0]:
+                barrier.wait(timeout=5)
+            return rows
+
+        def send(args):
+            body = Path(args[args.index("--body-file") + 1]).read_text()
+            sends.append(body)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            rows.append({"user": {"login": "controller"}, "body": body, "html_url": url})
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PendingEffect):
+            shared_timeline.publish(Publisher(first_authority, snapshot), argv, send, repo=self.slug,
+                                    operation_id="timeline-concurrent", read=read)
+        now[0] += 24 * 60 * 60 * 1000
+        retrying[0] = True
+
+        def recover(authority):
+            try:
+                current = authority.read(snapshot.record.resource)
+                shared_timeline.publish(Publisher(authority, current), argv, send, repo=self.slug,
+                                        operation_id="timeline-concurrent", read=read)
+            except PendingEffect:
+                outcomes.append("still-pending")
+            else:
+                outcomes.append("confirmed")
+
+        workers = [threading.Thread(target=recover, args=(authority,)) for authority in self.hosts]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=10)
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        self.assertCountEqual(outcomes, ["confirmed", "still-pending"])
+        self.assertEqual(len(sends), 2)
+        self.assertEqual(len(rows), 1)
 
     def test_old_timeline_effect_expires_from_its_claim_commit_time(self):
         from dataclasses import replace
