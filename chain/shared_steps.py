@@ -1578,7 +1578,7 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
     return [item for _, item in sorted(candidates, key=lambda pair: pair[0])]
 
 
-_REPRO = re.compile(r"(?im)^\s*(?:[-*]\s*)?(?:#{1,6}\s*|\*\*)?(?:exact |minimal )?"
+_REPRO = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:#{1,6}[ \t]*|\*\*)?(?:exact |minimal )?"
                     r"(?:steps to reproduce|how to reproduce|reproduce|reproduction|repro|(?:root )?cause)\b"
                     r"|^<!-- main-red:[0-9a-f]{40} -->")
 
