@@ -145,6 +145,14 @@ class StageBreakTest(unittest.TestCase):
         self.assertEqual(self.handler_calls, [711, 712, 713, 714])
         self.assertEqual(self.notifications, [])
 
+    def test_long_distinct_reasons_do_not_share_a_truncated_identity(self):
+        common = "review transport error: request failed; retry metadata unavailable; " * 12
+        for pr, cause in zip((715, 716, 717), ("auth", "timeout", "bad response")):
+            pc.stage_failures.record_failure(
+                pc.WORK, "review", common + f"root cause {cause}", "pr", pr, "ERROR", now=pr
+            )
+        self.assertEqual(pc.stage_failures.summaries(pc.WORK), [])
+
     def test_real_review_failures_do_not_trip_a_machine_breaker(self):
         for pr in (721, 722, 723, 724):
             self.assertEqual(self.run_stage(pr, "fail", "review found a code defect"), "REVIEW-FAIL")
