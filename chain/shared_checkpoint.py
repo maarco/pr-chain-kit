@@ -305,7 +305,7 @@ def _is_obvious_placeholder(match: bytes) -> bool:
     else:
         if b"=" in match or b":" in match:
             value = re.split(rb"[:=]", match, maxsplit=1)[1].strip().strip(b"\"'")
-    return len(value) >= 20 and len(set(value)) == 1
+    return len(value) >= 16 and len(set(value)) == 1
 
 
 def _secret_matches(data: bytes) -> set[bytes]:
