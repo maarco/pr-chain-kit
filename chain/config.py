@@ -85,6 +85,8 @@ def parse_required_checks(
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
+            if any(not check.strip() for check in parsed):
+                raise ValueError("Required CI check names must not be empty or whitespace-only.")
             return tuple(parsed)
         if strict_json:
             raise ValueError("Required CI checks must be a JSON array of check names (strings).")
@@ -242,8 +244,10 @@ class Cfg:
             self.checks = parse_required_checks(raw_checks)
         else:
             configured_checks = acc.get("checks", [])
-            if not isinstance(configured_checks, list) or any(not isinstance(check, str) for check in configured_checks):
-                raise SystemExit("settings accounts.checks must be an array of check names (strings)")
+            if not isinstance(configured_checks, list) or any(
+                not isinstance(check, str) or not check.strip() for check in configured_checks
+            ):
+                raise SystemExit("settings accounts.checks must be an array of non-blank check names (strings)")
             self.checks = tuple(configured_checks)
 
         if standalone:
@@ -438,16 +442,21 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
             manifest = shared_config.create_manifest(Path(scratch) / "config", ROOT, settings)
             target = manifest.parent / "models.json"
             data = shared_config.read_object(target)
-            # v0.1.13 model_defaults uses these built-ins for missing/empty roles.
-            defaults = dict.fromkeys(("review", "fix", "build", "scout"), "haiku")
-            defaults.update(dict.fromkeys(("gate", "ui", "redesign", "escalate", "addendum"), "opus"))
+            # Missing/empty roles default to cmd:codex-luna-max.
+            defaults = dict.fromkeys(
+                ("review", "fix", "build", "scout", "gate", "ui", "redesign", "escalate", "addendum"),
+                "cmd:codex-luna-max",
+            )
             roles = shared_config.read_object(source) if source.is_file() else {}
             if unknown := roles.keys() - defaults.keys():
                 raise ValueError(f"models.role_models: unknown roles {', '.join(sorted(unknown))}")
             data["role_models"] = {role: roles.get(role) or builtin for role, builtin in defaults.items()}
+            stock_commands = shared_config.read_object(ROOT / "chain" / "commands.json")
             for key in ("commands", "profiles"):
                 file = source.with_name(key + ".json")
                 data[key] = shared_config.read_object(file) if file.is_file() else {}
+            if "codex-luna-max" in stock_commands:
+                data["commands"].setdefault("codex-luna-max", stock_commands["codex-luna-max"])
             for name, profile in data["profiles"].items():
                 if not isinstance(profile, dict) or profile.keys() - defaults.keys():
                     raise ValueError(f"models.{name}: expected a mapping of known roles")

@@ -312,6 +312,50 @@ class SharedIntakeTest(unittest.TestCase):
                 with patch.object(shared_steps, "_register_environment"):
                     self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
 
+    def test_automatic_selector_rechecks_config_park_after_capability_is_configured(self):
+        number = 578
+        head = "f" * 40
+        reason = "no escalation agent is set up"
+        self.add_pr(number, "low")
+        self.prs[0].update(state="OPEN", headRefOid=head, headRefName="feature")
+        saved_state = {
+            "status": "NEEDS-PERSON",
+            "head": head,
+            "why": reason,
+            "chain_label": "chain/needs-person",
+            "needs_person_config_version": "before-escalation-was-configured",
+        }
+        self.pc.state_path(number).write_text(json.dumps(saved_state))
+        self.pc.pr_info = Mock(return_value={"state": "OPEN", "headRefOid": head})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+        self.ctx.a = SimpleNamespace(escalate_model="configured-model")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="needs-person-generation",
+                wake_condition="status:NEEDS-PERSON",
+                park_reason=reason,
+                pending_effect=None,
+                checkpoint_oid="needs-person-checkpoint",
+            ),
+            oid="needs-person-oid",
+        )
+        self.claims[resource] = snapshot
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": saved_state}},
+        )
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=remote
+        ):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "pr")
+        self.assertEqual(self.ctx.shared.selected["number"], number)
+
     def explicit_parked_issue(self, *, checkpoint_oid="checkpoint-oid"):
         self.pc.DRY = False
         resource = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 34)

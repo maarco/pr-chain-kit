@@ -170,6 +170,7 @@
    "next": {
     "landed": "ui_seed",
     "failed": "stuck_report",
+    "machine_failure": "RECOVERY-RETRY",
     "fetch_failed": "FETCH-FAILED"
    }
   },
@@ -376,6 +377,7 @@
    "next": {
     "fixed": "ui_review",
     "nothing": "RESTING",
+    "machine_failure": "RECOVERY-RETRY",
     "fetch_failed": "FETCH-FAILED"
    }
   },
@@ -423,6 +425,7 @@
     "blocked_policy": "POLICY-HOLD",
     "blocked_metadata": "NEEDS-PERSON",
     "nothing": "RESTING",
+    "machine_failure": "RECOVERY-RETRY",
     "fetch_failed": "FETCH-FAILED"
    }
   },
@@ -487,6 +490,7 @@
     "again": "land_try",
     "cap": "RESTING",
     "nothing": "RESTING",
+    "machine_failure": "RECOVERY-RETRY",
     "pushed_code": "RESTING",
     "fetch_failed": "FETCH-FAILED"
    }
@@ -643,6 +647,12 @@
    "retryable": true,
    "means": "script exception",
    "then": "retried at the same head"
+  },
+  "RECOVERY-RETRY": {
+   "group": "parked",
+   "retryable": true,
+   "means": "the workflow or a stage worker could not finish safely",
+   "then": "retried at the same head up to retry_cap"
   },
   "FETCH-FAILED": {
    "group": "parked",

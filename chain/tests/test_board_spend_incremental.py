@@ -77,6 +77,13 @@ SEEN.clear()
 check("provider price edits re-read existing runs", ([r["pr"] for r in bd.spend_runs()], SEEN), ([9], [9]))
 
 SEEN.clear()
+L.write_text("[]\nnull\n0\n\"row\"\n" + row(10))
+bd.spend_cache.update(key=None, runs=[], pos=0, ino=None)
+check("spend reader skips non-object rows and reads the later run", ([r["pr"] for r in bd.spend_runs()], SEEN), ([10], [10]))
+check("recent ledger reader skips non-object rows", [r["pr"] for r in bd.ledger_rows()], [10])
+check("full ledger reader skips non-object rows", [r["pr"] for r in bd._full_ledger()], [10])
+
+SEEN.clear()
 add(row(5))
 bd.run_usage = lambda r: (SEEN.append(r["pr"]), time.sleep(0.2), (100, 1.0, ""))[2]  # slow, so the requests overlap
 ts = [threading.Thread(target=bd.spend_runs) for _ in range(8)]

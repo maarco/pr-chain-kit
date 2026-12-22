@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
         {'id': 'tag', 'label': 'Prepare release', 'scope': 'pr', 'argv': [sys.executable, str(program), str(marker), '{pr}']},
         {'id': 'bad', 'label': 'Bad', 'scope': 'pr', 'argv': ['echo', 'prefix-{pr}']},
     ]
-    assert [x['id'] for x in board.board_actions.catalog(board.CONF.board_actions)] == ['pick', 'run', 'land', 'build', 'tag']
+    assert [x['id'] for x in board.board_actions.catalog(board.CONF.board_actions)] == ['pick', 'run', 'land', 'build', 'accept', 'tag']
     assert board.board_actions.command(board.CONF.board_actions, 'land', 103, '/chain', sys.executable)[1][-3:] == ['land', '103', '--land']
     assert board.board_actions.command(board.CONF.board_actions, 'pick', None, '/chain', sys.executable)[1][-2:] == ['pick', '--all']
     assert board.board_actions.command(board.CONF.board_actions, 'run', 103, '/chain', sys.executable)[1][-2:] == ['run', '103']

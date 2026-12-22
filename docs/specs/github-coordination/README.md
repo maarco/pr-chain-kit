@@ -135,6 +135,7 @@ The owner will disable new issue building in the existing environments and let w
 
 1. Scan open issues and exclude those with an existing claim, subject to stale-claim recovery below.
 2. Acquire a shared claim. Its ID is the UTC timestamp represented as a millisecond value, not a separate timestamp and ID; record it on the issue. The first claim wins; a populated claim must not be overwritten by a normal claim attempt.
+   Issue and pull-request resource numbers in shared claims must be positive integers; deserialization rejects fractional numbers instead of changing the resource identity.
 3. Wait 10 seconds, then read the authoritative claim and match the run and ownership generation. Two machines can generate the same visible timestamp, so the timestamp alone cannot identify the winner.
 4. Record identifying metadata, including machine or environment, process or run, branch, and start time. Start work only after the claim is verified.
 5. Send a heartbeat every 15 minutes reflecting actual worker health. Three missed heartbeats, about 45 minutes, mark the claim potentially stale. A heartbeat is distinct from evidence of progress.

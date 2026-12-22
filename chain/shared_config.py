@@ -440,6 +440,12 @@ def validate_workflow(flow):
         ):
             if pick_routes.get(outcome) != target:
                 errors.append(f"shared_pick_issue.{outcome} must route to {target}")
+    for name in ("fix", "ui_fix", "land_fix", "redesign"):
+        node = nodes.get(name)
+        if isinstance(node, dict):
+            routes = node.get("next", {})
+            if not isinstance(routes, dict) or routes.get("machine_failure") != "RECOVERY-RETRY":
+                errors.append(f"{name}.machine_failure must route to RECOVERY-RETRY")
     for name, node in nodes.items():
         settings = node.get("settings", {})
         if not isinstance(settings, dict):

@@ -399,6 +399,7 @@ real.fetch = lambda i: "m"
 real.make_wt = lambda wt, head: wt.mkdir(parents=True, exist_ok=True)
 real.drop_wt = lambda wt: None
 real.issues_text = lambda i: ""
+real.write_open_issues = lambda d: None  # a read; this check is about posting
 real.render = lambda tpl, **kv: "brief"
 real.sh = lambda *c, **k: (ucalls.append(c), types.SimpleNamespace(returncode=0, stdout="http://127.0.0.1:1\n", stderr=""))[1]
 def agent(role, model, brief, cwd, outdir, pr):

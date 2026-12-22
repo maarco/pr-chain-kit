@@ -299,7 +299,12 @@ def _secret_matches(data: bytes) -> set[bytes]:
 
 
 def _check_content(
-    path: str, mode: str, data: bytes, max_file_bytes: int, before: bytes = b""
+    path: str,
+    mode: str,
+    data: bytes,
+    max_file_bytes: int,
+    before: bytes = b"",
+    before_versions: Iterable[bytes] = (),
 ) -> None:
     if len(data) > max_file_bytes:
         raise CheckpointPolicyError(
@@ -310,9 +315,12 @@ def _check_content(
         return
     if mode not in {"100644", "100755"}:
         raise CheckpointPolicyError(f"unsupported Git file mode {mode} at {path}")
-    # Only secret-like strings the previous version lacked count: a test fixture's
-    # fake key already in the base is not a leak (#517).
-    if _secret_matches(data) - _secret_matches(before):
+    # Only newly introduced secret-like strings count. Prior tree contents are
+    # matched separately so key fragments cannot be assembled across parents.
+    previous_matches = _secret_matches(before)
+    for previous in before_versions:
+        previous_matches.update(_secret_matches(previous))
+    if _secret_matches(data) - previous_matches:
         raise CheckpointPolicyError(
             f"secret-like content blocks checkpoint capture: {path}"
         )
@@ -374,6 +382,7 @@ def _check_tree(
     max_file_bytes: int,
     count_total: list[int] | None = None,
     inherited: Mapping[str, tuple[str, str, str]] | None = None,
+    content_baseline: Mapping[str, tuple[str, str, str]] | None = None,
 ) -> tuple[int, int]:
     base = _tree_entries(repo, base_oid)
     tree = _tree_entries(repo, tree_oid)
@@ -408,14 +417,23 @@ def _check_tree(
                 f"checkpoint file exceeds {max_file_bytes} bytes: {path}"
             )
         data = _git(repo, "cat-file", "blob", oid)
-        old = base.get(path)
         before = b""
-        if (
-            old and old[1] == "blob" and _secret_matches(data)
-            and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
-        ):
-            before = _git(repo, "cat-file", "blob", old[2])
-        _check_content(path, mode, data, max_file_bytes, before)
+        before_versions = []
+        if _secret_matches(data):
+            old = base.get(path)
+            if (
+                old and old[1] == "blob"
+                and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
+            ):
+                before = _git(repo, "cat-file", "blob", old[2])
+            for baseline in (inherited, content_baseline):
+                old = baseline.get(path) if baseline is not None else None
+                if (
+                    old and old[1] == "blob"
+                    and int(_text(_git(repo, "cat-file", "-s", old[2]), "blob size")) <= max_file_bytes
+                ):
+                    before_versions.append(_git(repo, "cat-file", "blob", old[2]))
+        _check_content(path, mode, data, max_file_bytes, before, before_versions)
         total += size
         symlinks += mode == "120000"
     if count_total is not None:
@@ -432,11 +450,16 @@ def _tree_inventory(
     max_file_bytes: int,
     max_total_bytes: int,
     inherited_oid: str | None = None,
+    content_baseline_oid: str | None = None,
 ) -> tuple[int, int, int]:
     sizes: dict[str, int] = {}
     symlinks: set[str] = set()
     base = _tree_entries(repo, base_oid)
     inherited = _tree_entries(repo, inherited_oid) if inherited_oid is not None else None
+    content_baseline = (
+        _tree_entries(repo, content_baseline_oid)
+        if content_baseline_oid is not None else None
+    )
     for tree_oid in tree_oids:
         _check_tree(
             repo,
@@ -445,6 +468,7 @@ def _tree_inventory(
             exclusions=exclusions,
             max_file_bytes=max_file_bytes,
             inherited=inherited,
+            content_baseline=content_baseline,
         )
         tree = _tree_entries(repo, tree_oid)
         for path in _changed_paths(base, tree, inherited=inherited):
