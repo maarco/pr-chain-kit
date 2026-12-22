@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime
@@ -201,23 +202,37 @@ def _shared_item_claim(cfg, kind, number):
     manifest = getattr(chain_config, "SHARED_CONFIG", None)
     if manifest is None:
         raise RuntimeError("shared claim configuration is unavailable")
-    authority = SharedAuthority.from_config(manifest, cfg.checkout)
+    authority_config = dict(manifest)
+    shared_key = "shared_authority" if "shared_authority" in authority_config else "shared"
+    shared_settings = dict(authority_config.get(shared_key, {}))
+    shared_settings["max_observation_gap_seconds"] = max(
+        float(shared_settings.get("max_observation_gap_seconds", 0)),
+        cfg.steward["interval_hours"] * 3600 + 3600,
+    )
+    authority_config[shared_key] = shared_settings
+    authority = SharedAuthority.from_config(authority_config, cfg.checkout)
     resource = ResourceIdentity(str(cfg.slug), ResourceKind(kind), number)
     current = authority.read(resource)
-    if current is not None and current.record.lifecycle != ClaimLifecycle.RELEASED:
-        yield False
-        return
-
     run_id = f"steward-{uuid.uuid4().hex}"
     try:
-        snapshot = authority.acquire(
-            resource,
-            "steward",
-            run_id,
-            expected_oid=current.oid if current else None,
-            allow_released=current is not None,
-            operation_id=f"{run_id}:acquire",
-        )
+        if current is not None and current.record.lifecycle != ClaimLifecycle.RELEASED:
+            if current.record.environment_id != "steward" or not current.record.run_id.startswith("steward-"):
+                yield False
+                return
+            observation = authority.observe_staleness(resource)
+            if observation is None or time.monotonic() < observation.ready_at_monotonic:
+                yield False
+                return
+            snapshot = authority.takeover(resource, observation, "steward", run_id)
+        else:
+            snapshot = authority.acquire(
+                resource,
+                "steward",
+                run_id,
+                expected_oid=current.oid if current else None,
+                allow_released=current is not None,
+                operation_id=f"{run_id}:acquire",
+            )
     except ClaimConflict:
         yield False
         return
@@ -335,6 +350,8 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
         def claim_reader(kind, number):
             return (kind, number) in shared_claims
 
+    use_claim_snapshot = not (mode == "act" and not dry_run and use_shared_claims)
+
     for kind, listed in candidates:
         number = listed.get("number")
         if isinstance(number, bool) or not isinstance(number, int) or number < 1:
@@ -359,7 +376,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
             status = "skip_author"
         elif local_claim_reader is not None and local_claim_reader(kind, number):
             status = "skip_local_claim"
-        elif claim_reader(kind, number):
+        elif use_claim_snapshot and claim_reader(kind, number):
             status = "skip_shared_claim"
         elif str(listed_label).casefold() not in available_labels:
             status = "skip_missing_label"
@@ -398,7 +415,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                         status = "skip_author"
                     elif local_claim_reader is not None and local_claim_reader(kind, number):
                         status = "skip_local_claim"
-                    elif claim_reader(kind, number):
+                    elif use_claim_snapshot and claim_reader(kind, number):
                         status = "skip_shared_claim"
                     elif str(label).casefold() not in available_labels:
                         status = "skip_missing_label"
