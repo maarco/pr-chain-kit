@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from contextlib import nullcontext
 from urllib.parse import quote
 
@@ -16,6 +17,10 @@ from shared_publisher import (
     matches_publisher,
     reconcile_pending_publication,
 )
+
+
+# How long a claim must be without a heartbeat before another controller sends its lost label again.
+LABEL_RETRY_SECONDS = 3600
 
 
 def _request(method, path, body=None, *, pages=False):
@@ -272,8 +277,22 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request):
     elif kind == "stage-comment":
         outcome = _observe_comment(request, path, details["marker"], details)
     elif kind == "stage-label":
-        names = {row["name"].casefold() for row in request("GET", path, pages=True)}
-        outcome = Confirmed(True) if (details["label"].casefold() in names) == (details["action"] == "add") else Unknown
+        adding = details["action"] == "add"
+
+        def present():
+            return details["label"].casefold() in {row["name"].casefold() for row in request("GET", path, pages=True)}
+
+        shown = present() == adding
+        if not shown and time.time() * 1000 - snapshot.record.heartbeat_at_utc_ms >= LABEL_RETRY_SECONDS * 1000:
+            current = authority.read(resource)  # the worker may have moved on since this snapshot
+            if current is not None and current.oid == snapshot.oid:
+                # Adding or removing one label twice has the same result as doing it once, unlike posting a comment.
+                if adding:
+                    request("POST", path, {"labels": [details["label"]]})
+                else:
+                    request("DELETE", path + "/" + quote(details["label"], safe=""))
+                shown = present() == adding
+        outcome = Confirmed(True) if shown else Unknown
     else:
         fields = {row["issue_field_id"]: row["value"] for row in request("GET", path, pages=True)}
         outcome = Confirmed(True) if all(fields.get(item["field_id"]) == item["value"]
