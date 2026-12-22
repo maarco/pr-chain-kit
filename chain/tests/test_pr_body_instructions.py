@@ -78,6 +78,25 @@ def main():
         "Regression test: test_example.py\n"
     )
     assert dod._has_fix_brief(longer_fenced_example), "a longer valid closing fence hides a visible Fix brief"
+    code_only_examples = (
+        "```markdown\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n```\n",
+        "```markdown\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n",
+        "`## Fix brief\nRoot cause: sample\nRegression test: test_example.py`",
+    )
+    for example in code_only_examples:
+        code_only_data = dod.PRData(
+            title="fix(example): require a visible brief",
+            body=example,
+            commits=(),
+            changed_files=(),
+            unresolved_threads=0,
+            review_comment_bodies=(),
+            default_branch="main",
+            default_branch_head="",
+            merge_base_sha="",
+            commits_behind_base=0,
+        )
+        assert dod._check_spec_or_fix_brief(code_only_data), "code example satisfied the Fix brief gate"
     inline_code_example = (
         "`<!--` is the HTML comment opener.\n\n"
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
