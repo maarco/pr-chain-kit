@@ -48,7 +48,7 @@ Provide a scheduled, bounded pass that reports or adds labels from title prefixe
 - A malformed ledger row is ignored when checking the interval; unreadable ledger storage keeps the pass from being scheduled.
 - A failed label edit or comment remains visible as an error; a successful label followed by a failed comment records the partial write.
 - A missing target label is a skip, not an attempt to create a repository label.
-- Concurrent passes serialize on the work directory lock, so a second pass rechecks the item after the first.
+- Concurrent passes serialize on the work directory lock. Act passes also acquire and release the shared issue or PR claim before refreshing and writing an item, so independent hosts cannot act on it at the same time.
 
 ## Decisions
 
@@ -59,6 +59,7 @@ Provide a scheduled, bounded pass that reports or adds labels from title prefixe
 ## Test plan
 
 - `chain/tests/test_steward_labels.py` covers prefix mapping, already-labeled and held items, missing labels, write caps, report and dry-run modes, the GitHub allowlist, repeat safety, concurrency, and the ledger role.
+- `chain/tests/test_steward_shared_state.py` checks dry-run claim-cache isolation and act coordination across separate work directories.
 - `chain/tests/test_steward_scheduling.py` covers mode defaults, interval recovery, free-slot gating, waiting chains, and rate-limit pauses.
 - `chain/tests/test_steward_board.py` proves issue timeline visibility before a build.
 - `tests/steward-board-proof.mjs` stages a ledger event in the browser fixture and saves the screenshot.
