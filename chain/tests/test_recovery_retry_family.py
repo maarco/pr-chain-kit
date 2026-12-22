@@ -155,6 +155,39 @@ class RetryFamily(unittest.TestCase):
 
         self.assertIs(selected, ready_issue)
 
+    def test_issue_stage_break_wake_recovers_key_from_claim(self):
+        key = "d" * 16
+        resource = retry.ResourceIdentity(retry.REPO, retry.ResourceKind.ISSUE, retry.PR)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=retry.ClaimLifecycle.WAITING,
+                wake_condition=f"stage-break:{key}",
+                linked_resources=(),
+            )
+        )
+        self.pc.WORK = self.root
+        issue_state = self.root / "issues" / str(retry.PR) / "STATE.json"
+        issue_state.parent.mkdir(parents=True, exist_ok=True)
+        issue_state.write_text(json.dumps({"status": "STAGE-BROKEN"}), encoding="utf-8")
+        self.pc.stage_failure_resume_decision = Mock(
+            return_value={"allowed": True, "cleared": True, "probe": False}
+        )
+
+        self.assertEqual(
+            retry.shared_steps._wake_satisfied(
+                self.ctx,
+                {"kind": "issue", "number": retry.PR, "requested": False},
+                snapshot,
+            ),
+            (True, True),
+        )
+        self.pc.stage_failure_resume_decision.assert_called_with(
+            "issue",
+            retry.PR,
+            {"status": "STAGE-BROKEN", "stage_failure_key": key},
+        )
+
 
     @unittest.expectedFailure  # known bug, issue 639: the wake rule does not wake a claim parked at CI-HEAD-MOVED on a new head
     def test_ci_head_moved_wakes_when_the_head_moves(self):
