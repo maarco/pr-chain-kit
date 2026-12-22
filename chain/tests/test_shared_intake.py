@@ -983,8 +983,9 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.authority.acquire.assert_not_called()
 
     def test_simultaneous_auto_selectors_scan_past_claimed_prs(self):
-        for number in (1, 2, 3):
-            self.add_pr(number, "low")
+        self.add_pr(1, "low")
+        self.add_pr(2, "high")
+        self.add_pr(3, "low")
         self.pc.NO_BUILD.touch()
         workers = [
             SimpleNamespace(
@@ -997,7 +998,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             for _ in range(3)
         ]
         choices = [shared_steps._choose(worker) for worker in workers]
-        self.assertEqual([choice["number"] for choice in choices], [1, 1, 1])
+        self.assertEqual([choice["number"] for choice in choices], [2, 2, 2])
 
         claimed = []
         for worker, choice in zip(workers, choices):
@@ -1010,7 +1011,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             claimed.append(number)
             self.occupy(ResourceKind.PR, number)
 
-        self.assertEqual(claimed, [1, 2, 3])
+        self.assertEqual(claimed, [2, 1, 3])
 
     def test_auto_selector_keeps_claim_read_errors_on_fallback(self):
         self.add_pr(1, "low")
