@@ -340,19 +340,24 @@ def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies:
     if not installed.is_dir() or not link.parent.is_dir() or link.exists() or link.is_symlink():
         return None
     copies.mkdir(parents=True, exist_ok=True)
-    for old in copies.glob("pr-chain-worker-*"):  # a killed worker never removed its copy
-        # The lock ends with the controller that holds it, on every temp folder setting. A copy still being made has none yet.
-        try:
-            with (old / "lock").open("rb") as handle:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                shutil.rmtree(old, ignore_errors=True)
-        except OSError:
-            continue
     private = copies / worker.name
+    lock = None
     try:
-        private.mkdir()
-        lock = (private / "lock").open("wb")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Do not sweep a new worker's directory until its per-worker lock is held.
+        setup_lock_path = copies.parent / f".{copies.name}.setup.lock"
+        with setup_lock_path.open("a+b") as setup_lock:
+            fcntl.flock(setup_lock, fcntl.LOCK_EX)
+            for old in copies.glob("pr-chain-worker-*"):  # a killed worker never removed its copy
+                # The lock ends with the controller that holds it, on every temp folder setting.
+                try:
+                    with (old / "lock").open("rb") as handle:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        shutil.rmtree(old, ignore_errors=True)
+                except OSError:
+                    continue
+            private.mkdir()
+            lock = (private / "lock").open("wb")
+            fcntl.flock(lock, fcntl.LOCK_EX)
         installed.resolve().copy(private / "node_modules", follow_symlinks=False, preserve_metadata=True)
         exclude = workspace / ".git" / "info" / "exclude"
         if exclude.parent.parent.is_dir():  # `node_modules/` in .gitignore does not match a link
@@ -362,6 +367,8 @@ def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies:
         link.symlink_to(private / "node_modules")
     except BaseException:
         shutil.rmtree(private, ignore_errors=True)
+        if lock is not None:
+            lock.close()
         raise
     return private, lock
 
