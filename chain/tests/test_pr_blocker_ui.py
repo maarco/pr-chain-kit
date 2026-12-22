@@ -10,7 +10,8 @@ assert "Policy Hold" in page[page.index("const blockerLabel="):page.index("funct
 # List rows show a category and escaped reason only for open PRs, marking an older result.
 list_template = page[page.index("function listHtml"):page.index("async function loadList")]
 assert "p.state==='OPEN'&&attention.test(p.chain||'')" in list_template
-assert "esc(blockerLabel(p.chain))" in list_template
+assert "'STOPPED-OTHER':'Stopped'" in page
+assert "blockerLabel(p.chain==='STOPPED'" in list_template
 assert "esc(p.chain_why)" in list_template
 assert "p.chain_head!==p.head?' (Earlier Head)'" in list_template
 # Detail panels keep closed PRs out, label stale heads, escape reasons, and provide an empty-reason fallback.
@@ -19,4 +20,5 @@ assert "d.state!=='OPEN'||!attention.test(ch.status||'')" in attn
 assert "Earlier Head" in attn and "esc(why.trim())" in attn
 assert "No reason recorded." in attn
 assert "ch.status==='POLICY-HOLD'" in attn
+assert "ch.status==='STOPPED'&&why.startsWith('STOP file')" in attn
 print("PASS: blocker list and detail rendering contract")
