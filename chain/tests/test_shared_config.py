@@ -383,6 +383,8 @@ class TestManifest(unittest.TestCase):
             ({"dependency_managed_label": True}, "dependency_managed_label must be a nonempty string"),
             ({"dependency_blocked_label": ""}, "dependency_blocked_label must be a nonempty string"),
             ({"dependency_blocked_label": "managed"}, "dependency-managed labels must be distinct"),
+            ({"dependency_blocked_label": "status/blocked"},
+             "shared_pick_issue.dependency_blocked_label cannot be a blocked label"),
         ):
             with self.subTest(changes=changes):
                 invalid = shared_config.read_object(self.dir / "workflow.json")

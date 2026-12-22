@@ -55,6 +55,13 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertIsNone(shared_steps._choose(self.ctx))
         self.assertEqual(self.label_updates, [])
 
+    def test_dependency_blocked_alias_does_not_discard_general_selection_hold(self):
+        self.pick["dependency_blocked_label"] = "blocked"
+        self.add_issue(671, "managed", "blocked")
+        self.blockers[671] = []
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
     def test_dependency_managed_issue_preserves_human_unsupported_and_triage_holds(self):
         for hold in ("manual-hold", "status/ready-for-human", "status/unsupported", "status/needs-approval",
                      "status/needs-triage"):
@@ -174,6 +181,18 @@ class SharedIntakeTest(unittest.TestCase):
             self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
 
         self.assertEqual(set(self.issues[0]["labels"]), {"managed", "status/ready-for-agent"})
+
+    def test_dependency_blocked_alias_does_not_clear_general_verification_hold(self):
+        self.pick["dependency_blocked_label"] = "blocked"
+        self.ctx.shared.issue_number = 671
+        self.add_issue(671, "managed", "blocked")
+        self.blockers[671] = []
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"), \
+                patch.object(shared_steps, "_release_issue_after_intake_check", return_value="lost") as release:
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "lost")
+
+        release.assert_called_once_with(self.ctx, 671, "issue #671 has manual hold label(s): blocked")
 
     def test_dry_run_does_not_publish_managed_readiness(self):
         self.pc.DRY = True
