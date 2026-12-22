@@ -196,9 +196,36 @@ class StewardLabelsTest(unittest.TestCase):
         gh = FakeGitHub(issues=[issue(8, "fix: first"), issue(9, "feat: second")])
         result, _rows = self.run_pass(gh, mode="act", write_cap=2)
         self.assertEqual(len(gh.writes), 2)
-        self.assertEqual([write[0] for write in gh.writes], ["label", "comment"])
+        self.assertEqual([write[0] for write in gh.writes], ["comment", "label"])
         self.assertEqual(result["items"][0]["status"], "labeled")
         self.assertEqual(result["items"][1]["status"], "skip_write_cap")
+
+    def test_comment_failure_is_reconciled_before_label_is_applied(self):
+        for accepted_before_error in (False, True):
+            with self.subTest(accepted_before_error=accepted_before_error):
+                gh = FakeGitHub(issues=[issue(20, "fix: reconcile the comment")])
+                gh.issues[0]["comments"] = []
+                original = gh.run
+                fail_once = [True]
+
+                def runner(args, **kwargs):
+                    if args[1:2] == ["comment"]:
+                        body = args[args.index("--body") + 1]
+                        if fail_once and fail_once.pop():
+                            if accepted_before_error:
+                                gh.issues[0]["comments"].append({"body": body})
+                            raise RuntimeError("ambiguous comment response")
+                        gh.issues[0]["comments"].append({"body": body})
+                    return original(args, **kwargs)
+
+                gh.run = runner
+                with self.assertRaisesRegex(RuntimeError, "ambiguous comment response"):
+                    self.run_pass(gh, mode="act")
+
+                result, _rows = self.run_pass(gh, mode="act")
+                self.assertEqual(result["items"][0]["status"], "labeled")
+                self.assertEqual(len(gh.issues[0]["comments"]), 1)
+                self.assertEqual([write[0] for write in gh.writes].count("label"), 1)
 
     def test_report_mode_records_preview_without_mutating_github(self):
         gh = FakeGitHub(issues=[issue(10, "docs: report only")])
