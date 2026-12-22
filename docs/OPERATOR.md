@@ -461,6 +461,9 @@ nohup pr-chain loop >> "<work>/logs/loop.log" 2>&1 &
 nohup pr-chain board 8790 >> "<work>/logs/board.log" 2>&1 &
 ```
 
+When a `STOP` request is active, the Board shows **Resume Loop** while the loop is running. It clears `STOP` so the
+current loop can continue; when the loop is stopped, **Start Loop** clears the request and starts a new loop.
+
 - The board binds directly to its configured address without resolving a fully qualified hostname at startup.
 - Board writes accept `127.0.0.1:<board port>` by default. For a proxy or VPN, add each external
   authority (hostname or IP address and port as sent in the HTTP `Host` header) to `allowed_hosts` in `pr-chain.toml`,
@@ -717,3 +720,10 @@ For an unchanged generated main-red report, the builder checks the linked same-r
 Doctor reports `build-broken` when the last three completed builds each ended in under a minute without a report. It sends the first recorded agent error through the configured `[notify]` command once, and can page again after the pattern clears. Doctor also migrates legacy `BUILD-FAILED` / `NO-REPORT` issue states when the ledger confirms a short run; the issue picker applies the same migration on demand.
 
 When a retryable error reaches the per-head retry cap, investigate the stop reason and use **Reset Retries** on the pull request’s `/prs` page to let that head run again. The board removes `chain/needs-person` when necessary. If applying the label failed, the chain retries it on a later lap; the board action remains available in the meantime. This retry counter is separate from the PR-wide agent-run limit and **Allow More Runs**.
+
+## Recovery matrix (contributors)
+
+`chain/flow.json` lists every end state. `chain/tests/test_recovery_matrix.py` reads that list and fails until each end
+state has one row: a recovery proof (the test that reaches the state and the test that shows the chain taking the work up again), an
+exit reason, or a filed gap. A change that adds an end state adds its row in the same change. Every test a row names
+must live in a `test_*.py` file that CI runs.
