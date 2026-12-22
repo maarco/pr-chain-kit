@@ -142,11 +142,12 @@ class ReleaseRestartTest(unittest.TestCase):
         return SimpleNamespace(pc=pc, pr=7, node=None, external_entry=entry, external_context={}, shared=shared_ns,
                                a=SimpleNamespace(), info=None, first_head=None, st0={}, prev={}, why="")
 
-    def select(self, entry, claim):
+    def select(self, entry, claim, row=None):
         """One shared_select lap through the real candidate gate; claim I/O is faked."""
         self.ctx = self.ctx_for(entry)
         self.claim = claim
-        if entry == "auto" and not shared._pr_is_candidate(self.ctx, self.gh.row()):
+        candidate_row = self.gh.row() if row is None else row
+        if entry == "auto" and not shared._pr_is_candidate(self.ctx, candidate_row):
             return "none"
 
         def route(ctx, kind, number):
@@ -247,7 +248,7 @@ class ReleaseRestartTest(unittest.TestCase):
         self.gh.applied(PARKED - 600)
         self.gh.pr_info = lambda _number, **_kw: self.gh.row(head=NEW_HEAD)
         held = snapshot("status:POLICY-HOLD", POLICY_WHY)
-        self.assertEqual(self.select("auto", held), "pr", "the new head lifts the hold")
+        self.assertEqual(self.select("auto", held, self.gh.row(head=NEW_HEAD)), "pr", "the new head lifts the hold")
 
     def test_cap_park_restarts_after_allow_more_runs(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, retries={HEAD: 1}, rest_total=2)
@@ -309,7 +310,7 @@ class ReleaseRestartTest(unittest.TestCase):
         save_state(status="STUCK", why="same area failed", head=HEAD, chain_label="", stuck_head=HEAD)
         self.gh.pr_info = lambda _number, **_kw: self.gh.row(head=NEW_HEAD)
         stuck = snapshot("status:STUCK", "same area failed")
-        self.assertEqual(self.select("auto", stuck), "pr", "the new head gets a fresh review")
+        self.assertEqual(self.select("auto", stuck, self.gh.row(head=NEW_HEAD)), "pr", "the new head gets a fresh review")
 
     def test_stuck_restarts_for_an_explicit_start_by_number(self):
         save_state(status="STUCK", why="same area failed", head=HEAD, chain_label="", stuck_head=HEAD)
