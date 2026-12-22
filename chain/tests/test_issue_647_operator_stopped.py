@@ -47,6 +47,17 @@ def main():
         ), external_entry="auto", external_context={})
         pr = {"number": 648, "author": {"login": "worker"}, "baseRefName": "main", "isCrossRepository": False}
         assert shared_steps._pr_is_candidate(ctx, pr), f"doctor recovery failed to free STOPPED PR: {recovery_state}"
+
+        legacy_state = pc.state_path(649)
+        legacy_state.write_text(json.dumps({
+            "status": "STOPPED", "why": "STOP file", "head": "abc", "operator_stopped": False,
+        }), encoding="utf-8")
+        legacy_pr = {
+            "number": 649, "author": {"login": "worker"}, "baseRefName": "main",
+            "headRefName": "operator-stop", "headRefOid": "abc", "state": "OPEN",
+            "isCrossRepository": False,
+        }
+        assert not shared_steps._pr_is_candidate(ctx, legacy_pr), "legacy operator STOP state was automatically selectable"
     print("PASS: STOPPED persists operator_stopped=true")
 
 
