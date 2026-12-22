@@ -473,8 +473,14 @@ class Sandbox:
         self.git("clone", "-q", str(self.origin), str(self.checkout))
         self.git("remote", "set-url", "origin", GITHUB_URL, repo=self.checkout)  # shared mode wants a GitHub origin
 
-    def env(self, path: str) -> dict:
-        return {"PATH": path, "HOME": str(self.home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+    def env(self, path: str, hours_later: float = 0) -> dict:
+        """`hours_later` moves the clock the run reads: a rest ends, a claim goes stale, a cached GitHub answer expires."""
+        clock = self.root / f"clock-{hours_later}"
+        clock.mkdir(exist_ok=True)
+        (clock / "sitecustomize.py").write_text(
+            f"import time\n_now, _ticks = time.time, time.monotonic\ntime.time = lambda: _now() + {hours_later * 3600}\n"
+            f"time.monotonic = lambda: _ticks() + {hours_later * 3600}\n", encoding="utf-8")
+        return {"PYTHONPATH": str(clock), "PATH": path, "HOME": str(self.home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "GIT_CONFIG_GLOBAL": str(self.gitconfig), "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "not-a-token",
                 "PR_CHAIN_CONFIG": self.config,
                 "KIT_WORK": str(self.work), "PR_CHAIN_WT_ROOT": str(self.wt), "PR_CHAIN_STATE_DIR": str(self.guard),
@@ -483,32 +489,39 @@ class Sandbox:
                 "GIT_SSH_COMMAND": str(self.bin / "git-ssh-local")}
 
     def run_host(self, args: list[str] = CHAIN_ARGS, *, hours_later: float = 0) -> subprocess.CompletedProcess:
-        """One real run as a child process on this host. `hours_later` moves the clock that run reads."""
+        """One real run as a child process on this host."""
         cmd = [sys.executable, "-B", str(ROOT / "bin" / "pr-chain"), *args]
         path = os.pathsep.join([str(self.bin), os.path.dirname(sys.executable), "/usr/bin", "/bin"])
-        env = self.env(path)
-        if hours_later:
-            clock = self.root / "clock"
-            clock.mkdir(exist_ok=True)
-            (clock / "sitecustomize.py").write_text(
-                f"import time\n_now, _ticks = time.time, time.monotonic\ntime.time = lambda: _now() + {hours_later * 3600}\n"
-                f"time.monotonic = lambda: _ticks() + {hours_later * 3600}\n", encoding="utf-8")
-            env["PYTHONPATH"] = str(clock)
-        self.last = subprocess.run(cmd, cwd=self.root, env=env, capture_output=True, text=True,
+        self.last = subprocess.run(cmd, cwd=self.root, env=self.env(path, hours_later), capture_output=True, text=True,
                                    timeout=TIMEOUT, check=False)
         return self.last
 
-    def docker_cmd(self, name: str) -> list[str]:
+    def docker_cmd(self, name: str, hours_later: float) -> list[str]:
         """One real run inside a fresh container: repo read-only, this sandbox and its config folder read-write."""
         mounts = ["-v", f"{ROOT}:{ROOT}:ro", "-v", f"{self.root}:{self.root}", "-v", f"{self.config_dir}:{self.config_dir}"]
-        env = [arg for key, value in self.env(f"{self.bin}:{CONTAINER_PATH}").items() for arg in ("-e", f"{key}={value}")]
+        env = [arg for key, value in self.env(f"{self.bin}:{CONTAINER_PATH}", hours_later).items() for arg in ("-e", f"{key}={value}")]
         return ["docker", "run", "--rm", "--name", name, "--network", "none",
                 "--user", f"{os.getuid()}:{os.getgid()}", *mounts, *env, "-w", str(self.root),
                 IMAGE, "python3", "-B", str(ROOT / "bin" / "pr-chain"), *CHAIN_ARGS]
 
-    def start_docker(self, name: str) -> subprocess.Popen:
-        log = (self.root / f"{name}.log").open("w", encoding="utf-8")
-        return subprocess.Popen(self.docker_cmd(name), stdout=log, stderr=subprocess.STDOUT)
+    def start_docker(self, name: str, hours_later: float) -> subprocess.Popen:
+        with (self.root / f"{name}.log").open("w", encoding="utf-8") as log:
+            return subprocess.Popen(self.docker_cmd(name, hours_later), stdout=log, stderr=subprocess.STDOUT)
+
+    def run_docker(self, *, hours_later: float) -> subprocess.CompletedProcess:
+        """One real run in a new container, to its end. A run that takes too long is stopped and shows its last lines."""
+        name = f"recovery-pickup-{uuid.uuid4().hex[:10]}"
+        proc = self.start_docker(name, hours_later)
+        try:
+            rc = proc.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["docker", "kill", name], capture_output=True, check=False)
+            proc.wait(timeout=TIMEOUT)
+            rc = None
+        run = subprocess.CompletedProcess(proc.args, rc, (self.root / f"{name}.log").read_text(encoding="utf-8"), "")
+        if rc is None:
+            raise AssertionError(f"the container did not end within {TIMEOUT} s" + tail(run))
+        return run
 
     def gh_read(self) -> dict:
         return json.loads(self.gh_state.read_text(encoding="utf-8"))
@@ -595,7 +608,7 @@ class RealProgramRecovery(unittest.TestCase):
         self.assertEqual(result(first), "WAITING-CI", tail(first))
         self.assertEqual(sb.merges(), [], "run 1 merged the PR while its checks were pending")
         sb.gh_update(checks="SUCCESS")
-        second = sb.run_host(RESUME_ARGS)
+        second = sb.run_host(RESUME_ARGS, hours_later=1)
         self.assertEqual(result(second), "MERGED", tail(second))
         self.assertEqual(sb.merges(), [PR])
 
@@ -637,6 +650,8 @@ class RealProgramRecovery(unittest.TestCase):
         self.assertGreater(float(sb.state().get("rest_until") or 0), time.time(), "rest_until is not in the future")
         sb.script("fix", "commit")
         second = sb.run_host(hours_later=2)  # the first rest lasts one hour; the head did not move
+        if result(second) == "WAITING-CI":  # the fix is a new head, and a GitHub answer is reused for 15 seconds
+            second = sb.run_host(RESUME_ARGS, hours_later=3)
         self.assertEqual(result(second), "MERGED", tail(second))
         self.assertEqual(sb.merges(), [PR])
 
@@ -673,7 +688,7 @@ class RealProgramKill(unittest.TestCase):
         sb.gh_update(checks="SUCCESS")
         sb.hold("review")
         victim_name = f"recovery-kill-{uuid.uuid4().hex[:10]}"
-        victim = sb.start_docker(victim_name)
+        victim = sb.start_docker(victim_name, hours_later=1)
         try:
             wait_for(sb.marker("started-review"), victim, "the review agent to start in the container")
             subprocess.run(["docker", "kill", victim_name], check=True, capture_output=True, text=True)
@@ -684,8 +699,10 @@ class RealProgramKill(unittest.TestCase):
         self.assertNotEqual(rc, 0, "the killed container exited cleanly")
         self.assertEqual(sb.merges(), [], "PR merged inside the killed run")
         self.assertFalse(sb.round_verdict("r1-review").exists(), "the killed review had already written its verdict")
-        pickup = subprocess.run(sb.docker_cmd(f"recovery-pickup-{uuid.uuid4().hex[:10]}"), capture_output=True,
-                                text=True, timeout=TIMEOUT, check=False)
+        # Right after the kill the claim may still be live, so a new container must leave the pull request alone.
+        early = sb.run_docker(hours_later=1)
+        self.assertEqual(result(early), "RECOVERY-RETRY", tail(early))
+        pickup = sb.run_docker(hours_later=2)
         self.assertEqual(result(pickup), "MERGED", tail(pickup))
         # The review agent ran twice: the killed call, then the pickup. Both wrote into the same PR 101 round 1 folder,
         # so the second container continued the interrupted round instead of starting a new one.
