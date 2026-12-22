@@ -67,6 +67,8 @@ def test_command_family_does_not_skip_role_list_validation():
         archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             bundle.extractall(root, filter="data")
+        shutil.copyfile(source / "chain/tests/test_docs_claims.py",
+                        root / "chain/tests/test_docs_claims.py")
 
         models_path = root / "chain/models.json"
         models = json.loads(models_path.read_text())
