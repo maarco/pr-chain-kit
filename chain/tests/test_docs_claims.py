@@ -44,6 +44,20 @@ if layout:
     check("every top-level tracked directory is in the README Layout",
           sorted(d for d in top_dirs if d not in listed), [])
 
+kit_cli = (root / "pr_chain_kit/cli.py").read_text()
+kit_dispatch = re.search(r"^SCRIPTS = \{([^}]*)\}", kit_cli, re.MULTILINE)
+check("found the kit command dispatch table", kit_dispatch is not None, True)
+if layout and kit_dispatch:
+    kit_commands = set(re.findall(r'"([^"]+)"\s*:', kit_dispatch.group(1)))
+    kit_commands.update(re.findall(r'^\s+if cmd == "([^"]+)":', kit_cli, re.MULTILINE))
+    kit_listing = re.search(r"^pr_chain_kit/\s+the `pr-chain` command \(([^;]*);",
+                            layout.group(1), re.MULTILINE)
+    check("found README kit command list", kit_listing is not None, True)
+    if kit_listing:
+        documented_commands = {command.strip() for command in kit_listing.group(1).split(",")}
+        check("README kit command list matches pr_chain_kit.cli",
+              sorted(kit_commands ^ documented_commands), [])
+
 # ---- rule 2: models.json roles and commands match the docs
 models = json.loads((root / "chain/models.json").read_text())
 commands = json.loads((root / "chain/commands.json").read_text())
