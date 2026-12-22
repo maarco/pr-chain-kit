@@ -881,6 +881,21 @@ def agent_run_count(pr):
     return count
 
 
+def last_end(pr):
+    """(status, why, epoch seconds) of this PR's latest finished run, or (None, "", 0). Read from the ledger because a
+    stopped run releases its claim, and later writes move STATE.json's time (#640). Raises when it cannot be read."""
+    for line in reversed(LEDGER.read_text().splitlines()):
+        if 'end"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") in ("end", "shared-end") and str(row.get("pr")) == str(pr):
+            return row.get("status"), str(row.get("why") or ""), time.mktime(time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S"))
+    return None, "", 0
+
+
 def label_events(pr):
     """(event, epoch seconds) for each chain/needs-person event on one PR, oldest first, from the issue timeline (#640).
     Raises on any failure: a timeline that cannot be read is never a release."""

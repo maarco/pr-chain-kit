@@ -1312,36 +1312,48 @@ def _cap_has_room(ctx, number):
         return False
 
 
+def _person_park(ctx, number, snapshot):
+    """(reason, epoch seconds) of the NEEDS-PERSON park this PR is in, or None (#640).
+
+    A waiting claim names its park. NEEDS-PERSON is a stopped end, so most parks have a released claim or none; the
+    ledger's latest end row names those."""
+    lifecycle = "released" if snapshot is None else _claim_lifecycle(snapshot)
+    if lifecycle == "released":
+        status, reason, parked = ctx.pc.last_end(number)
+        return (reason, parked) if status == "NEEDS-PERSON" else None
+    if lifecycle != "waiting":
+        return None
+    wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")
+    condition = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
+    if condition != "NEEDS-PERSON" or type(wake_ms) is not int:
+        return None
+    return str(_record_value(snapshot, "park_reason") or ""), wake_ms / 1000
+
+
 def _park_released(ctx, number, snapshot):
     """Whether a person released a NEEDS-PERSON park (#640). Selection, the claim gate and the wake all decide here.
 
-    The claim names the park: wake condition, park reason and wake time. Released only when a fresh GitHub read has a
-    label list without chain/needs-person, GitHub's issue timeline has its latest chain/needs-person event 'unlabeled'
-    and newer than the wake time (a removal before the park, or a park whose label never landed, is not a release), and a
-    cap park has ledger room. The saved state is not read, so a stale checkpoint cannot block a release. Unreadable data
-    is never a release.
+    Released only when a fresh GitHub read has a label list without chain/needs-person, GitHub's issue timeline has its
+    latest chain/needs-person event 'unlabeled' and newer than the park (a removal before the park, or a park whose label
+    never landed, is not a release), and a cap park has ledger room. The saved checkpoint is not read, so a stale one
+    cannot block a release. Unreadable data is never a release.
     """
-    if _claim_lifecycle(snapshot) != "waiting":
-        return False
-    if (_record_value(snapshot, "wake_condition") or "").removeprefix("status:") != "NEEDS-PERSON":
-        return False
-    wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")
-    if type(wake_ms) is not int:
-        return False
     label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
     try:
+        park = _person_park(ctx, number, snapshot)
+        if park is None:
+            return False
+        reason, parked = park
+        cap_reason = getattr(ctx.pc, "AGENT_CAP_WHY", "total agent-run cap reached")
+        if reason.startswith(cap_reason) and not _cap_has_room(ctx, number):
+            return False
         row = ctx.pc.pr_info(number, fresh=True)
         if not isinstance(row, dict) or not isinstance(row.get("labels"), list) or label in _label_names(row):
             return False
         events = ctx.pc.label_events(number)
-    except Exception:  # noqa: BLE001 -- GitHub or the timeline unreadable: not a release
+    except Exception:  # noqa: BLE001 -- the ledger, GitHub or the timeline unreadable: not a release
         return False
-    if not events or events[-1][0] != "unlabeled" or events[-1][1] <= wake_ms / 1000:
-        return False
-    cap_reason = getattr(ctx.pc, "AGENT_CAP_WHY", "total agent-run cap reached")
-    if str(_record_value(snapshot, "park_reason") or "").startswith(cap_reason):
-        return _cap_has_room(ctx, number)
-    return True
+    return bool(events) and events[-1][0] == "unlabeled" and events[-1][1] > parked
 
 
 def _pr_is_candidate(ctx, pr):
@@ -1377,7 +1389,7 @@ def _pr_is_candidate(ctx, pr):
         if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
             return False
         status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
-        if status != "ready" or snapshot is None or not _park_released(ctx, n, snapshot):
+        if status != "ready" or not _park_released(ctx, n, snapshot):
             return False
     if (
         state.get("status") == "RESTING"

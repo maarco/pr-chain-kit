@@ -95,6 +95,10 @@ def write_ledger(*rows):
     (WORK / "ledger.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
+def stamp(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(at))  # the ledger's own format
+
+
 def agent_rows(count):
     return [{"pr": 7, "stage": "agent", "role": "fix"} for _ in range(count)]
 
@@ -294,6 +298,55 @@ class ReleaseRestartTest(unittest.TestCase):
         self.assertEqual(self.gh.labels[7], set())
         self.assertEqual(self.select("auto", snapshot("status:CI-RED", "required checks red")), "pr",
                          "after Reset Retries the scheduled lap picks the PR")
+
+    def released_claims(self):
+        """What a finished run leaves behind: NEEDS-PERSON is a stopped end, so its claim is released, or was never written."""
+        done = snapshot("status:NEEDS-PERSON", PLATFORM_WHY)
+        done.record.lifecycle = ClaimLifecycle.RELEASED
+        done.record.wake_condition = done.record.park_reason = done.record.wake_updated_at_utc_ms = None
+        return (("claim released", done), ("no claim", None))
+
+    def test_a_park_whose_claim_is_released_restarts_from_the_ledger(self):
+        end = {"pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "ts": stamp(PARKED)}
+        for name, self.claim in self.released_claims():
+            for stage in ("shared-end", "end"):
+                with self.subTest(claim=name, stage=stage):
+                    self.gh = FakeGitHub()
+                    save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+                    write_ledger(dict(end, stage=stage, why=PLATFORM_WHY))
+                    self.gh.applied(PARKED + 5)
+                    self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "label on")
+                    self.gh.removed(PARKED + 60)
+                    self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "label removed after the park")
+                    write_ledger(dict(end, stage=stage, why=PLATFORM_WHY, ts=stamp(PARKED + 120)))
+                    self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "it stopped again: a new park")
+
+    def test_a_cap_park_whose_claim_is_released_needs_a_grant(self):
+        save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
+        end = {"pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "why": CAP_WHY, "ts": stamp(PARKED)}
+        self.gh.applied(PARKED + 5)
+        self.gh.removed(PARKED + 60)
+        for name, self.claim in self.released_claims():
+            with self.subTest(name):
+                write_ledger(*agent_rows(24), end)
+                self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "at the cap")
+                write_ledger(*agent_rows(24), end, {"pr": 7, "stage": pc.RUNS_GRANTED, "cap": 30})
+                self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "Allow More Runs left room")
+
+    def test_a_released_claim_without_its_own_park_in_the_ledger_stays_parked(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED + 5)
+        self.gh.removed(PARKED + 60)
+        park = {"pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "why": PLATFORM_WHY, "ts": stamp(PARKED)}
+        cases = {"another PR's park": [dict(park, pr=8)], "a later end of another kind": [park, dict(park, status="ERROR")],
+                 "no time": [dict(park, ts=None)], "empty": []}
+        for name, self.claim in self.released_claims():
+            for case, rows in cases.items():
+                with self.subTest(claim=name, ledger=case):
+                    write_ledger(*rows)
+                    self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()))
+            (WORK / "ledger.jsonl").unlink()
+            self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "no ledger")
 
     @unittest.expectedFailure  # known gap, tracked in #576: remove this decorator when a new push lifts STUCK in claims mode
     def test_stuck_restarts_after_a_new_push(self):
