@@ -74,6 +74,19 @@ class TestManifest(unittest.TestCase):
         self.write("settings", {"updates": {"enabled": False}})
         self.assertFalse(config.updates_enabled())
 
+    def test_saved_manifest_allows_prompt_added_to_new_kit(self):
+        updated_kit = self.dir / "updated-kit"
+        updated_kit.mkdir()
+        shutil.copyfile(ROOT / "chain/flow.json", updated_kit / "flow.json")
+        shutil.copytree(ROOT / "chain/prompts", updated_kit / "prompts")
+        (updated_kit / "prompts/added-after-config-save.md").write_text("New prompt\n", encoding="utf-8")
+
+        with patch.object(shared_config, "__file__", str(updated_kit / "shared_config.py")):
+            sections, _, prompts, _ = shared_config.load_manifest(self.manifest)
+
+        self.assertNotIn("added-after-config-save", sections["prompts"]["templates"])
+        self.assertTrue(prompts["build.md"].is_file())
+
     def test_reject_runtime_budget_errors_before_dispatch(self):
         original = (self.dir / "workflow.json").read_text()
         for section, key, bad in (
