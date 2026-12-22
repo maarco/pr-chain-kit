@@ -50,6 +50,12 @@ check("found the shipped models", len(models) >= 5, True)
 check("every model role is documented", sorted(r for r in models if not re.search(rf"\b{re.escape(r)}\b", docs)), [])
 check("every model command exists in commands.json",
       sorted(c for c in models.values() if c.removeprefix("cmd:") not in commands), [])
+configured_commands = {c.removeprefix("cmd:") for c in models.values()}
+model_claim = re.search(r"`models\.json` runs every stage.*?(?= To use)", readme, re.DOTALL)
+check("found the README model command claim", model_claim is not None, True)
+if model_claim:
+    claimed_commands = set(re.findall(r"`([^`]+)`", model_claim.group())) - {"models.json"}
+    check("README model commands match models.json", sorted(configured_commands ^ claimed_commands), [])
 non_claude = sorted(r for r, c in models.items()
                     if not commands.get(c.removeprefix("cmd:"), "").lstrip().startswith("claude "))
 if non_claude:
