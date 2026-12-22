@@ -337,6 +337,7 @@ and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This mani
 sections relative to the manifest. Model profiles define all nine roles, including
 escalation. The board and CLI load prompts from the same referenced Markdown files.
 Workflow limit values must be finite supported numbers (or `-1` where unlimited); oversized JSON integers are rejected as configuration errors.
+When an older `workflow.json` omits a limit entry, the loader fills it from the current kit defaults in `chain/flow.json`.
 The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 
 For an isolated Codex worker, a ChatGPT workspace that supports Codex access
@@ -347,7 +348,7 @@ service's secret store. The worker receives this model credential through its
 environment. The controller's GitHub credentials and Codex home remain outside
 the worker. See [Codex access tokens](https://developers.openai.com/docs/enterprise/access-tokens).
 
-In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed.
+In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed. Its content scanner rejects known credential formats but ignores obvious repeated-character placeholders; use a varied token-shaped value when testing that rejection.
 
 When a fixer advances the PR head before a run parks, final parking snapshots the new head and drops leftover uncommitted files from the finished stage. The prior checkpoint must still be based on an ancestor of the current head.
 
