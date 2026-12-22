@@ -881,6 +881,7 @@ def agent_run_count(pr):
     return count
 
 
+AGENT_CAP_WHY = "total agent-run cap reached"  # NEEDS-PERSON reason at the agent-run cap; releases read it (#640)
 RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
 
 
@@ -920,7 +921,7 @@ def cap_stop(pr):
     if runs < cap:
         return None
     findings = repeated_findings(pr)
-    why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+    why = (f"{AGENT_CAP_WHY} ({runs} of {cap:g} across all runs and heads); "
            f"repeated findings: {'; '.join(findings) if findings else 'none recorded'}")
     ceiling = LIM["agent_runs_ceiling"]
     if runs >= ceiling:
