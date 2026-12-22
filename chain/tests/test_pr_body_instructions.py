@@ -118,6 +118,8 @@ def main():
     visible_after_code = (
         "    <!-- unclosed marker inside an indented example\n\n"
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
+        "> ```html\n> <!-- unclosed marker inside quoted code\n> ```\n\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
         "<pre>\n## Fix brief\nRoot cause: sample\nRegression test: sample\n</pre>\n\n"
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n",
     )
