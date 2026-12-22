@@ -1,4 +1,5 @@
 """The commit hook refuses generated-by footers even when the provider is not on an allowlist."""
+import importlib
 import subprocess
 import sys
 import tempfile
@@ -6,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-from ruff_gate import install_hook  # noqa: E402
+install_hook = importlib.import_module("ruff_gate").install_hook
 
 
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
