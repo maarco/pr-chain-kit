@@ -2,6 +2,7 @@
 import io
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -24,6 +25,8 @@ def test_issue_path_guard_rejects_removed_cli_subcommands():
         archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             bundle.extractall(root, filter="data")
+        shutil.copyfile(source / "chain/tests/test_docs_claims.py",
+                        root / "chain/tests/test_docs_claims.py")
         cli_path = root / "bin/pr-chain"
         cli = cli_path.read_text()
         commands = 'for name in ("run", "auto", "land", "issue", "scout", "resume"):'
