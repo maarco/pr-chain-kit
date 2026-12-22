@@ -50,7 +50,7 @@ class StewardSchedulingTest(unittest.TestCase):
         })
 
     def test_interval_hours_must_be_finite_and_positive(self):
-        for interval in (float("nan"), float("inf"), float("-inf"), 0, -1):
+        for interval in (float("nan"), float("inf"), float("-inf"), 0, -1, 10**400):
             with self.subTest(interval=interval), self.assertRaisesRegex(
                 SystemExit, "finite positive number"
             ):
