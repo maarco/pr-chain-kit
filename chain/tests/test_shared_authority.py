@@ -152,6 +152,41 @@ class SharedAuthorityTest(unittest.TestCase):
                 )
                 self.assertNotIn(resource, authority._observations)
 
+    def test_persisted_ready_deadline_must_match_configured_stale_interval(self) -> None:
+        cases = (
+            (ResourceIdentity("example/project", ResourceKind.ISSUE, 34), 90.001),
+            (ResourceIdentity("example/project", ResourceKind.ISSUE, 35), 1e308),
+        )
+        for resource, persisted_ready_at in cases:
+            with self.subTest(ready_at=persisted_ready_at):
+                owner = self.auth_a.acquire(resource, "host-a", f"run-{resource.number}")
+                key = json.dumps(resource.to_dict(), sort_keys=True, separators=(",", ":"))
+                self.store_b.write_observations(
+                    {
+                        "test-environment": {
+                            key: {
+                                "resource": resource.to_dict(),
+                                "oid": owner.oid,
+                                "generation": owner.record.generation,
+                                "heartbeat_sequence": owner.record.heartbeat_sequence,
+                                "observed_since_monotonic": 90.0,
+                                "last_observed_monotonic": 90.0,
+                                "ready_at_monotonic": persisted_ready_at,
+                                "observation_token": f"token-{resource.number}",
+                                "takeover_operation_id": f"operation-{resource.number}",
+                                "takeover_generation": f"generation-{resource.number}",
+                            }
+                        }
+                    }
+                )
+                self.clock_b.value = 95.0
+                restarted = self.authority(self.store_b, self.clock_b)
+                observation = restarted.observe_staleness(resource)
+
+                with self.assertRaises(ClaimConflict):
+                    restarted.takeover(resource, observation, "host-b", f"replacement-{resource.number}")
+                self.assertEqual(observation.ready_at_monotonic, 105.0)
+
     def test_overlong_persisted_observation_clock_is_discarded(self) -> None:
         resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 34)
         key = json.dumps(resource.to_dict(), sort_keys=True, separators=(",", ":"))
@@ -323,6 +358,7 @@ class SharedAuthorityTest(unittest.TestCase):
             self.auth_a.acquire(resource, "host-a", f"pr-run-{resource.number}")
         observer = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
         self.auth_b.missed_heartbeat_count = 3
+        observer.missed_heartbeat_count = 3
         initial = self.auth_b.observe_staleness(self.issue)
         for elapsed in (5, 10):
             self.clock_b.value = elapsed

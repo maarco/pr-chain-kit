@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """pr-chain report (chain/report.py): end states, rounds, minutes, rests, reverts and follow-ups from fixture rows.
 One test builds a real git repo to check the git reader. No agents, no gh."""
-import io, json, pathlib, shutil, subprocess, sys, tempfile, time
+import io
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
@@ -129,6 +136,41 @@ try:
     check("git_history: two commits, newest first", [h["subject"] for h in hist], ["Add b.py (#7)", "Add a.py (#7)"])
     check("git_history: files per commit", hist[0]["files"], {"b.py"})
     check("git_history: missing branch gives None", report.git_history(d, "nope"), None)
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+
+# A flag-like --main value must not broaden the report to all refs.
+d = pathlib.Path(tempfile.mkdtemp(prefix="report--prc-flag-main"))
+try:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }
+    subprocess.run(["git", "init", "-q", "-b", "main", str(d)], check=True, env=env)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(d), *args], check=True, env=env, stdout=subprocess.DEVNULL)
+
+    def commit(name, branch=None):
+        if branch:
+            git("switch", "-qc", branch)
+        (d / f"{name}.txt").write_text(name)
+        git("add", f"{name}.txt")
+        git("-c", "commit.gpgsign=false", "commit", "-q", "-m", f"Add {name} (#{13 if branch else 12})")
+
+    commit("main")
+    commit("feature", branch="feature")
+    work = d / "work"
+    work.mkdir()
+    (work / "ledger.jsonl").write_text(json.dumps({
+        "pr": 13, "stage": "end", "status": "MERGED", "ts": "2026-12-17T00:00:00",
+    }) + "\n")
+    output = io.StringIO()
+    report.run(work, as_json=True, checkout=d, branch="--all", out=output)
+    check("report: flag-like main branch does not broaden history", json.loads(output.getvalue())["followups"], None)
 finally:
     shutil.rmtree(d, ignore_errors=True)
 

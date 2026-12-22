@@ -294,8 +294,27 @@ def _check_symlink(path: str, target: bytes) -> None:
         raise CheckpointPolicyError(f"symlink escapes the worktree: {path}")
 
 
+def _is_obvious_placeholder(match: bytes) -> bool:
+    if match.startswith(b"-----BEGIN "):
+        return False
+    value = match
+    for prefix in (b"github_pat_", b"ghp_", b"gho_", b"ghs_", b"ghu_", b"ghr_", b"AKIA"):
+        if match.startswith(prefix):
+            value = match[len(prefix) :]
+            break
+    else:
+        if b"=" in match or b":" in match:
+            value = re.split(rb"[:=]", match, maxsplit=1)[1].strip().strip(b"\"'")
+    return len(value) >= 16 and len(set(value)) == 1
+
+
 def _secret_matches(data: bytes) -> set[bytes]:
-    return {match.group(0) for pattern in _SECRET_PATTERNS for match in pattern.finditer(data)}
+    return {
+        match.group(0)
+        for pattern in _SECRET_PATTERNS
+        for match in pattern.finditer(data)
+        if not _is_obvious_placeholder(match.group(0))
+    }
 
 
 def _check_content(
@@ -612,8 +631,8 @@ def fetch_checkpoint(
     return expected_oid
 
 
-def _ls_names(repo: Path, *args: str) -> list[str]:
-    raw = _git(repo, *args)
+def _ls_names(repo: Path, *args: str, env: Mapping[str, str] | None = None) -> list[str]:
+    raw = _git(repo, *args, env=env)
     names: list[str] = []
     for entry in raw.split(b"\0"):
         if not entry:
@@ -793,7 +812,13 @@ def capture_checkpoint(
             "cannot checkpoint an index with unresolved merge entries"
         )
 
-    tracked_changed = set(_ls_names(root, "diff", "--name-only", "-z", "HEAD"))
+    # diff rewrites its index when timestamps look stale, as they do after restore_checkpoint, so it gets a copy (#654).
+    with tempfile.TemporaryDirectory(prefix="pr-chain-index-") as temporary:
+        index_copy = Path(temporary) / "index"
+        if live_index.exists():
+            shutil.copy2(live_index, index_copy)
+        env = {"GIT_INDEX_FILE": str(index_copy)}
+        tracked_changed = set(_ls_names(root, "diff", "--name-only", "-z", "HEAD", env=env))
     allowlisted, ignored_allowlisted = _allowed_untracked(
         root, root, allow_untracked, exclusions
     )

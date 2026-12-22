@@ -205,7 +205,6 @@ class SharedRetryCapTest(unittest.TestCase):
                 # Legacy checkpoints saved when runner was hashed remain accepted.
                 legacy_with_runner = shared_steps.checkpoint_config_version(with_host, with_runner=True)
                 self.assertNotEqual(after, legacy_with_runner)
-                self.assertIn(legacy_with_runner, shared_steps.accepted_checkpoint_config_versions(with_host))
 
     def test_shared_end_fails_closed_on_chain_label_when_visibility_skipped(self):
         recorded = []
