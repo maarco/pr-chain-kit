@@ -333,6 +333,7 @@ and ownership before work. Set `PR_CHAIN_CONFIG` to its `config.json`. This mani
 sections relative to the manifest. Model profiles define all nine roles, including
 escalation. The board and CLI load prompts from the same referenced Markdown files.
 Workflow limit values must be finite supported numbers (or `-1` where unlimited); oversized JSON integers are rejected as configuration errors.
+When an older `workflow.json` omits a limit entry, the loader fills it from the current kit defaults in `chain/flow.json`.
 The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 
 For an isolated Codex worker, a ChatGPT workspace that supports Codex access
