@@ -1315,12 +1315,18 @@ def _cap_has_room(ctx, number):
 def _person_park(ctx, number, snapshot):
     """(reason, epoch seconds) of the NEEDS-PERSON park this PR is in, or None (#640).
 
-    A waiting claim names its park. NEEDS-PERSON is a stopped end, so most parks have a released claim or none; the
-    ledger's latest end row names those."""
+    A waiting claim names its park. NEEDS-PERSON is a stopped end, so most parks have a released claim; the ledger's
+    latest end row names those, and only when it ended the claim's own generation: another host may have run the PR
+    since. With no claim at all, only a run from before shared claims counts ("end", not "shared-end")."""
     lifecycle = "released" if snapshot is None else _claim_lifecycle(snapshot)
     if lifecycle == "released":
-        status, reason, parked = ctx.pc.last_end(number)
-        return (reason, parked) if status == "NEEDS-PERSON" else None
+        end = ctx.pc.last_end(number)
+        if snapshot is None:
+            ours = end.get("stage") == "end"
+        else:
+            generation = _record_value(snapshot, "generation")
+            ours = bool(generation) and end.get("generation") == generation
+        return (str(end.get("why") or ""), end["at"]) if ours and end.get("status") == "NEEDS-PERSON" else None
     if lifecycle != "waiting":
         return None
     wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")

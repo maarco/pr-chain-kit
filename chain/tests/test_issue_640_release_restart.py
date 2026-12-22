@@ -304,43 +304,56 @@ class ReleaseRestartTest(unittest.TestCase):
         done = snapshot("status:NEEDS-PERSON", PLATFORM_WHY)
         done.record.lifecycle = ClaimLifecycle.RELEASED
         done.record.wake_condition = done.record.park_reason = done.record.wake_updated_at_utc_ms = None
-        return (("claim released", done), ("no claim", None))
+        shared_end = {"pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "ts": stamp(PARKED), "generation": "gen-1"}
+        old_end = {"pr": 7, "stage": "end", "status": "NEEDS-PERSON", "ts": stamp(PARKED)}  # from before shared claims
+        return (("claim released", done, shared_end), ("no claim", None, old_end))
 
     def test_a_park_whose_claim_is_released_restarts_from_the_ledger(self):
-        end = {"pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "ts": stamp(PARKED)}
-        for name, self.claim in self.released_claims():
-            for stage in ("shared-end", "end"):
-                with self.subTest(claim=name, stage=stage):
-                    self.gh = FakeGitHub()
-                    save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
-                    write_ledger(dict(end, stage=stage, why=PLATFORM_WHY))
-                    self.gh.applied(PARKED + 5)
-                    self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "label on")
-                    self.gh.removed(PARKED + 60)
-                    self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "label removed after the park")
-                    write_ledger(dict(end, stage=stage, why=PLATFORM_WHY, ts=stamp(PARKED + 120)))
-                    self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "it stopped again: a new park")
+        for name, self.claim, end in self.released_claims():
+            with self.subTest(name):
+                self.gh = FakeGitHub()
+                save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+                write_ledger(dict(end, why=PLATFORM_WHY))
+                self.gh.applied(PARKED + 5)
+                self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "label on")
+                self.gh.removed(PARKED + 60)
+                self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "label removed after the park")
+                write_ledger(dict(end, why=PLATFORM_WHY, ts=stamp(PARKED + 120)))
+                self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "it stopped again: a new park")
 
     def test_a_cap_park_whose_claim_is_released_needs_a_grant(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
-        end = {"pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "why": CAP_WHY, "ts": stamp(PARKED)}
         self.gh.applied(PARKED + 5)
         self.gh.removed(PARKED + 60)
-        for name, self.claim in self.released_claims():
+        for name, self.claim, end in self.released_claims():
             with self.subTest(name):
-                write_ledger(*agent_rows(24), end)
+                write_ledger(*agent_rows(24), dict(end, why=CAP_WHY))
                 self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "at the cap")
-                write_ledger(*agent_rows(24), end, {"pr": 7, "stage": pc.RUNS_GRANTED, "cap": 30})
+                write_ledger(*agent_rows(24), dict(end, why=CAP_WHY), {"pr": 7, "stage": pc.RUNS_GRANTED, "cap": 30})
                 self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row()), "Allow More Runs left room")
+
+    def test_one_removal_never_starts_a_pr_another_host_has_run_since(self):
+        """This host still has its old park, but the shared claim says another run came later."""
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED + 5)
+        self.gh.removed(PARKED + 60)
+        (_, released, shared_end), (_, _none, old_end) = self.released_claims()
+        released.record.generation = "gen-2"  # the other host's later run
+        for name, self.claim, row in (("later claim, shared park", released, shared_end),
+                                      ("later claim, park from before shared claims", released, old_end),
+                                      ("claim gone, shared park", None, shared_end)):
+            with self.subTest(name):
+                write_ledger(dict(row, why=PLATFORM_WHY))
+                self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()))
 
     def test_a_released_claim_without_its_own_park_in_the_ledger_stays_parked(self):
         save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
         self.gh.applied(PARKED + 5)
         self.gh.removed(PARKED + 60)
-        park = {"pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "why": PLATFORM_WHY, "ts": stamp(PARKED)}
-        cases = {"another PR's park": [dict(park, pr=8)], "a later end of another kind": [park, dict(park, status="ERROR")],
-                 "no time": [dict(park, ts=None)], "empty": []}
-        for name, self.claim in self.released_claims():
+        for name, self.claim, end in self.released_claims():
+            park = dict(end, why=PLATFORM_WHY)
+            cases = {"another PR's park": [dict(park, pr=8)], "a later end of another kind": [park, dict(park, status="ERROR")],
+                     "no time": [dict(park, ts=None)], "empty": []}
             for case, rows in cases.items():
                 with self.subTest(claim=name, ledger=case):
                     write_ledger(*rows)
