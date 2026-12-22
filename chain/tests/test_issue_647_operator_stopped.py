@@ -57,6 +57,7 @@ def main():
             "headRefName": "operator-stop", "headRefOid": "abc", "state": "OPEN",
             "isCrossRepository": False,
         }
+        assert "stopped by operator" in pc.owner_reason(legacy_pr, ""), "legacy operator STOP state was ranked as free"
         assert not shared_steps._pr_is_candidate(ctx, legacy_pr), "legacy operator STOP state was automatically selectable"
     print("PASS: STOPPED persists operator_stopped=true")
 
