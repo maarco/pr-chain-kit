@@ -145,6 +145,33 @@ class SharedWorkerEntryTest(unittest.TestCase):
         self.assertEqual(output.read_text(), "host report")
         self.assertEqual(pc.shared_active_worker(), (None, None))
 
+    @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
+                         "host review requires the platform's normal read-only wrapper")
+    def test_host_agent_keeps_the_worker_folder_lock(self) -> None:
+        """A killed controller leaves its agent running. The agent has to keep the folder it works in (#659)."""
+        script = (
+            "import os\nfrom pathlib import Path\n"
+            "root = next(p for p in Path.cwd().parents if p.name.startswith('pr-chain-worker-'))\n"
+            "lock = (root / 'lock').stat()\n"
+            "held = []\n"
+            "for fd in range(3, 256):\n"
+            "    try:\n        info = os.fstat(fd)\n"
+            "    except OSError:\n        continue\n"
+            "    held.append((info.st_dev, info.st_ino))\n"
+            "assert (lock.st_dev, lock.st_ino) in held\n"
+        )
+        for role in ("fix", "review"):
+            with self.subTest(role=role), \
+                 self._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable), \
+                 patch.object(self.pc, "CHECKOUT", self.workspace), \
+                 patch.object(self.pc, "WT_ROOT", self.workspace.parent), \
+                 patch.object(self.pc, "wt_for", return_value=self.workspace):
+                result = self.pc._run_shared_agent(
+                    role, "fixture:model", self.brief, self.workspace, self.outdir,
+                    7, None, None, dict(os.environ), "fixture prompt",
+                )
+                self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+
     def test_host_fixer_resolves_a_private_merge_conflict(self) -> None:
         git(self.workspace, "branch", "base")
         (self.workspace / "tracked.txt").write_text("pull request\n")

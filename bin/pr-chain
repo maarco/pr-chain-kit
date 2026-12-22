@@ -2386,7 +2386,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                 else:
                     proc = subprocess.Popen(sandbox.argv, cwd=sandbox.cwd, env=sandbox.env,
                                             stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                            start_new_session=True)
+                                            start_new_session=True, pass_fds=sandbox.pass_fds)
                 _set_shared_active_worker(
                     sandbox.workspace_root if source_git_root is not None else None,
                     proc.pid,
