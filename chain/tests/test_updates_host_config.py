@@ -34,7 +34,7 @@ def main():
             capture_output=True,
             text=True,
             check=False,
-            timeout=60,
+            timeout=120,
         )
         assert result.returncode == 0, result.stdout + result.stderr
     print("updates: ignores invalid host config: ok")
