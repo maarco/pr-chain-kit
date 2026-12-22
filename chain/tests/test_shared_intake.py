@@ -213,7 +213,7 @@ class SharedIntakeTest(unittest.TestCase):
                 "assignees": list(row.get("assignees", []))}
 
     def issue_edit(self, *args, **kwargs):
-        number = int(args[2])
+        number = int(args[3])
         row = next(issue for issue in self.issues if issue["number"] == number)
         labels = set(row.get("labels", []))
         for flag in ("--add-label", "--remove-label"):
