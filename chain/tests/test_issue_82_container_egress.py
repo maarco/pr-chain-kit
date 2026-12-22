@@ -230,6 +230,8 @@ class SniTunnelTest(unittest.TestCase):
 
         logs = io.StringIO()
         server = proxy.make_server("127.0.0.1", 0, ("api.example.com",), resolver=resolver, log_stream=logs)
+        crashes = []
+        server.handle_error = lambda _request, _address: crashes.append(sys.exc_info()[1])
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -242,7 +244,7 @@ class SniTunnelTest(unittest.TestCase):
                     client.shutdown(socket.SHUT_WR)
                     client.recv(4096)
                 except OSError as closed:  # the proxy may close a denied tunnel first; macOS then refuses both calls
-                    if closed.errno not in (errno.ENOTCONN, errno.ECONNRESET):
+                    if closed.errno != errno.ENOTCONN:
                         raise
         finally:
             server.shutdown()
@@ -250,6 +252,7 @@ class SniTunnelTest(unittest.TestCase):
             thread.join(timeout=2)
             serving_upstream.join(timeout=6)
             upstream.close()
+        self.assertEqual(crashes, [], "the proxy crashed while it handled the connection")
         return status, (received[0] if received else None), logs.getvalue()
 
     def test_tunnel_forwards_nothing_when_server_name_is_another_host(self) -> None:
