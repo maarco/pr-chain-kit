@@ -89,6 +89,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the upgrade proof needs the newest release tag
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"

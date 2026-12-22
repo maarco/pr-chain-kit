@@ -23,12 +23,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-import fixture_config
-import shared_checkpoint
-import shared_config
-import shared_steps
-from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
-from test_shared_checkpoint import git, make_remote_repo
+import fixture_config  # noqa: E402
+import shared_checkpoint  # noqa: E402
+import shared_config  # noqa: E402
+import shared_steps  # noqa: E402
+from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority  # noqa: E402
+from test_shared_checkpoint import git, make_remote_repo  # noqa: E402
 
 RESOURCE = ResourceIdentity("example/project", ResourceKind.PR, 7)
 

@@ -20,8 +20,8 @@ E2E = "test_recovery_e2e.py"  # the real program, twice: one run stops, a later 
 RECOVERY = {
     "WAITING-CI": ((E2E, "test_waiting_ci_continues_on_a_later_run"), (E2E, "test_waiting_ci_continues_on_a_later_run")),
     "RESTING": ((E2E, "test_resting_continues_after_the_rest_clears"), (E2E, "test_resting_continues_after_the_rest_clears")),
-    "ERROR": (("test_issue_250_transient.py", "scenario_transient"),
-              ("test_issue_353_limit_never_parks.py", "scenario_doctor_gives_a_retry_back")),
+    "ERROR": ((E2E, "test_error_recovers_after_workflow_limit_is_restored"),
+              (E2E, "test_error_recovers_after_workflow_limit_is_restored")),
     "NO-VERDICT": (("test_drift.py", "text:I missing verdict still stops as NO-VERDICT"),
                    ("test_shared_checkpoint.py", "test_no_prior_checkpoint_parks_no_verdict_at_clean_head_and_restores_on_another_host")),
     "UI-NO-VERDICT": (("test_ui_loop.py", "text:F UI review gives no verdict after a fix"), (FAMILY, "test_each_retryable_end_state_wakes_until_cap_then_parks")),

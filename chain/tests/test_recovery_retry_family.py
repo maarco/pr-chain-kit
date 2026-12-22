@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_issue_547_shared_retries as retry
+import test_issue_547_shared_retries as retry  # noqa: E402
 
 FLOW = json.loads((HERE.parent / "flow.json").read_text(encoding="utf-8"))
 END = FLOW["end_states"]

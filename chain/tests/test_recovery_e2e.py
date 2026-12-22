@@ -1,7 +1,7 @@
 """Recovery proof for pr-chain: the real bin/pr-chain runs as child processes and recovers from its common stops.
 
 Each stop is reached by one real run, and a later real run carries the PR on: RECOVERY-RETRY (the shared claim is
-refused once), WAITING-CI (checks pending), ERROR (a non-JSON gh answer) and RESTING (a failed review, then the rest
+    refused once), WAITING-CI (checks pending), ERROR (the workflow's max-step guard) and RESTING (a failed review, then the rest
 clears). RealProgramKill SIGKILLs a Docker container in the middle of a review; the next container picks the same PR up
 at the same review round and lands it. That class needs RECOVERY_DOCKER=1 and a Docker daemon; without them it is
 skipped with that reason, and the other classes run in CI.
@@ -618,6 +618,22 @@ class RealProgramRecovery(unittest.TestCase):
         self.assertEqual(sb.merges(), [], "run 1 merged the PR while its checks were pending")
         sb.gh_update(checks="SUCCESS")
         second = sb.run_host(RESUME_ARGS, hours_later=1)
+        self.assertEqual(result(second), "MERGED", tail(second))
+        self.assertEqual(sb.merges(), [PR])
+
+    def test_error_recovers_after_workflow_limit_is_restored(self) -> None:
+        sb = self.sb
+        sb.gh_update(checks="SUCCESS")
+        flow_path = sb.config_dir / "workflow.json"
+        flow = json.loads(flow_path.read_text(encoding="utf-8"))
+        max_steps = flow["limits"]["max_steps"]["value"]
+        flow["limits"]["max_steps"]["value"] = 1
+        flow_path.write_text(json.dumps(flow), encoding="utf-8")
+        first = sb.run_host()
+        self.assertEqual(result(first), "ERROR", tail(first))
+        flow["limits"]["max_steps"]["value"] = max_steps
+        flow_path.write_text(json.dumps(flow), encoding="utf-8")
+        second = sb.run_host(hours_later=1)
         self.assertEqual(result(second), "MERGED", tail(second))
         self.assertEqual(sb.merges(), [PR])
 

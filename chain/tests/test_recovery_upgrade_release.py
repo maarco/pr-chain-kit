@@ -19,10 +19,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-import shared_checkpoint
-import shared_config
-import shared_steps
-from shared_authority import (
+import shared_checkpoint  # noqa: E402
+import shared_config  # noqa: E402
+import shared_steps  # noqa: E402
+from shared_authority import (  # noqa: E402
     GitPushRefStore,
     ResourceIdentity,
     ResourceKind,
