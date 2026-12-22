@@ -223,6 +223,42 @@ class StageBreakTest(unittest.TestCase):
             )
         self.assertEqual(pc.stage_failures.summaries(pc.WORK), [])
 
+    def test_future_dated_failures_do_not_count_inside_the_window(self):
+        key = pc.stage_failures.failure_key("review", "auth unavailable")
+        breaker_state = {
+            "schema_version": 1,
+            "breakers": {
+                key: {
+                    "key": key,
+                    "stage": "review",
+                    "broken": False,
+                    "events": [
+                        {"kind": "pr", "number": 799, "at": 1_000_000, "status": "ERROR"}
+                    ],
+                }
+            },
+        }
+        (pc.WORK / "stage-failures.json").write_text(json.dumps(breaker_state), encoding="utf-8")
+
+        for pr in (800, 801):
+            pc.stage_failures.record_failure(
+                pc.WORK, "review", "auth unavailable", "pr", pr, "ERROR", now=100
+            )
+
+        self.assertEqual(pc.stage_failures.summaries(pc.WORK), [])
+
+    def test_clear_write_failure_does_not_downgrade_a_successful_probe(self):
+        flow = self.flow()
+        flow["end_states"]["RECOVERY-RETRY"] = {"group": "parked"}
+        with mock.patch.object(self, "flow", return_value=flow):
+            for pr in (701, 702, 703):
+                self.assertEqual(self.run_stage(pr, "down", "shared auth unavailable"), "STACK-DOWN")
+
+            with mock.patch.object(pc.stage_failures, "_save", side_effect=OSError("disk full")):
+                result = self.run_stage(703, "pass", "review completed")
+
+        self.assertEqual(result, "PASS")
+
     def test_real_review_failures_do_not_trip_a_machine_breaker(self):
         for pr in (721, 722, 723, 724):
             self.assertEqual(self.run_stage(pr, "fail", "review found a code defect"), "REVIEW-FAIL")
