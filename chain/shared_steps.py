@@ -617,16 +617,9 @@ def _start_supervisor(ctx, owner):
             return SimpleNamespace(status="pending", detail=str(exc)[:160])
 
     def worker_alive():
-        if owner.stopped:
-            return False
-        check = getattr(ctx.pc, "shared_worker_alive", None)
-        if callable(check):
-            return bool(check(owner))
-        _path, pid = _active_worker_observation(ctx, owner)
-        if pid:
-            probe = getattr(ctx.pc, "pid_alive", None)
-            return bool(probe(pid)) if callable(probe) else True
-        return os.getpid() > 0 and not bool(getattr(ctx.shared, "engine_exited", False))
+        # This process holds the claim. An agent's exit is a normal stage end that the stage itself collects, so its pid
+        # says nothing about ownership (it reads as dead just before the stage clears it).
+        return not owner.stopped
 
     owner.stopped = False
     owner.supervisor = shared_checkpoint.WorkerSupervisor(
