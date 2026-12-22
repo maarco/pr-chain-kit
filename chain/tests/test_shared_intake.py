@@ -30,6 +30,17 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertEqual([issue["number"] for issue in candidates], [20])
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 20)
 
+    def test_automatic_picker_skips_handoff_retry_with_open_native_blocker(self):
+        _parked, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready")
+        self.blockers[34] = [{"number": 42, "state": "OPEN"}]
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertFalse(selected and selected.get("number") == 34 and selected.get("handoff_retry"))
+
     def test_dependency_read_failure_fails_closed_and_logs_retry_reason(self):
         self.add_issue(671, "ready")
         self.blockers[671] = RuntimeError("dependency API unavailable")
