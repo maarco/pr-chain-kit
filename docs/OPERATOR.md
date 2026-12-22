@@ -209,7 +209,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
 
-Split workflow configurations must route `machine_failure` from `fix`, `ui_fix`, `land_fix`, and `redesign` to `RECOVERY-RETRY`. Startup and `pr-chain-check-config` reject a workflow missing any of these routes.
+When a `fix`, `ui_fix`, `land_fix` or `redesign` agent cannot start, the chain retries it (`machine_failure` to `RECOVERY-RETRY`). A `workflow.json` saved before that route existed still works: the chain adds the route when it loads the file and leaves the file as it is. Startup and `pr-chain-check-config` reject any other target.
 
 When a cached PR list does not show `chain/needs-person`, the picker checks the current label before releasing a parked PR. If that read fails, the PR stays parked until a later check succeeds.
 
