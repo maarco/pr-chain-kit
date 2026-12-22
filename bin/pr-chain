@@ -5928,7 +5928,7 @@ def _shared_batch_open_members(authority, batch):
             if record.pending_effect:
                 from shared_publisher import reconcile_pending_publication
 
-                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"]):
+                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"], resend=not DRY):
                     raise RuntimeError("pending shared effect is not confirmed")
                 snapshot = authority.read(resource)
                 if snapshot is None:
