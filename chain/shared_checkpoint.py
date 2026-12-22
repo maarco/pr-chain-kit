@@ -612,8 +612,8 @@ def fetch_checkpoint(
     return expected_oid
 
 
-def _ls_names(repo: Path, *args: str) -> list[str]:
-    raw = _git(repo, *args)
+def _ls_names(repo: Path, *args: str, env: Mapping[str, str] | None = None) -> list[str]:
+    raw = _git(repo, *args, env=env)
     names: list[str] = []
     for entry in raw.split(b"\0"):
         if not entry:
@@ -793,7 +793,13 @@ def capture_checkpoint(
             "cannot checkpoint an index with unresolved merge entries"
         )
 
-    tracked_changed = set(_ls_names(root, "diff", "--name-only", "-z", "HEAD"))
+    # diff rewrites its index when timestamps look stale, as they do after restore_checkpoint, so it gets a copy (#654).
+    with tempfile.TemporaryDirectory(prefix="pr-chain-index-") as temporary:
+        index_copy = Path(temporary) / "index"
+        if live_index.exists():
+            shutil.copy2(live_index, index_copy)
+        env = {"GIT_INDEX_FILE": str(index_copy)}
+        tracked_changed = set(_ls_names(root, "diff", "--name-only", "-z", "HEAD", env=env))
     allowlisted, ignored_allowlisted = _allowed_untracked(
         root, root, allow_untracked, exclusions
     )
