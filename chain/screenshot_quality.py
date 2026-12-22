@@ -86,8 +86,11 @@ def screenshot_color_count(path, limit=5):
         if (not seen_iend or not width or not height or width * height > 50_000_000
                 or bit_depth not in VALID_DEPTHS.get(color_type, ()) or channels is None or not image_data):
             return 0
-        raw = zlib.decompress(image_data)
-        if len(raw) < expected_data_size(width, height, channels * bit_depth, interlace):
+        expected_size = expected_data_size(width, height, channels * bit_depth, interlace)
+        decompressor = zlib.decompressobj()
+        raw = decompressor.decompress(image_data, expected_size + 1)
+        if (len(raw) != expected_size or decompressor.unconsumed_tail or not decompressor.eof
+                or decompressor.unused_data):
             return 0
         if bit_depth != 8 or interlace:
             # ponytail: 16-bit, 1/2/4-bit and Adam7 PNGs are not decoded, so they come back None and callers hold them; decode them if the shooter has to produce them
