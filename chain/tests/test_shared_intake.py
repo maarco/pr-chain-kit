@@ -177,7 +177,7 @@ class SharedIntakeTest(unittest.TestCase):
             gh_client=lambda: SimpleNamespace(
                 prs=lambda **kw: self.prs,
                 issues=lambda **kw: self.issues,
-                issue_blockers=self.issue_blockers,
+                issue_dependency_counts=self.issue_dependency_counts,
                 issue=self.issue_details,
                 get=self.get_issue,
             ),
@@ -202,11 +202,15 @@ class SharedIntakeTest(unittest.TestCase):
     def get_issue(self, path, **kw):
         return {"body": self.bodies.get(int(path.rsplit("/", 1)[1]), "## Steps to reproduce\n1. run it")}
 
-    def issue_blockers(self, number, **kwargs):
-        result = self.blockers.get(number, [])
-        if isinstance(result, Exception):
-            raise result
-        return result
+    def issue_dependency_counts(self, **kwargs):
+        for blockers in self.blockers.values():
+            if isinstance(blockers, Exception):
+                raise blockers
+        return {
+            issue["number"]: sum(str(blocker.get("state", "")).upper() == "OPEN" for blocker in
+                                 self.blockers.get(issue["number"], []))
+            for issue in self.issues
+        }
 
     def issue_details(self, number, **kwargs):
         row = next((issue for issue in self.issues if issue["number"] == number), None)
