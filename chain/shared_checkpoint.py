@@ -793,7 +793,8 @@ def capture_checkpoint(
             "cannot checkpoint an index with unresolved merge entries"
         )
 
-    tracked_changed = set(_ls_names(root, "diff", "--name-only", "-z", "HEAD"))
+    # By default diff rewrites the live index when timestamps look stale, as they do after restore_checkpoint (#654).
+    tracked_changed = set(_ls_names(root, "-c", "diff.autoRefreshIndex=false", "diff", "--name-only", "-z", "HEAD"))
     allowlisted, ignored_allowlisted = _allowed_untracked(
         root, root, allow_untracked, exclusions
     )
