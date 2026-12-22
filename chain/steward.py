@@ -134,6 +134,20 @@ def _author(item):
     return str(author.get("login", "")) if isinstance(author, dict) else ""
 
 
+def _steward_comment_marker(kind, number):
+    return f"<!-- pr-chain-steward:{_TYPE_JOB}:{kind}:{number} -->"
+
+
+def _has_steward_comment(item, marker):
+    comments = item.get("comments") or []
+    if not isinstance(comments, list):
+        raise TypeError("GitHub returned an invalid comment list")
+    return any(
+        isinstance(comment, dict) and marker in str(comment.get("body", ""))
+        for comment in comments
+    )
+
+
 def _prefix_for(title, mapping):
     title = str(title or "").strip()
     for prefix in sorted(mapping, key=lambda value: (-len(value), value.casefold())):
@@ -390,7 +404,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                 status = "skip_shared_claim"
 
             if status is None and mode == "act" and not dry_run:
-                fields = "number,title,labels,author" + (",headRefName" if kind == "pr" else "")
+                fields = "number,title,labels,author,comments" + (",headRefName" if kind == "pr" else "")
                 current = _json_result(
                     gh("view", [kind, "view", str(number), *repo_arg, "--json", fields]),
                     f"{kind} #{number}",
@@ -431,10 +445,13 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                     prefix, label = item["prefix"], item["label"]
                     writes_before = result["writes"]
                     try:
+                        marker = _steward_comment_marker(kind, number)
+                        if not _has_steward_comment(current, marker):
+                            gh("comment", [kind, "comment", str(number), "--body",
+                                           f"Steward identified `{label}` from the `{prefix}:` title prefix. {marker}",
+                                           *repo_arg])
+                            result["writes"] += 1
                         gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
-                        result["writes"] += 1
-                        gh("comment", [kind, "comment", str(number), "--body",
-                                       f"Steward added `{label}` based on the `{prefix}:` title prefix.", *repo_arg])
                         result["writes"] += 1
                         status = "labeled"
                     except Exception:
