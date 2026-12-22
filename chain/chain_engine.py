@@ -199,13 +199,13 @@ def _finish(ctx, status, end):
     if callable(recorder):
         try:
             recorder(ctx, status)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- breaker bookkeeping must not suppress workflow completion
             ctx.pc.log(f"shared stage failure tracking could not finish safely: {str(exc)[:160]}")
     result = shared_steps.finish(ctx, status, end)
     if result != status and callable(recorder):
         try:
             recorder(ctx, result)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- breaker bookkeeping must not suppress workflow completion
             ctx.pc.log(f"shared stage failure tracking could not finish safely: {str(exc)[:160]}")
     if getattr(ctx, "limited", None) is not None:
         raise ctx.limited  # finished and parked for resume; the run itself still stops LIMITED (#513)
@@ -257,7 +257,7 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         gate = getattr(pc, "stage_failure_gate", None)
         try:
             waiting = gate(ctx, node) if callable(gate) else None
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- a broken breaker store parks work for recovery
             ctx.why = f"shared stage failure gate could not read safely at {at}: {str(exc)[:160]}"
             pc.log(f"#{pr} {ctx.why}")
             status = "RECOVERY-RETRY"
