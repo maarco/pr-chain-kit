@@ -175,6 +175,10 @@ def main():
         "## Fix brief\n  Root cause: visible behavior\n  Regression test: test_example.py\n"
     )
     assert dod._has_fix_brief(indented_visible_fields), "visible fields with Markdown indentation failed the gate"
+    list_html_block = (
+        "- <div>\n  ## Fix brief\n  Root cause: hidden\n  Regression test: hidden\n  </div>\n"
+    )
+    assert not dod._has_fix_brief(list_html_block), "a brief inside a list HTML block passed the gate"
     inline_html_before_brief = (
         "<span>context</span>\n"
         "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
