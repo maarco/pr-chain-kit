@@ -8,8 +8,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="lock-666-"))
@@ -57,6 +59,31 @@ class LockOwner(unittest.TestCase):
     def test_a_lock_from_an_older_version_holds_while_its_process_lives(self):
         self.leave_lock(self.other.pid)
         self.assertEqual(self.take(), "held")
+
+    def test_a_lock_that_is_being_taken_is_not_free(self):
+        """Another chain arrives after the lock folder exists and before its owner is written into it."""
+        seen = []
+        other = threading.Thread(target=lambda: seen.append(self.take()))
+
+        def slow_marker(pid):
+            if not other.ident:
+                other.start()
+                other.join(0.5)
+            return process_start(pid)
+
+        with patch.object(pc, "process_start", slow_marker):
+            first = pc.with_lock(lambda: other.join(10) or "ran", key="101")
+        self.assertEqual((first, seen), ("ran", ["held"]))
+
+    def test_the_marker_does_not_depend_on_the_readers_time_zone(self):
+        """macOS has no /proc: the marker is a date that `ps` prints in the reader's own time zone."""
+        with patch("recovery.Path.read_text", side_effect=OSError):
+            markers = set()
+            for zone in ("UTC", "America/Phoenix"):
+                with patch.dict(os.environ, {"TZ": zone}):
+                    markers.add(process_start(self.other.pid))
+        self.assertEqual(len(markers), 1, markers)
+        self.assertNotIn(None, markers)
 
     def test_the_lock_records_its_owner_and_is_removed(self):
         seen = pc.with_lock(lambda: ((self.lock / "pid").read_text(), (self.lock / "start").read_text()), key="101")
