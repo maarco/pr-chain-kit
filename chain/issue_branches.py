@@ -2,7 +2,7 @@
 
 import re
 
-ISSUE_BRANCH = re.compile(r"(?<![A-Za-z0-9_])issue-(\d+)\b")
+ISSUE_BRANCH = re.compile(r"(?<![A-Za-z0-9_])issue-(\d+)(?![A-Za-z0-9])")
 SECONDS_PER_DAY = 24 * 60 * 60
 
 
