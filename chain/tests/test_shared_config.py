@@ -394,6 +394,13 @@ class TestManifest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, expected):
                     shared_config.validate_workflow(invalid)
 
+    def test_spec_validator_tracks_added_dependency_hold_defaults(self):
+        validator = ROOT / "docs/specs/github-coordination/validate_config.py"
+        result = subprocess.run([sys.executable, "-B", str(validator)], cwd=ROOT,
+                                capture_output=True, text=True, check=False)
+
+        self.assertNotIn("proposed graph: shared_pick_issue.settings.blocked_labels must be", result.stdout)
+
     def test_bad_ref_and_duplicate_key_rejected(self):
         self.write("config", {"schema_version": 1, "files": dict.fromkeys(shared_config.SECTIONS, "../outside.json")})
         with self.assertRaisesRegex(SystemExit, "outside"):
