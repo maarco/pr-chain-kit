@@ -10,6 +10,7 @@ that what README.md says about them is still true:
 4. The README [land] defaults match chain/config.py.
 5. README test instructions name the pytest-only discovery script and starter-pack tests.
 """
+import ast
 import json
 import pathlib
 import re
@@ -30,12 +31,16 @@ def check(name, got, want):
 
 
 def workflow_run_script(workflow, name):
+    job = re.search(r"(?ms)^  tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow)
+    if job is None:
+        return None
+    job_text = job.group(1)
     marker = f"      - name: {name}\n"
-    step_start = workflow.find(marker)
+    step_start = job_text.find(marker)
     if step_start < 0:
         return None
-    step_end = workflow.find("\n      - name: ", step_start + len(marker))
-    step = workflow[step_start:step_end if step_end >= 0 else len(workflow)]
+    step_end = job_text.find("\n      - name: ", step_start + len(marker))
+    step = job_text[step_start:step_end if step_end >= 0 else len(job_text)]
     run = re.search(r"(?m)^        run: \|\n", step)
     if run is None:
         return None
@@ -249,9 +254,29 @@ if tests:
 issues = re.search(r"^## Issues\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILINE)
 check("found the README Issues section", issues is not None, True)
 if issues:
-    supported_commands = set(re.findall(r'add_parser\("([a-z-]+)"', cli))
-    for group in re.findall(r"for name in \(([^)]*)\)", cli):
-        supported_commands.update(re.findall(r'"([a-z-]+)"', group))
+    cli_tree = ast.parse(cli)
+    supported_commands = set()
+    for node in ast.walk(cli_tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_parser" and node.args and isinstance(node.args[0], ast.Constant)):
+            if isinstance(node.args[0].value, str):
+                supported_commands.add(node.args[0].value)
+        if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
+            continue
+        parser_uses_loop_name = any(
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "add_parser"
+            and call.args
+            and isinstance(call.args[0], ast.Name)
+            and call.args[0].id == node.target.id
+            for call in ast.walk(node)
+        )
+        if parser_uses_loop_name and isinstance(node.iter, (ast.Tuple, ast.List)):
+            supported_commands.update(
+                item.value for item in node.iter.elts
+                if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            )
     issue_commands = {
         command for command in ("auto", "issue", "scout")
         if re.search(rf"`pr-chain {command}\b", issues.group(1))
