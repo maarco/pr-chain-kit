@@ -458,7 +458,8 @@ def _graph_contract_errors(graph, original):
     picker_values = {
         "eligible_labels": ["bug", "status/ready-for-agent", "status/accepted"],
         "blocked_labels": ["wontfix", "duplicate", "invalid", "question", "status/blocked",
-                           "status/needs-info", "status/needs-repro", "status/ready-for-human"],
+                           "status/needs-info", "status/needs-repro", "status/needs-approval",
+                           "status/needs-triage", "status/unsupported", "status/ready-for-human"],
         "exclude_assigned": True,
         "exclude_existing_pr": True,
         "respect_excluded_issues": True,
