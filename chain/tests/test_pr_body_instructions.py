@@ -135,6 +135,17 @@ def main():
     )
     for example in escaped_visible_examples:
         assert dod._has_fix_brief(example), "an escaped literal delimiter hid a visible Fix brief"
+    malformed_fence_example = (
+        "Example of a malformed fence opener:\n"
+        "```language` extra backtick makes this invalid\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: test_example.py\n"
+    )
+    assert dod._has_fix_brief(malformed_fence_example), "an invalid fence opener hid a visible Fix brief"
+    inline_code_boundary_example = (
+        "Example: a single literal tick at paragraph end: `\n\n"
+        "## Fix brief\nRoot cause: visible behavior\nRegression test: `test_example.py`\n"
+    )
+    assert dod._has_fix_brief(inline_code_boundary_example), "an inline code span crossed a paragraph boundary"
     escaped_code_only_examples = (
         "\\\\`## Fix brief\nRoot cause: sample\nRegression test: test_example.py`",
         "\\\\<!-- hidden\n## Fix brief\nRoot cause: sample\nRegression test: test_example.py\n",
