@@ -63,6 +63,9 @@ if layout:
     listed = {p.split("/")[0] for p in layout_paths}
     check("every top-level tracked directory is in the README Layout",
           sorted(d for d in top_dirs if d not in listed), [])
+    required_nested = {"bin/pr-chain-check-config", "docs/RUNNERS.md", "docs/specs", "chain/ENGINE.md"}
+    check("required nested README Layout paths are listed",
+          sorted(required_nested - set(layout_paths)), [])
 
 kit_cli = (root / "pr_chain_kit/cli.py").read_text()
 kit_dispatch = re.search(r"^SCRIPTS = \{([^}]*)\}", kit_cli, re.MULTILINE)
