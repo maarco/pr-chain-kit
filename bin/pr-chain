@@ -7058,9 +7058,12 @@ def lock_held(pid, folder):
 def lock_guard():
     """One process at a time takes or drops a lock, so nobody sees a lock folder without its owner in it."""
     LOCKS.mkdir(parents=True, exist_ok=True)
-    with open(LOCKS / ".guard", "a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+    folder = os.open(LOCKS, os.O_RDONLY)  # the folder itself is the guard: a dry run must leave no file behind
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
         yield
+    finally:
+        os.close(folder)
 
 
 def with_lock(fn, key="ops", if_held=_RAISE):
