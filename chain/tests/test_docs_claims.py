@@ -53,7 +53,11 @@ check("every model command exists in commands.json",
 non_claude = sorted(r for r, c in models.items()
                     if not commands.get(c.removeprefix("cmd:"), "").lstrip().startswith("claude "))
 if non_claude:
-    check("README names the non-Claude model roles", sorted(r for r in non_claude if r not in readme), [])
+    stage_roles = re.search(r"`models\.json` runs every stage \(([^)]*)\)", readme)
+    check("found the README model-role list", stage_roles is not None, True)
+    documented_roles = {role.strip() for role in stage_roles.group(1).split(",")} if stage_roles else set()
+    check("README names the non-Claude model roles",
+          sorted(r for r in non_claude if r not in documented_roles), [])
     check("README does not claim every stage is Claude", "Claude commands for every stage" in readme, False)
 
 # ---- rule 3: every reviewer sandbox backend the chain can use is named in README.md
