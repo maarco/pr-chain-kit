@@ -1,7 +1,7 @@
 """Every end state in chain/flow.json has a recovery proof, an exit reason, or a filed gap.
 
 The states are read from flow.json, so a new end state fails this file until it gets a row. A recovery row names the
-existing test that reaches the state and the test that shows the chain going on afterwards. A name is a def or class in
+existing test that reaches the state and the test that shows the chain taking the work up again; the E2E rows go on to the merge. A name is a def or class in
 that file (checked with ast). "text:" means the string must appear in the file, used for scenario labels.
 """
 import ast

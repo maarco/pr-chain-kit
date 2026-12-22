@@ -239,9 +239,6 @@ def main(argv):
                    "commit_id": fields.get("commit_id"), "user": {"login": data["login"]}, "body": fields.get("body", ""),
                    "submitted_at": "2026-12-21T00:00:00Z"}
             data.setdefault("reviews", {}).setdefault(number, []).append(row)
-            if row["state"] == "APPROVED" and row["commit_id"] == head_of(data, data["prs"][number]["headRefName"]) \
-                    and set(data["prs"][number]["checks"].values()) == {"SUCCESS"}:
-                merge(data, number)  # the repository's merge bot: the landing helper gives it four minutes before merging itself
         save(data)
         print(json.dumps(row))
         return 0
@@ -291,7 +288,12 @@ def main(argv):
                 labels.append(value)
             elif flag == "--remove-label" and value in labels:
                 labels.remove(value)
-    elif argv[:2] == ["pr", "merge"]:
+    elif argv[:2] == ["pr", "merge"]:  # refused like GitHub: a moved head, no approval of this head, or a check that is not green
+        pr, wanted = data["prs"][argv[2]], argv[argv.index("--match-head-commit") + 1]
+        approved = {row["commit_id"] for row in data.get("reviews", {}).get(argv[2], []) if row["state"] == "APPROVED"}
+        if wanted != head_of(data, pr["headRefName"]) or wanted not in approved or set(pr["checks"].values()) != {"SUCCESS"}:
+            print("stand-in gh: the base branch policy prohibits the merge", file=sys.stderr)
+            return 1
         merge(data, argv[2])
     elif argv[:2] == ["pr", "review"]:
         data.setdefault("approvals", []).append(int(argv[2]))
@@ -478,8 +480,11 @@ class Sandbox:
         clock = self.root / f"clock-{hours_later}"
         clock.mkdir(exist_ok=True)
         (clock / "sitecustomize.py").write_text(
-            f"import time\n_now, _ticks = time.time, time.monotonic\ntime.time = lambda: _now() + {hours_later * 3600}\n"
-            f"time.monotonic = lambda: _ticks() + {hours_later * 3600}\n", encoding="utf-8")
+            f"import sys, time\n_now, _ticks, _ahead = time.time, time.monotonic, [{hours_later * 3600}]\n"
+            "time.time = lambda: _now() + _ahead[0]\ntime.monotonic = lambda: _ticks() + _ahead[0]\n"
+            # the landing helper gives a merge bot four minutes before it merges itself: its waits move its clock instead
+            "if any(arg.endswith('land_pr.py') for arg in sys.orig_argv):\n"
+            "    time.sleep = lambda seconds: _ahead.__setitem__(0, _ahead[0] + seconds)\n", encoding="utf-8")
         return {"PYTHONPATH": str(clock), "PATH": path, "HOME": str(self.home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "GIT_CONFIG_GLOBAL": str(self.gitconfig), "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "not-a-token",
                 "PR_CHAIN_CONFIG": self.config,

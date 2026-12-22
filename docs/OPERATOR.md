@@ -717,6 +717,6 @@ When a retryable error reaches the per-head retry cap, investigate the stop reas
 ## Recovery matrix (contributors)
 
 `chain/flow.json` lists every end state. `chain/tests/test_recovery_matrix.py` reads that list and fails until each end
-state has one row: a recovery proof (the test that reaches the state and the test that shows the chain going on), an
+state has one row: a recovery proof (the test that reaches the state and the test that shows the chain taking the work up again), an
 exit reason, or a filed gap. A change that adds an end state adds its row in the same change. Every test a row names
 must live in a `test_*.py` file that CI runs.
