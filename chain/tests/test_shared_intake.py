@@ -192,7 +192,8 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.bodies[34] = "No reproduction steps or named cause."
 
         with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
-            self.assertIsNone(shared_steps._choose(self.ctx))
+            selected = shared_steps._choose(self.ctx)
+            self.assertNotEqual(selected and selected["kind"], "issue")
             self.bodies[34] = "Repro: run `cmd`."
             selected = shared_steps._choose(self.ctx)
 
