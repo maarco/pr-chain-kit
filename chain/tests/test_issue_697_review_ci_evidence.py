@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Review and fix briefs carry CI evidence for the exact pinned PR head."""
 import atexit
 import importlib.machinery
@@ -9,8 +8,7 @@ import shutil
 import sys
 import tempfile
 
-import fixture_config  # noqa: E402,I001
-
+import fixture_config
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="pr-chain-697-ci-brief-"))
