@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import uuid
 from contextlib import contextmanager
 from dataclasses import replace
 
@@ -72,12 +73,51 @@ class _BatchAuthority:
             pending = [m.record.pending_effect for m in members]
             if all(p == intent for p in pending):
                 return EffectStatus(operation_id, pending=True, completed=False, started=False)
+            if kind == "github-timeline" and all(
+                isinstance(p, dict) and all(p.get(key) == value for key, value in intent.items())
+                for p in pending
+            ):
+                return EffectStatus(operation_id, pending=True, completed=False, started=False)
             if any(p is not None for p in pending) or any(operation_id in m.record.effect_results for m in members):
                 raise PendingEffect("a batch member has another pending or partially recorded operation")
-            records = [replace(m.record, operation_id=operation_id, pending_effect=intent) for m in members]
+            pending_effect = intent
+            if kind == "github-timeline":
+                pending_effect = {**intent, "started_at_utc_ms": self.claims._utc_ms_clock()}
+            records = [replace(m.record, operation_id=operation_id, pending_effect=pending_effect)
+                       for m in members]
             if self._update(members, records):
                 return EffectStatus(operation_id, pending=True, completed=False, started=True)
         raise ClaimConflict("batch members changed repeatedly before publishing")
+
+    def retry_pending_timeline_effect(self, _snapshot, operation_id, max_age_ms):
+        if type(max_age_ms) is not int or max_age_ms < 1:
+            raise ValueError("timeline effect age limit must be a positive integer")
+        with self.serialize_operation():
+            for _ in range(8):
+                members = self._read_members()
+                expected = [[m.record.resource.number, m.record.generation] for m in members]
+                pending = [m.record.pending_effect for m in members]
+                if any(
+                    not isinstance(effect, dict)
+                    or effect.get("operation_id") != operation_id
+                    or effect.get("kind") != "github-timeline"
+                    or effect.get("batch") != expected
+                    for effect in pending
+                ):
+                    return False
+                if any(effect != pending[0] for effect in pending[1:]):
+                    return False
+                started_at = [self.claims._pending_effect_started_at(member, effect)
+                              for member, effect in zip(members, pending, strict=True)]
+                now = self.claims._utc_ms_clock()
+                if (any(value is None for value in started_at) or now < min(started_at)
+                        or now - min(started_at) < max_age_ms):
+                    return False
+                retried = {**pending[0], "started_at_utc_ms": now, "retry_id": str(uuid.uuid4())}
+                records = [replace(member.record, pending_effect=retried) for member in members]
+                if self._update(members, records):
+                    return True
+            raise ClaimConflict("batch members changed repeatedly while retrying a timeline effect")
 
     def finish_effect(self, snapshot, operation_id, result):
         with self.serialize_operation(snapshot):
