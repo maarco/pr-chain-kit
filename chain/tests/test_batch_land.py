@@ -811,6 +811,42 @@ with section("issue 734: retry after a thread reply does not duplicate it"):
     check("issue 734: retry resolves the bot thread without posting twice",
           (len(replies), len(resolves), result["state"]), (1, 2, "clear"))
 
+with section("issue 734: a person joining a bot thread during its reply is not resolved"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    thread = {"id": "PRRT_late_person", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Please fix this line.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+
+    def late_thread_snapshot(pr):
+        if pr != 1:
+            return []
+        return [dict(thread, comments={"nodes": [dict(comment) for comment in thread["comments"]["nodes"]]})]
+
+    pc.review_threads = late_thread_snapshot
+    replies, resolves = [], []
+
+    def answer_late_person(pr, rnd, model, verdict, head, last_head, **kwargs):
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change was needed.\nReview thread reply 1: Existing checks cover this.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    def post_late_person(pr, thread_id, body):
+        replies.append(body)
+        thread["comments"]["nodes"].extend([
+            {"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}},
+            {"body": "Please leave this open for review.", "author": {"login": "reviewer", "__typename": "User"}},
+        ])
+
+    pc.fix = answer_late_person
+    pc.reply_review_thread = post_late_person
+    pc.resolve_review_thread = lambda pr, thread_id: resolves.append(thread_id)
+    result = pc.review_thread_gate(1, "fix", "late-person")
+    check("issue 734: a late human comment keeps the thread open",
+          (len(replies), resolves, result["state"], "@reviewer" in result.get("details", "")), (1, [], "needs-person", True))
+
 with section("withdrawn approval, dry run"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
     pc.batch_step(ARGS)
