@@ -3918,6 +3918,13 @@ def finish(ctx, status, end):
             f"shared finalization failed for {owner.kind} #{owner.number}: {str(exc)[:160]}"
         )
         _deactivate(ctx)
+        try:
+            if owner.authority.verify(owner.resource, owner.generation, owner.run_id):
+                owner.authority.observe_staleness(owner.resource)
+        except (Exception, Limited) as observation_exc:  # noqa: BLE001 -- recovery still reports the finalization failure
+            ctx.pc.log(
+                f"#{owner.number} could not start a stale ownership observation: {str(observation_exc)[:160]}"
+            )
         return "RECOVERY-RETRY"
 
 
