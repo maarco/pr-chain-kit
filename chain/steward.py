@@ -138,12 +138,14 @@ def _steward_comment_marker(kind, number):
     return f"<!-- pr-chain-steward:{_TYPE_JOB}:{kind}:{number} -->"
 
 
-def _has_steward_comment(item, marker):
+def _has_steward_comment(item, marker, authors):
     comments = item.get("comments") or []
     if not isinstance(comments, list):
         raise TypeError("GitHub returned an invalid comment list")
     return any(
-        isinstance(comment, dict) and marker in str(comment.get("body", ""))
+        isinstance(comment, dict)
+        and _author(comment).casefold() in authors
+        and marker in str(comment.get("body", ""))
         for comment in comments
     )
 
@@ -449,7 +451,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                     writes_before = result["writes"]
                     try:
                         marker = _steward_comment_marker(kind, number)
-                        if not _has_steward_comment(current, marker):
+                        if not _has_steward_comment(current, marker, authors):
                             gh("comment", [kind, "comment", str(number), "--body",
                                            f"Steward identified `{label}` from the `{prefix}:` title prefix. {marker}",
                                            *repo_arg])
