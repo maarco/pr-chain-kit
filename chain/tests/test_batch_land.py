@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
 __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
-import chain_steps, config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
+import config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
 import shared_authority, shared_batch, shared_checkpoint, shared_steps  # noqa: E402,E401  a BATCH-READY PR is a shared claim
 fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
 config.SHARED_CONFIG["workflow"]["ownership_verification"]["wait_seconds"] = 0  # the origin is local: nothing to wait for
@@ -681,6 +681,7 @@ with section("issue 734: member review threads go to the fixer before batch appr
         pc=pc, pr=1, head=head, reviewer="reviewer", counts={"land_laps": 1}, approved=None,
         a=types.SimpleNamespace(land=True, fix_model="fix"),
     )
+    chain_steps = importlib.import_module("chain_steps")
     outcome = chain_steps.land(ctx, {})
     check("issue 734: a thread fix restarts review before approval",
           (outcome, landed, ctx.head), ("threads_changed", [], fixed_head))
