@@ -129,6 +129,11 @@ assert all(
     and "style.visibility ===" not in page.predicates[0]
     for page in browser.pages
 ), "a visible loading child must not be hidden by an ancestor visibility rule"
+assert '[aria-label*="loading" i]' in browser.pages[0].predicates[0], (
+    "a visible spinner labelled Loading must keep the screenshot in loading state"
+)
+assert '[aria-label*="spinner" i]' in browser.pages[0].predicates[0]
+assert '[class*="skeleton" i]' in browser.pages[0].predicates[0]
 assert '"loading": []' in result, result
 
 browser, result, failure = run_shooter("timeout")
