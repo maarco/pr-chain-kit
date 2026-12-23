@@ -38,6 +38,8 @@ SETTINGS = {
     "gh_run_seconds_most": (5.0, 0.01, 600, "seconds", "most run time counted for one call; a long download uses little CPU"),
     "gh_poll_seconds": (0.25, 0.01, 60, "seconds", "how often a call in line looks again"),
     "gh_line_stale_seconds": (30.0, 1, 3600, "seconds", "a place in line not renewed for this long is dropped"),
+    "gh_lock_seconds": (60.0, 0.01, 3600, "seconds", "longest wait for a file the processes share; then the call fails"),
+    "gh_same_read_wait_seconds": (5.0, 0, 3600, "seconds", "how long a read waits for a process that makes the same one; then it gets in line itself"),
     "gh_wait_max_seconds": (3600, 0, 86400, "seconds", "longest wait for a turn or for a GitHub block to end"),
     "gh_board_wait_max_seconds": (20, 0, 3600, "seconds", "the same for the board, where a person waits"),
     "gh_heartbeat_wait_max_seconds": (30, 0, 3600, "seconds", "the same for the note a claim's heartbeat posts; it must not delay the next renewal"),
@@ -67,6 +69,7 @@ class Call:
     content: int
     rank: int
     caller: str
+    seconds: float  # the longest it may run: its slot is free again after that, also when nobody noted its end
 
 
 def is_write(args) -> bool:
@@ -83,7 +86,7 @@ def is_write(args) -> bool:
     return any(x in FIELDS or x.split("=")[0] in FIELDS for x in a)
 
 
-def describe(args, resource, program, command="") -> Call:
+def describe(args, resource, program, command="", seconds=300) -> Call:
     """What a gh command costs and who goes first. Every write counts as content: GitHub does not list which ones do."""
     a, write = [str(x) for x in args], is_write(args)
     points = setting("gh_points_write") if write else setting("gh_points_read")
@@ -97,7 +100,7 @@ def describe(args, resource, program, command="") -> Call:
     else:
         rank = NORMAL
     kind = "api graphql" if resource == "graphql" and a[:1] == ["api"] else " ".join(a[:1] if a[:1] == ["api"] else a[:2])
-    return Call(resource or "", points, int(write), rank, f"{program} {command} {kind}".replace("  ", " "))
+    return Call(resource or "", points, int(write), rank, f"{program} {command} {kind}".replace("  ", " "), seconds)
 
 
 def patience(program) -> float:
@@ -144,18 +147,19 @@ class Line:
             self._db.close()
             self._db = None
 
-    def _open(self):
+    def open(self):
+        """The line's file, ready to use. An OSError or sqlite3.Error when it is not."""
         if self._db is not None:
             return self._db
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))  # private, and SQLite gives its side files the same mode
-        db = sqlite3.connect(self.path, timeout=60, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=setting("gh_lock_seconds"), isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=NORMAL")
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'waiting'").fetchone():
                 db.execute("PRAGMA journal_mode=WAL")
                 db.execute("CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY, pid INT, resource TEXT, caller TEXT, "
-                           "points INT, content INT, started REAL, ended REAL, waited REAL, refused INT DEFAULT 0)")
+                           "points INT, content INT, started REAL, until REAL, ended REAL, waited REAL, refused INT DEFAULT 0)")
                 db.execute("CREATE INDEX IF NOT EXISTS calls_started ON calls(started)")
                 db.execute("CREATE TABLE IF NOT EXISTS waiting(id INTEGER PRIMARY KEY AUTOINCREMENT, call_rank INT, "
                            "content INT, since REAL, seen REAL, ready_at REAL)")
@@ -167,27 +171,31 @@ class Line:
 
     def _do(self, work):
         """work(db) inside one write transaction."""
-        db = self._open()
-        db.execute("BEGIN IMMEDIATE")
+        db = self.open()
         try:
+            db.execute("BEGIN IMMEDIATE")
             out = work(db)
+            db.execute("COMMIT")
+            return out
         except BaseException:
-            db.execute("ROLLBACK")
+            self.close()  # ends the transaction in whatever state it is, so a failed write never locks the others out
             raise
-        db.execute("COMMIT")
-        return out
 
     def ask(self, call, me=None):
         """(place, ticket, wait): a ticket when the call may go now, else its place in line and when to ask again."""
         return self._do(lambda db: self._ask(db, call, me, self.clock()))
 
     def _ask(self, db, call, me, now):
+        db.execute("UPDATE calls SET until = until - started + ?, started = ?, ended = min(ended, ?) WHERE started > ?",
+                   (now,) * 4)  # written while the clock ran ahead
+        db.execute("UPDATE calls SET ended = until WHERE ended IS NULL AND until <= ?", (now,))  # its end was never noted
         db.execute("DELETE FROM calls WHERE ended IS NOT NULL AND ended < ? AND started < ?",
                    (now - setting("gh_hour_seconds"),) * 2)
         for pid, in db.execute("SELECT DISTINCT pid FROM calls WHERE ended IS NULL").fetchall():
             if not _alive(pid):
                 db.execute("UPDATE calls SET ended = ? WHERE ended IS NULL AND pid = ?", (now, pid))
-        db.execute("DELETE FROM waiting WHERE seen < ? AND id != ?", (now - setting("gh_line_stale_seconds"), me or 0))
+        stale = setting("gh_line_stale_seconds")
+        db.execute("DELETE FROM waiting WHERE (seen < ? OR seen > ?) AND id != ?", (now - stale, now + stale, me or 0))
         mine = me or 1 << 62
         ahead = "id != ? AND (call_rank < ? OR (call_rank = ? AND id < ?))"
         who = (mine, call.rank, call.rank, mine)
@@ -200,9 +208,9 @@ class Line:
             since = row[0] if row else now
         if wait <= 0 and not ready:
             db.execute("DELETE FROM waiting WHERE id = ?", (mine,))
-            ticket = db.execute("INSERT INTO calls(pid, resource, caller, points, content, started, waited) "
-                                "VALUES (?,?,?,?,?,?,?)", (os.getpid(), call.resource, call.caller, call.points,
-                                                          call.content, now, now - since)).lastrowid
+            ticket = db.execute("INSERT INTO calls(pid, resource, caller, points, content, started, until, waited) "
+                                "VALUES (?,?,?,?,?,?,?,?)", (os.getpid(), call.resource, call.caller, call.points, call.content,
+                                                            now, now + call.seconds, max(0.0, now - since))).lastrowid
             return me, ticket, 0.0
         me = db.execute("INSERT OR REPLACE INTO waiting(id, call_rank, content, since, seen, ready_at) VALUES (?,?,?,?,?,?)",
                         (me, call.rank, call.content, since, now, now + wait)).lastrowid

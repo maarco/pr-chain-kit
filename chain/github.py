@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import gh_line
@@ -59,6 +59,22 @@ class GitHubError(RuntimeError):
 
 class NotFound(GitHubError):
     pass
+
+
+def _unusable(what, why):
+    """The gateway cannot keep its records, so the call stops here: it never goes out uncounted and never waits for a
+    pause nobody asked for (#731). The folder stays out of the message, which can end up in a comment."""
+    return GitHubError("the call was not sent: the GitHub gateway cannot keep its records "
+                       f"({what}: {getattr(why, 'strerror', None) or why})")
+
+
+def _save(what, save, *args):
+    """Save a record of a call that is over. Its answer counts more than the record: a failure is told, never raised."""
+    try:
+        save(*args)
+    except (sqlite3.Error, OSError) as exc:
+        with suppress(OSError, ValueError):  # the disk that is full may hold this program's log too
+            print(f"GitHub gateway: {what} could not be saved: {exc}", file=sys.stderr)
 
 
 class Limited(BaseException):
@@ -188,11 +204,23 @@ def login_for(env=None) -> str:
 # ---------- the guard ----------
 
 @contextmanager
-def _locked(path):
+def _locked(path, most=None, needed=True):
+    """Hold the lock file `path`, after waiting `most` seconds for it (stock gh_lock_seconds). Then a needed lock raises
+    TimeoutError; a lock that only saves work is done without. No caller waits forever for a process that hangs (#731)."""
     private_dir(Path(path).parent)
     with open(path, "a") as fh:
         os.chmod(path, 0o600)
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        end = time.monotonic() + (gh_line.setting("gh_lock_seconds") if most is None else most)
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    if needed:
+                        raise TimeoutError(f"{Path(path).name} is held by another process") from None
+                    break
+            time.sleep(gh_line.setting("gh_poll_seconds") / 10)
         try:
             yield
         finally:
@@ -222,8 +250,8 @@ class Guard:
             try:
                 private_dir(self.root)
                 write_json_atomic(path, data)
-            except OSError:
-                pass
+            except OSError as exc:  # no pause: it would start anew on every read and never end. check() stops the call
+                return {"unusable": exc.strerror or str(exc)}
             return data
 
     def _update(self, resource, fn):
@@ -242,10 +270,13 @@ class Guard:
             return data
 
     def check(self, resource=None):
-        """Raise Limited while `resource` (or, for None, either resource) is blocked. Never touches the network."""
+        """Raise Limited while `resource` (or, for None, either resource) is blocked, and GitHubError when the guard's
+        files cannot be used. Never touches the network."""
         now = time.time()
         for r in (resource,) if resource else RESOURCES:
             d = self._read(r)
+            if d.get("unusable"):
+                raise _unusable(self._path(r).name, d["unusable"])
             if d.get("blocked_until", 0) > now:
                 raise Limited(r, d["blocked_until"], d.get("kind", "secondary"), d.get("reason", ""))
 
@@ -452,62 +483,94 @@ def _pause(guard, resource, call, deadline):
     return None
 
 
-def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input):
-    """Wait for a turn, start gh, and do both again after a refusal: (process, status, headers, None) for an answer,
-    (process or None, None, {}, Limited) when the deadline passes first."""
-    while True:
-        p, lim, ticket = None, _pause(guard, resource, call, deadline), None
+def _turn(guard, resource, call, line, deadline):
+    """(ticket, None) when the call may go out now, else (None, the Limited it has to wait out)."""
+    try:
+        line.open()  # before any wait: a line that cannot be used stops the call at once
+        lim = _pause(guard, resource, call, deadline)
         if lim is None:
-            try:
-                ticket = line.take(call, line.clock() + deadline - time.time())
-            except sqlite3.Error as exc:  # never send a call that cannot be counted
-                raise GitHubError(f"the line for GitHub calls cannot be used ({line.path.name}): {exc}") from exc
+            ticket = line.take(call, line.clock() + deadline - time.time())
             if ticket is None:
                 lim = Limited(resource or "graphql", time.time() + gh_line.setting("gh_minute_seconds"), reason="no room in line")
-            elif _pause(guard, resource, call, deadline):  # GitHub said stop while this call was in line
-                line.give_back(ticket)
-                continue
+            else:
+                lim = _pause(guard, resource, call, deadline)
+                if lim is None:
+                    return ticket, None
+                line.give_back(ticket)  # GitHub said stop while this call was in line
+        return None, lim
+    except (sqlite3.Error, OSError) as exc:
+        raise _unusable(line.path.name, exc) from exc
+
+
+def _refusal(resource, status, headers, p, text, env):
+    """GitHub refused the call: note the block for every process and return it as Limited."""
+    try:
+        return trip_from_answer(resource, status, headers, text, env)
+    except OSError as exc:
+        if _MADE.search(p.stdout or ""):  # the caller has to hear what the command made, noted or not
+            return Limited(resource or "graphql", time.time() + gh_line.setting("gh_block_min_seconds"), reason=str(exc))
+        raise GitHubError(f"GitHub refused the call, and the gateway cannot keep its records ({exc.strerror or exc})") from exc
+
+
+def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered):
+    """Wait for a turn, start gh, and do both again after a refusal: (process, status, headers, None) for an answer,
+    (process or None, None, {}, Limited) when the deadline passes first, (None, None, {}, None) when nothing had to be sent."""
+    while True:
+        p, (ticket, lim) = None, _turn(guard, resource, call, line, deadline)
         if lim is None:
+            if answered and answered():
+                _save("a turn that was not used", line.give_back, ticket)
+                return None, None, {}, None
+            refused = False
             try:
                 p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
                 status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
                 text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
-                if not (p.returncode and status != 304 and _limit_answer(status, headers, text)):
+                refused = bool(p.returncode and status != 304 and _limit_answer(status, headers, text))
+                if not refused:
                     return p, status, headers, None
-                lim = trip_from_answer(resource, status, headers, text, env)
+                lim = _refusal(resource, status, headers, p, text, env)
             finally:  # a refused call keeps its turn until the block is noted, so nobody starts in between
-                line.done(ticket, refused=lim is not None)
+                _save("the end of a call", line.done, ticket, refused)
         if lim.until <= deadline and not (p and _MADE.search(p.stdout or "")):
             time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
             continue
         return p, None, {}, lim
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None):
     """Run `gh <args>` when its turn comes (#731). The call waits in the host's line for room under GitHub's limits, waits
     out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
     of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
-    check=True raises GitHubError with a scrubbed message."""
+    check=True raises GitHubError with a scrubbed message. A gateway that cannot keep its records raises GitHubError
+    before the call; after it, the answer is returned all the same. answered(): asked when the turn comes; true means
+    another process has the answer by now, so nothing is sent and run returns None."""
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
-    guard = guard_for(env)
+    try:
+        guard = guard_for(env)
+    except OSError as exc:
+        raise _unusable("the name of the account", exc) from exc
     program = os.path.basename(sys.argv[0] or "python")
-    call = gh_line.describe(args, resource, program, next((a for a in sys.argv[1:2] if a.isalpha()), ""))
+    call = gh_line.describe(args, resource, program, next((a for a in sys.argv[1:2] if a.isalpha()), ""),
+                            timeout or gh_line.setting("gh_wait_max_seconds"))
     patience, most = gh_line.patience(program), getattr(_WAIT, "most", None)
     line = gh_line.Line(guard.login, guard.root)
     deadline = time.time() + (patience if most is None else min(patience, most))
     try:
-        p, status, headers, lim = _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input)
+        p, status, headers, lim = _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered)
     finally:
         line.close()
     if lim is not None:
         if check:
             raise lim
         return subprocess.CompletedProcess(argv, EX_LIMITED, p.stdout if p else "", str(lim))
+    if p is None:
+        return None
     cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
     cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
     caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
-    guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
+    _save("the count of a call", guard.observe, resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
     if check and p.returncode:
         msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
         raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)
@@ -578,17 +641,24 @@ class Client:
             return
         if _has_patch(entry.get("body")):
             raise GitHubError(f"refusing to cache a diff patch for {key}")
-        private_dir(self.cache.parent)
-        private_dir(self.cache)
-        write_json_atomic(self._file(key), entry)
+
+        def write():
+            private_dir(self.cache.parent)
+            private_dir(self.cache)
+            write_json_atomic(self._file(key), entry)
+        _save("the shared copy of a read", write)
 
     @contextmanager
     def _key_lock(self, key):
+        """One process makes a read while the others wait for its answer, but not for long: it may be in line for an hour,
+        behind callers that go first, and the others have their own place and patience (#731)."""
         if self.dry:
             yield
             return
         private_dir(self.cache.parent)
-        with _locked(self.cache / ("." + hashlib.sha256(key.encode()).hexdigest()[:16] + ".lock")):
+        most, mine = gh_line.setting("gh_same_read_wait_seconds"), getattr(_WAIT, "most", None)
+        with _locked(self.cache / ("." + hashlib.sha256(key.encode()).hexdigest()[:16] + ".lock"),
+                     most if mine is None else min(most, mine), needed=False):
             yield
 
     # -- reads --
@@ -601,31 +671,41 @@ class Client:
 
     def _get(self, path, max_age, project, stale):
         key = path + "#" + _shape_id(project)  # one key per shape: a changed projection never serves an old shape
+        asked, sent = time.time(), 0.0
+
+        def usable(entry, since):
+            return bool(entry and "body" in entry and since and not (stale and stale(entry["body"])))
+
+        def answered():
+            """This read's turn has come. Another process may have sent the same one since it was asked for (#731)."""
+            nonlocal sent
+            sent, other = time.time(), self._load(key)
+            return usable(other, other and other.get("sent", 0) > asked)
         entry = self._load(key)
-        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age \
-                and not (stale and stale(entry["body"])):
+        if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
             return entry
         with self._key_lock(key):
             entry = self._load(key)
-            if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age \
-                    and not (stale and stale(entry["body"])):
+            if usable(entry, entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked)):
                 return entry
             args = ["api", "-i", path]
             if entry and entry.get("etag") and "body" in entry:
                 args[2:2] = ["-H", f"If-None-Match: {entry['etag']}"]
-            p = run(args, env=self.env)
+            p = run(args, env=self.env, answered=answered)
+            if p is None:
+                return self._load(key)
             if p.returncode == EX_LIMITED:
                 g = guard_for(self.env)
                 g.check("core")  # raises Limited with the block's end
                 raise Limited("core", time.time() + gh_line.setting("gh_block_min_seconds"))
             status, headers, body = _parse_include(p.stdout)
             if status == 304 and entry and "body" in entry:
-                entry["fetched"] = time.time()
+                entry.update(fetched=time.time(), sent=sent)
                 self._store(key, entry)
                 return entry
             if status == 200:
                 data = json.loads(body or "null")
-                entry = {"etag": headers.get("etag", ""), "fetched": time.time(), "link": headers.get("link", ""),
+                entry = {"etag": headers.get("etag", ""), "fetched": time.time(), "sent": sent, "link": headers.get("link", ""),
                          "body": project(data) if project else data}
                 self._store(key, entry)
                 return entry

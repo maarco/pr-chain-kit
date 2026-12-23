@@ -754,7 +754,9 @@ busiest callers.
   host that runs the loops and 0.2 on the other. The stock value is safe for two.
 - **Not covered yet:** hand-typed `gh` commands, your own scripts and scheduled jobs. They do not wait in the line, so
   leave room for them.
-- **If the line's file cannot be used,** calls fail with an error that names the file. They never go out uncounted.
+- **If the line's files cannot be used,** a call fails at once with an error that names the file. It never goes out
+  uncounted. When a call has been sent and only its record cannot be saved, the caller still gets GitHub's answer; the
+  failure is printed, and the call's slot is free again when its longest run time is over.
 
 ```toml
 [tuning]
@@ -787,6 +789,8 @@ gh_wait_max_seconds = 3600
 | `gh_run_seconds_most` | 5 | 0.01 to 600 | seconds | most run time counted for one call; a long download uses little CPU |
 | `gh_poll_seconds` | 0.25 | 0.01 to 60 | seconds | how often a call in line looks again |
 | `gh_line_stale_seconds` | 30 | 1 to 3600 | seconds | a place in line not renewed for this long is dropped |
+| `gh_lock_seconds` | 60 | 0.01 to 3600 | seconds | longest wait for a file the processes share; then the call fails |
+| `gh_same_read_wait_seconds` | 5 | 0 to 3600 | seconds | how long a read waits for a process that makes the same one; then it gets in line itself |
 | `gh_wait_max_seconds` | 3600 | 0 to 86400 | seconds | longest wait for a turn or for a GitHub block to end |
 | `gh_board_wait_max_seconds` | 20 | 0 to 3600 | seconds | the same for the board, where a person waits |
 | `gh_heartbeat_wait_max_seconds` | 30 | 0 to 3600 | seconds | the same for the note a claim's heartbeat posts; it must not delay the next renewal |

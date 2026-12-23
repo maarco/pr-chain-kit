@@ -7187,9 +7187,15 @@ def github_lines():
                 parts.append(f"{r} paused until {time.strftime('%H:%M', time.localtime(d['blocked_until']))} ({d.get('kind')})")
             elif d.get("limit"):
                 parts.append(f"{r} {d.get('remaining')} of {d['limit']} left")
+        parts += [f"{r} state cannot be used, so every call fails: {d['unusable']}" for r, d in res.items() if d.get("unusable")]
         if parts:
             out.append(f"GitHub {login}: " + ", ".join(parts))
-        if d := gh_line.Line(login, github.state_dir() / "gh-limit").report():  # who called, how often, how long they waited (#731)
+        try:  # who called, how often, how long they waited (#731)
+            d = gh_line.Line(login, github.state_dir() / "gh-limit").report()
+        except (gh_line.sqlite3.Error, OSError) as exc:
+            d = {}
+            out.append(f"GitHub {login} line: cannot be used, so every call fails: {exc}")
+        if d:
             out.append(f"GitHub {login} line: {d['running']} running, {d['waiting']} waiting; last hour {d['calls']} calls, "
                        f"{d['content']} of them writes, longest wait {d['waited']:.0f} s; most: "
                        + ", ".join(f"{who} {n}" for who, n in d["top"]))
