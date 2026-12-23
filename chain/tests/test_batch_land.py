@@ -744,6 +744,19 @@ with section("issue 734: a person-authored batch thread stays unresolved"):
            any("#1" in reason and "f1.py:1" in reason and "@reviewer" in reason for reason in reasons)),
           ([], "NEEDS-PERSON", None, {"2": h2}, True))
 
+with section("issue 734: merge refusal identifies an unresolved thread"):
+    w = World()
+    head = w.pr(1, {"f1.py": "1\n"})
+    thread = {"id": "PRRT_refusal", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Review this line.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 1 else []
+    pc.land = ORIG["land"]
+    refusal = pc.land(1, head, "reviewer")
+    check("issue 734: refusal names the PR, path, line, and author",
+          all(value in refusal for value in ("PR #1", "f1.py:1", "@scanner[bot]")), True)
+
 with section("withdrawn approval, dry run"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
     pc.batch_step(ARGS)
