@@ -34,7 +34,11 @@ from inspect import signature
 from pathlib import Path
 from typing import Any, Protocol
 
-import config
+if __package__:
+    from . import config, procs
+else:
+    import config
+    import procs
 SCHEMA_VERSION = 1
 ZERO_OID = "0" * 40
 CLAIM_REF_PREFIX = "refs/heads/pr-chain-state"
@@ -288,10 +292,7 @@ class RefStore(Protocol):
 def _kill_and_reap(proc: subprocess.Popen[str]) -> None:
     """Kill git's process group, reap git, and close our pipe ends."""
     # ponytail: a setsid() descendant outlives this kill; add a session or cgroup sweep if they pile up
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    procs.kill_group(proc.pid, signal.SIGKILL)
     # No communicate() after the kill: a descendant still holding the pipes would stall this call until it exits.
     proc.wait()
     for stream in (proc.stdin, proc.stdout, proc.stderr):
