@@ -667,6 +667,7 @@ with authority.serialize_resources((resource,)):
 
     def test_batch_timeline_post_retries_after_a_day(self):
         import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect
 
         now = [1_800_000_000_000]
         for authority in self.hosts:
@@ -689,7 +690,7 @@ with authority.serialize_resources((resource,)):
                 raise ConnectionError("reply lost")
             return subprocess.CompletedProcess(args, 0, url + "\n", "")
 
-        with self.assertRaises(PendingEffect):
+        with self.assertRaises(PublisherPendingEffect):
             shared_timeline.publish(publisher, argv, send, repo=self.slug,
                                     operation_id="batch-timeline", read=read)
         self.assertEqual(len(sends), 1)
