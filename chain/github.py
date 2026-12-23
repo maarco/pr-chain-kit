@@ -532,9 +532,19 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
     while True:
         p, (ticket, lim) = None, _turn(guard, resource, call, line, deadline)
         if lim is None:
-            if answered and answered():
+            answer = answered() if answered else False
+            if answer is True:
                 _save("a turn that was not used", line.give_back, ticket)
                 return None, None, {}, None
+            if answer is None:
+                _save("a turn that was not used", line.give_back, ticket)
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    return None, None, {}, Limited(
+                        resource or "graphql", time.time() + gh_line.setting("gh_block_min_seconds"),
+                        reason="the shared read is still in progress")
+                time.sleep(min(gh_line.setting("gh_poll_seconds"), remaining))
+                continue
             refused = False
             try:
                 p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
@@ -557,8 +567,8 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
     out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
     of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
     check=True raises GitHubError with a scrubbed message. A gateway that cannot keep its records raises GitHubError
-    before the call; after it, the answer is returned all the same. answered(): asked when the turn comes; true means
-    another process has the answer by now, so nothing is sent and run returns None."""
+    before the call; after it, the answer is returned all the same. answered() is asked when the turn comes: true means
+    another process has the answer, while None means it is still sending the same read and this turn should be released."""
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
     try:
@@ -709,7 +719,13 @@ class Client:
                 """This read's turn has come. Recheck under its lock before sending a duplicate (#731)."""
                 nonlocal locked, sent, theirs
                 if not locked:
+                    sent, theirs = time.time(), self._load(key)
+                    if usable(theirs, theirs and theirs.get("sent", 0) > asked):
+                        return True
                     locked = key_locks.enter_context(self._key_lock(key))
+                    if not locked:
+                        sent, theirs = time.time(), self._load(key)
+                        return True if usable(theirs, theirs and theirs.get("sent", 0) > asked) else None
                 sent, theirs = time.time(), self._load(key)
                 return usable(theirs, theirs and theirs.get("sent", 0) > asked)
 
@@ -754,7 +770,13 @@ class Client:
             def answered():
                 nonlocal locked, sent, theirs
                 if not locked:
+                    sent, theirs = time.time(), self._load(key)
+                    if theirs and "body" in theirs and theirs.get("sent", 0) > asked:
+                        return True
                     locked = key_locks.enter_context(self._key_lock(key))
+                    if not locked:
+                        sent, theirs = time.time(), self._load(key)
+                        return True if theirs and "body" in theirs and theirs.get("sent", 0) > asked else None
                 sent, theirs = time.time(), self._load(key)
                 return bool(theirs and "body" in theirs and theirs.get("sent", 0) > asked)
 
