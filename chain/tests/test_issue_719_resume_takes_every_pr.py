@@ -251,7 +251,8 @@ class LoopTurns(unittest.TestCase):
                 at = [when for when, kind in started if kind == "resume"]
                 self.assertLess(max(b - a for a, b in zip(at, at[1:])), 300, "an approved PR waited for a long chain")
 
-    def test_approved_prs_land_between_long_resumes(self):
+    def long_pass(self, batch_step, during=lambda work, number: None):
+        """Resume #12, #13 and #14 with the real pass; #12 and #14 take 20 minutes. Returns what ran, in order."""
         order, clock = [], [0.0]
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
@@ -263,7 +264,12 @@ class LoopTurns(unittest.TestCase):
             def run(_globals, number, *_args, **_kwargs):
                 order.append(number)
                 clock[0] += 1200 if number != 13 else 1
+                during(work, number)
                 return "IDLE"
+
+            def step(_a):
+                order.append("batch")
+                return batch_step(order) or []
 
             shared = pc.chain_engine.shared_steps
             with (
@@ -271,13 +277,30 @@ class LoopTurns(unittest.TestCase):
                 patch.object(pc.CFG, "land_mode", "batch"), patch.object(pc, "exclusion", return_value=None),
                 patch.object(pc, "pr_info", return_value={"state": "OPEN"}),
                 patch.object(pc, "acquire_resume_worker_slot", side_effect=lambda _limit: types.SimpleNamespace(close=lambda: None)),
-                patch.object(pc, "batch_step", side_effect=lambda _a: order.append("batch") or []),
+                patch.object(pc, "batch_step", side_effect=step),
                 patch.object(pc.time, "monotonic", side_effect=lambda: clock[0]),
                 patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]),
                 patch.object(pc.chain_engine, "run", side_effect=run), patch("builtins.print"),
             ):
                 pc.resume_all(types.SimpleNamespace(count=None))
-        self.assertEqual(order, [12, "batch", 13, 14, "batch"])
+        return order
+
+    def test_approved_prs_land_between_long_resumes(self):
+        self.assertEqual(self.long_pass(lambda _order: None), [12, "batch", 13, 14, "batch"])
+
+    def test_a_failed_batch_step_does_not_end_the_pass(self):
+        def fails_once(order):
+            if order.count("batch") == 1:
+                raise RuntimeError("the batch is busy")
+
+        self.assertEqual(self.long_pass(fails_once), [12, "batch", 13, 14, "batch"])
+
+    def test_a_pr_approved_during_the_pass_is_left_to_its_batch(self):
+        def approve_13(work, number):
+            if number == 12:
+                (work / "prs" / "13" / "STATE.json").write_text(json.dumps({"status": "BATCH-READY"}))
+
+        self.assertEqual(self.long_pass(lambda _order: None, approve_13), [12, "batch", 14, "batch"])
 
     def test_resume_keeps_running_while_there_is_no_new_work(self):
         started = self.starts(2, lambda _: 60, auto_takes=20, built_nothing=True)

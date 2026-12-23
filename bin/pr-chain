@@ -5741,6 +5741,16 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
+def drop_shared_owner():
+    """Forget this thread's claim owner after an error, and stop its supervisor: else it keeps heartbeating the claim."""
+    owner = current_shared_owner()
+    if owner is not None:  # no owner: skip, the None path resets process-wide worker state
+        owner.stopped = True
+        if getattr(owner, "supervisor", None) is not None:
+            owner.supervisor.release()
+        set_shared_owner(None)
+
+
 def shared_resume_all(a, workers=None):
     """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
     limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
@@ -5834,6 +5844,15 @@ def shared_resume_all(a, workers=None):
     a.land = True
     worker_limit = resume_worker_limit()
 
+    def approved_here(number):
+        try:
+            return json.loads(state_path(number).read_text()).get("status") == "BATCH-READY"
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    # A long pass must not take back a PR that another process approves in the meantime: its batch could not land (#719).
+    approved_before = {number for number in by_number if approved_here(number)}
+
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
@@ -5844,6 +5863,9 @@ def shared_resume_all(a, workers=None):
             if slot is None:
                 return None
             if STOPFILE.exists():
+                return None
+            if CFG.land_mode == "batch" and number not in approved_before and approved_here(number):
+                log(f"#{number} not resumed: it was approved during this pass and waits for its batch")
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
@@ -5878,14 +5900,7 @@ def shared_resume_all(a, workers=None):
         finally:
             if slot is not None:
                 slot.close()
-            owner = current_shared_owner()
-            if owner is not None:  # no owner: skip, the None path resets process-wide worker state
-                # An exception that escapes the engine skips _deactivate. Stop this owner's supervisor here, as
-                # _deactivate does, or it keeps heartbeating the claim and worker_alive sees no pid after the clear.
-                owner.stopped = True
-                if getattr(owner, "supervisor", None) is not None:
-                    owner.supervisor.release()
-                set_shared_owner(None)
+            drop_shared_owner()  # an exception that escapes the engine skips _deactivate
             clear_shared_operation_scope()
         return number, result
 
@@ -5895,13 +5910,17 @@ def shared_resume_all(a, workers=None):
     if DRY:
         candidates = candidates[:1]
     batch = CFG.land_mode == "batch"
-    size, batch_at = min(workers or worker_limit, len(candidates) or 1), time.monotonic()
-    with ThreadPoolExecutor(max_workers=size) as pool:
-        for at in range(0, len(candidates), size):
+    step, batch_at = workers or len(candidates) or 1, time.monotonic()
+    with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
+        for at in range(0, len(candidates), step):
             if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
-                results.extend(batch_step(a))  # approved PRs land between long resumes, not only after the last one (#719)
+                try:
+                    results.extend(batch_step(a))  # approved PRs land between long resumes, not only after the last one (#719)
+                except Exception as exc:  # noqa: BLE001 -- the rest of the pass still gets its turn; the last step reports it
+                    log(f"the batch step stopped safely: {str(exc)[:160]}")
+                    drop_shared_owner()
                 batch_at = time.monotonic()
-            results.extend(result for result in pool.map(resume_candidate, candidates[at:at + size]) if result is not None)
+            results.extend(result for result in pool.map(resume_candidate, candidates[at:at + step]) if result is not None)
     if batch and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results
