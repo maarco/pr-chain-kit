@@ -21,13 +21,18 @@ over. The caller that did hand it over was removed with the old local mode.
 | The same sample: all commands running, seconds per minute | 223 (GitHub allows 90 s of CPU time) |
 | Commands at once | median 4, most 8 (GitHub allows 100) |
 
-Why it reaches a limit: of GitHub's documented limits, CPU time is the only one the sample exceeds. GitHub says CPU time
-can be estimated from response time. That also fits the logs: about 930 lines name GraphQL and about 70 name REST.
+Why it reaches a limit: 7,877 GraphQL calls in an hour are more than the 5,000 points GitHub gives an account. The one
+refusal whose text was kept says "API rate limit already exceeded", which is the text of that hourly quota. The logs fit:
+about 930 lines name GraphQL and about 70 name REST.
+
+CPU time is not the cause. The run time of a `gh` command is mostly its start and the connection: `gh api rate_limit`,
+which costs GitHub nothing, runs 0.9 to 1.4 s on the chain host, as long as most other calls. And in the hour with 7,877
+GraphQL calls GitHub refused none, although the commands ran about 78 s a minute, over the 60 s that are allowed.
 
 Not proven:
-- Which secondary limit GitHub applied. It never says. The run time of a `gh` command includes its start and the
-  network, so it is an upper estimate of CPU time.
-- Why `/rate_limit` showed about 2,000 GraphQL points used while the guard counted more calls than that.
+- That every refusal came from the hourly quota. GitHub does not always say which limit it applied.
+- Why `/rate_limit` showed about 2,000 GraphQL points used while the guard counted more calls than that. So the line
+  counts these points itself and does not rely on that number.
 - The number of calls in one pull request run. The report of about 20 labels and comments per restart was not re-counted.
 
 Why the guard did not prevent it: it only reacts. It starts after a refusal, does not slow anything down, and turns a
@@ -42,7 +47,7 @@ refusal into a failed step for the caller. The branch `feat/gh-poll-redesign` is
 | REST points a minute (read 1, write 5) | 900 | [REST limits][rest] |
 | GraphQL points a minute (query 1, mutation 5) | 2,000 | [GraphQL limits][gql] |
 | CPU time per 60 s | 90 s, of which GraphQL 60 s | [REST limits][rest] |
-| Requests that create content | 80 a minute, 500 an hour | [REST limits][rest] |
+| Requests that create content (comments, issues, pull requests, reviews, merges; not labels or edits) | 80 a minute, 500 an hour | [REST limits][rest], marked `triggersNotification` in the [API description][desc] |
 | Primary, a user | 5,000 REST requests and 5,000 GraphQL points an hour | both pages |
 | Primary, a GitHub App installation | from 5,000, at most 12,500 REST requests an hour | [REST limits][rest] |
 | Primary, a workflow's `GITHUB_TOKEN` | 1,000 requests an hour per repository | [REST limits][rest] |
@@ -54,6 +59,7 @@ until the reset, else at least a minute and longer each time. The limits can cha
 
 [rest]: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 [gql]: https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api
+[desc]: https://github.com/github/rest-api-description
 [best]: https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api
 [repo]: https://docs.github.com/en/repositories/creating-and-managing-repositories/repository-limits
 
@@ -95,8 +101,12 @@ Rejected:
   knows of the others.
 
 **Two computers, one account.** Each host uses a fixed share of every per-minute and per-hour limit
-(`gh_host_share`, stock 0.45, so two hosts stay under 90%). The hourly quota needs no share: GitHub reports what is left
-for the whole account, and the line reads that. Give the chain host 0.7 and the other 0.2.
+(`gh_host_share`, stock 0.45, so two hosts stay under 90%). For REST the line also reads what GitHub reports as left for
+the whole account. Give the chain host 0.7 and the other 0.2.
+
+**Run time.** GitHub limits the time it works, and suggests to estimate it from response time. `gh` shows only how long the
+whole program ran. Once a minute each loop makes a call that costs GitHub nothing; how long that takes is the start, and the
+line takes it off the run time of every other call.
 
 **Order.** Landing and people first, then the chain's work, then background reads. Background may fill 60% of the host's
 share and normal work 85%, so a landing always finds room.
@@ -109,7 +119,12 @@ address of what it made, it is not sent again. After `gh_wait_max_seconds` the c
 
 | Event | What happens |
 |---|---|
-| The line's file cannot be read or written | The call fails with a clear error. It never goes out uncounted |
+| The files of the line or the guard cannot be read or written | The call fails at once with a clear error. It never goes out uncounted |
+| A call was sent, and its end or its count cannot be saved | The caller gets GitHub's answer. The failure is printed. The slot is free again when the longest run time of the call is over |
+| GitHub refuses a call, and the pause cannot be saved | The call fails with a clear error, unless the command already printed what it made; then the caller gets that |
+| Another process holds a file of the line, the guard or the cache and hangs | Callers wait `gh_lock_seconds`, then fail with a clear error |
+| Many processes want the same read | One sends it. The others wait `gh_same_read_wait_seconds`, then get in line themselves; at their turn they take the answer if it is there |
+| The computer's clock ran ahead and is set back | Records from the future count as made now |
 | A process dies while in line | Its place is dropped after `gh_line_stale_seconds` |
 | A process dies during a call | The call is closed and still counted |
 | Restart of host or loop | The file is still there, and so are the counts |
@@ -158,9 +173,22 @@ that started them. The existing test already fails on any new `gh` start outside
 
 "After" is worked out from the sample and the code. Each step measures it again on the chain host.
 
-**Step 1 alone may slow the loops.** Without the repeated read, the sample still holds about 117 s of run time a minute
-(223 less 106). At a share of 0.7 the line lets 63 s through, so calls wait. Nothing is lost, but passes take longer until
-step 2 removes reads. Release both together, or watch the longest wait in `pr-chain status` after step 1.
+**Step 1 can ship alone, with `gh_host_share` 0.7 on the host that runs the loops.** What is left without the repeated
+read, in seconds that `gh` ran per minute:
+
+| Sample | All calls | The repeated read | Left | Of that, GraphQL |
+|---|---|---|---|---|
+| First | 223 | 106 | 117 | 29 |
+| Second | 132 | 21 | 111 | 29 |
+| Third | 195 | 28 | 167 | 32 |
+
+At a share of 0.7 the line lets 63 s of GitHub's time through a minute. About 1 s of every call is its start, which is not
+GitHub's time, so the 117 calls of a measured minute need about 33 s. Replayed for an hour on a simulated clock, they run
+at 99% of their speed and wait at most 1 s. At the stock share of 0.45 they run at 66%. The first version of the line ran them
+at 33%, because it counted labels and edits as content.
+
+**What comes next is content.** One project alone posted 1,759 comments in a day, up to 156 in an hour. GitHub allows 500 an
+hour for the whole account.
 
 ## Steps
 

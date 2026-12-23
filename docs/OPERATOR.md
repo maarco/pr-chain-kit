@@ -751,7 +751,8 @@ of a limit only after `gh_wait_max_seconds`.
 busiest callers.
 
 - **Two computers on one account:** set `gh_host_share` on each so that the sum stays under 1, for example 0.7 on the
-  host that runs the loops and 0.2 on the other. The stock value is safe for two.
+  host that runs the loops and 0.2 on the other. The stock value is safe for two, but a host with four busy loops runs at
+  about two thirds of its speed with it.
 - **Not covered yet:** hand-typed `gh` commands, your own scripts and scheduled jobs. They do not wait in the line, so
   leave room for them.
 - **If the line's files cannot be used,** a call fails at once with an error that names the file. It never goes out
