@@ -5,7 +5,6 @@ import tempfile
 
 import test_init_flags as fixture
 
-
 GH = """#!/bin/sh
 case "$*" in
   "auth status") mkdir -p "${REFRESH_FILE%/*}"; echo refreshed > "$REFRESH_FILE"; printf 'Logged in to github.com account alice (keyring)\\nLogged in to github.com account review-bot (keyring)\\n' ;;
