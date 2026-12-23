@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 
+import fixture_config
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 os.environ["PR_CHAIN_STATE_DIR"] = STATE = tempfile.mkdtemp(prefix="gh353-state-")
@@ -19,8 +21,6 @@ WORK = pathlib.Path(tempfile.mkdtemp(prefix="gh353-work-"))
 os.environ.pop("PR_CHAIN_DRY", None)
 os.environ["GH_TOKEN"] = "ghp_" + "A" * 36  # a fake token: it must never appear on disk
 import github
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import fixture_config
 fixture_config.no_line()  # a block is answered at once here, not waited out (#731)
 
 TOKENS = {"ghp_" + "A" * 36: "chainbot", "ghp_" + "B" * 36: "mergebot"}

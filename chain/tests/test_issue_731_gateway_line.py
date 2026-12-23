@@ -450,9 +450,8 @@ class Line(unittest.TestCase):
         first.done(first.ask(self.call("issue", "list"), None)[1])
         second.open()
         # SQLite leaves the write-ahead log only when no other program has the file open.
-        other = subprocess.run([sys.executable, "-B", "-c", "import sqlite3, sys; "
-                                "print(sqlite3.connect(sys.argv[1], timeout=0).execute('PRAGMA journal_mode=DELETE').fetchone())",
-                                str(first.path)], capture_output=True, text=True)
+        alone = "import sqlite3, sys\nprint(sqlite3.connect(sys.argv[1], timeout=0).execute('PRAGMA journal_mode=DELETE').fetchone())"
+        other = subprocess.run([sys.executable, "-B", "-c", alone, str(first.path)], capture_output=True, text=True, check=False)
         self.assertIn("database is locked", other.stderr, other.stdout)
         first.close()
         second.close()
@@ -591,6 +590,45 @@ class Records(unittest.TestCase):
             self.assertFalse(patient.is_alive())
 
 
+    def test_a_caller_whose_turn_has_come_never_waits_for_one_still_in_line(self):
+        """A background pass may stand in line for long with the same read. A landing that goes first sends it itself (#742)."""
+        import github
+        gh = Gh(answer=(0, "HTTP/2.0 200 OK\r\n\r\n{\"n\": 1}", ""))
+        with gateway(gh, gh_same_read_wait_seconds=0.1, gh_poll_seconds=0.05) as state:
+            path, work = "repos/o/r/pulls/1", state.parent / "work"
+            with github.Client("o/r", work)._key_lock(path + "#" + github._shape_id(None)):  # it stands in line and has no turn
+                self.assertEqual(within(5, lambda: github.Client("o/r", work).get(path)), {"n": 1})
+
+    def test_a_turn_is_handed_back_at_once_while_another_sends_the_same_read(self):
+        """A turn that waits is a turn nobody else can use (#742)."""
+        import github
+        with gateway(Gh(), gh_same_read_wait_seconds=1) as state:
+            sender, other = (github.Client("o/r", state.parent / "work") for _ in range(2))
+            out, stop, took = threading.Event(), threading.Event(), []
+
+            def send(answered):
+                self.assertFalse(answered())  # its turn: it sends
+                out.set()
+                stop.wait(10)
+                return {"n": 1}
+
+            def ask(answered):
+                start = time.monotonic()
+                self.assertIsNone(answered())  # the other one is sending
+                took.append(time.monotonic() - start)
+                stop.set()
+                sending.join(10)
+                self.assertTrue(answered())
+            sending = threading.Thread(target=sender._query, args=("graphql:x", 0, send), daemon=True)
+            sending.start()
+            self.assertTrue(out.wait(10))
+            asked, github.time = github.time, types.SimpleNamespace(**{**vars(time), "time": lambda: time.time() - 60})
+            try:  # it asked before the other one sent, so that answer is good for it
+                self.assertEqual(within(10, lambda: other._query("graphql:x", 0, ask)), {"n": 1})
+            finally:
+                github.time = asked
+        self.assertLess(took[0], 0.5)
+
     def test_processes_that_want_the_same_read_send_it_once_also_after_a_block(self):
         import github
         gh = Gh(answer=(0, "HTTP/2.0 200 OK\r\n\r\n{\"n\": 1}", ""))
@@ -604,6 +642,25 @@ class Records(unittest.TestCase):
             guard._update("core", lambda d, now: d.update(blocked_until=0))
             [t.join(10) for t in readers]
         self.assertEqual((got, len(gh.sent)), ([{"n": 1}] * 4, 1))
+
+    def test_graphql_reads_that_wait_on_a_block_share_the_answer(self):
+        import github
+        answer = json.dumps({"data": {"repository": {"issues": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [{"number": 1, "issueDependenciesSummary": {"blockedBy": 0}}],
+        }}}})
+        gh = Gh(answer=(0, answer, ""))
+        with gateway(gh, gh_line_stale_seconds=1, gh_same_read_wait_seconds=0.1, gh_poll_seconds=0.05) as state:
+            guard, got = github.guard_for(), []
+            guard.trip("graphql", "secondary", time.time() + 600)
+            readers = [threading.Thread(target=lambda: got.append(
+                github.Client("o/r", state.parent / "work").issue_dependency_counts(max_age=0)), daemon=True)
+                for _ in range(4)]
+            [t.start() for t in readers]
+            time.sleep(1)
+            guard._update("graphql", lambda d, now: d.update(blocked_until=0))
+            [t.join(10) for t in readers]
+        self.assertEqual((got, len(gh.sent)), ([{1: 0}] * 4, 1))
 
 
 class Heartbeat(unittest.TestCase):

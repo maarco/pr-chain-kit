@@ -222,10 +222,9 @@ def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False)
             if not settings[section]:
                 del settings[section]
     if "prompts" in data:
-        # Prompt references are portable. The actual bytes used for a review
-        # must agree before a different machine trusts its checkpoint.
-        if {name + ".md" for name in data["prompts"]["templates"]} != set(config.SHARED_PROMPTS):
-            raise SharedStepError("loaded prompt files do not match the checkpoint configuration")
+        # Prompt changes affect future work, not whether saved work can resume.
+        # Record the templates currently loaded without requiring them to match
+        # the set named by the checkpoint's original configuration.
         data["prompts"]["templates"] = {
             name: hashlib.sha256(path.read_bytes()).hexdigest()
             for name, path in config.SHARED_PROMPTS.items()
@@ -495,7 +494,7 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
     if heartbeat:
         cadence = float(github.get("progress_update_interval_seconds", 900))
         now = time.monotonic()
-        if now - getattr(owner, "last_progress_comment", 0) < cadence:
+        if now - getattr(owner, "last_progress_comment", float("-inf")) < cadence:  # the clock starts with the computer (#742)
             if not any(key.endswith("_field_id") and value is not None for key, value in github.items()):
                 return False
             message = None

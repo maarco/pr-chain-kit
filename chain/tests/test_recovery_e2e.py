@@ -227,14 +227,20 @@ def main(argv):
         save(data)
         print(json.dumps(comment))
         return 0
+    if argv[:1] == ["api"] and "PATCH" in argv:
+        path = next(a for a in argv if a.startswith("repos/"))
+        match = re.search(r"/issues/comments/(\d+)$", path)
+        if match:
+            comment_id = int(match.group(1))
+            body = json.loads(sys.stdin.read() or "{}")
+            for comments in data.get("issue_comments", {}).values():
+                for comment in comments:
+                    if comment["id"] == comment_id:
+                        comment["body"] = body.get("body", "")
+                        save(data)
+                        print(json.dumps(comment))
+                        return 0
     target = next((a for a in argv if a.startswith("repos/")), "")
-    if argv[:1] == ["api"] and "PATCH" in argv and "/issues/comments/" in target:  # a run edits its one status comment (#731)
-        body = json.loads(sys.stdin.read() or "{}")
-        comment = next(c for rows in data.get("issue_comments", {}).values() for c in rows if str(c["id"]) == target.rsplit("/", 1)[1])
-        comment["body"] = body["body"]
-        save(data)
-        print(json.dumps(comment))
-        return 0
     if argv[:1] == ["api"] and "POST" in argv and re.search(r"/(statuses/[0-9a-f]{40}|pulls/\d+/reviews)$", target):
         fields = dict(a.split("=", 1) for flag, a in zip(argv, argv[1:]) if flag in ("-f", "-F", "--raw-field", "--field"))
         if "/statuses/" in target:

@@ -132,6 +132,30 @@ class Passes(unittest.TestCase):
                 [t.join(10) for t in readers]
                 self.assertEqual((got, len(gh.sent)), ([wants] * 4, 1))
 
+    def test_retries_close_failed_shared_read_locks(self):
+        client = github.Client("o/r", self.work)
+        active = peak = 0
+
+        @contextlib.contextmanager
+        def unavailable(_key):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                yield False
+            finally:
+                active -= 1
+
+        client._key_lock = unavailable
+
+        def read(answered):
+            for _ in range(20):
+                self.assertIsNone(answered())
+            return {"answer": True}
+
+        self.assertEqual(client._query("graphql:pending", 0, read), {"answer": True})
+        self.assertEqual((peak, active), (2, 0))  # the read's own place and one try at a time, however often it tries
+
 
 class Claims(unittest.TestCase):
     """A real remote on this computer, with one state ref per claim."""

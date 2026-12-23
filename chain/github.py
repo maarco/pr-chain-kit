@@ -21,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 import gh_line
@@ -223,9 +223,11 @@ def _locked(path, most=None, needed=True):
     with open(path, "a") as fh:
         os.chmod(path, 0o600)
         end = time.monotonic() + (gh_line.setting("gh_lock_seconds") if most is None else most)
+        locked = False
         while True:
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
@@ -234,9 +236,10 @@ def _locked(path, most=None, needed=True):
                     break
             time.sleep(gh_line.setting("gh_poll_seconds") / 10)
         try:
-            yield
+            yield locked
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            if locked:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 class Guard:
@@ -554,9 +557,19 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
     while True:
         p, (ticket, lim) = None, _turn(guard, resource, call, line, deadline)
         if lim is None:
-            if answered and answered():
+            answer = answered() if answered else False
+            if answer is True:
                 _save("a turn that was not used", line.give_back, ticket)
                 return None, None, {}, None
+            if answer is None:
+                _save("a turn that was not used", line.give_back, ticket)
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    return None, None, {}, Limited(
+                        resource or "graphql", time.time() + gh_line.setting("gh_block_min_seconds"),
+                        reason="the shared read is still in progress")
+                time.sleep(min(gh_line.setting("gh_poll_seconds"), remaining))
+                continue
             refused = False
             try:
                 p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
@@ -579,8 +592,8 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
     out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
     of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
     check=True raises GitHubError with a scrubbed message. A gateway that cannot keep its records raises GitHubError
-    before the call; after it, the answer is returned all the same. answered(): asked when the turn comes; true means
-    another process has the answer by now, so nothing is sent and run returns None."""
+    before the call; after it, the answer is returned all the same. answered() is asked when the turn comes: true means
+    another process has the answer, while None means it is still sending the same read and this turn should be released."""
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
     try:
@@ -694,13 +707,23 @@ class Client:
         """One process makes a read while the others wait for its answer, but not for long: it may be in line for an hour,
         behind callers that go first, and the others have their own place and patience (#731)."""
         if self.dry:
-            yield
+            yield True
             return
         private_dir(self.cache.parent)
         most, mine = gh_line.setting("gh_same_read_wait_seconds"), getattr(_WAIT, "most", None)
         with _locked(self.cache / ("." + hashlib.sha256(key.encode()).hexdigest()[:16] + ".lock"),
-                     most if mine is None else min(most, mine), needed=False):
-            yield
+                     most if mine is None else min(most, mine), needed=False) as acquired:
+            yield acquired
+
+    def _may_send(self, key, kept):
+        """Ask when a turn has come: True, and `kept` holds the right to send this read until the read ends; False while
+        another process that also has a turn sends it. It never waits, because a turn that waits is one nobody else can use,
+        and one that only stands in line holds nobody up: whoever gets a turn first sends (#742)."""
+        with wait_at_most(0), ExitStack() as attempt:
+            if attempt.enter_context(self._key_lock(key + "#sending")):
+                kept.push(attempt.pop_all())
+                return True
+        return False
 
     # -- reads --
 
@@ -712,23 +735,27 @@ class Client:
 
     def _get(self, path, max_age, project, stale):
         key = path + "#" + _shape_id(project)  # one key per shape: a changed projection never serves an old shape
-        asked, sent, theirs = time.time(), 0.0, None
+        asked, sending, sent, theirs = time.time(), False, 0.0, None
 
         def usable(entry, since):
             return bool(entry and "body" in entry and since and not (stale and stale(entry["body"])))
 
-        def answered():
-            """This read's turn has come. Another process may have sent the same one since it was asked for (#731)."""
-            nonlocal sent, theirs
-            sent, theirs = time.time(), self._load(key)
-            return usable(theirs, theirs and theirs.get("sent", 0) > asked)
         entry = self._load(key)
         if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
             return self._hand_out(entry)
-        with self._key_lock(key):
+        with self._key_lock(key), ExitStack() as kept:
             entry = self._load(key)
             if usable(entry, entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked)):
                 return self._hand_out(entry)
+
+            def answered():
+                """This read's turn has come. Another process may have sent the same one since it was asked for (#731)."""
+                nonlocal sending, sent, theirs
+                sending = sending or self._may_send(key, kept)
+                sent, theirs = time.time(), self._load(key)
+                if usable(theirs, theirs and theirs.get("sent", 0) > asked):
+                    return True
+                return False if sending else None
             args = ["api", "-i", path]
             if entry and entry.get("etag") and "body" in entry:
                 args[2:2] = ["-H", f"If-None-Match: {entry['etag']}"]
@@ -756,19 +783,23 @@ class Client:
     def _query(self, key, max_age, read):
         """The answer of a GraphQL read, made once for all processes that want it at the same time, as _get does (#731).
         read(answered) returns the body, or None when answered() told it that another process has the answer."""
-        asked, sent, theirs = time.time(), 0.0, None
+        asked, sending, sent, theirs = time.time(), False, 0.0, None
 
-        def answered():
-            nonlocal sent, theirs
-            sent, theirs = time.time(), self._load(key)
-            return bool(theirs and "body" in theirs and theirs.get("sent", 0) > asked)
         entry = self._load(key)
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
             return self._hand_out(entry)["body"]
-        with self._key_lock(key):
+        with self._key_lock(key), ExitStack() as kept:
             entry = self._load(key)
             if entry and "body" in entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked):
                 return self._hand_out(entry)["body"]
+
+            def answered():
+                nonlocal sending, sent, theirs
+                sending = sending or self._may_send(key, kept)
+                sent, theirs = time.time(), self._load(key)
+                if theirs and "body" in theirs and theirs.get("sent", 0) > asked:
+                    return True
+                return False if sending else None
             body = read(answered)
             if body is None:
                 return theirs["body"]
