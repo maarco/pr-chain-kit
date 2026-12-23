@@ -409,6 +409,7 @@ def main():
             # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: each child takes
             # its own lock and lands each PR under that PR's claim, so a second child may start while one is stuck on a fixer
             # (#388). It used to wait for every chain to end, so approvals sat for hours (11-14).
+            # A resume child never waits for a free thread, so approved PRs do not wait for a long chain to end.
             free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
             if free_resume:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
@@ -420,7 +421,10 @@ def main():
             # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
             # available slot so its configured ordering applies before any PR is started, including at threads=1.
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
-            while (n_out := max(len(running), chains_out())) < limit and time.time() >= next_auto:
+            # Resume children use up the limit too, but one thread always stays for new work: a pass over every parked PR can
+            # last for hours (#719).
+            resuming = sum(str(name).startswith("resume") for name in running)
+            while (n_out := max(len(running), chains_out())) - resuming < max(limit - resuming, 1) and time.time() >= next_auto:
                 slot = auto_slot(running)
                 if slot is None or start_pause():
                     break
