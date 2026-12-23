@@ -710,7 +710,14 @@ class Client:
         if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
             return self._hand_out(entry)
         with ExitStack() as key_locks:
-            locked = key_locks.enter_context(self._key_lock(key))
+            def acquire_key_lock():
+                with ExitStack() as attempt:
+                    acquired = attempt.enter_context(self._key_lock(key))
+                    if acquired:
+                        key_locks.enter_context(attempt.pop_all())
+                    return acquired
+
+            locked = acquire_key_lock()
             entry = self._load(key)
             if usable(entry, entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked)):
                 return self._hand_out(entry)
@@ -722,7 +729,7 @@ class Client:
                     sent, theirs = time.time(), self._load(key)
                     if usable(theirs, theirs and theirs.get("sent", 0) > asked):
                         return True
-                    locked = key_locks.enter_context(self._key_lock(key))
+                    locked = acquire_key_lock()
                     if not locked:
                         sent, theirs = time.time(), self._load(key)
                         return True if usable(theirs, theirs and theirs.get("sent", 0) > asked) else None
@@ -762,7 +769,14 @@ class Client:
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
             return self._hand_out(entry)["body"]
         with ExitStack() as key_locks:
-            locked = key_locks.enter_context(self._key_lock(key))
+            def acquire_key_lock():
+                with ExitStack() as attempt:
+                    acquired = attempt.enter_context(self._key_lock(key))
+                    if acquired:
+                        key_locks.enter_context(attempt.pop_all())
+                    return acquired
+
+            locked = acquire_key_lock()
             entry = self._load(key)
             if entry and "body" in entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked):
                 return self._hand_out(entry)["body"]
@@ -773,7 +787,7 @@ class Client:
                     sent, theirs = time.time(), self._load(key)
                     if theirs and "body" in theirs and theirs.get("sent", 0) > asked:
                         return True
-                    locked = key_locks.enter_context(self._key_lock(key))
+                    locked = acquire_key_lock()
                     if not locked:
                         sent, theirs = time.time(), self._load(key)
                         return True if theirs and "body" in theirs and theirs.get("sent", 0) > asked else None
