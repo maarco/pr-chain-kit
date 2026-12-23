@@ -138,16 +138,30 @@ def _steward_comment_marker(kind, number):
     return f"<!-- pr-chain-steward:{_TYPE_JOB}:{kind}:{number} -->"
 
 
-def _has_steward_comment(item, marker, authors):
+def _steward_comment_author():
+    import config as chain_config
+
+    manifest = getattr(chain_config, "SHARED_CONFIG", None)
+    github_settings = manifest.get("github", {}) if isinstance(manifest, dict) else {}
+    app_slug = github_settings.get("publisher_app_slug") if isinstance(github_settings, dict) else None
+    if isinstance(app_slug, str) and app_slug.strip():
+        return f"{app_slug.strip()}[bot]"
+    return github.login_for()
+
+
+def _has_steward_comment(item, marker):
     comments = item.get("comments") or []
     if not isinstance(comments, list):
         raise TypeError("GitHub returned an invalid comment list")
-    return any(
-        isinstance(comment, dict)
-        and _author(comment).casefold() in authors
-        and marker in str(comment.get("body", ""))
-        for comment in comments
-    )
+    publisher = None
+    for comment in comments:
+        if not isinstance(comment, dict) or marker not in str(comment.get("body", "")):
+            continue
+        if publisher is None:
+            publisher = _steward_comment_author().casefold()
+        if _author(comment).casefold() == publisher:
+            return True
+    return False
 
 
 def _prefix_for(title, mapping):
@@ -451,7 +465,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                     writes_before = result["writes"]
                     try:
                         marker = _steward_comment_marker(kind, number)
-                        if not _has_steward_comment(current, marker, authors):
+                        if not _has_steward_comment(current, marker):
                             gh("comment", [kind, "comment", str(number), "--body",
                                            f"Steward identified `{label}` from the `{prefix}:` title prefix. {marker}",
                                            *repo_arg])
