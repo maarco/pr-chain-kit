@@ -647,5 +647,16 @@ class RepeatedRead(unittest.TestCase):
         self.assertEqual(dates, {r["number"]: r["updatedAt"] for r in rows})
 
 
+class SettingsFingerprintTests(unittest.TestCase):
+    """How fast this host may call GitHub says nothing about a checkpoint, so changing it strands no saved work."""
+
+    def test_the_line_s_settings_leave_saved_work_usable(self):
+        from shared_steps import checkpoint_config_version
+
+        manifest = {"settings": {"repo": {"slug": "a/b"}}, "workflow": {}}
+        tuned = {"settings": {**manifest["settings"], "tuning": {"gh_host_share": 0.7}}, "workflow": {}}
+        self.assertEqual(checkpoint_config_version(manifest), checkpoint_config_version(tuned))
+
+
 if __name__ == "__main__":
     unittest.main()
