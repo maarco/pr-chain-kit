@@ -5894,10 +5894,15 @@ def shared_resume_all(a, workers=None):
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
-    if candidates:
-        with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates))) as pool:
-            results.extend(result for result in pool.map(resume_candidate, candidates) if result is not None)
-    if CFG.land_mode == "batch" and not STOPFILE.exists():
+    batch = CFG.land_mode == "batch"
+    size, batch_at = min(workers or worker_limit, len(candidates) or 1), time.monotonic()
+    with ThreadPoolExecutor(max_workers=size) as pool:
+        for at in range(0, len(candidates), size):
+            if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
+                results.extend(batch_step(a))  # approved PRs land between long resumes, not only after the last one (#719)
+                batch_at = time.monotonic()
+            results.extend(result for result in pool.map(resume_candidate, candidates[at:at + size]) if result is not None)
+    if batch and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results
 

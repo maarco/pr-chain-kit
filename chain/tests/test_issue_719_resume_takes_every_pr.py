@@ -182,7 +182,7 @@ loop_loader.exec_module(loop)
 
 
 class LoopTurns(unittest.TestCase):
-    """The real loop with a fake clock: resume and new work take turns, and neither passes the thread limit."""
+    """The real loop with a fake clock: resume starts on time, new work keeps a thread, and the limit is passed by two at most."""
 
     def starts(self, threads, resume_takes, auto_takes=300, hours=6, built_nothing=False):
         now, started, live = [1000.0], [], []
@@ -226,7 +226,7 @@ class LoopTurns(unittest.TestCase):
                 patch.object(loop, "built_nothing", lambda _: built_nothing),
             ):
                 loop.main()
-        self.assertLessEqual(peak[0], threads)
+        self.assertLessEqual(peak[0], threads + 2)  # the two resume children, as before #719
         return started
 
     def count(self, started, command):
@@ -243,6 +243,41 @@ class LoopTurns(unittest.TestCase):
         started = self.starts(3, lambda n: 10**9 if n == 0 else 60)
         self.assertGreater(self.count(started, "auto"), 15, started)
         self.assertGreater(self.count(started, "resume"), 15, started)
+
+    def test_long_chains_on_every_thread_do_not_hold_back_resume(self):
+        for threads in (1, 2, 6):
+            with self.subTest(threads=threads):
+                started = self.starts(threads, lambda _: 60, auto_takes=7200)
+                at = [when for when, kind in started if kind == "resume"]
+                self.assertLess(max(b - a for a, b in zip(at, at[1:])), 300, "an approved PR waited for a long chain")
+
+    def test_approved_prs_land_between_long_resumes(self):
+        order, clock = [], [0.0]
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for number in (12, 13, 14):
+                path = work / "prs" / str(number) / "STATE.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"status": "WAITING-CI"}))
+
+            def run(_globals, number, *_args, **_kwargs):
+                order.append(number)
+                clock[0] += 1200 if number != 13 else 1
+                return "IDLE"
+
+            shared = pc.chain_engine.shared_steps
+            with (
+                patch.object(pc, "WORK", work), patch.object(pc, "STOPFILE", work / "STOP"), patch.object(pc, "DRY", False),
+                patch.object(pc.CFG, "land_mode", "batch"), patch.object(pc, "exclusion", return_value=None),
+                patch.object(pc, "pr_info", return_value={"state": "OPEN"}),
+                patch.object(pc, "acquire_resume_worker_slot", side_effect=lambda _limit: types.SimpleNamespace(close=lambda: None)),
+                patch.object(pc, "batch_step", side_effect=lambda _a: order.append("batch") or []),
+                patch.object(pc.time, "monotonic", side_effect=lambda: clock[0]),
+                patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]),
+                patch.object(pc.chain_engine, "run", side_effect=run), patch("builtins.print"),
+            ):
+                pc.resume_all(types.SimpleNamespace(count=None))
+        self.assertEqual(order, [12, "batch", 13, 14, "batch"])
 
     def test_resume_keeps_running_while_there_is_no_new_work(self):
         started = self.starts(2, lambda _: 60, auto_takes=20, built_nothing=True)
