@@ -4357,9 +4357,29 @@ def base_head():
     return ref[0] if len(ref) == 2 and ref[1] == f"refs/heads/{CFG.branch}" else ""
 
 
-def issue_retry_evidence(n, st, issue_updated_at=None, read_base=base_head, listed=None):
-    """Read current provider evidence for a failed build that remains under its retry cap. `listed` is the issue as the
-    list of a pass has it: while its text is the one kept with the failure, nobody reads the issue itself (#731)."""
+def issue_text(n, updated_at=None):
+    """Title, body and update time of an issue. GitHub moves updatedAt with every edit, so what an earlier pass read is
+    still right while the list of issues names the same time (#731). Without a time from a list it is always read."""
+    kept = WORK / "issues" / str(n) / "issue-text.json"
+    try:
+        issue = json.loads(kept.read_text()) if updated_at else None
+    except (OSError, ValueError):
+        issue = None  # nothing kept yet
+    if isinstance(issue, dict) and issue.get("updatedAt") == updated_at:
+        return issue
+    issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body,updatedAt")
+    try:
+        # The time has whole seconds: what changed just now can change once more without showing, so it is not kept.
+        settled = time.time() - calendar.timegm(time.strptime(issue["updatedAt"], "%Y-%m-%dT%H:%M:%SZ")) > 60
+        if updated_at and settled and not DRY:
+            write_json_atomic(kept, issue)
+    except (OSError, KeyError, TypeError, ValueError):
+        pass  # not kept: the next pass reads it again
+    return issue
+
+
+def issue_retry_evidence(n, st, issue_updated_at=None, read_base=base_head):
+    """Read current provider evidence for a failed build that remains under its retry cap."""
     if (st.get("status") != "BUILD-FAILED"
             or type(st.get("reconsiderations", 0)) is not int
             or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
@@ -4372,11 +4392,8 @@ def issue_retry_evidence(n, st, issue_updated_at=None, read_base=base_head, list
         fingerprint, base_relevant = None, False
         legacy_unfingerprinted = not st.get("issue_fingerprint")
         if st.get("issue_fingerprint") or base_candidate:
-            issue = {**listed, "body": listed["body"] or ""} if isinstance(listed, dict) and "body" in listed else None
+            issue = issue_text(n, issue_updated_at)
             fingerprint = issue_fingerprint(issue)
-            if not fingerprint or fingerprint != (st.get("issue_fingerprint") or fingerprint):
-                issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body,updatedAt")
-                fingerprint = issue_fingerprint(issue)
             if base_candidate and isinstance(issue, dict):
                 base_relevant = bool(main_red_infra_reason(issue.get("body"), base))
             if isinstance(issue, dict):
@@ -4471,7 +4488,7 @@ def agent_used_tool(outdir):
 
 
 def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True, issue_updated_at=None,
-                     read_base=base_head, listed=None):
+                     read_base=base_head):
     claim_dir = CLAIMS / f"i{n}"
     if claim_dir.exists() and pid_alive((claim_dir / "pid").read_text().strip() if (claim_dir / "pid").exists() else ""):
         return "claimed by a live chain"
@@ -4488,7 +4505,7 @@ def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True
             except Exception:  # noqa: BLE001 -- unknown PR state must not start duplicate work
                 return "related PR state is unavailable"
         if (skip_failed and st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED")
-                and not issue_retry_evidence(n, st, issue_updated_at=issue_updated_at, read_base=read_base, listed=listed)):
+                and not issue_retry_evidence(n, st, issue_updated_at=issue_updated_at, read_base=read_base)):
             return "chain already tried it: " + st.get("why", "")[:60]
         if respect_cooldown and st.get("status") == "BUILD-ERROR" and st.get("retry_at", 0) > time.time():
             return "builder launch cooldown"
@@ -4509,7 +4526,7 @@ def issue_owner_reason(i, taken, ps_text, history=None, read_base=base_head):
         return "assigned to " + i["assignees"][0]["login"]
     if n in taken:
         return taken[n]
-    if reason := local_issue_work(n, history, issue_updated_at=i.get("updatedAt"), read_base=read_base, listed=i):
+    if reason := local_issue_work(n, history, issue_updated_at=i.get("updatedAt"), read_base=read_base):
         return reason
     if re.search(rf"(lane|issue)-{n}\b", ps_text):
         return "running agent process mentions it"
