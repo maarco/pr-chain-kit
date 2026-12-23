@@ -220,6 +220,42 @@ class Line(unittest.TestCase):
         self.assertFalse([a for a in started if "comment" in a])
 
 
+class Heartbeat(unittest.TestCase):
+    def test_a_heartbeat_note_never_holds_up_the_next_renewal(self):
+        """The thread that renews a claim also posts a note. Were it to wait out a long block, the claim would look abandoned."""
+        import gh_line
+        import github
+        import shared_steps
+        import shared_visibility
+
+        class Note:
+            def __init__(self, *_args):
+                pass
+
+            def event(self, *_args, **_kw):
+                github.run(["issue", "comment", "1", "--body", "x"], check=True)
+        logged, saved = [], (os.environ["PR_CHAIN_STATE_DIR"], shared_visibility.Visibility)
+        os.environ["PR_CHAIN_STATE_DIR"] = tempfile.mkdtemp(prefix="gh731-beat-")
+        shared_visibility.Visibility = Note
+        gh_line.SETTINGS["gh_heartbeat_wait_max_seconds"] = (0.2, 0, 3600, "seconds", "")
+        github.set_spawn(lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "chainbot", ""))
+        try:
+            for resource in github.RESOURCES:
+                github.guard_for().trip(resource, "secondary", time.time() + 600)
+            ctx = types.SimpleNamespace(pc=types.SimpleNamespace(DRY=False, log=logged.append),
+                                        shared=types.SimpleNamespace(config={}))
+            owner = types.SimpleNamespace(kind="issue", number=1, authority=None, snapshot=None)
+            beat = threading.Thread(target=shared_steps._visibility, args=(ctx, owner, "heartbeat:1"),
+                                    kwargs={"message": "alive"}, daemon=True)
+            beat.start()
+            beat.join(5)
+            self.assertFalse(beat.is_alive(), "the heartbeat waits out the block")
+            self.assertIn("skipped", " ".join(logged))
+        finally:
+            os.environ["PR_CHAIN_STATE_DIR"], shared_visibility.Visibility = saved
+            github.set_spawn(None)
+
+
 class RepeatedRead(unittest.TestCase):
     def test_the_date_in_the_issue_list_is_handed_over(self):
         """The cause of #731: without it each old failure costs one GraphQL read on every pass."""
