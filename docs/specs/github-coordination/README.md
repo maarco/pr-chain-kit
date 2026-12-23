@@ -24,11 +24,11 @@ Run `python3 docs/specs/github-coordination/validate_config.py` to validate the 
 
 Let multiple machines and future disposable environments work on the same repository without duplicating issue work. Make the current state and history visible in GitHub, recover work automatically after a worker disappears, and describe the complete setup through a manifest and focused JSON configuration files.
 
-## Current workflow and proposed workflow
+## The workflow before and after shared claims
 
 These diagrams are simplified; actual routes depend on the PR, configuration, and checks. They are not a replacement for the current executable graph.
 
-### Current: local coordination and split configuration
+### Before #399: local coordination and split configuration
 
 ```mermaid
 flowchart TD
@@ -53,9 +53,9 @@ flowchart TD
     GH["GitHub: PRs, labels, comments, checks"] -.-> A
 ```
 
-Today the issue builder calls the local claim primitive with an issue key. The PR graph calls the same primitive with a PR key. Its locks and most run state live in one work directory. The builder normally pushes after it completes its work; local claims do not arbitrate between separate machines. GitHub labels, comments, approval history, draft PRs, and CI checks are already in use. `chain/flow.json` describes the PR chain, while issue intake and some other behavior remain in Python and settings are spread across several sources.
+Before #399 the issue builder called the local claim primitive with an issue key. The PR graph called the same primitive with a PR key. Its locks and most run state lived in one work directory. The builder normally pushed after it completed its work; local claims did not arbitrate between separate machines. GitHub labels, comments, approval history, draft PRs, and CI checks were already in use. `chain/flow.json` described the PR chain, while issue intake and some other behavior remained in Python and settings were spread across several sources.
 
-### Proposed workflow with multiple machines
+### What runs now: shared claims on several machines
 
 ```mermaid
 flowchart TD
@@ -71,11 +71,14 @@ flowchart TD
     Scan -- "Suspected stale" --> Recover["Conditionally transfer observed generation"]
     Recover -- "Transferred" --> Verify
     Recover -- "Outcome unknown" --> Retry["Reconcile and retry automatically"]
-    Verify -- "Lost claim" --> Skip
+    Verify -- "Lost claim, or the repository is full" --> Skip
     Verify -- "Confirmed issue" --> Restore["Restore last confirmed issue checkpoint if present"]
     Restore --> Reconcile{"Reconcile issue, branch and linked PR"}
     Verify -- "Confirmed PR" --> PRRestore["Restore PR checkpoint and reconcile the owned PR"]
-    Reconcile -- "Issue without PR" --> Build["Build, validate and open draft PR"]
+    Reconcile -- "Issue without PR" --> Preflight["Check the issue against main and open PRs"]
+    Preflight -- "Still needed" --> Build["Build, validate and open draft PR"]
+    Preflight -- "Fixed, duplicate or superseded" --> Closed["End run"]
+    Preflight -- "An open PR covers it" --> Skip
     Reconcile -- "Issue with matching open PR" --> Handoff["Establish PR ownership and retain issue claim"]
     Build --> Handoff
     Handoff -- "PR already owned" --> Join["Link secondary issue and keep current PR owner"]
@@ -86,11 +89,17 @@ flowchart TD
     PRRestore -- "Open PR" --> Resume["Select verified continuation or start PR chain"]
     Resume -- "New run" --> Run
     Resume -- "Saved continuation" --> Continue["Resume eligible review or landing stage"]
-    Reconcile -- "Closed or merged" --> Closed["End run"]
+    Reconcile -- "Closed or merged" --> Closed
     PRRestore -- "Closed or merged" --> Closed
     Run --> Review["Review and audit"]
     Review -- "Actionable failure" --> Fix["Fix"]
     Fix --> Review
+    Fix -- "Disputes a finding of the script" --> Escalation["Escalation agent"]
+    Escalation -- "The fixer is right" --> Review
+    Escalation -- "Unclear or not right" --> Person["Wait for a person"]
+    Review -- "Rested 6 times in one area" --> Redesign["Redesign agent"]
+    Redesign -- "New approach" --> Review
+    Redesign -- "Two tries failed" --> Stuck["Stop and file an issue"]
     Review -- "Passed" --> UI["UI review when required"]
     UI -- "Needs changes" --> UIFix["UI fix"]
     UIFix --> UI
@@ -99,7 +108,8 @@ flowchart TD
     Human -- "Approved for current head" --> CI["Check CI and landing mode"]
     Gate -- "Gate satisfied or optional" --> CI
     CI -- "Individual" --> Land["Merge eligible PR"]
-    CI -- "Batch" --> Batch["Mark batch-ready for batch landing"]
+    CI -- "Batch" --> Batch["Mark batch-ready"]
+    Batch --> BatchPR["One batch PR merges all ready PRs"]
 ```
 
 After a lost response the publisher reconciles the operation before issuing another conflicting write. A worker that loses connectivity may resume only after proving it still holds the current generation. While work is active the supervisor records heartbeats, progress and confirmed checkpoints separately. A returning worker can recover only what reached the remote checkpoint.
