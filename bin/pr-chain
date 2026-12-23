@@ -941,7 +941,7 @@ def agent_run_cap(pr):
 
 
 ESCALATE_ROLE = "escalate"
-ESCALATE_MODEL = None  # run_chain sets it to the escalate model; without it the cap parks the PR as before
+ESCALATE_MODEL = None  # Set at workflow entry for both dispute resolution and the run cap.
 
 
 def cap_stop(pr):
@@ -4146,17 +4146,22 @@ def landing_conflict(pr, a, tag, approved):
     return None, ""
 
 
+def _run_workflow(pr, a, **options):
+    """Bind the resolved escalation command even when the workflow selects its PR later."""
+    global ESCALATE_MODEL
+    ESCALATE_MODEL = getattr(a, "escalate_model", None)
+    return chain_engine.run(globals(), pr, a, **options)
+
+
 def run_chain(pr, a, from_gate=False, approved=None, seed=None, *, entry=None, context=None):
     """One PR's chain, run as flow.json dictates (chain_engine)."""
-    global ESCALATE_MODEL
     global REDESIGN_MODEL
-    ESCALATE_MODEL = getattr(a, "escalate_model", None)
     REDESIGN_MODEL = getattr(a, "redesign_model", None) or REDESIGN_MODEL
     for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit
         if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
-    return chain_engine.run(
-        globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed,
+    return _run_workflow(
+        pr, a, from_gate=from_gate, approved=approved, seed=seed,
         entry=entry or ("land" if from_gate else "run"), context=context or {"requested_pr": pr},
     )
 
@@ -5864,9 +5869,7 @@ def shared_resume_all(a):
                         set_state(number, status="BATCH-READY", why="approval is back on the same head; resume lands it")
                     result = run_chain(number, a, approved=state, entry="resume", context=resume_context)
             else:
-                result = chain_engine.run(
-                    globals(), number, a, entry="resume", context=resume_context,
-                )
+                result = _run_workflow(number, a, entry="resume", context=resume_context)
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
@@ -7069,8 +7072,9 @@ def _batch_step_body(a):
         if seed:
             batch_forget_fix(n)
         try:
-            rows.append((n, run_chain(n, a, seed=seed, entry="resume") if seed
-                         else run_chain(n, a, entry="resume")))
+            resume_context = {"resume_candidates": [(n, ready[n])]}
+            rows.append((n, run_chain(n, a, seed=seed, entry="resume", context=resume_context) if seed
+                         else run_chain(n, a, entry="resume", context=resume_context)))
         except RuntimeError as e:
             rows.append((n, die(n, "ERROR", str(e)[:200])))
     return rows
@@ -7320,7 +7324,7 @@ def main():
         s.add_argument("--build-model", default=MD["build"][0])
         s.add_argument("--scout-model", default=MD["scout"][0])
         s.add_argument("--redesign-model", default=MD["redesign"][0], help="agent that redesigns a PR stuck on one class of finding")
-        s.add_argument("--escalate-model", default=MD["escalate"][0], help="agent that decides continue or park at the run cap")
+        s.add_argument("--escalate-model", default=MD["escalate"][0], help="agent that judges fixer disputes and decides whether to allow more runs")
         s.add_argument("--addendum-model", default=MD["addendum"][0], help="agent that checks a head moved only by merging main")
         s.add_argument("--scout-max", type=int, default=None,
                        help="maximum issues this run may file (shared workflow cap still applies)")
@@ -7425,12 +7429,9 @@ def main():
                 if a.cmd in ("run", "land"):
                     return run_chain(a.pr, a, from_gate=(a.cmd == "land"))
                 if a.cmd == "issue":
-                    return chain_engine.run(
-                        globals(), a.pr, a, entry="issue",
-                        context={"requested_issue": a.pr},
-                    )
+                    return _run_workflow(a.pr, a, entry="issue", context={"requested_issue": a.pr})
                 if a.cmd == "scout":
-                    return chain_engine.run(globals(), None, a, entry="scout")
+                    return _run_workflow(None, a, entry="scout")
                 if a.cmd == "resume":
                     return resume_all(a) or resume_note()
                 if a.cmd == "auto":
@@ -7438,7 +7439,7 @@ def main():
                     for lap in range(max(0, a.count)):
                         if STOPFILE.exists():
                             break
-                        result = chain_engine.run(globals(), None, a, entry="auto")
+                        result = _run_workflow(None, a, entry="auto")
                         results.append((f"auto {lap + 1}", result))
                         if DRY or result in {
                             "DRY", "IDLE", "CLAIMED", "RECOVERY-RETRY", "ERROR", "STOPPED",
