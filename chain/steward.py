@@ -149,13 +149,13 @@ def _steward_comment_author():
     return github.login_for()
 
 
-def _has_steward_comment(item, marker):
+def _has_steward_comment(item, body):
     comments = item.get("comments") or []
     if not isinstance(comments, list):
         raise TypeError("GitHub returned an invalid comment list")
     publisher = None
     for comment in comments:
-        if not isinstance(comment, dict) or marker not in str(comment.get("body", "")):
+        if not isinstance(comment, dict) or str(comment.get("body", "")).strip() != body:
             continue
         if publisher is None:
             publisher = _steward_comment_author().casefold()
@@ -465,7 +465,8 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                         status = "skip_write_cap"
                     else:
                         marker = _steward_comment_marker(kind, number)
-                        has_comment = _has_steward_comment(current, marker)
+                        comment_body = f"Steward identified `{label}` from the `{prefix}:` title prefix. {marker}"
+                        has_comment = _has_steward_comment(current, comment_body)
                         writes_needed = 1 if has_comment else 2
                         if remaining < writes_needed:
                             status = "skip_write_cap"
@@ -474,8 +475,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                             try:
                                 if not has_comment:
                                     gh("comment", [kind, "comment", str(number), "--body",
-                                                   f"Steward identified `{label}` from the `{prefix}:` title prefix. {marker}",
-                                                   *repo_arg])
+                                                   comment_body, *repo_arg])
                                     result["writes"] += 1
                                 gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
                                 result["writes"] += 1
