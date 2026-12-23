@@ -158,9 +158,9 @@ class RefusedRequests(unittest.TestCase):
 
     def test_an_unreadable_answer_drops_nothing(self):
         self.batch()
-        with patch.object(github, "run", side_effect=github.GitHubError("bad gateway", 502)), self.later():
-            with self.assertRaises(github.GitHubError):
-                self.recover(self.pending(3))
+        with patch.object(github, "run", side_effect=github.GitHubError("bad gateway", 502)), self.later(), \
+                self.assertRaises(github.GitHubError):
+            self.recover(self.pending(3))
         self.assertEqual(self.held(), [True, True])
 
     def test_other_callers_still_see_no_confirmation(self):
