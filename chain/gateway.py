@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import select
 import signal
 import socket
 import socketserver
@@ -20,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -45,14 +46,22 @@ class Refused(Exception):
 # ---------- what an agent can do ----------
 
 class Call(NamedTuple):
-    run: object  # (client, args) -> what the agent gets
+    run: object  # (client, args) -> what the agent gets; a write also gets gone(), whether the agent has hung up
     about: str
     args: dict  # name: JSON schema. The MCP client shows it and the service checks against it
+    writes: bool = False
+
+
+class Served(NamedTuple):
+    repos: tuple  # the project's own one first
+    labels: tuple  # the ones an agent may set
 
 
 NUMBER = {"type": "integer", "minimum": 1, "maximum": 10 ** 9, "description": "the number of the issue or pull request"}
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "default": 30, "description": "how many at most, the newest"}
 STATE = {"type": "string", "enum": ["open", "closed", "all"], "default": "open", "description": "which ones"}
+BODY = {"type": "string", "maxLength": 65000, "description": "the text, in Markdown"}
+LABEL = {"type": "string", "maxLength": 50, "description": "the label's exact name; a refusal lists the allowed ones"}
 REPO = {"type": "string", "maxLength": 140, "description": "owner/name; leave it out for the project's own repository"}
 
 
@@ -96,6 +105,32 @@ def _changed_files(client, a):
     return client.files(a["number"], client.pr(a["number"], max_age=0)["headRefOid"])
 
 
+NOTE = "<!-- agent-note -->"  # chain_wrote() in bin/pr-chain: a comment with this is never taken for a person's word
+ORDERS = re.compile(r"<!--\s*pr-chain|@dependabot\b", re.IGNORECASE)
+
+
+def _post(client, path, body, gone):
+    """One write. What the agent wrote goes to gh's standard input as JSON, so it can never become a flag, a path or the
+    name of a file to read."""
+    p = github.run(["api", "-X", "POST", f"repos/{client.repo}/{path}", "--input", "-"], input=json.dumps(body), timeout=60,
+                   check=True, answered=gone)
+    if p is None:
+        raise Refused("The agent hung up while its call was in line, so nothing was sent.")
+    return json.loads(p.stdout)
+
+
+def _add_comment(client, a, gone):
+    if ORDERS.search(a["body"]):
+        raise Refused("Refused: a comment may not hold the chain's own marks (<!-- pr-chain) or orders to a bot (@dependabot). "
+                      "Say it in plain words.")
+    posted = _post(client, f"issues/{a['number']}/comments", {"body": f"{NOTE}\n{github.scrub(a['body'])}"}, gone)
+    return {"id": posted.get("id"), "url": posted.get("html_url")}
+
+
+def _add_label(client, a, gone):
+    return {"labels": [label.get("name") for label in _post(client, f"issues/{a['number']}/labels", {"labels": [a["label"]]}, gone)]}
+
+
 CALLS = {
     "list_issues": Call(lambda client, a: client.issues(a["state"], limit=a["limit"]),
                         "The project's issues, without their text.", {"state": STATE, "limit": LIMIT}),
@@ -109,6 +144,10 @@ CALLS = {
     "read_checks": Call(_checks, "The checks on the newest commit of a pull request.", {"number": NUMBER}),
     "read_changed_files": Call(_changed_files, "The files a pull request changes, with the lines added and deleted.",
                                {"number": NUMBER}),
+    "add_comment": Call(_add_comment, "Write a comment on an issue or pull request. It is marked as an agent's note.",
+                        {"number": NUMBER, "body": BODY}, writes=True),
+    "add_label": Call(_add_label, "Set a label on an issue or pull request, one of those the settings allow.",
+                      {"number": NUMBER, "label": LABEL}, writes=True),
 }
 
 
@@ -146,22 +185,25 @@ def _in_words(rule):
     return f"one of {', '.join(rule['enum'])}" if "enum" in rule else f"a text of 1 to {rule['maxLength']} characters"
 
 
-def checked(name, call, given, repos):
+def checked(name, call, given, served):
     """(repository, arguments) of a call, each one held against its rule: an agent may send anything. null is left out."""
     if not isinstance(given, dict):
         raise Refused(f"{name}: the arguments must be an object.")
     given, args = {arg: value for arg, value in given.items() if value is not None}, {}
     if unknown := [arg for arg in given if arg not in call.args and arg != "repo"]:
         raise Refused(f"{name} has no argument {unknown[0][:40]!r}. It takes: {', '.join([*call.args, 'repo'])}.")
-    asked = given.get("repo", repos[0])
-    repo = next((r for r in repos if isinstance(asked, str) and r.lower() == asked.lower()), None)
+    asked = given.get("repo", served.repos[0])
+    repo = next((r for r in served.repos if isinstance(asked, str) and r.lower() == asked.lower()), None)
     if repo is None:
-        raise Refused(f"Refused: {str(asked)[:140]!r} is not a repository of this gateway. It serves {', '.join(repos)}. "
+        raise Refused(f"Refused: {str(asked)[:140]!r} is not a repository of this gateway. It serves {', '.join(served.repos)}. "
                       "A person adds one with `repos` under [gateway] in the settings.")
     for arg, rule in call.args.items():
         args[arg] = given.get(arg, rule.get("default"))
         if not _fits(args[arg], rule):
             raise Refused(f"{name}: {arg} must be {_in_words(rule)}.")
+    if args.get("label", None) not in (None, *served.labels):
+        raise Refused(f"Refused: an agent may not set the label {args['label']!r} here. It may set: {', '.join(served.labels) or 'none'}. "
+                      "A person allows one with `labels` under [gateway] in the settings.")
     return repo, args
 
 
@@ -172,7 +214,7 @@ def schema(call):
             "required": [name for name, rule in call.args.items() if "default" not in rule]}
 
 
-def carry_out(request, repos):
+def carry_out(request, served, gone):
     """What the agent gets for one request. Raises Refused, or what chain/github.py raises."""
     agent, name = request.get("agent"), request.get("tool")
     if not isinstance(agent, str) or not AGENT.fullmatch(agent):
@@ -180,15 +222,19 @@ def carry_out(request, repos):
     call = CALLS.get(name) if isinstance(name, str) else None
     if call is None:
         raise Refused(why_not(name))
-    repo, args = checked(name, call, request.get("args"), repos)
+    repo, args = checked(name, call, request.get("args"), served)
+    only = request.get("only")
+    if call.writes and only is not None and (type(only) is not int or only != args["number"]):
+        raise Refused(f"Refused: this agent may write only to #{str(only)[:20]}, the one its MCP configuration names. Write it there.")
     with github.on_behalf_of(agent, name):
-        return call.run(github.Client(repo, config.CFG.work), args)
+        client = github.Client(repo, config.CFG.work)
+        return call.run(client, args, gone) if call.writes else call.run(client, args)
 
 
 # ---------- the service ----------
 
 def log(text):
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), text, flush=True)
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), github.without_token(github.scrub(text)), flush=True)
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -204,22 +250,30 @@ class _Handler(socketserver.StreamRequestHandler):
             if not isinstance(request, dict):
                 raise ValueError("not an object")
         except (ValueError, RecursionError):
-            answer, end = {"error": "The request is not one JSON object on one line of at most 1 MB."}, "not a request"
+            request, answer, end = {}, {"error": "The request is not one JSON object on one line of at most 1 MB."}, "not a request"
         else:
             if request.get("service") == "status":
                 return self.reply(self.server.about())
             with self.server.at_work():
                 answer, end = self.answer(request)
-        self.reply(answer)
         log(f"agent {str(request.get('agent'))[:40]!r} {str(request.get('tool'))[:40]!r}: {end}, {time.monotonic() - began:.1f} s")
+        self.reply(answer)
 
     def reply(self, answer):
-        self.wfile.write(json.dumps(answer).encode() + b"\n")
+        """The one way out of the service, so the token is taken out here."""
+        self.wfile.write(github.without_token(json.dumps(answer)).encode() + b"\n")
+
+    def gone(self):
+        """Whether the agent has hung up. Nobody would hear of a write that is still in line then, so it is not sent."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
 
     def answer(self, request):
         """(what the agent gets, what the log says)."""
         try:
-            return {"result": carry_out(request, self.server.repos)}, "done"
+            return {"result": carry_out(request, self.server.served, self.gone)}, "done"
         except Refused as no:
             return {"error": str(no)}, "refused"
         except github.Limited as lim:
@@ -228,7 +282,10 @@ class _Handler(socketserver.StreamRequestHandler):
         except github.NotFound:
             return {"error": "GitHub has no such issue or pull request in this repository."}, "not found"
         except github.GitHubError as exc:
-            return {"error": f"GitHub did not answer as expected: {exc}"}, "GitHub error"
+            text = str(exc).replace(github.gh_bin(), "gh")
+            unknown = CALLS[request["tool"]].writes and not isinstance(exc, github.NotCarriedOut) and "(HTTP " not in text
+            return {"error": text + (" It may have been carried out all the same: read the issue before you send it again."
+                                     if unknown else "")}, "GitHub error"
         except Exception as exc:  # noqa: BLE001 - one call that fails must not take the others down
             return {"error": "The gateway failed on this call. A person finds the reason in its log."}, f"failed: {exc!r}"
 
@@ -237,8 +294,8 @@ class Service(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     request_queue_size = 128
 
-    def __init__(self, sock, repos):
-        self.repos, self.since, self.busy = repos, time.time(), 0
+    def __init__(self, sock, served):
+        self.served, self.since, self.busy = served, time.time(), 0
         self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(AT_ONCE)
         sock.unlink(missing_ok=True)  # left by a service that was killed; this one holds the lock
         old = os.umask(0o177)  # private from its first moment
@@ -247,33 +304,23 @@ class Service(socketserver.ThreadingUnixStreamServer):
         finally:
             os.umask(old)
 
+    @contextmanager
     def at_work(self):
-        return _AtWork(self)
+        """One request at work: counted from its arrival, carried out when one of the slots is free."""
+        with self.lock:
+            self.busy += 1
+        try:
+            with self.slots:
+                yield
+        finally:
+            with self.lock:
+                self.busy -= 1
 
     def about(self):
-        return {"pid": os.getpid(), "since": self.since, "busy": self.busy, "repos": self.repos, "kit": str(ROOT)}
+        return {"pid": os.getpid(), "since": self.since, "busy": self.busy, "kit": str(ROOT), **self.served._asdict()}
 
     def handle_error(self, request, client_address):
         log(f"a connection ended early: {type(sys.exception()).__name__}")
-
-
-class _AtWork:
-    """One request at work: counted from its arrival, carried out when one of the slots is free."""
-
-    def __init__(self, server):
-        self.server = server
-
-    def count(self, n):
-        with self.server.lock:
-            self.server.busy += n
-
-    def __enter__(self):
-        self.count(1)
-        self.server.slots.acquire()
-
-    def __exit__(self, *_exc):
-        self.server.slots.release()
-        self.count(-1)
 
 
 def _folder():
@@ -286,13 +333,16 @@ def _folder():
 
 
 def _served():
-    """The repositories the service answers for. Ends with the reason when it could not work."""
+    """What the service answers for. Ends with the reason when it could not work."""
     cfg = config.ensure_standalone()
     if not cfg.gateway_repos:
         raise SystemExit("pr-chain gateway: no repository is configured; set slug under [repo] in the settings")
     if github.login_for() == "anonymous":
         raise SystemExit("pr-chain gateway: gh has no token here; run: gh auth login")
-    return cfg.gateway_repos
+    if cfg.human_label in cfg.gateway_labels:
+        raise SystemExit(f"pr-chain gateway: the label {cfg.human_label} is a person's approval, so no agent may set it; take it out "
+                         "of labels under [gateway] in the settings")
+    return Served(cfg.gateway_repos, cfg.gateway_labels)
 
 
 def running(folder):
@@ -308,17 +358,17 @@ def running(folder):
 
 def run(folder):
     """The service itself, until it is told to stop."""
-    repos = _served()
+    served = _served()
     try:
         with github._locked(folder / "lock", most=2):
             (folder / "pid").write_text(str(os.getpid()))
             try:
-                server = Service(folder / "sock", repos)
+                server = Service(folder / "sock", served)
             except OSError as exc:
                 raise SystemExit(f"pr-chain gateway: no socket at {folder / 'sock'}: {exc}. A shorter path: PR_CHAIN_STATE_DIR") from exc
             for sign in (signal.SIGTERM, signal.SIGINT):
                 signal.signal(sign, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
-            log(f"started for {', '.join(repos)}")
+            log(f"started for {', '.join(served.repos)}")
             server.serve_forever(poll_interval=0.1)
             server.server_close()
             (folder / "sock").unlink(missing_ok=True)
@@ -364,7 +414,8 @@ def status(folder):
         return 1
     about = ask(folder / "sock", {"service": "status"}, 5)
     print(f"the gateway runs (pid {about['pid']}) since {time.strftime('%Y-%m-%d %H:%M', time.localtime(about['since']))}, "
-          f"{about['busy']} requests at work\nsocket: {folder / 'sock'}\nrepositories: {', '.join(about['repos'])}")
+          f"{about['busy']} requests at work\nsocket: {folder / 'sock'}\nrepositories: {', '.join(about['repos'])}\n"
+          f"labels an agent may set: {', '.join(about['labels']) or 'none'}")
     return 0
 
 
@@ -381,12 +432,13 @@ def stop(folder):
     return 0
 
 
-def mcp(sock, agent):
+def mcp(sock, agent, only):
     """Become the MCP server, which runs in the gateway's own environment. Reads no configuration: an agent has none."""
     python = Path(sock).parent / "venv" / "bin" / "python"
     if not python.exists():
         raise SystemExit("pr-chain gateway: its environment is missing; a person makes it with: pr-chain gateway install")
-    os.execv(python, [str(python), "-B", str(ROOT / "chain" / "gateway_mcp.py"), "--agent", agent, "--socket", str(sock)])
+    os.execv(python, [str(python), "-B", str(ROOT / "chain" / "gateway_mcp.py"), "--agent", agent, "--socket", str(sock),
+                      *(["--only", str(only)] if only else [])])
 
 
 def main(argv):
@@ -400,7 +452,8 @@ def main(argv):
     server = sub.add_parser("mcp", help="the MCP server; an agent's configuration starts it")
     server.add_argument("--agent", required=True, help="the name the agent's calls are counted under")
     server.add_argument("--socket", default=str(github.state_dir() / "gateway" / "sock"))
+    server.add_argument("--only", type=int, metavar="NUMBER", help="the one issue or pull request the agent may write to")
     a = ap.parse_args(argv)
     if a.cmd == "mcp":
-        return mcp(a.socket, a.agent)
+        return mcp(a.socket, a.agent, a.only)
     return commands[a.cmd](_folder())

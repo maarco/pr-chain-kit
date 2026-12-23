@@ -31,13 +31,13 @@ async def hand_over(sock, request):
         writer.close()
 
 
-async def serve(agent, sock):
+async def serve(agent, sock, only):
     async def list_tools(_ctx, _params):
         return types.ListToolsResult(tools=[types.Tool(name=name, description=call.about, input_schema=gateway.schema(call))
                                             for name, call in gateway.CALLS.items()])
 
     async def call_tool(_ctx, params):
-        answer = await hand_over(sock, {"agent": agent, "tool": params.name, "args": params.arguments or {}})
+        answer = await hand_over(sock, {"agent": agent, "only": only, "tool": params.name, "args": params.arguments or {}})
         failed = "result" not in answer
         text = answer["error"] if failed else json.dumps(answer["result"], ensure_ascii=False, indent=1)
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=failed)
@@ -55,5 +55,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", required=True)
     ap.add_argument("--socket", required=True)
+    ap.add_argument("--only", type=int)
     a = ap.parse_args()
-    asyncio.run(serve(a.agent, a.socket))
+    asyncio.run(serve(a.agent, a.socket, a.only))

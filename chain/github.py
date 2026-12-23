@@ -34,9 +34,9 @@ RESOURCES = ("core", "graphql")
 
 LIMIT_RE = re.compile(r"API rate limit|rate limit (?:already )?exceeded|secondary rate limit|abuse detection|"
                       r"GitHub rate limit: paused", re.IGNORECASE)
+TOKEN_SHAPE = r"\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
 SECRET_RE = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
-    r"|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----|" + TOKEN_SHAPE +
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|(?i:aws_secret_access_key|secret_access_key|aws_secret)\s*[=:]\s*\S+"
     r"|\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}|\bxox[abposr]-[A-Za-z0-9-]{10,}|(?i:bearer)\s+[A-Za-z0-9._~+/=-]{16,}"
     r"|\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
@@ -169,6 +169,13 @@ def _token(env) -> str:
         p = _SPAWN[0]([gh_bin(), "auth", "token"], env=e, timeout=20)
         _LOGIN_MEMO[memo] = (p.stdout or "").strip() if p.returncode == 0 else ""
     return _LOGIN_MEMO[memo]
+
+
+def without_token(text, env=None) -> str:
+    """text without the token a command would use, whatever that looks like, and without anything shaped like a GitHub token.
+    Unlike scrub() it leaves the rest of a text as it is, so it fits what GitHub answered too (#744)."""
+    tok = _token(env)
+    return re.sub(TOKEN_SHAPE, "[redacted]", text.replace(tok, "[redacted]") if tok else text)
 
 
 def login_for(env=None) -> str:

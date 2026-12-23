@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "chain"), str(ROOT / "chain" / "tests")]
@@ -40,7 +41,7 @@ class FakeGitHub(socketserver.ThreadingTCPServer):
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _Handler)
-        self.calls, self.answer_next = [], []
+        self.calls, self.answer_next, self.work = [], [], 0.0  # work: seconds an answer takes
         self.comments = {7: [{"id": 1, "user": {"login": "owner"}, "body": "First", "created_at": "2026-12-02T00:00:00Z"}], 8: []}
         head = {"ref": "fix", "sha": SHA, "repo": {"full_name": REPO}}
         pull = _row(8, head=head, base={"ref": "main", "repo": {"full_name": REPO}}, mergeable_state="clean")
@@ -76,6 +77,7 @@ class _Handler(socketserver.StreamRequestHandler):
         call = json.loads(self.rfile.readline())
         self.server.calls.append(call)
         a = call["args"]
+        time.sleep(self.server.work)
         if self.server.answer_next:
             answer = self.server.answer_next.pop(0)
         else:
@@ -102,6 +104,7 @@ class Host:
         settings = json.loads((ROOT / "chain/tests/test-settings.json").read_text())
         settings["gateway"] = gateway
         settings["tuning"].update(tuning or {})
+        (self.home / "backups" / "pr-chain").mkdir(parents=True)  # the chain's work folder
         # nothing of the computer the test runs on: no HOME, no token, no gh folder
         self.agent_env = {"PATH": os.pathsep.join([str(gh.parent), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]), "HOME": str(self.home)}
         self.env = {**self.agent_env, "PR_CHAIN_STATE_DIR": str(self.home / "s"), "PR_CHAIN_CONFIG": fixture_config.make(settings),
