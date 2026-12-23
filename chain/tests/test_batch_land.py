@@ -773,6 +773,43 @@ with section("issue 734: only an active matching branch rule enables thread hand
           (True, False))
     pc.sh = saved_sh
 
+with section("issue 734: retry after a thread reply does not duplicate it"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    thread = {"id": "PRRT_retry", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Please fix this line.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 1 else []
+    replies, resolves = [], []
+
+    def answer_retry(pr, rnd, model, verdict, head, last_head, **kwargs):
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change was needed.\nReview thread reply 1: This is already covered.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    def post_retry(pr, thread_id, body):
+        replies.append(body)
+        thread["comments"]["nodes"].append({"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}})
+
+    def resolve_retry(pr, thread_id):
+        resolves.append(thread_id)
+        if len(resolves) == 1:
+            raise RuntimeError("response lost")
+        return True
+
+    pc.fix = answer_retry
+    pc.reply_review_thread = post_retry
+    pc.resolve_review_thread = resolve_retry
+    try:
+        pc.review_thread_gate(1, "fix", "retry")
+    except RuntimeError:
+        pass
+    result = pc.review_thread_gate(1, "fix", "retry")
+    check("issue 734: retry resolves the bot thread without posting twice",
+          (len(replies), len(resolves), result["state"]), (1, 2, "clear"))
+
 with section("withdrawn approval, dry run"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
     pc.batch_step(ARGS)
