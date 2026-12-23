@@ -769,6 +769,8 @@ with section("issue 734: only an active matching branch rule enables thread hand
 
     def branch_rules(*args, **kwargs):
         active = [{"type": "pull_request", "parameters": {"required_review_thread_resolution": True}}]
+        if args[2].endswith("/protection"):
+            return ok_proc("{}")
         return ok_proc(json.dumps(active if args[2].endswith("/branches/main") else []))
 
     pc.sh = branch_rules
