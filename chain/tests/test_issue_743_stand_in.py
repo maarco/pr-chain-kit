@@ -185,6 +185,12 @@ class StandIn(unittest.TestCase):
         self.assertEqual(p.stdout.split()[0], str(self.real), p.stderr)
         self.assertEqual(len(self.rows()), 1)
 
+    def test_a_plain_gh_in_the_settings_is_not_the_stand_in_either(self):
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import config; config.CFG.gh = 'gh'; print(config.gh_bin())"
+        p = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "chain")], env=self.env, capture_output=True, text=True,
+                           timeout=60, check=False)
+        self.assertEqual(p.stdout.strip(), str(self.real), p.stderr)
+
     def test_a_caller_that_reads_its_output_is_not_held_up_by_the_note_of_the_end(self):
         began = time.monotonic()
         script = f"for i in 1 2 3; do x=$('{sys.executable}' -B '{STAND_IN}' {' '.join(READ)}) || exit 1; done"

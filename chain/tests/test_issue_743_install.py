@@ -37,6 +37,7 @@ class Install(unittest.TestCase):
         call = self.shell(lines[0], "gh " + " ".join(READ))
         self.assertEqual((call.returncode, call.stderr), (0, ""))
         self.assertIn("Title 7", call.stdout)
+        self.assertTrue(list((self.host.sock.parent / "pycache").rglob("gh_line*.pyc")))  # it starts fast, and not from the kit's folder
         self.assertIn("gh api 1", self.host.run("pr-chain", "status").stdout)
 
         self.assertEqual(self.host.gateway("install", **self.offline).returncode, 0)  # its own one it replaces
