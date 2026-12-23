@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import config
+import place_log
 from github import Limited
 
 
@@ -866,17 +867,22 @@ def _verify(ctx, kind, *, delay=True):
                         and ctx.pc.is_our_author((row.get("author") or {}).get("login"))
                     }
 
+                counted = {}
                 capacity = shared_capacity.reserve(
                     authority,
                     snapshot,
                     max_focus=limit_focus,
                     max_open_prs=limit_open,
                     open_pr_count=open_chain_prs,
+                    report=counted,
                 )
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
+                place_log.note(ctx.pc, kind, number, place_log.REFUSED, f"the places could not be counted: {str(exc)[:150]}")
                 return None
             if not capacity:
+                place_log.note(ctx.pc, kind, number, place_log.REFUSED, counted.get("full") or "all places are taken",
+                               report=counted)
                 if ctx.shared.handoff:
                     ctx.why = "PR capacity is full during issue-to-PR handoff; preserving both claims for recovery"
                     return "handoff_capacity"
@@ -892,6 +898,7 @@ def _verify(ctx, kind, *, delay=True):
                     return None
                 ctx.why = "repository capacity is full; the claim was released for a later scheduler lap"
                 return "capacity_full"
+            place_log.note(ctx.pc, kind, number, place_log.TOOK, "a run started work on it", report=counted)
         _activate(ctx, kind, number, snapshot)
         return True
     return False
@@ -2773,7 +2780,9 @@ def _release_issue_after_intake_check(ctx, number, reason, outcome="lost"):
         owner.authority.release(owner.resource, owner.generation, owner.run_id, stage="dependency-intake")
     except Exception as exc:  # noqa: BLE001 -- a failed conditional release must not start issue work
         ctx.why = f"{reason}; shared issue claim could not be released: {str(exc)[:120]}"
+        place_log.note(ctx.pc, "issue", number, place_log.STILL_HELD, ctx.why)
         return "error"
+    place_log.note(ctx.pc, "issue", number, place_log.GAVE_BACK, reason)
     _deactivate(ctx)
     ctx.why = reason
     return outcome
@@ -3290,6 +3299,7 @@ def shared_join_active_pr(ctx, args):
     pr_number = ctx.shared.pr_number
     _deactivate(ctx)
     ctx.shared.issue_owner = None
+    place_log.note(ctx.pc, "issue", self_number, place_log.GAVE_BACK, f"the work continues on PR #{pr_number}")
     ctx.pc.log(
         f"issue #{self_number} linked to active PR #{pr_number}; the existing PR owner continues"
     )
@@ -3344,6 +3354,8 @@ def shared_release_issue(ctx, args):
         )
         _deactivate(ctx)
         ctx.shared.issue_owner = None
+        place_log.note(ctx.pc, "issue", owner.number, place_log.GAVE_BACK,
+                       f"the work continues on PR #{ctx.shared.pr_number}")
         verified_pr = (
             completed.pull_request
             if hasattr(completed, "pull_request")
@@ -3412,6 +3424,7 @@ def shared_recover(ctx, args):
             "takeover": True,
         }
         ctx.shared.stale_observation = None
+        place_log.note(ctx.pc, kind, number, place_log.TAKEN_OVER, "the earlier run stopped sending signs of life")
         return kind
     except Exception as exc:  # noqa: BLE001 -- takeover CAS may fail ambiguously; retain the fail-closed outcome
         ctx.why = f"stale-owner takeover could not be confirmed: {str(exc)[:160]}"
@@ -3817,6 +3830,8 @@ def finish(ctx, status, end):
                 if owner.supervisor is not None:
                     owner.supervisor.release()
                 _deactivate(ctx)
+                _note_place(ctx, owner, place_log.STILL_HELD,
+                            "the run ended but its saved progress could not be confirmed")
                 return "RECOVERY-RETRY"
             # Stop heartbeats/checkpoints before establishing the final
             # provider-update watermark. A checkpoint projection can itself
@@ -3876,6 +3891,8 @@ def finish(ctx, status, end):
                         f"#{owner.number} cannot confirm the final LAND-STOPPED provider update watermark; leaving the claim recoverable"
                     )
                     _deactivate(ctx)
+                    _note_place(ctx, owner, place_log.STILL_HELD,
+                                "the run ended but GitHub did not confirm the pull request's last update")
                     return "RECOVERY-RETRY"
                 park_options["wake_updated_at_utc_ms"] = wake_updated_at_utc_ms
             owner.authority.park(
@@ -3894,6 +3911,10 @@ def finish(ctx, status, end):
             owner.authority.release(
                 owner.resource, owner.generation, owner.run_id, stage=ctx.node
             )
+        # Only a wait for CI keeps a parked place (shared_capacity.reserve).
+        event = (place_log.GAVE_BACK if not parked else
+                 place_log.PARKED_KEEPS if status == "WAITING-CI" else place_log.PARKED_FREE)
+        _note_place(ctx, owner, event, place_log.ended(status, why))
         try:
             if owner.kind != "repository":
                 ctx.pc.ledger(
@@ -3918,7 +3939,14 @@ def finish(ctx, status, end):
             f"shared finalization failed for {owner.kind} #{owner.number}: {str(exc)[:160]}"
         )
         _deactivate(ctx)
+        _note_place(ctx, owner, place_log.STILL_HELD,
+                    f"the run could not be closed: {str(exc)[:160]} (it was ending because: {place_log.ended(status, why)})")
         return "RECOVERY-RETRY"
+
+
+def _note_place(ctx, owner, event, reason):
+    if owner.kind != "repository":  # the repository-wide scout claim takes no place
+        place_log.note(ctx.pc, owner.kind, owner.number, event, reason)
 
 
 def before_node(ctx, node):

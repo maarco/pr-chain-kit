@@ -16,12 +16,13 @@ FILE = "reservations.json"
 ACTIVE = {ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.TRANSFERRING}
 
 
-def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count):
+def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, report=None):
     """Atomically place the verified owner in the finite-capacity set.
 
     open_pr_count() must perform an uncached GitHub read. It may return the
     numbers of open chain-owned PRs, allowing a closed CI wait to free its slot.
     A released or superseded generation stops consuming a reservation.
+    A `report` dict receives what was counted, for the place log (#728).
     """
     owner = snapshot.record
     is_issue = owner.resource.kind == ResourceKind.ISSUE
@@ -45,6 +46,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count):
         if count < 0:
             raise ValueError("open PR count must be nonnegative")
         slots = []
+        holders = []
         inherited = False
         for entry in registry["slots"]:
             resource = ResourceIdentity.from_dict(entry["resource"])
@@ -67,10 +69,20 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count):
                        and (type(open_prs) is int or resource.number in open_prs))
             if rec.lifecycle in ACTIVE or ci_wait or rec.pending_effect:
                 slots.append(entry)
+                holders.append((resource.kind.value, resource.number,
+                                "being worked on" if rec.lifecycle in ACTIVE else
+                                "waiting for CI checks" if ci_wait else "an unconfirmed GitHub change is open"))
+        if report is not None:
+            report.update(limit=max_focus, holders=holders, open_prs=count,
+                          full=None if len(slots) < max_focus else "all places are taken")
         if not inherited and (len(slots) >= max_focus or
                 (is_issue and count + sum(s["resource"]["kind"] == "issue" for s in slots) >= max_open_prs)):
+            if report is not None:
+                report["full"] = report["full"] or f"the limit of {max_open_prs} open chain pull requests is reached"
             return False
         slots.append({"resource": owner.resource.to_dict(), "generation": owner.generation})
+        if report is not None:
+            report.update(full=None, holders=[*holders, (owner.resource.kind.value, owner.resource.number, "being worked on")])
         if slots == registry["slots"]:
             return True
         registry["slots"] = slots

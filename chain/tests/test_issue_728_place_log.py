@@ -49,7 +49,7 @@ class LineTests(Case):
         place_log.note(self.pc(), *args, **kwargs)
 
     def test_a_line_has_number_event_reason_and_places(self):
-        self.note("pr", 7, "took", "a run started work on it",
+        self.note("pr", 7, "took a place", "a run started work on it",
                   report={"limit": 12, "holders": [("pr", 7, "being worked on")]})
         (line,) = self.lines()
         self.assertRegex(line, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| PR #7 \| took a place \| ")
@@ -199,7 +199,7 @@ class FinishTests(Case):
 
 class TakeoverTests(Case):
     def test_d_taking_over_a_dead_run_is_logged(self):
-        current = NS(record=NS(generation="g", pending_effect=None))
+        current = NS(record=NS(generation="g", pending_effect=None, resource="res"))
         authority = NS(read=lambda r: current, takeover=lambda *a, **k: current)
         ctx = NS(pc=self.pc(STOPFILE=self.work / "STOP"), why="",
                  shared=NS(selected={"kind": "pr", "number": 4}, stale_observation=NS(generation="g")))
@@ -209,7 +209,7 @@ class TakeoverTests(Case):
                 patch.object(shared_steps, "_can_restore_claim", return_value=True), \
                 patch.object(shared_steps, "_kind", return_value="pr"), \
                 patch.object(shared_steps, "_number", return_value=4):
-            self.assertEqual(shared_steps.shared_recover(ctx, {}), "pr")
+            self.assertEqual(shared_steps.shared_recover(ctx, {}), "pr", ctx.why)
         (line,) = self.lines()
         self.assertIn("PR #4 | taken over from a dead run", line)
 

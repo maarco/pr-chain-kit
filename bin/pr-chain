@@ -108,6 +108,7 @@ import kit  # noqa: E402
 kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
+import place_log  # noqa: E402  one line per change of a chain place (#728)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
@@ -5740,6 +5741,10 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
+def note_not_tried(number, why):
+    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why)
+
+
 def shared_resume_all(a):
     """Resume local saves and remote-only parked PRs through the shared graph."""
     count = getattr(a, "count", None)
@@ -5769,6 +5774,7 @@ def shared_resume_all(a):
     for number in list(by_number):
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
+            note_not_tried(number, why)
             del by_number[number]
             continue
         try:
@@ -5778,6 +5784,7 @@ def shared_resume_all(a):
             continue
         if why := exclusion(number, info.get("headRefName") or ""):
             log(f"#{number} resume skipped: {why}")
+            note_not_tried(number, why)
             del by_number[number]
             continue
         if state != "OPEN":
@@ -5835,13 +5842,13 @@ def shared_resume_all(a):
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
+            note_not_tried(number, "the STOP file is present")
             return None
         slot = None
         try:
             slot = acquire_resume_worker_slot(worker_limit)
-            if slot is None:
-                return None
-            if STOPFILE.exists():
+            if slot is None or STOPFILE.exists():
+                note_not_tried(number, "the STOP file is present" if STOPFILE.exists() else "all resume workers are busy")
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
@@ -5889,6 +5896,8 @@ def shared_resume_all(a):
 
     candidates = sorted(by_number.items())
     if count is not None:
+        for number, _state in candidates[count:]:
+            note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
