@@ -21,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 import gh_line
@@ -216,9 +216,11 @@ def _locked(path, most=None, needed=True):
     with open(path, "a") as fh:
         os.chmod(path, 0o600)
         end = time.monotonic() + (gh_line.setting("gh_lock_seconds") if most is None else most)
+        locked = False
         while True:
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
@@ -227,9 +229,10 @@ def _locked(path, most=None, needed=True):
                     break
             time.sleep(gh_line.setting("gh_poll_seconds") / 10)
         try:
-            yield
+            yield locked
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            if locked:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 class Guard:
@@ -670,13 +673,13 @@ class Client:
         """One process makes a read while the others wait for its answer, but not for long: it may be in line for an hour,
         behind callers that go first, and the others have their own place and patience (#731)."""
         if self.dry:
-            yield
+            yield True
             return
         private_dir(self.cache.parent)
         most, mine = gh_line.setting("gh_same_read_wait_seconds"), getattr(_WAIT, "most", None)
         with _locked(self.cache / ("." + hashlib.sha256(key.encode()).hexdigest()[:16] + ".lock"),
-                     most if mine is None else min(most, mine), needed=False):
-            yield
+                     most if mine is None else min(most, mine), needed=False) as acquired:
+            yield acquired
 
     # -- reads --
 
@@ -693,18 +696,23 @@ class Client:
         def usable(entry, since):
             return bool(entry and "body" in entry and since and not (stale and stale(entry["body"])))
 
-        def answered():
-            """This read's turn has come. Another process may have sent the same one since it was asked for (#731)."""
-            nonlocal sent, theirs
-            sent, theirs = time.time(), self._load(key)
-            return usable(theirs, theirs and theirs.get("sent", 0) > asked)
         entry = self._load(key)
         if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
             return self._hand_out(entry)
-        with self._key_lock(key):
+        with ExitStack() as key_locks:
+            locked = key_locks.enter_context(self._key_lock(key))
             entry = self._load(key)
             if usable(entry, entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked)):
                 return self._hand_out(entry)
+
+            def answered():
+                """This read's turn has come. Recheck under its lock before sending a duplicate (#731)."""
+                nonlocal locked, sent, theirs
+                if not locked:
+                    locked = key_locks.enter_context(self._key_lock(key))
+                sent, theirs = time.time(), self._load(key)
+                return usable(theirs, theirs and theirs.get("sent", 0) > asked)
+
             args = ["api", "-i", path]
             if entry and entry.get("etag") and "body" in entry:
                 args[2:2] = ["-H", f"If-None-Match: {entry['etag']}"]
@@ -734,17 +742,22 @@ class Client:
         read(answered) returns the body, or None when answered() told it that another process has the answer."""
         asked, sent, theirs = time.time(), 0.0, None
 
-        def answered():
-            nonlocal sent, theirs
-            sent, theirs = time.time(), self._load(key)
-            return bool(theirs and "body" in theirs and theirs.get("sent", 0) > asked)
         entry = self._load(key)
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
             return self._hand_out(entry)["body"]
-        with self._key_lock(key):
+        with ExitStack() as key_locks:
+            locked = key_locks.enter_context(self._key_lock(key))
             entry = self._load(key)
             if entry and "body" in entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked):
                 return self._hand_out(entry)["body"]
+
+            def answered():
+                nonlocal locked, sent, theirs
+                if not locked:
+                    locked = key_locks.enter_context(self._key_lock(key))
+                sent, theirs = time.time(), self._load(key)
+                return bool(theirs and "body" in theirs and theirs.get("sent", 0) > asked)
+
             body = read(answered)
             if body is None:
                 return theirs["body"]
