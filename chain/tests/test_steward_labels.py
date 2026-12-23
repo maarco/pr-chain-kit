@@ -225,9 +225,6 @@ class StewardLabelsTest(unittest.TestCase):
                                     {"author": {"login": "chain-bot"}, "body": body}
                                 )
                             raise RuntimeError("ambiguous comment response")
-                        _gh.issues[0]["comments"].append(
-                            {"author": {"login": "chain-bot"}, "body": body}
-                        )
                     return _original(args, **kwargs)
 
                 gh.run = runner
