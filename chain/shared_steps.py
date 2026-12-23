@@ -1417,7 +1417,10 @@ def _pr_is_candidate(ctx, pr):
     if state.get("status") == "CLOSED" and pr.get("state") != "OPEN":
         return False
     if (
-        state.get("operator_stopped")
+        (
+            state.get("operator_stopped")
+            and state.get("status") != "STOPPED"
+        )
         or (
             state.get("status") == "STOPPED"
             and str(state.get("why") or "").startswith("STOP file")

@@ -1456,9 +1456,7 @@ def owner_reason(p, ps_text):
     sp = state_path(n)
     if sp.exists():
         st = json.loads(sp.read_text())
-        if st.get("status") == "STOPPED" and (
-            st.get("operator_stopped") or str(st.get("why") or "").startswith("STOP file")
-        ):
+        if st.get("status") == "STOPPED" and str(st.get("why") or "").startswith("STOP file"):
             return "stopped by operator; run the chain manually to resume"
         if st.get("chain_label_pending") == NEEDS_PERSON_LABEL and st.get("head") == p["headRefOid"]:
             try:
