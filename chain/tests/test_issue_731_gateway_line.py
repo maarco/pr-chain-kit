@@ -416,7 +416,7 @@ class Line(unittest.TestCase):
         self.now += 5
         self.assertIsNotNone(line.ask(self.call("pr", "view", "1"), None)[1])
         report = line.report()
-        self.assertEqual((report["running"], report["calls"], report["content"]), (1, 2, 1))
+        self.assertEqual((report["running"], report["calls"], report["content"]), (2, 2, 1))
 
     def test_a_dead_caller_keeps_its_slot_until_the_child_call_can_end(self):
         values = {"gh_parallel": 1, "gh_limit_concurrent": 1, "gh_host_share": 1.0, "gh_normal_part": 1.0}

@@ -243,8 +243,10 @@ class Line:
         db.execute("DELETE FROM calls WHERE ended IS NOT NULL AND ended < ? AND started < ?",
                    (now - setting("gh_hour_seconds"),) * 2)
         for pid, in db.execute("SELECT DISTINCT pid FROM calls WHERE ended IS NULL").fetchall():
-            if not _alive(pid):
-                db.execute("UPDATE calls SET ended = ? WHERE ended IS NULL AND pid = ?", (now, pid))
+            if pid and not _alive(pid):
+                # github.run starts gh in its own session, so the child can outlive this process. Keep its slot until
+                # the call's maximum run time expires; there is no way to know that the detached request has ended.
+                db.execute("UPDATE calls SET pid = 0 WHERE ended IS NULL AND pid = ?", (pid,))
         stale = setting("gh_line_stale_seconds")
         db.execute("DELETE FROM waiting WHERE (seen < ? OR seen > ?) AND id != ?", (now - stale, now + stale, me or 0))
         mine = me or 1 << 62
