@@ -396,16 +396,16 @@ class ProbeServer(ThreadingHTTPServer):
 server=ProbeServer(('127.0.0.1', 0), board.H); Thread(target=server.serve_forever, daemon=True).start()
 try:
  for route in ('/', '/config', '/wiki', '/spend', '/prs', '/issues'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=30) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=15) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/html', route
  for route in ('/cache.js', '/actions.js', '/runs.js', '/repo.js'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=30) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=15) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
 finally: server.shutdown(); server.server_close()
 """
     live = default_config_path()  # the release must load the configuration this machine runs, when there is one
     probe_config = str(live) if live.suffix.lower() == ".json" and live.is_file() else ""
-    probe = subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], timeout=120, capture_output=True,
+    probe = subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], timeout=60, capture_output=True,
                            text=True, env={**os.environ, "PR_CHAIN_CONFIG": probe_config, "PYTHONDONTWRITEBYTECODE": "1"})
     if probe.returncode:
         raise RuntimeError("release check failed: " + (probe.stderr.strip().splitlines() or ["no output"])[-1][:300])
