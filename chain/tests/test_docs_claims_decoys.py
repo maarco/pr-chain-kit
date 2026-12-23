@@ -82,7 +82,23 @@ def test_hidden_model_command_does_not_count_as_readme_documentation():
     )
 
 
+def test_unconditional_sandbox_fallback_return_does_not_count_as_enforced():
+    def edit(root):
+        cli_path = root / "bin/pr-chain"
+        cli = cli_path.read_text()
+        guarded_return = "        if not CFG.require_sandbox:\n"
+        assert cli.count(guarded_return) == 1
+        cli_path.write_text(cli.replace(guarded_return, "        return cmd\n" + guarded_return, 1))
+
+    result = _gate_after_source_edit(edit)
+    assert result.returncode != 0 and "found source require_sandbox fallback behavior" in result.stdout, (
+        "docs gate accepted a no-backend path that returns unsandboxed with require_sandbox enabled:\n"
+        + result.stdout
+    )
+
+
 if __name__ == "__main__":
     test_commented_sandbox_backend_does_not_count_as_active()
     test_dead_cli_parser_registration_does_not_count_as_supported()
     test_hidden_model_command_does_not_count_as_readme_documentation()
+    test_unconditional_sandbox_fallback_return_does_not_count_as_enforced()
