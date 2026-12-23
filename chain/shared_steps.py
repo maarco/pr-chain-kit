@@ -3818,8 +3818,9 @@ def finish(ctx, status, end):
                 detail = getattr(result, "detail", None)
                 if owner.supervisor is not None:
                     owner.supervisor.release()
-                # The run ends here. A claim with no worker and no open write would hold its place for good (#763).
-                latest = owner.authority.read(owner.resource)
+                # The run ends here, so its claim would hold a place until the takeover, for nothing (#763). After a machine
+                # failure it stays: that wait is the only pause between the retries.
+                latest = None if retryable else owner.authority.read(owner.resource)
                 over = latest is not None and not latest.record.pending_effect and not _worker_is_active(ctx, owner)
                 ctx.pc.log(
                     f"#{owner.number} could not confirm the final parked checkpoint; "
