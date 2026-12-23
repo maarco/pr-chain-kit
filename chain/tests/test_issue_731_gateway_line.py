@@ -450,9 +450,8 @@ class Line(unittest.TestCase):
         first.done(first.ask(self.call("issue", "list"), None)[1])
         second.open()
         # SQLite leaves the write-ahead log only when no other program has the file open.
-        other = subprocess.run([sys.executable, "-B", "-c", "import sqlite3, sys; "
-                                "print(sqlite3.connect(sys.argv[1], timeout=0).execute('PRAGMA journal_mode=DELETE').fetchone())",
-                                str(first.path)], capture_output=True, text=True)
+        alone = "import sqlite3, sys\nprint(sqlite3.connect(sys.argv[1], timeout=0).execute('PRAGMA journal_mode=DELETE').fetchone())"
+        other = subprocess.run([sys.executable, "-B", "-c", alone, str(first.path)], capture_output=True, text=True, check=False)
         self.assertIn("database is locked", other.stderr, other.stdout)
         first.close()
         second.close()
