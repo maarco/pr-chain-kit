@@ -688,16 +688,16 @@ class Client:
 
     def _get(self, path, max_age, project, stale):
         key = path + "#" + _shape_id(project)  # one key per shape: a changed projection never serves an old shape
-        asked, sent = time.time(), 0.0
+        asked, sent, theirs = time.time(), 0.0, None
 
         def usable(entry, since):
             return bool(entry and "body" in entry and since and not (stale and stale(entry["body"])))
 
         def answered():
             """This read's turn has come. Another process may have sent the same one since it was asked for (#731)."""
-            nonlocal sent
-            sent, other = time.time(), self._load(key)
-            return usable(other, other and other.get("sent", 0) > asked)
+            nonlocal sent, theirs
+            sent, theirs = time.time(), self._load(key)
+            return usable(theirs, theirs and theirs.get("sent", 0) > asked)
         entry = self._load(key)
         if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
             return self._hand_out(entry)
@@ -710,7 +710,7 @@ class Client:
                 args[2:2] = ["-H", f"If-None-Match: {entry['etag']}"]
             p = run(args, env=self.env, answered=answered)
             if p is None:
-                return self._load(key)
+                return theirs
             if p.returncode == EX_LIMITED:
                 g = guard_for(self.env)
                 g.check("core")  # raises Limited with the block's end
@@ -732,12 +732,12 @@ class Client:
     def _query(self, key, max_age, read):
         """The answer of a GraphQL read, made once for all processes that want it at the same time, as _get does (#731).
         read(answered) returns the body, or None when answered() told it that another process has the answer."""
-        asked, sent = time.time(), 0.0
+        asked, sent, theirs = time.time(), 0.0, None
 
         def answered():
-            nonlocal sent
-            sent, other = time.time(), self._load(key)
-            return bool(other and "body" in other and other.get("sent", 0) > asked)
+            nonlocal sent, theirs
+            sent, theirs = time.time(), self._load(key)
+            return bool(theirs and "body" in theirs and theirs.get("sent", 0) > asked)
         entry = self._load(key)
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
             return self._hand_out(entry)["body"]
@@ -747,7 +747,7 @@ class Client:
                 return self._hand_out(entry)["body"]
             body = read(answered)
             if body is None:
-                return self._load(key)["body"]
+                return theirs["body"]
             self._store(key, {"fetched": time.time(), "sent": sent, "body": body})
             return body
 

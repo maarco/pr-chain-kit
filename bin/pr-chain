@@ -52,6 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -4352,20 +4353,14 @@ def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue
     return changed and at >= ended + BUILD_ERROR_COOLDOWN
 
 
-_BASE_HEAD = [0.0, ""]  # when it was read, and the commit; "" when origin named none
-
-
 def base_head():
-    """The commit of the base branch on origin. A pass compares every old failed issue with it, so one answer serves for
-    gh_shared_read_seconds (#731)."""
-    if time.time() - _BASE_HEAD[0] >= gh_line.setting("gh_shared_read_seconds"):
-        asked = time.time()
-        ref = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin", f"refs/heads/{CFG.branch}", check=True).stdout.split()
-        _BASE_HEAD[:] = [asked, ref[0] if len(ref) == 2 and ref[1] == f"refs/heads/{CFG.branch}" else ""]
-    return _BASE_HEAD[1]
+    """The commit of the base branch on origin, or "" when origin names none. A pass that looks at many issues reads it
+    once and hands the answer on (#731)."""
+    ref = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin", f"refs/heads/{CFG.branch}", check=True).stdout.split()
+    return ref[0] if len(ref) == 2 and ref[1] == f"refs/heads/{CFG.branch}" else ""
 
 
-def issue_retry_evidence(n, st, issue_updated_at=None):
+def issue_retry_evidence(n, st, issue_updated_at=None, read_base=base_head):
     """Read current provider evidence only for the narrow class eligible for reconsideration."""
     if (st.get("status") != "BUILD-FAILED"
             or not str(st.get("why", "")).casefold().startswith(
@@ -4374,7 +4369,7 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
             or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
         return False
     try:
-        base = base_head()
+        base = read_base()
         if not base:
             return False
         base_candidate = issue_retry_allowed(st, base, None, time.time(), base_relevant=True)
@@ -4479,7 +4474,8 @@ def agent_used_tool(outdir):
     return bool(re.search(r'"(?:tool_use|tool_call|function_call|command_execution)"', output))
 
 
-def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True, issue_updated_at=None):
+def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True, issue_updated_at=None,
+                     read_base=base_head):
     claim_dir = CLAIMS / f"i{n}"
     if claim_dir.exists() and pid_alive((claim_dir / "pid").read_text().strip() if (claim_dir / "pid").exists() else ""):
         return "claimed by a live chain"
@@ -4496,7 +4492,7 @@ def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True
             except Exception:  # noqa: BLE001 -- unknown PR state must not start duplicate work
                 return "related PR state is unavailable"
         if (skip_failed and st.get("status") in ("BUILD-FAILED", "BLOCKED", "PR-OPENED")
-                and not issue_retry_evidence(n, st, issue_updated_at=issue_updated_at)):
+                and not issue_retry_evidence(n, st, issue_updated_at=issue_updated_at, read_base=read_base)):
             return "chain already tried it: " + st.get("why", "")[:60]
         if respect_cooldown and st.get("status") == "BUILD-ERROR" and st.get("retry_at", 0) > time.time():
             return "builder launch cooldown"
@@ -4504,7 +4500,7 @@ def local_issue_work(n, history=None, *, skip_failed=True, respect_cooldown=True
     return None
 
 
-def issue_owner_reason(i, taken, ps_text, history=None):
+def issue_owner_reason(i, taken, ps_text, history=None, read_base=base_head):
     n = i["number"]
     names = {lb["name"] for lb in i["labels"]}
     if n in excluded_issues():
@@ -4517,7 +4513,7 @@ def issue_owner_reason(i, taken, ps_text, history=None):
         return "assigned to " + i["assignees"][0]["login"]
     if n in taken:
         return taken[n]
-    if reason := local_issue_work(n, history, issue_updated_at=i.get("updatedAt")):
+    if reason := local_issue_work(n, history, issue_updated_at=i.get("updatedAt"), read_base=read_base):
         return reason
     if re.search(rf"(lane|issue)-{n}\b", ps_text):
         return "running agent process mentions it"
@@ -4549,9 +4545,9 @@ def pick_issue(a=None):
         names = [lb["name"] for lb in i["labels"]]
         return (label_prio(names), 0 if "status/ready-for-agent" in names else 1, 0 if "bug" in names else 1, i["number"])
     rows = []
-    history = build_history()
+    history, read_base = build_history(), functools.cache(base_head)
     for i in sorted(issues, key=prio):  # every open issue until a free one turns up: a fixed window of 60 hid 66 free issues on 11-16
-        rows.append((i, issue_owner_reason(i, taken, ps_text, history)))
+        rows.append((i, issue_owner_reason(i, taken, ps_text, history, read_base)))
         if len(rows) >= 12 and any(not why for _, why in rows):
             break
     for i, why in rows[:12]:

@@ -9,6 +9,7 @@ does not issue raw GitHub writes.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -1647,6 +1648,7 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     history = pc.build_history()
     rows = _open_issues(ctx) if issue_rows is None else issue_rows
     preliminary = []
+    read_base = functools.cache(lambda: pc.base_head())  # every old failure of this look compares with the same commit (#731)
     for issue in rows:
         n, names = issue.get("number"), _label_names(issue)
         managed = managed_label in names
@@ -1660,7 +1662,8 @@ def _eligible_issues(ctx, prs, issue_rows=None):
             continue
         if pc.local_issue_work(n, history, skip_failed=policy.get("skip_previously_blocked_or_failed", True),
                                respect_cooldown=policy.get("respect_build_error_cooldown", True),
-                               issue_updated_at=issue.get("updatedAt")):  # else one `gh issue view` per old failure (#733)
+                               issue_updated_at=issue.get("updatedAt"),  # else one `gh issue view` per old failure (#733)
+                               read_base=read_base):
             continue
         preliminary.append(issue)
 
