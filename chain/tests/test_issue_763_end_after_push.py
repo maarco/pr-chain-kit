@@ -14,7 +14,7 @@ import chain_steps
 import shared_steps
 from test_shared_checkpoint import git, make_finish_context, make_pr_claim_fixture
 
-RESTING = {"group": "waiting", "means": "rests"}
+WAITS = {"group": "waiting", "means": "waits"}
 OLD, NEW = "a" * 40, "b" * 40
 
 
@@ -45,14 +45,14 @@ class HeadAfterAPushTest(unittest.TestCase):
 
 
 class EndOfARunTest(unittest.TestCase):
-    def run_that_ends(self, *, head, prepare=lambda *_: None):
-        """Someone pushed after the run saved its work; the run ends RESTING and believes in `head`."""
+    def run_that_ends(self, *, head, status="RESTING", prepare=lambda *_: None):
+        """Someone pushed after the run saved its work; the run ends and believes in `head`."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root, logs = Path(folder.name), []
         _, repo, resource, first, _, policy, _, self.authority, info = make_pr_claim_fixture(root / "remote", 763)
         ctx, _ = make_finish_context(root / "host", repo, self.authority, resource, policy, info, first, "run-a", {"head": first})
-        ctx.pc.log = logs.append
+        ctx.pc.log, ctx.pc.RETRYABLE = logs.append, ("RECOVERY-RETRY",)
         with patch.object(shared_steps, "_visibility", lambda *_args, **_more: None):
             self.saved = shared_steps._publish_checkpoint_from_worktree(ctx, ctx.shared.owner, repo).checkpoint_oid
             git(repo, "commit", "--allow-empty", "-m", "a push")
@@ -60,7 +60,7 @@ class EndOfARunTest(unittest.TestCase):
             info["headRefOid"] = git(repo, "rev-parse", "HEAD")
             ctx.head = ctx.first_head = {"new": info["headRefOid"], "old": first, "unknown": None}[head]
             prepare(ctx, resource)
-            self.ended = shared_steps.finish(ctx, "RESTING", RESTING)
+            self.ended = shared_steps.finish(ctx, status, WAITS)
         self.logs, self.resource = "\n".join(logs), resource
         return self.authority.read(resource)
 
@@ -86,6 +86,12 @@ class EndOfARunTest(unittest.TestCase):
         claim = self.run_that_ends(head="old", prepare=open_write).record
         self.assertEqual((self.ended, claim.lifecycle.value), ("RECOVERY-RETRY", "working"))
         self.assertIsNotNone(claim.pending_effect)
+
+    def test_a_machine_failure_keeps_the_claim(self):
+        """The takeover after 45 minutes is the only pause between its retries; without it an outage uses them all up."""
+        claim = self.run_that_ends(head="unknown", status="RECOVERY-RETRY").record
+        self.assertEqual((self.ended, claim.lifecycle.value), ("RECOVERY-RETRY", "working"))
+        self.assertIn("leaving the claim recoverable", self.logs)
 
     def test_a_worker_at_work_keeps_the_claim(self):
         def worker(ctx, resource):
