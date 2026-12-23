@@ -266,6 +266,13 @@ class RetryPassTests(Case):
         self.assertEqual(len(self.lines()), 3)
         self.assertIn("STOP file", self.lines()[0])
 
+    def test_f_zero_count_logs_each_waiting_pr_as_not_tried(self):
+        self.resume(count=0)
+        lines = self.lines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertTrue(all("not tried by the retry pass" in line for line in lines))
+        self.assertTrue(all("takes only 0" in line for line in lines))
+
 
 if __name__ == "__main__":
     unittest.main()
