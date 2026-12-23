@@ -191,7 +191,7 @@ class Line:
         if self._db is not None:
             return self._db
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))  # private, and SQLite gives its side files the same mode
+        # Only SQLite opens this file: closing any other descriptor of it drops the locks of every line in this program (#742).
         db = sqlite3.connect(self.path, timeout=setting("gh_lock_seconds"), isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=NORMAL")
@@ -203,9 +203,9 @@ class Line:
         self._db = db
         return db
 
-    @staticmethod
-    def _make(db):
+    def _make(self, db):
         """The tables, made by whoever comes first while the others wait. All in one step: nobody ever meets half of them."""
+        os.chmod(self.path, 0o600)  # private, and SQLite gives its side files the same mode
         last = time.monotonic() + setting("gh_lock_seconds")
         while True:
             try:

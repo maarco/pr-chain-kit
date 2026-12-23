@@ -443,6 +443,20 @@ class Line(unittest.TestCase):
         self.now -= 7200
         self.assertLess(line.ask(self.call("issue", "comment", "3"), None)[2], 60)
 
+    def test_a_second_caller_in_one_program_leaves_the_first_one_s_lock_alone(self):
+        """Closing any descriptor of a file drops every lock the program holds on it. Without its lock another program may
+        clear the records away under a line that is in use, which then fails with "disk I/O error"."""
+        first, second = self.line(), self.line()
+        first.done(first.ask(self.call("issue", "list"), None)[1])
+        second.open()
+        # SQLite leaves the write-ahead log only when no other program has the file open.
+        other = subprocess.run([sys.executable, "-B", "-c", "import sqlite3, sys; "
+                                "print(sqlite3.connect(sys.argv[1], timeout=0).execute('PRAGMA journal_mode=DELETE').fetchone())",
+                                str(first.path)], capture_output=True, text=True)
+        self.assertIn("database is locked", other.stderr, other.stdout)
+        first.close()
+        second.close()
+
 
 class Records(unittest.TestCase):
     """A gateway that cannot keep its records fails at once and says so. It never hangs, never loses the answer of a call
