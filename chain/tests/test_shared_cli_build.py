@@ -212,8 +212,8 @@ class SharedBuildCLI(unittest.TestCase):
                            check=True, capture_output=True, text=True)
             checkpoint = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], env=env,
                                                  text=True).strip()
-            body = ("confirmed checkpoint for issue #34: `" + "f" * 40 + "`\n"
-                    f"confirmed checkpoint for issue #34: `{checkpoint}`")
+            body = ("confirmed checkpoint for issue #34\ncheckpoint `" + "f" * 40 + "`\n"
+                    "confirmed checkpoint for issue #34\n" + f"checkpoint `{checkpoint}`")
             state_path, gate = root / "github.json", root / "continue"
             state_path.write_text(json.dumps({"34/comments": [
                 {"id": 1, "body": "starting build", "user": {"login": "fixture"}},
