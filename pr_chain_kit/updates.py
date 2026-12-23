@@ -20,6 +20,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import migrations
@@ -30,9 +31,38 @@ TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 LOOP_HEARTBEAT_TTL = 180  # seconds before heartbeats require matching live process identity
 
 
+@contextmanager
+def _counted(url, most):
+    """Count this request in the line for GitHub calls (#743). It carries no token, so GitHub counts it for this address and not
+    for an account: the line is the one of `anonymous`. An update can repair a broken kit, so it never fails for want of a turn."""
+    line = ticket = None
+    try:
+        here = Path(__file__).resolve().parent
+        chain = str((here / "kit" if (here / "kit" / "bin").is_dir() else here.parent) / "chain")
+        if chain not in sys.path:
+            sys.path.append(chain)
+        import gh_line
+        import github
+        call = gh_line.describe(["api", url], "core", "pr-chain", "updates", most)
+        line = gh_line.Line("anonymous", github.state_dir() / "gh-limit", lock_seconds=most)
+        ticket = line.take(call, line.clock() + most)
+        if ticket is None:
+            line.around(call)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        print(f"pr-chain updates: this request is not counted: {exc}", file=sys.stderr)
+    try:
+        yield
+    finally:
+        with suppress(Exception):
+            if ticket is not None:
+                line.done(ticket)
+            if line is not None:
+                line.close()
+
+
 def _request(url: str, timeout: float = 8) -> bytes:
     req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "pr-chain-updater"})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
+    with _counted(url, timeout), urllib.request.urlopen(req, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError(f"GitHub returned HTTP {response.status}")
         return response.read(64 * 1024 * 1024 + 1)

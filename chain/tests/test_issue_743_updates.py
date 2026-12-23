@@ -14,6 +14,7 @@ HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh743-updates-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"), PR_CHAIN_CONFIG=fixture_config.path())
 sys.path[:0] = [str(ROOT), str(ROOT / "chain")]
 import gh_line
+
 from pr_chain_kit import updates
 
 
