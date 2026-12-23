@@ -184,12 +184,12 @@ check("found the shipped models", len(models) >= 5, True)
 check("every model role is documented", sorted(r for r in models if not re.search(rf"\b{re.escape(r)}\b", docs)), [])
 check("every model command exists in commands.json",
       sorted(c for c in models.values() if c.removeprefix("cmd:") not in commands), [])
-stage_roles = re.search(r"`models\.json` runs every stage \(([^)]*)\)", readme)
+stage_roles = re.search(r"(?m)^- The shipped `models\.json` runs every stage \(([^)]*)\) on", readme)
 check("found the README model-role list", stage_roles is not None, True)
 documented_roles = {role.strip() for role in stage_roles.group(1).split(",")} if stage_roles else set()
 check("README model roles match models.json", sorted(set(models) ^ documented_roles), [])
 configured_commands = {c.removeprefix("cmd:") for c in models.values()}
-model_claim = re.search(r"`models\.json` runs every stage.*?(?= To use)", readme, re.DOTALL)
+model_claim = re.search(r"(?ms)^- The shipped `models\.json` runs every stage.*?(?= To use)", readme)
 check("found the README model command claim", model_claim is not None, True)
 if model_claim:
     claimed_commands = set(re.findall(r"`([^`]+)`", model_claim.group())) - {"models.json"}
@@ -226,15 +226,21 @@ if policy is not None:
         if isinstance(node, ast.Constant) and node.value == "post-run-clean-check-v1":
             backends.append("post-run clean-worktree check")
     check("found the reviewer sandbox backends", bool(backends), True)
-    flat_readme = " ".join(readme.split())
-    reviewer_claim = re.search(r"^.*Reviewers run under.*$", readme, re.MULTILINE)
+    reviewer_claim = re.search(r"(?m)^- Reviewers run under.*$", readme)
+    reviewer_paragraph_match = re.search(r"(?ms)^- Reviewers run under.*?(?=^\s*-\s|\n\n|\Z)", readme)
+    reviewer_paragraph = " ".join(reviewer_paragraph_match.group().split()) if reviewer_paragraph_match else ""
     check("found the README reviewer sandbox claim", reviewer_claim is not None, True)
     if reviewer_claim:
         documented_backends = set(re.findall(r"`([^`]+)`", reviewer_claim.group()))
-        if "post-run clean-worktree check" in flat_readme:
+        reviewer_sentence = reviewer_paragraph.split(".", 1)[0].removeprefix("- ")
+        expected_reviewer_sentence = (
+            "Reviewers run under macOS `sandbox-exec` or Linux bubblewrap (`bwrap`) "
+            "with writes to the checkout denied"
+        )
+        if "post-run clean-worktree check" in reviewer_paragraph:
             documented_backends.add("post-run clean-worktree check")
         check("README sandbox backends match READ_ONLY_POLICY",
-              sorted(set(backends) ^ documented_backends), [])
+              sorted(set(backends) ^ documented_backends) == [] and reviewer_sentence == expected_reviewer_sentence, True)
     sandbox_assignment = assigned_value(cfg_load, "require_sandbox") if cfg_load else None
     sandbox_default = None
     if (isinstance(sandbox_assignment, ast.Call) and isinstance(sandbox_assignment.func, ast.Name)
@@ -283,9 +289,18 @@ if policy is not None:
     )
     requires_sandbox_without_backend = guarded_return and raises_runtime_error and sandbox_default is True
     check("found source require_sandbox fallback behavior", requires_sandbox_without_backend, True)
-    table_claim = "Set this to `false` only when neither is installed" in flat_readme
-    paragraph_claim = "When neither is installed they refuse to start unless `[agent] require_sandbox = false`" \
-        in flat_readme
+    sandbox_table = re.search(r"(?m)^\| `\[agent\] require_sandbox` \| (.*?) \|$", readme)
+    table_sentences = [sentence.strip() for sentence in sandbox_table.group(1).split(".")] if sandbox_table else []
+    table_claim = (
+        "Set this to `false` only when neither is installed: then a reviewer that changed the worktree "
+        "has its verdict thrown out" in table_sentences
+    )
+    reviewer_sentences = [sentence.strip().removeprefix("- ") for sentence in reviewer_paragraph.split(".")]
+    paragraph_claim = (
+        "When neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the "
+        "post-run clean-worktree check guards, and a reviewer that changed the worktree has its verdict thrown out"
+        in reviewer_sentences
+    )
     check("README sandbox fallback claim matches source",
           requires_sandbox_without_backend and table_claim and paragraph_claim, True)
     template_source = (root / "pr-chain.toml").read_text()
@@ -297,8 +312,13 @@ if policy is not None:
     check("found the require_sandbox template setting", sandbox_setting_line is not None, True)
     template_comment = (" ".join(agent_lines[max(0, sandbox_setting_line - 3):sandbox_setting_line])
                         if sandbox_setting_line is not None else "")
-    template_claim = "Without either they refuse to start unless this is false; then only the post-run clean-worktree" \
-        in template_comment
+    template_text = " ".join(line.partition("#")[2].strip() for line in agent_lines[
+        max(0, sandbox_setting_line - 3):sandbox_setting_line] if "#" in line) if sandbox_setting_line is not None else ""
+    template_sentences = [sentence.strip() for sentence in template_text.split(".")]
+    template_claim = (
+        "Without either they refuse to start unless this is false; then only the post-run clean-worktree check guards"
+        in template_sentences
+    )
     check("config template sandbox fallback claim matches source",
           requires_sandbox_without_backend and template_claim, True)
     sandbox_tools = {backend for backend in backends if backend != "post-run clean-worktree check"}
@@ -356,7 +376,8 @@ if tests:
     check("found CI test scripts", tests_script is not None and pytest_script is not None, True)
     check("README test command block matches the supported test commands",
           readme_test_commands == expected_readme_test_commands, True)
-    check("README CI test target statement is affirmative", readme_ci_claim in test_prose, True)
+    ci_claim_is_affirmative = test_prose == readme_ci_claim or test_prose.startswith(readme_ci_claim + " ")
+    check("README CI test target statement is affirmative", ci_claim_is_affirmative, True)
     test_steps_enforced = workflow_test_steps_are_enforced(ci)
     check("CI test steps are unconditionally enforced", test_steps_enforced, True)
     expected_tests_script = (
@@ -387,7 +408,7 @@ if tests:
     documented_targets = set()
     if readme_test_commands == expected_readme_test_commands:
         documented_targets.update({"chain/tests/test_*.py", "chain/check_test_discovery.py"})
-    if readme_ci_claim in test_prose:
+    if ci_claim_is_affirmative:
         documented_targets.add("starter-pack/tests")
     ci_targets = {target for target, configured in configured_targets.items() if configured}
     check("README test targets match CI workflow", sorted(ci_targets ^ documented_targets), [])
@@ -419,10 +440,15 @@ if issues:
                     and call.func.attr == "add_parser" and call.args
                     and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)):
                 supported_commands.add(call.args[0].value)
-    issue_commands = {
-        command for command in ("auto", "issue", "scout")
-        if re.search(rf"`pr-chain {command}\b", issues.group(1))
-    }
+    issue_commands = set()
+    if re.search(
+            r"(?m)^`pr-chain auto` takes a free PR first, then builds a ready issue into a draft PR, "
+            r"and scouts if no issue is ready\.", issues.group(1)):
+        issue_commands.add("auto")
+    if re.search(
+            r"(?m)^Use `pr-chain issue <n>` to build one issue directly or `pr-chain scout` to scout directly\.",
+            issues.group(1)):
+        issue_commands.update({"issue", "scout"})
     required_commands = {"auto", "issue", "scout"}
     check("README issue commands match CLI",
           sorted((required_commands - issue_commands) | (issue_commands - supported_commands)), [])
