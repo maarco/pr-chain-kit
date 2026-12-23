@@ -182,7 +182,7 @@ loop_loader.exec_module(loop)
 
 
 class LoopTurns(unittest.TestCase):
-    """The real loop with a fake clock: resume and new work take turns, and neither passes the thread limit."""
+    """The real loop with a fake clock: resume starts on time, new work keeps a thread, and the limit is passed by two at most."""
 
     def starts(self, threads, resume_takes, auto_takes=300, hours=6, built_nothing=False):
         now, started, live = [1000.0], [], []
@@ -226,7 +226,7 @@ class LoopTurns(unittest.TestCase):
                 patch.object(loop, "built_nothing", lambda _: built_nothing),
             ):
                 loop.main()
-        self.assertLessEqual(peak[0], threads)
+        self.assertLessEqual(peak[0], threads + 2)  # the two resume children, as before #719
         return started
 
     def count(self, started, command):
@@ -243,6 +243,107 @@ class LoopTurns(unittest.TestCase):
         started = self.starts(3, lambda n: 10**9 if n == 0 else 60)
         self.assertGreater(self.count(started, "auto"), 15, started)
         self.assertGreater(self.count(started, "resume"), 15, started)
+
+    def test_long_chains_on_every_thread_do_not_hold_back_resume(self):
+        for threads in (1, 2, 6):
+            with self.subTest(threads=threads):
+                started = self.starts(threads, lambda _: 60, auto_takes=7200)
+                at = [when for when, kind in started if kind == "resume"]
+                self.assertLess(max(b - a for a, b in zip(at, at[1:])), 300, "an approved PR waited for a long chain")
+
+    def long_pass(self, batch_step, during=lambda work, number: None):
+        """Resume #12, #13 and #14 with the real pass; #12 and #14 take 20 minutes. Returns what ran, in order."""
+        order, clock = [], [0.0]
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for number in (12, 13, 14):
+                path = work / "prs" / str(number) / "STATE.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"status": "WAITING-CI"}))
+
+            def run(_globals, number, *_args, **_kwargs):
+                order.append(number)
+                clock[0] += 1200 if number != 13 else 1
+                during(work, number)
+                return "IDLE"
+
+            def step(_a):
+                order.append("batch")
+                return batch_step(order) or []
+
+            shared = pc.chain_engine.shared_steps
+            with (
+                patch.object(pc, "WORK", work), patch.object(pc, "STOPFILE", work / "STOP"), patch.object(pc, "DRY", False),
+                patch.object(pc.CFG, "land_mode", "batch"), patch.object(pc, "exclusion", return_value=None),
+                patch.object(pc, "pr_info", return_value={"state": "OPEN"}),
+                patch.object(pc, "acquire_resume_worker_slot", side_effect=lambda _limit: types.SimpleNamespace(close=lambda: None)),
+                patch.object(pc, "batch_step", side_effect=step),
+                patch.object(pc.time, "monotonic", side_effect=lambda: clock[0]),
+                patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]),
+                patch.object(pc.chain_engine, "run", side_effect=run), patch("builtins.print"),
+            ):
+                pc.resume_all(types.SimpleNamespace(count=None))
+        return order
+
+    def test_approved_prs_land_between_long_resumes(self):
+        self.assertEqual(self.long_pass(lambda _order: None), [12, "batch", 13, 14, "batch"])
+
+    def test_a_failed_batch_step_does_not_end_the_pass(self):
+        def fails_once(order):
+            if order.count("batch") == 1:
+                raise RuntimeError("the batch is busy")
+
+        self.assertEqual(self.long_pass(fails_once), [12, "batch", 13, 14, "batch"])
+
+    def test_an_engine_error_in_the_batch_step_leaves_no_owner_behind(self):
+        released = []
+        owner = types.SimpleNamespace(generation="g20", stopped=False, active_worker=(None, None),
+                                      supervisor=types.SimpleNamespace(release=lambda: released.append(True)))
+
+        def chain(_number, *_args, **_kwargs):
+            pc.set_shared_owner(owner)
+            raise RuntimeError("the engine stopped")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            with (
+                patch.object(pc, "WORK", work), patch.object(pc, "BATCH", work / "batch.json"), patch.object(pc, "STOPFILE", work / "STOP"),
+                patch.object(pc, "DRY", False), patch.object(pc, "exclusion", return_value=None),
+                patch.object(pc, "pr_info", return_value={"state": "OPEN", "baseRefName": pc.CFG.branch, "labels": []}),
+                patch.object(pc, "branch_head", return_value="b" * 40), patch.object(pc, "batch_plan"),
+                patch.object(pc, "batch_ready", return_value={20: {"status": "BATCH-READY", "gate_head": "a" * 40}}),
+                patch.object(pc, "_shared_batch_finish_claims"), patch.object(pc, "run_chain", side_effect=chain) as ran,
+                patch.object(pc, "die", return_value="ERROR"), patch("builtins.print"),
+            ):
+                self.addCleanup(pc.set_shared_owner, None)
+                pc._batch_step_body(types.SimpleNamespace(count=None))
+                self.assertEqual(ran.call_count, 1)
+                self.assertIsNone(pc.current_shared_owner(), "the next resume would run under the owner of #20")
+        self.assertTrue(released and owner.stopped, "the helper of #20 keeps its claim alive")
+
+    def test_a_pr_approved_during_the_pass_is_left_to_its_batch(self):
+        steps = pc.chain_engine.shared_steps
+        claim = types.SimpleNamespace(oid="c1", record=types.SimpleNamespace(
+            generation="g1", resource=types.SimpleNamespace(kind=types.SimpleNamespace(value="pr"), number=13)))
+
+        saved = types.SimpleNamespace(claim_snapshot=claim, manifest={"workflow_state": {"saved_state": {"status": "BATCH-READY"}}})
+
+        def taken(listed, land_mode="batch"):
+            ctx = types.SimpleNamespace(
+                pc=types.SimpleNamespace(CFG=types.SimpleNamespace(land_mode=land_mode)), external_entry="resume",
+                external_context={"resume_candidates": [(13, {"status": listed})]})
+            with (
+                patch.object(steps, "_record_value", side_effect=lambda _snapshot, name: {"wake_condition": "status:BATCH-READY"}.get(name)),
+                patch.object(steps, "_claim_lifecycle", return_value="waiting"), patch.object(steps, "_limit_park", return_value=False),
+                patch.object(steps, "_read_remote_checkpoint", return_value=saved),
+                patch.object(steps, "_clear_checkpoint_mismatch_reason"),
+                patch.object(steps, "_machine_park_wakes", return_value=None),
+            ):
+                return steps._wake_satisfied(ctx, {"kind": "pr", "number": 13}, claim)[1]
+
+        self.assertFalse(taken("WAITING-CI"), "a long pass took back a pull request that waits for its batch")
+        self.assertTrue(taken("BATCH-READY"), "the batch step's own pull requests stay reachable")
+        self.assertTrue(taken("WAITING-CI", land_mode="pr"))
 
     def test_resume_keeps_running_while_there_is_no_new_work(self):
         started = self.starts(2, lambda _: 60, auto_takes=20, built_nothing=True)
