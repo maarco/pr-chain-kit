@@ -343,6 +343,54 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(rows[0]["issue"], 10)
         self.assertEqual(list(self.work.iterdir()), [])
 
+    def test_report_passes_serialize_on_one_work_directory(self):
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        active = [0]
+        peak = [0]
+
+        class ConcurrentReportGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                if args[:2] == ["issue", "list"]:
+                    with lock:
+                        active[0] += 1
+                        peak[0] = max(peak[0], active[0])
+                    try:
+                        barrier.wait(timeout=0.2)
+                    except threading.BrokenBarrierError:
+                        pass
+                    finally:
+                        with lock:
+                            active[0] -= 1
+                return super().run(args, **kwargs)
+
+        gh = ConcurrentReportGitHub(issues=[issue(12, "docs: concurrent report")])
+        errors = []
+
+        def run_pass():
+            try:
+                steward_module().run(
+                    self.config("report"),
+                    self.work,
+                    ledger=lambda **_row: None,
+                    runner=gh.run,
+                    claim_reader=lambda *_: False,
+                    local_claim_reader=lambda *_: False,
+                    exclusion_reader=lambda *_: False,
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        workers = [threading.Thread(target=run_pass) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=2)
+
+        self.assertFalse(any(worker.is_alive() for worker in workers), "report pass did not finish")
+        self.assertEqual(errors, [])
+        self.assertEqual(peak[0], 1, f"two report passes ran concurrently; peak issue-list calls={peak[0]}")
+
     def test_dry_run_writes_no_github_or_local_state(self):
         gh = FakeGitHub(issues=[issue(11, "feat: preview")])
         work = self.root / "dry-work"
