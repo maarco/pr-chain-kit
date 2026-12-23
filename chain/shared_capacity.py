@@ -31,6 +31,8 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, repo
     max_focus = inf if max_focus == -1 else max_focus
     max_open_prs = inf if max_open_prs == -1 else max_open_prs
     if max_focus == inf and (not is_issue or max_open_prs == inf):
+        if report is not None:
+            report.update(limit=max_focus)
         return True
     for _ in range(12):
         before = authority.store.read_ref(REF)

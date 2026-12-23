@@ -69,11 +69,18 @@ def _write(pc, key, event, reason, report, echo):
     if report and "holders" in report:
         held = {_name(kind, number): why for kind, number, why in report["holders"]}
         limit = report["limit"]
-    elif held is not None:
-        if event in (GAVE_BACK, PARKED_FREE, TAKEN_OVER):
-            held.pop(key, None)
-        elif event in (PARKED_KEEPS, STILL_HELD):
-            held[key] = reason
+    else:
+        if report:
+            limit = report.get("limit", limit)
+        if held is None and event in (TOOK, TAKEN_OVER):
+            held = {}
+        if held is not None:
+            if event in (GAVE_BACK, PARKED_FREE):
+                held.pop(key, None)
+            elif event in (PARKED_KEEPS, STILL_HELD):
+                held[key] = reason
+            elif event in (TOOK, TAKEN_OVER):
+                held[key] = "being worked on"
     if limit is None:
         limit = getattr(pc, "LIM", {}).get("prs_at_once")
     # A full house names its holders; other holders are another reason.
@@ -91,5 +98,5 @@ def _write(pc, key, event, reason, report, echo):
         if echo:
             pc.log(line.split(" | ", 1)[1])
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps({"last": last, "held": held, "limit": None if limit == float("inf") else limit}))
+    temporary.write_text(json.dumps({"last": last, "held": held, "limit": -1 if limit == float("inf") else limit}))
     temporary.replace(path)
