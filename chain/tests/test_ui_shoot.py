@@ -1,11 +1,13 @@
 """The shared UI shooter settles transitions and retries blank screenshots once."""
 
 import json
+import os
 import runpy
 import sys
 import tempfile
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 
 class Page:
@@ -88,9 +90,10 @@ quality.screenshot_color_count = color_count
 sys.modules["screenshot_quality"] = quality
 
 with tempfile.TemporaryDirectory() as tmp:
-    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", tmp,
-                "--viewports", "desktop=640x480,tablet=700x900,phone=320x640"]
-    runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", tmp]
+    viewport_setting = "desktop=640x480,tablet=700x900,phone=320x640"
+    with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting}):
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     shots = json.loads((Path(tmp) / "overflow.json").read_text())
     assert len(shots) == 6, f"expected six viewport/theme screenshots, got {len(shots)}"
     expected_viewports = [{"width": 640, "height": 480}, {"width": 700, "height": 900},
@@ -107,7 +110,8 @@ with tempfile.TemporaryDirectory() as tmp:
     fake_browser.viewports.clear()
     quality.screenshot_color_count = lambda _path: 1
     try:
-        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+        with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting}):
+            runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     except SystemExit as error:
         assert "blank screenshots after one retry" in str(error), error
     else:
@@ -120,7 +124,8 @@ with tempfile.TemporaryDirectory() as tmp:
     fake_browser.viewports.clear()
     quality.screenshot_color_count = lambda _path: None  # a PNG this reader cannot decode is re-shot once, like a blank one
     try:
-        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+        with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting}):
+            runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     except SystemExit as error:
         assert "format not checkable" in str(error), error
     else:
