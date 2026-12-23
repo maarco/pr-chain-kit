@@ -3,17 +3,23 @@
 The client and the server need the `mcp` package, which the kit itself never has. Without it these tests are skipped. To run
 them, use a Python that has what chain/gateway-requirements.txt names (docs/OPERATOR.md, "GitHub for agents")."""
 import asyncio
-import importlib.util
+import importlib.metadata
 import json
+import re
 import sys
 import unittest
 
 from fake_github_rest import ROOT, FakeGitHub, Host
 
-HAS_MCP = importlib.util.find_spec("mcp") is not None
+NEEDED = re.search(r"^mcp==(\S+)", (ROOT / "chain" / "gateway-requirements.txt").read_text(), re.MULTILINE)[1]
+try:
+    FOUND = importlib.metadata.version("mcp")
+except importlib.metadata.PackageNotFoundError:
+    FOUND = "none"
 
 
-@unittest.skipUnless(HAS_MCP, "the mcp package is missing here: run this file with a Python that has chain/gateway-requirements.txt")
+@unittest.skipUnless(FOUND == NEEDED, f"needs the package mcp {NEEDED}, this Python has {FOUND}: run this file with a Python "
+                                      "that has what chain/gateway-requirements.txt names")
 class McpClient(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()

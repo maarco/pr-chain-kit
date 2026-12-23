@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit" if (HERE / "kit" / "bin").is_dir() else HERE.parent  # installed wheel, else a clone
-SCRIPTS = {"board": "pr-chain-board", "loop": "pr-chain-loop", "janitor": "worktree-janitor"}
+SCRIPTS = {"board": "pr-chain-board", "loop": "pr-chain-loop", "janitor": "worktree-janitor", "gateway": "pr-chain-gateway"}
 USAGE = """usage: pr-chain <command> [args]
 
   init [--dry-run] [DIR]   write the configuration (default ~/.config/pr-chain/config) and check setup requirements
@@ -20,6 +20,7 @@ USAGE = """usage: pr-chain <command> [args]
   board [port]         the read-only board (default http://127.0.0.1:8790)
   loop                 run continuously
   janitor              remove worktrees of finished PRs
+  gateway              install | start | status | stop | uninstall: GitHub for agents, through an MCP server
   updates              status | check | upgrade | cancel | enable | disable | install <directory>
   permissions          check GitHub credential permissions for the configured repository
   path                 print where the kit's files live

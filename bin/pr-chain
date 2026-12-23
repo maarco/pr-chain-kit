@@ -7228,6 +7228,11 @@ def github_lines():
             out.append(f"GitHub {login} line: {d['running']} running, {d['waiting']} waiting; last hour {d['calls']} calls, "
                        f"{d['content']} of them writes, longest wait {d['waited']:.0f} s; most: "
                        + ", ".join(f"{who} {n}" for who, n in d["top"]))
+            by_agent = {}  # every agent that called through the gateway, also when it is not among the busiest (#744)
+            for who, n in d["agents"]:
+                agent, tool = who.removeprefix("agent:").split(" ")[:2]
+                by_agent.setdefault(agent, []).append(f"{tool} {n}")
+            out += [f"GitHub {login} agent {agent}: last hour {', '.join(tools)}" for agent, tools in by_agent.items()]
     return out
 
 

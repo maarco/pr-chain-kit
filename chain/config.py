@@ -228,6 +228,14 @@ class Cfg:
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         compute = data.get("compute", {})
         self.tuning = check_tuning(data.get("tuning", {}))
+        gateway = data.get("gateway", {})  # the way to GitHub for agents (#744)
+        if not isinstance(gateway, dict):
+            raise SystemExit("settings [gateway] must be a table")
+        more_repos, more_labels = gateway.get("repos", []), gateway.get("labels", [])
+        if not isinstance(more_repos, list) or any(not isinstance(r, str) or not SLUG_RE.fullmatch(r) for r in more_repos):
+            raise SystemExit("settings [gateway] repos must be a list of repositories as owner/name")
+        if not isinstance(more_labels, list) or any(not isinstance(name, str) or not name.strip() for name in more_labels):
+            raise SystemExit("settings [gateway] labels must be a list of label names")
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
         self.compute_enabled = compute.get("enabled", False) is True
         self.compute_instance_type = str(compute.get("instance_type") or "")
@@ -289,6 +297,11 @@ class Cfg:
 
         self.human_label = labels.get("human_approved", "human-approved")
         self.block_labels = frozenset(labels.get("blocked", []))
+
+        # the project's own repository comes first: it is the one a call without a repository means
+        self.gateway_repos = tuple(dict.fromkeys([*([self.slug] if self.configured else []), *more_repos]))
+        # the labels that hold work back are safe for an agent; every other one is a person's choice
+        self.gateway_labels = tuple(dict.fromkeys([*sorted(self.block_labels), *more_labels]))
 
         self.changelog_forbidden = tuple(chlog.get("forbidden", []))
         self.fragment_dir = chlog.get("fragment_dir", "")

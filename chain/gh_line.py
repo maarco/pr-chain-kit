@@ -356,8 +356,11 @@ class Line:
                 "WHERE started > ? OR ended IS NULL", (since,)).fetchone()
             top = db.execute("SELECT caller, COUNT(*) FROM calls WHERE started > ? GROUP BY caller ORDER BY 2 DESC LIMIT 3",
                              (since,)).fetchall()
+            agents = db.execute("SELECT caller, COUNT(*) FROM calls WHERE started > ? AND caller LIKE 'agent:%' GROUP BY caller "
+                                "ORDER BY caller", (since,)).fetchall()
             return {"calls": calls, "content": int(content), "refused": int(refused), "waited": waited or 0.0,
-                    "running": running, "waiting": db.execute("SELECT COUNT(*) FROM waiting").fetchone()[0], "top": top}
+                    "running": running, "waiting": db.execute("SELECT COUNT(*) FROM waiting").fetchone()[0], "top": top,
+                    "agents": agents}
         try:
             return self._do(read)
         finally:

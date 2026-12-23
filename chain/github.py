@@ -473,6 +473,24 @@ def wait_at_most(seconds):
         _WAIT.most = old
 
 
+@contextmanager
+def on_behalf_of(agent, command):
+    """In this thread, a call waits in line and shows in `pr-chain status` under the agent that asked for it (#744). The
+    prefix keeps the name an agent goes by from ever being one of the kit's programs that go first."""
+    old = getattr(_WAIT, "caller", None)
+    _WAIT.caller = ("agent:" + agent, command)
+    try:
+        yield
+    finally:
+        _WAIT.caller = old
+
+
+def _caller():
+    """(program, command): who asks for the calls of this thread."""
+    return getattr(_WAIT, "caller", None) or (os.path.basename(sys.argv[0] or "python"),
+                                              next((a for a in sys.argv[1:2] if a.isalpha()), ""))
+
+
 _MADE = re.compile(r"https://\S+/(?:pull|issues)/\d+")  # a refused command that printed this did its main work already
 
 
@@ -562,9 +580,8 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
         guard = guard_for(env)
     except OSError as exc:
         raise _unusable("the name of the account", exc) from exc
-    program = os.path.basename(sys.argv[0] or "python")
-    call = gh_line.describe(args, resource, program, next((a for a in sys.argv[1:2] if a.isalpha()), ""),
-                            timeout or gh_line.setting("gh_wait_max_seconds"))
+    program, command = _caller()
+    call = gh_line.describe(args, resource, program, command, timeout or gh_line.setting("gh_wait_max_seconds"))
     patience, most = gh_line.patience(program), getattr(_WAIT, "most", None)
     line = gh_line.Line(guard.login, guard.root)
     deadline = time.time() + (patience if most is None else min(patience, most))
@@ -580,7 +597,7 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
         return None
     cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
     cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
-    caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
+    caller = " ".join([program, *cmd])
     _save("the count of a call", guard.observe, resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
     if check and p.returncode:
         msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
