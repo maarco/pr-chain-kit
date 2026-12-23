@@ -285,6 +285,18 @@ class RetryPassTests(Case):
         self.assertTrue(all("not tried by the retry pass" in line for line in lines))
         self.assertTrue(all("takes only 0" in line for line in lines))
 
+    def test_f_zero_count_logs_a_remote_only_waiting_pr(self):
+        pc = load_pc_module()
+        shared = pc.chain_engine.shared_steps
+        with patch.object(pc, "WORK", self.work), patch.object(pc.CFG, "land_mode", "pr"), \
+                patch.object(shared, "init"), \
+                patch.object(shared, "remote_resume_candidates", return_value=[(77, {"status": "WAITING-CI"})]):
+            pc.shared_resume_all(types.SimpleNamespace(count=0, land=False))
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("PR #77 | not tried by the retry pass", lines[0])
+        self.assertIn("takes only 0", lines[0])
+
 
 if __name__ == "__main__":
     unittest.main()
