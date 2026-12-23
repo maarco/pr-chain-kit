@@ -12,6 +12,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -623,6 +624,12 @@ class Client:
     """Reads one repo through conditional requests and an on-disk cache shared by every process of the repo.
     Each account has its own cache folder, so one token never reads another token's answers."""
 
+    oldest = math.inf  # when the oldest answer was fetched that this client handed out; a caller may set it back
+
+    def _hand_out(self, entry):
+        self.oldest = min(self.oldest, entry.get("fetched", 0))
+        return entry
+
     def __init__(self, repo, work, env=None):
         self.repo = repo
         self.env = env
@@ -689,11 +696,11 @@ class Client:
             return usable(other, other and other.get("sent", 0) > asked)
         entry = self._load(key)
         if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
-            return entry
+            return self._hand_out(entry)
         with self._key_lock(key):
             entry = self._load(key)
             if usable(entry, entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked)):
-                return entry
+                return self._hand_out(entry)
             args = ["api", "-i", path]
             if entry and entry.get("etag") and "body" in entry:
                 args[2:2] = ["-H", f"If-None-Match: {entry['etag']}"]
@@ -717,6 +724,28 @@ class Client:
                 return entry
             msg = f"GET {path}: HTTP {status}: {scrub(p.stderr or body)[-300:]}"
             raise (NotFound if status == 404 else GitHubError)(msg, status)
+
+    def _query(self, key, max_age, read):
+        """The answer of a GraphQL read, made once for all processes that want it at the same time, as _get does (#731).
+        read(answered) returns the body, or None when answered() told it that another process has the answer."""
+        asked, sent = time.time(), 0.0
+
+        def answered():
+            nonlocal sent
+            sent, other = time.time(), self._load(key)
+            return bool(other and "body" in other and other.get("sent", 0) > asked)
+        entry = self._load(key)
+        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
+            return self._hand_out(entry)["body"]
+        with self._key_lock(key):
+            entry = self._load(key)
+            if entry and "body" in entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked):
+                return self._hand_out(entry)["body"]
+            body = read(answered)
+            if body is None:
+                return self._load(key)["body"]
+            self._store(key, {"fetched": time.time(), "sent": sent, "body": body})
+            return body
 
     def get_forever(self, path, project=None):
         """Data that cannot change (a head SHA's file list): read once, never asked again."""
@@ -805,11 +834,12 @@ class Client:
     def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=15, limit=None, *, fresh_links=False):
         """PRs in `gh pr list --json` shape. files: add files/additions/deletions/changedFiles (per head SHA, read
         once). merge_state: add mergeStateStatus (one conditional read per PR). links: add closingIssuesReferences,
-        reviewDecision and (unless merge_state) mergeStateStatus from pr_links() (GraphQL, open PRs, up to 10 min old)."""
+        reviewDecision and (unless merge_state) mergeStateStatus from pr_links() (GraphQL, open PRs, up to 10 min old;
+        fresh_links: no older than max_age)."""
         rows = self.get_pages(f"repos/{self.repo}/pulls?state={state}&per_page=100", max_pages, max_age,
                               project=self._pr_page, limit=limit)
         out = [self._shape(it) for it in rows]
-        link_map = (self.pr_links(max_age=0, allow_stale=False) if fresh_links else self.pr_links()) if links else {}
+        link_map = (self.pr_links(max_age=max_age, allow_stale=False) if fresh_links else self.pr_links()) if links else {}
         for pr in out:
             if files:
                 fl = self.files(pr["number"], pr["headRefOid"])
@@ -895,16 +925,20 @@ class Client:
         """Map every open issue to its open native blocker count, bounded to 1,000 pages of 100 issues."""
         if type(max_pages) is not int or not 1 <= max_pages <= 1000:
             raise ValueError("issue dependency page limit must be from 1 through 1000")
-        key = f"graphql:issue-dependency-counts:{self.repo}"
-        entry = self._load(key)
-        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
-            return {int(number): count for number, count in entry["body"].items()}
+        body = self._query(f"graphql:issue-dependency-counts:{self.repo}", max_age,
+                           lambda answered: self._dependency_counts(max_pages, answered))
+        return {int(number): count for number, count in body.items()}
+
+    def _dependency_counts(self, max_pages, answered):
         owner, name = self.repo.split("/", 1)
         out, after = {}, None
         for _ in range(max_pages):
             args = ["api", "graphql", "-f", f"query={self.ISSUE_DEPENDENCIES_QUERY}", "-f", f"owner={owner}",
                     "-f", f"name={name}"] + (["-f", f"after={after}"] if after else [])
-            response = json.loads(run(args, env=self.env, check=True).stdout or "null")
+            p = run(args, env=self.env, check=True, answered=None if after else answered)
+            if p is None:
+                return None
+            response = json.loads(p.stdout or "null")
             if not isinstance(response, dict) or response.get("errors"):
                 detail = (response.get("errors") or [{}])[0].get("message", "invalid GraphQL response") \
                     if isinstance(response, dict) else "invalid GraphQL response"
@@ -932,8 +966,7 @@ class Client:
                 raise GitHubError("GraphQL issue dependency query omitted its next-page cursor")
         else:
             raise GitHubError("could not verify all open issue dependencies within the page limit")
-        self._store(key, {"fetched": time.time(), "body": {str(number): count for number, count in out.items()}})
-        return out
+        return {str(number): count for number, count in out.items()}
 
     LINKS_QUERY = ("query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
                    "pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
@@ -946,35 +979,38 @@ class Client:
         GraphQL query, read at most every max_age seconds. While GraphQL is blocked the last good answer is used;
         with none, Limited is raised, never an empty answer."""
         key = f"graphql:pr-links:{self.repo}"
-        entry = self._load(key)
-        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
-            return {int(k): v for k, v in entry["body"].items()}
+        try:
+            body = self._query(key, max_age, lambda answered: self._links(allow_stale, answered))
+        except Limited:
+            entry = self._load(key)
+            if not (allow_stale and entry and "body" in entry):
+                raise
+            body = entry["body"]
+        return {int(k): v for k, v in body.items()}
+
+    def _links(self, allow_stale, answered):
         owner, name = self.repo.split("/", 1)
         out, after = {}, None
-        try:
-            for _ in range(20):
-                args = ["api", "graphql", "-f", f"query={self.LINKS_QUERY}", "-f", f"owner={owner}", "-f",
-                        f"name={name}"] + (["-f", f"after={after}"] if after else [])
-                p = run(args, env=self.env, check=True)
-                conn = json.loads(p.stdout)["data"]["repository"]["pullRequests"]
-                for node in conn["nodes"]:
-                    out[node["number"]] = {
-                        "closingIssuesReferences": [
-                            ({"number": x["number"]}
-                             | ({"repository": (x.get("repository") or {}).get("nameWithOwner")}
-                                if "repository" in x else {}))
-                            for x in (node.get("closingIssuesReferences") or {}).get("nodes") or []
-                        ],
-                        "reviewDecision": node.get("reviewDecision"), "mergeStateStatus": node.get("mergeStateStatus")}
-                if not conn["pageInfo"]["hasNextPage"]:
-                    break
-                after = conn["pageInfo"]["endCursor"]
-            else:
-                if not allow_stale:
-                    raise GitHubError("could not verify all open pull-request links within the page limit")
-        except Limited:
-            if allow_stale and entry and "body" in entry:
-                return {int(k): v for k, v in entry["body"].items()}
-            raise
-        self._store(key, {"fetched": time.time(), "body": {str(k): v for k, v in out.items()}})
+        for _ in range(20):
+            args = ["api", "graphql", "-f", f"query={self.LINKS_QUERY}", "-f", f"owner={owner}", "-f",
+                    f"name={name}"] + (["-f", f"after={after}"] if after else [])
+            p = run(args, env=self.env, check=True, answered=None if after else answered)
+            if p is None:
+                return None
+            conn = json.loads(p.stdout)["data"]["repository"]["pullRequests"]
+            for node in conn["nodes"]:
+                out[str(node["number"])] = {
+                    "closingIssuesReferences": [
+                        ({"number": x["number"]}
+                         | ({"repository": (x.get("repository") or {}).get("nameWithOwner")}
+                            if "repository" in x else {}))
+                        for x in (node.get("closingIssuesReferences") or {}).get("nodes") or []
+                    ],
+                    "reviewDecision": node.get("reviewDecision"), "mergeStateStatus": node.get("mergeStateStatus")}
+            if not conn["pageInfo"]["hasNextPage"]:
+                break
+            after = conn["pageInfo"]["endCursor"]
+        else:
+            if not allow_stale:
+                raise GitHubError("could not verify all open pull-request links within the page limit")
         return out

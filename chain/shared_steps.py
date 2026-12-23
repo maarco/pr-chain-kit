@@ -20,13 +20,13 @@ import tempfile
 import time
 import uuid
 from copy import copy, deepcopy
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import config
-from github import Limited, wait_at_most
+from github import Client, Limited, wait_at_most
 
 
 class SharedStepError(RuntimeError):
@@ -1134,9 +1134,38 @@ def _read_only_observer(ctx):
     )
 
 
+@contextmanager
+def _looking(ctx, age=None):
+    """While a pass looks for work: GitHub's lists may be `age` seconds old (stock gh_shared_read_seconds), so a list that
+    any process of this host just read costs nothing, and one list of the claims answers for all of them (#731)."""
+    import gh_line
+
+    seconds = gh_line.setting("gh_shared_read_seconds")
+    old = getattr(ctx.shared, "list_age", 0), getattr(ctx.shared, "claims_age", 0)
+    ctx.shared.list_age, ctx.shared.claims_age = seconds if age is None else age, seconds
+    try:
+        yield
+    finally:
+        ctx.shared.list_age, ctx.shared.claims_age = old
+
+
+def _list_age(ctx):
+    """How old a list from GitHub may be now: 0 for a decision, more inside a look."""
+    return getattr(getattr(ctx, "shared", None), "list_age", 0)
+
+
+def _claim_list(ctx, authority):
+    """The one list of claims a look may read from; outside a look every claim is read by itself."""
+    from shared_authority import GitPushRefStore
+
+    seconds, store = getattr(ctx.shared, "claims_age", 0), getattr(authority, "store", None)
+    return store.listed(seconds) if seconds and isinstance(store, GitPushRefStore) else nullcontext()
+
+
 def _read_authoritative_claim(ctx, authority, resource):
     try:
-        return authority.read(resource)
+        with _claim_list(ctx, authority):
+            return authority.read(resource)
     except Exception:
         if not _read_only_observer(ctx):
             authority.interrupt_observations(resource)
@@ -1190,7 +1219,8 @@ def _read_candidate_claim(ctx, kind, number):
         # a persisted observation clock that can later authorize takeover.
         if _read_only_observer(ctx):
             return "unavailable", snapshot, resource
-        observation = authority.observe_staleness(resource)
+        with _claim_list(ctx, authority):
+            observation = authority.observe_staleness(resource)
         if _is_stale(observation):
             if not _can_restore_claim(ctx, snapshot):
                 return ("unrestorable" if kind == "issue" else "unavailable"), snapshot, resource
@@ -1201,14 +1231,15 @@ def _read_candidate_claim(ctx, kind, number):
 
 
 def _open_prs(ctx, *, links=True, files=False):
-    # Shared selection must inspect current heads and links, so it deliberately bypasses the normal list TTL.
+    # Shared selection must inspect current heads and links, so it deliberately bypasses the normal list TTL. Only a first
+    # look for work does not, see _looking().
     return ctx.pc.gh_client().prs(
-        state="open", max_pages=1000, files=files, links=links, fresh_links=links, max_age=0
+        state="open", max_pages=1000, files=files, links=links, fresh_links=links, max_age=_list_age(ctx)
     )
 
 
 def _open_issues(ctx):
-    return ctx.pc.gh_client().issues(state="open", max_pages=1000, max_age=0)
+    return ctx.pc.gh_client().issues(state="open", max_pages=1000, max_age=_list_age(ctx))
 
 
 def _native_dependency_counts(ctx):
@@ -1216,7 +1247,7 @@ def _native_dependency_counts(ctx):
     read = getattr(client, "issue_dependency_counts", None)
     if not callable(read):
         raise SharedStepError("GitHub client cannot read native issue dependency state")
-    counts = read(max_pages=1000, max_age=0)
+    counts = read(max_pages=1000, max_age=_list_age(ctx))
     if not isinstance(counts, dict):
         raise SharedStepError("GitHub returned an invalid native issue dependency map")
     return counts
@@ -1453,7 +1484,15 @@ def _pr_is_candidate(ctx, pr):
 
 
 def remote_resume_candidates(ctx):
-    """Find parked PRs whose latest workflow state exists only in remote checkpoints."""
+    """Find parked PRs whose latest workflow state exists only in remote checkpoints. This only looks: the run that takes one
+    up reads its pull request and claim again (#731)."""
+    if getattr(ctx.shared, "claims_age", 0):  # already in a look, which says how old the lists may be
+        return _parked_candidates(ctx)
+    with _looking(ctx):
+        return _parked_candidates(ctx)
+
+
+def _parked_candidates(ctx):
     from shared_checkpoint import CheckpointConfigurationMismatch
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
@@ -1481,7 +1520,8 @@ def remote_resume_candidates(ctx):
         if ctx.pc.exclusion(number, pr.get("headRefName") or ""):
             continue
         resource = _resource(ctx, "pr", number)
-        snapshot = authority.read(resource)
+        with _claim_list(ctx, authority):
+            snapshot = authority.read(resource)
         if snapshot is None or _claim_lifecycle(snapshot) != "waiting":
             continue
         try:
@@ -1715,7 +1755,7 @@ def _has_repro(ctx, issue):
     if "bug" not in _label_names(issue):
         return True
     number = issue["number"]
-    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
+    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=_list_age(ctx),
                                   project=lambda data: {"body": data.get("body")})["body"]
     if _REPRO.search(body or ""):
         return True
@@ -1797,6 +1837,31 @@ def preview_prs(pc):
 
 
 def _choose(ctx):
+    """Choose this pass's work. A first look uses what any process of this host read within gh_shared_read_seconds: when that
+    holds no work, GitHub is not asked. What it does hold is chosen again on fresh answers (#731)."""
+    import gh_line
+    from shared_authority import GitPushRefStore
+
+    if (ctx.external_entry or "auto") not in ("auto", "resume") or not gh_line.setting("gh_shared_read_seconds"):
+        return _choose_now(ctx)
+
+    def look(age):
+        store = getattr(getattr(ctx.shared, "authority", None), "store", None)
+        if isinstance(store, GitPushRefStore):
+            store.forget_list()  # every look makes one new list of the claims
+        with _looking(ctx, age):
+            return _choose_now(ctx)
+    client, began = ctx.pc.gh_client(), time.time()
+    shares = isinstance(client, Client)
+    if shares:
+        client.oldest = math.inf
+    found = look(None)
+    if found is None or not shares or client.oldest >= began:  # nothing there, or chosen on what GitHub said just now
+        return found
+    return look(0)
+
+
+def _choose_now(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
     ctx.shared.candidate_prs = []

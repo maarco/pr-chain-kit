@@ -4362,6 +4362,19 @@ def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue
     return changed and at >= ended + BUILD_ERROR_COOLDOWN
 
 
+_BASE_HEAD = [0.0, ""]  # when it was read, and the commit; "" when origin named none
+
+
+def base_head():
+    """The commit of the base branch on origin. A pass compares every old failed issue with it, so one answer serves for
+    gh_shared_read_seconds (#731)."""
+    if time.time() - _BASE_HEAD[0] >= gh_line.setting("gh_shared_read_seconds"):
+        asked = time.time()
+        ref = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin", f"refs/heads/{CFG.branch}", check=True).stdout.split()
+        _BASE_HEAD[:] = [asked, ref[0] if len(ref) == 2 and ref[1] == f"refs/heads/{CFG.branch}" else ""]
+    return _BASE_HEAD[1]
+
+
 def issue_retry_evidence(n, st, issue_updated_at=None):
     """Read current provider evidence only for the narrow class eligible for reconsideration."""
     if (st.get("status") != "BUILD-FAILED"
@@ -4371,10 +4384,10 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
             or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
         return False
     try:
-        ref = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin", f"refs/heads/{CFG.branch}", check=True).stdout.split()
-        if len(ref) != 2 or ref[1] != f"refs/heads/{CFG.branch}":
+        base = base_head()
+        if not base:
             return False
-        base_candidate = issue_retry_allowed(st, ref[0], None, time.time(), base_relevant=True)
+        base_candidate = issue_retry_allowed(st, base, None, time.time(), base_relevant=True)
         fingerprint, base_relevant = None, False
         legacy_unreproduced = (
             str(st.get("why", "")).casefold().startswith("builder said: blocked cannot reproduce")
@@ -4384,7 +4397,7 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
             issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body,updatedAt")
             fingerprint = issue_fingerprint(issue)
             if base_candidate and isinstance(issue, dict):
-                base_relevant = bool(main_red_infra_reason(issue.get("body"), ref[0]))
+                base_relevant = bool(main_red_infra_reason(issue.get("body"), base))
             if isinstance(issue, dict):
                 issue_updated_at = issue.get("updatedAt")
         elif legacy_unreproduced and not isinstance(issue_updated_at, str):
@@ -4392,7 +4405,7 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
             if isinstance(issue, dict):
                 issue_updated_at = issue.get("updatedAt")
         return issue_retry_allowed(
-            st, ref[0], fingerprint, time.time(), base_relevant=base_relevant,
+            st, base, fingerprint, time.time(), base_relevant=base_relevant,
             issue_updated_at=issue_updated_at,
         )
     except (RuntimeError, OSError, ValueError, TypeError):

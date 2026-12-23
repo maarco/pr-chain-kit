@@ -363,6 +363,8 @@ class GitPushRefStore:
         self.staging_prefix = staging_prefix
         self._cache_prefix = "refs/pr-chain-cache"
         self._fetch_lock = threading.RLock()
+        self._looking = threading.local()  # .seconds: how old the list of claims may be in this thread, see listed()
+        self._list: tuple[float, dict[str, str]] | None = None  # when it was asked for, and the remote's claims
         if not self.repo_path.exists():
             raise ValueError(f"Git repository path does not exist: {self.repo_path}")
         result = self._git("rev-parse", "--git-dir", check=False)
@@ -396,8 +398,39 @@ class GitPushRefStore:
         if result.returncode:
             raise ValueError(f"invalid Git ref: {ref}")
 
+    @contextmanager
+    def listed(self, seconds):
+        """Inside, this thread reads claims from one list of all of them that is at most `seconds` old, so a look over many
+        claims costs one ls-remote (#731). Only for looking: a write is checked by the remote and drops the list."""
+        old = getattr(self._looking, "seconds", 0)
+        self._looking.seconds = seconds
+        try:
+            yield
+        finally:
+            self._looking.seconds = old
+
+    def forget_list(self) -> None:
+        self._list = None
+
+    def _listed_claims(self, seconds) -> dict[str, str]:
+        known = self._list
+        if known is None or time.monotonic() - known[0] > seconds:
+            asked = time.monotonic()
+            result = self._git("ls-remote", "--refs", self.remote, f"{CLAIM_REF_PREFIX}/*", check=False)
+            if result.returncode:
+                raise RefStoreError(f"could not list the claims on {self.remote}: {result.stderr.strip()}")
+            rows = [line.split("\t", 1) for line in result.stdout.splitlines() if "\t" in line]
+            known = self._list = (asked, {name: oid for oid, name in rows})
+        return known[1]
+
     def read_ref(self, ref: str) -> str | None:
         self._check_ref(ref)
+        seconds = getattr(self._looking, "seconds", 0)
+        if seconds and ref.startswith(CLAIM_REF_PREFIX + "/"):
+            oid = self._listed_claims(seconds).get(ref)
+            if oid is not None:
+                self._fetch_ref_object(ref, oid)
+            return oid
         result = self._git("ls-remote", "--refs", self.remote, ref, check=False)
         if result.returncode:
             raise RefStoreError(
@@ -587,6 +620,19 @@ class GitPushRefStore:
                 pass
 
     def compare_and_swap(
+        self,
+        updates: Mapping[str, tuple[str | None, str | None]],
+        *,
+        allowed_refs: tuple[str, ...] = (),
+    ) -> bool:
+        """_push_refs on what the remote says now, never on a list; the list is out of date afterwards."""
+        try:
+            with self.listed(0):
+                return self._push_refs(updates, allowed_refs=allowed_refs)
+        finally:
+            self.forget_list()
+
+    def _push_refs(
         self,
         updates: Mapping[str, tuple[str | None, str | None]],
         *,
