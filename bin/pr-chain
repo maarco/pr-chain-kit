@@ -811,10 +811,22 @@ def conversation_resolution_required(branch):
     rules = gh_json("api", f"repos/{REPO}/rules/branches/{quote(str(branch), safe='')}")
     if not isinstance(rules, list):
         raise RuntimeError("GitHub did not return active branch rules")
-    return any(rule.get("type") == "pull_request"
-               and isinstance(rule.get("parameters"), dict)
-               and rule["parameters"].get("required_review_thread_resolution") is True
-               for rule in rules if isinstance(rule, dict))
+    rules_required = any(rule.get("type") == "pull_request"
+                         and isinstance(rule.get("parameters"), dict)
+                         and rule["parameters"].get("required_review_thread_resolution") is True
+                         for rule in rules if isinstance(rule, dict))
+    endpoint = f"repos/{REPO}/branches/{quote(str(branch), safe='')}/protection"
+    try:
+        classic = gh_json("api", endpoint)
+    except RuntimeError as error:
+        if "HTTP 404" not in str(error):
+            raise
+        classic = {}
+    if not isinstance(classic, dict):
+        raise RuntimeError("GitHub did not return classic branch protection")
+    conversation = classic.get("required_conversation_resolution")
+    classic_required = conversation.get("enabled") is True if isinstance(conversation, dict) else conversation is True
+    return rules_required or classic_required
 
 
 def review_threads(pr):
