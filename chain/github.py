@@ -408,10 +408,12 @@ def _limit_answer(status, headers, text):
 
 
 def rate_limit(env=None) -> dict:
-    """GET /rate_limit, which counts against no limit; records both resources' budgets in the guard.
-    {} when it cannot be read."""
+    """GET /rate_limit, which counts against no limit; records both resources' budgets in the guard, and in the line how
+    long a call takes that costs GitHub nothing (#731). {} when it cannot be read."""
     e = _merged_env(env)
+    began = time.monotonic()
     p = _SPAWN[0]([gh_bin(), "api", "rate_limit"], env=e, timeout=30)
+    took = time.monotonic() - began
     try:
         res = json.loads(p.stdout or "")["resources"] if p.returncode == 0 else {}
     except (ValueError, KeyError, TypeError):
@@ -420,6 +422,10 @@ def rate_limit(env=None) -> dict:
     for r in RESOURCES:
         if isinstance(res.get(r), dict) and {"remaining", "limit", "reset"} <= set(res[r]):
             g.record_budget(r, res[r]["remaining"], res[r]["limit"], res[r]["reset"])
+    if res:
+        line = gh_line.Line(g.login, g.root)
+        _save("the run time of a free call", line.free, took)
+        line.close()
     return res
 
 

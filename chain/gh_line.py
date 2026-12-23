@@ -6,6 +6,7 @@ service that could be down. chain/github.py run() is the only caller.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
@@ -19,23 +20,26 @@ SETTINGS = {
     "gh_limit_concurrent": (100, 1, 10000, "calls", "GitHub's limit: calls at once"),
     "gh_limit_rest_points": (900, 1, 100000, "points", "GitHub's limit: REST points a minute"),
     "gh_limit_graphql_points": (2000, 1, 100000, "points", "GitHub's limit: GraphQL points a minute"),
-    "gh_limit_run_seconds": (90.0, 0.1, 10000, "seconds", "GitHub's limit: CPU time a minute, estimated from run time"),
+    "gh_limit_run_seconds": (90.0, 0.1, 10000, "seconds", "GitHub's limit: CPU time a minute, estimated from run time less the start"),
     "gh_limit_graphql_run_seconds": (60.0, 0.1, 10000, "seconds", "GitHub's limit: the part of that for GraphQL"),
     "gh_limit_content_minute": (80, 1, 100000, "calls", "GitHub's limit: calls that create content, a minute"),
     "gh_limit_content_hour": (500, 1, 100000, "calls", "GitHub's limit: calls that create content, an hour"),
+    "gh_limit_graphql_hour": (5000, 1, 1000000, "points", "GitHub's limit: GraphQL points an hour; gh shows no counter for them, so the line counts"),
     "gh_minute_seconds": (60.0, 0.5, 3600, "seconds", "length of GitHub's minute window"),
     "gh_hour_seconds": (3600.0, 1, 86400, "seconds", "length of GitHub's hour window"),
     "gh_points_read": (1, 0, 100, "points", "cost of a read"),
     "gh_points_write": (5, 0, 100, "points", "cost of a write"),
     "gh_points_lookup": (2, 0, 100, "points", "extra cost of a gh command that looks things up before it writes"),
-    "gh_parallel": (4, 1, 1000, "calls", "calls this host runs at once"),
+    "gh_parallel": (10, 1, 1000, "calls", "calls this host runs at once"),
     "gh_write_gap_seconds": (1.0, 0, 60, "seconds", "pause between two writes"),
     "gh_normal_part": (0.85, 0.01, 1.0, "part", "part of the host's share the chain's normal work may fill"),
     "gh_background_part": (0.6, 0.01, 1.0, "part", "part of the host's share background reads may fill"),
     "gh_normal_quota_floor": (0.03, 0, 1.0, "part", "hourly quota kept back from normal work"),
     "gh_background_quota_floor": (0.1, 0, 1.0, "part", "hourly quota kept back from background reads"),
     "gh_expected_seconds": (0.5, 0, 60, "seconds", "run time assumed for a call that has not ended"),
+    "gh_run_seconds_least": (0.1, 0, 60, "seconds", "least run time counted for one call"),
     "gh_run_seconds_most": (5.0, 0.01, 600, "seconds", "most run time counted for one call; a long download uses little CPU"),
+    "gh_start_window_seconds": (600, 1, 86400, "seconds", "how far back free calls tell how long a call takes before GitHub works on it"),
     "gh_poll_seconds": (0.25, 0.01, 60, "seconds", "how often a call in line looks again"),
     "gh_line_stale_seconds": (30.0, 1, 3600, "seconds", "a place in line not renewed for this long is dropped"),
     "gh_lock_seconds": (60.0, 0.01, 3600, "seconds", "longest wait for a file the processes share; then the call fails"),
@@ -50,6 +54,9 @@ SETTINGS = {
 FIRST, NORMAL, BACKGROUND = 0, 1, 2  # who goes first: landing and people, the chain's work, background reads
 READS = {"list", "view", "status", "diff", "checks", "download", "watch"}
 FIELDS = {"-f", "-F", "--field", "--raw-field", "--input"}  # gh api sends a POST when one of these is given
+# Writes that GitHub's API description does not mark as notifying people, so they are not content: labels, edits, branches.
+QUIET = {"edit", "close", "reopen", "ready", "lock", "unlock", "pin", "unpin", "delete", "rerun", "cancel", "update-branch"}
+QUIET_PATH = re.compile(r"/(?:labels|assignees|reactions|git/refs)(?:[/?]|$)|/update-branch$")
 
 
 def setting(name):
@@ -66,6 +73,8 @@ def setting(name):
 class Call:
     resource: str  # "core", "graphql", or "" when the command may spend either
     points: int
+    quota: int  # GraphQL points of the hourly quota
+    write: int
     content: int
     rank: int
     caller: str
@@ -78,20 +87,36 @@ def is_write(args) -> bool:
         return len(a) > 1 and a[1] not in READS and a[0] != "auth"
     if "graphql" in a:
         return any(re.match(r"(?:query=)?\s*mutation\b", x) for x in a)
+    return _method(a) not in ("GET", "HEAD")
+
+
+def _method(a) -> str:
+    """The HTTP method of a `gh api` command."""
     for i, x in enumerate(a):
         if x in ("-X", "--method") and i + 1 < len(a):
-            return a[i + 1].upper() not in ("GET", "HEAD")
-        if x.startswith("--method="):
-            return x[9:].upper() not in ("GET", "HEAD")
-    return any(x in FIELDS or x.split("=")[0] in FIELDS for x in a)
+            return a[i + 1].upper()
+        if x.startswith(("--method=", "-X")):
+            return x.removeprefix("--method=").removeprefix("-X").upper()
+    return "POST" if any(x.split("=")[0] in FIELDS for x in a) else "GET"
+
+
+def is_content(args) -> bool:
+    """Whether this write counts against GitHub's limits on creating content: the ones its API description marks as
+    notifying people, and every write that is not known."""
+    a = [str(x) for x in args]
+    if a[:1] == ["api"]:
+        path = next((x for x in a if re.match(r"/?repos/", x)), "")
+        return "graphql" in a or not (_method(a) == "PATCH" or QUIET_PATH.search(path))
+    return a[0] != "label" and (a[1] not in QUIET or any(x.split("=")[0] in ("--comment", "-c", "--add-reviewer") for x in a))
 
 
 def describe(args, resource, program, command="", seconds=300) -> Call:
-    """What a gh command costs and who goes first. Every write counts as content: GitHub does not list which ones do."""
+    """What a gh command costs and who goes first."""
     a, write = [str(x) for x in args], is_write(args)
     points = setting("gh_points_write") if write else setting("gh_points_read")
+    lookup = setting("gh_points_lookup")
     if write and a[:1] != ["api"]:
-        points += setting("gh_points_lookup")
+        points += lookup
     if program in ("land_pr.py", "fold.py") or tuple(a[:2]) in (("pr", "merge"), ("pr", "ready"), ("pr", "review")) \
             or (write and program == "pr-chain-board"):
         rank = FIRST
@@ -100,7 +125,8 @@ def describe(args, resource, program, command="", seconds=300) -> Call:
     else:
         rank = NORMAL
     kind = "api graphql" if resource == "graphql" and a[:1] == ["api"] else " ".join(a[:1] if a[:1] == ["api"] else a[:2])
-    return Call(resource or "", points, int(write), rank, f"{program} {command} {kind}".replace("  ", " "), seconds)
+    return Call(resource or "", points, {"core": 0, "graphql": 1}.get(resource, 1 + lookup), int(write),
+                int(write and is_content(a)), rank, f"{program} {command} {kind}".replace("  ", " "), seconds)
 
 
 def patience(program) -> float:
@@ -111,8 +137,8 @@ def _until(rows, new, limit, window, now) -> float:
     """Seconds until `new` more fits under `limit`. rows: (time, amount), oldest first. An empty window always has room;
     more than one window's worth (those ahead in line) waits the further windows too."""
     total, wait = sum(amount for _, amount in rows), 0.0
-    windows = int((new - 1) // max(limit, 1)) if rows else 0
-    new -= windows * max(limit, 1)
+    windows = max(0, math.ceil(new / limit) - 1) if rows else 0
+    new -= windows * limit
     for at, amount in rows:
         if total + new <= limit:
             break
@@ -159,10 +185,11 @@ class Line:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'waiting'").fetchone():
                 db.execute("PRAGMA journal_mode=WAL")
                 db.execute("CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY, pid INT, resource TEXT, caller TEXT, "
-                           "points INT, content INT, started REAL, until REAL, ended REAL, waited REAL, refused INT DEFAULT 0)")
+                           "points INT, quota INT, wrote INT, content INT, started REAL, until REAL, ended REAL, waited REAL, refused INT DEFAULT 0)")
                 db.execute("CREATE INDEX IF NOT EXISTS calls_started ON calls(started)")
                 db.execute("CREATE TABLE IF NOT EXISTS waiting(id INTEGER PRIMARY KEY AUTOINCREMENT, call_rank INT, "
-                           "content INT, since REAL, seen REAL, ready_at REAL)")
+                           "wrote INT, content INT, since REAL, seen REAL, ready_at REAL)")
+                db.execute("CREATE TABLE IF NOT EXISTS free(at REAL, seconds REAL)")
         except BaseException:
             db.close()
             raise
@@ -199,8 +226,8 @@ class Line:
         mine = me or 1 << 62
         ahead = "id != ? AND (call_rank < ? OR (call_rank = ? AND id < ?))"
         who = (mine, call.rank, call.rank, mine)
-        content_ahead = db.execute(f"SELECT COUNT(*) FROM waiting WHERE content = 1 AND {ahead}", who).fetchone()[0]
-        wait = self._room(db, call, content_ahead if call.content else 0, now)
+        writes, content = db.execute(f"SELECT TOTAL(wrote), TOTAL(content) FROM waiting WHERE {ahead}", who).fetchone()
+        wait = self._room(db, call, writes, content, now)
         ready = db.execute(f"SELECT COUNT(*) FROM waiting WHERE ready_at <= ? AND {ahead}", (now, *who)).fetchone()[0]
         since = now
         if me:
@@ -208,15 +235,16 @@ class Line:
             since = row[0] if row else now
         if wait <= 0 and not ready:
             db.execute("DELETE FROM waiting WHERE id = ?", (mine,))
-            ticket = db.execute("INSERT INTO calls(pid, resource, caller, points, content, started, until, waited) "
-                                "VALUES (?,?,?,?,?,?,?,?)", (os.getpid(), call.resource, call.caller, call.points, call.content,
-                                                            now, now + call.seconds, max(0.0, now - since))).lastrowid
+            ticket = db.execute(
+                "INSERT INTO calls(pid, resource, caller, points, quota, wrote, content, started, until, waited) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)", (os.getpid(), call.resource, call.caller, call.points, call.quota, call.write,
+                                                 call.content, now, now + call.seconds, max(0.0, now - since))).lastrowid
             return me, ticket, 0.0
-        me = db.execute("INSERT OR REPLACE INTO waiting(id, call_rank, content, since, seen, ready_at) VALUES (?,?,?,?,?,?)",
-                        (me, call.rank, call.content, since, now, now + wait)).lastrowid
+        me = db.execute("INSERT OR REPLACE INTO waiting(id, call_rank, wrote, content, since, seen, ready_at) "
+                        "VALUES (?,?,?,?,?,?,?)", (me, call.rank, call.write, call.content, since, now, now + wait)).lastrowid
         return me, None, max(wait, setting("gh_poll_seconds") * min(ready, 8))
 
-    def _room(self, db, call, content_ahead, now) -> float:
+    def _room(self, db, call, writes_ahead, content_ahead, now) -> float:
         """Seconds until every limit has room for this call; 0 when it has now."""
         minute, hour = setting("gh_minute_seconds"), setting("gh_hour_seconds")
         own = (1.0, setting("gh_normal_part"), setting("gh_background_part"))[call.rank]
@@ -228,7 +256,10 @@ class Line:
         running = sum(1 for r in rows if r[1] is None)
         if running >= max(1, int(min(setting("gh_parallel") * own, setting("gh_limit_concurrent") * part))):
             waits.append(setting("gh_poll_seconds"))
-        spent = [(e or now, min(max((e or now) - s, 0 if e else expected), most), r) for s, e, r, _, _ in rows]
+        free = [s for s, in db.execute("SELECT seconds FROM free WHERE at > ? ORDER BY seconds",
+                                       (now - setting("gh_start_window_seconds"),))]
+        start, least = free[(len(free) - 1) // 2] if free else 0.0, setting("gh_run_seconds_least")
+        spent = [(e or now, min(max((e or now) - s - start, least if e else expected), most), r) for s, e, r, _, _ in rows]
         spent.sort(key=lambda x: x[0])
         for resource, points, seconds in (("core", "gh_limit_rest_points", None),
                                           ("graphql", "gh_limit_graphql_points", "gh_limit_graphql_run_seconds")):
@@ -240,6 +271,12 @@ class Line:
                 waits.append(_until([(at, n) for at, n, r in spent if r in ("", resource)], expected,
                                     setting(seconds) * part, minute, now))
         waits.append(_until([(at, n) for at, n, _ in spent], expected, setting("gh_limit_run_seconds") * part, minute, now))
+        most_quota = setting("gh_limit_graphql_hour") * part
+        if call.quota and call.quota + db.execute("SELECT TOTAL(quota) FROM calls WHERE started > ?", (now - hour,)).fetchone()[0] > most_quota:
+            waits.append(_until(db.execute("SELECT started, quota FROM calls WHERE quota > 0 AND started > ? ORDER BY started",
+                                           (now - hour,)).fetchall(), call.quota, most_quota, hour, now))
+        if call.write and (last := db.execute("SELECT MAX(started) FROM calls WHERE wrote = 1").fetchone()[0]):
+            waits.append(last + setting("gh_write_gap_seconds") * (1 + writes_ahead) - now)
         if call.content:
             made = [(s, 1) for s, in db.execute("SELECT started FROM calls WHERE content = 1 AND started > ? ORDER BY started",
                                                 (now - hour,))]
@@ -247,8 +284,6 @@ class Line:
             waits.append(_until([m for m in made if m[0] > now - minute], new,
                                 setting("gh_limit_content_minute") * part, minute, now))
             waits.append(_until(made, new, setting("gh_limit_content_hour") * part, hour, now))
-            if made:
-                waits.append(made[-1][0] + setting("gh_write_gap_seconds") * new - now)
         return max(waits)
 
     def take(self, call, deadline):
@@ -267,6 +302,16 @@ class Line:
     def done(self, ticket, refused=False):
         self._do(lambda db: db.execute("UPDATE calls SET ended = ?, refused = ? WHERE id = ? AND ended IS NULL",
                                        (self.clock(), int(refused), ticket)))
+
+    def free(self, seconds):
+        """A call that costs GitHub nothing ran this long: so long every call takes on this host before GitHub works on it.
+        GitHub limits the time it works, so the line takes this off the run time of the others."""
+        now = self.clock()
+
+        def note(db):
+            db.execute("DELETE FROM free WHERE at < ? OR at > ?", (now - setting("gh_start_window_seconds"), now))
+            db.execute("INSERT INTO free VALUES (?, ?)", (now, seconds))
+        self._do(note)
 
     def give_back(self, ticket):
         """The call never started: GitHub said stop while it waited."""

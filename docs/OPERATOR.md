@@ -770,23 +770,26 @@ gh_wait_max_seconds = 3600
 | `gh_limit_concurrent` | 100 | 1 to 10000 | calls | GitHub's limit: calls at once |
 | `gh_limit_rest_points` | 900 | 1 to 100000 | points | GitHub's limit: REST points a minute |
 | `gh_limit_graphql_points` | 2000 | 1 to 100000 | points | GitHub's limit: GraphQL points a minute |
-| `gh_limit_run_seconds` | 90 | 0.1 to 10000 | seconds | GitHub's limit: CPU time a minute, estimated from run time |
+| `gh_limit_run_seconds` | 90 | 0.1 to 10000 | seconds | GitHub's limit: CPU time a minute, estimated from run time less the start |
 | `gh_limit_graphql_run_seconds` | 60 | 0.1 to 10000 | seconds | GitHub's limit: the part of that for GraphQL |
 | `gh_limit_content_minute` | 80 | 1 to 100000 | calls | GitHub's limit: calls that create content, a minute |
 | `gh_limit_content_hour` | 500 | 1 to 100000 | calls | GitHub's limit: calls that create content, an hour |
+| `gh_limit_graphql_hour` | 5000 | 1 to 1000000 | points | GitHub's limit: GraphQL points an hour; gh shows no counter for them, so the line counts |
 | `gh_minute_seconds` | 60 | 0.5 to 3600 | seconds | length of GitHub's minute window |
 | `gh_hour_seconds` | 3600 | 1 to 86400 | seconds | length of GitHub's hour window |
 | `gh_points_read` | 1 | 0 to 100 | points | cost of a read |
 | `gh_points_write` | 5 | 0 to 100 | points | cost of a write |
 | `gh_points_lookup` | 2 | 0 to 100 | points | extra cost of a gh command that looks things up before it writes |
-| `gh_parallel` | 4 | 1 to 1000 | calls | calls this host runs at once |
+| `gh_parallel` | 10 | 1 to 1000 | calls | calls this host runs at once |
 | `gh_write_gap_seconds` | 1 | 0 to 60 | seconds | pause between two writes |
 | `gh_normal_part` | 0.85 | 0.01 to 1 | part | part of the host's share the chain's normal work may fill |
 | `gh_background_part` | 0.6 | 0.01 to 1 | part | part of the host's share background reads may fill |
 | `gh_normal_quota_floor` | 0.03 | 0 to 1 | part | hourly quota kept back from normal work |
 | `gh_background_quota_floor` | 0.1 | 0 to 1 | part | hourly quota kept back from background reads |
 | `gh_expected_seconds` | 0.5 | 0 to 60 | seconds | run time assumed for a call that has not ended |
+| `gh_run_seconds_least` | 0.1 | 0 to 60 | seconds | least run time counted for one call |
 | `gh_run_seconds_most` | 5 | 0.01 to 600 | seconds | most run time counted for one call; a long download uses little CPU |
+| `gh_start_window_seconds` | 600 | 1 to 86400 | seconds | how far back free calls tell how long a call takes before GitHub works on it |
 | `gh_poll_seconds` | 0.25 | 0.01 to 60 | seconds | how often a call in line looks again |
 | `gh_line_stale_seconds` | 30 | 1 to 3600 | seconds | a place in line not renewed for this long is dropped |
 | `gh_lock_seconds` | 60 | 0.01 to 3600 | seconds | longest wait for a file the processes share; then the call fails |

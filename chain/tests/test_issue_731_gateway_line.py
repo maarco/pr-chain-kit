@@ -70,14 +70,14 @@ class FakeGitHub(socketserver.ThreadingTCPServer):
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def admit(self, args):
-        now, write = time.monotonic(), args[1] not in ("view", "list")
+        now, write, content = time.monotonic(), args[1] not in ("view", "list"), args[1] == "comment"  # a label is no content
         with self.lock:
             points = 5 if write else 1
             self.rows = [r for r in self.rows if r["at"] > now - HOUR]
             minute = [r for r in self.rows if r["at"] > now - MINUTE]
             seen = {"concurrent": self.running + 1, "graphql": points + sum(r["points"] for r in minute),
-                    "content_minute": write + sum(r["write"] for r in minute),
-                    "content_hour": write + sum(r["write"] for r in self.rows)}
+                    "content_minute": content + sum(r["content"] for r in minute),
+                    "content_hour": content + sum(r["content"] for r in self.rows)}
             cpu = sum(r["cpu"] for r in minute)
             for k, v in seen.items():
                 self.peak[k] = max(self.peak.get(k, 0), v)
@@ -89,7 +89,7 @@ class FakeGitHub(socketserver.ThreadingTCPServer):
                 self.refused.append(over)
                 self.refused_at.append(now)
                 return None
-            row = {"at": now, "points": points, "write": write, "cpu": self.work}
+            row = {"at": now, "points": points, "write": write, "content": content, "cpu": self.work}
             self.rows.append(row)
             self.running += 1
             return row
