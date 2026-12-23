@@ -389,6 +389,7 @@ for engine in ("flow",):
         pc.__dict__.update(ORIG); pc.log = lambda m: None
         pc.CFG.land_mode, pc.DRY = "batch", False
         pc.sh = lambda *c, **k: ok_proc()
+        pc.review_thread_gate = lambda *a, **k: {"state": "clear"}
         info = dict(number=1, state="OPEN", files=[{"path": "x.py"}], author={"login": "owner"}, isCrossRepository=False,
                     headRefName="pr", title="t", body="")
         pc.pr_info = lambda n: info
