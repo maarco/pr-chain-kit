@@ -247,7 +247,7 @@ pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix
   --effort medium --parallelism 2 --review-rounds 2
 pr-chain report --export csv   # project spend, effort and outcome export
 pr-chain report --export markdown
-pr-chain doctor               # stale state, stray labels, loop down, temp usage; writes doctor.json
+pr-chain doctor               # stale state, stray labels, loop down, temp usage, a saved workflow that differs; writes doctor.json
 pr-chain permissions          # check the GitHub credential's permissions on the configured repo
 pr-chain clean 970            # remove leftover worktrees (never --force)
 pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3

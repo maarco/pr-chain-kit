@@ -5568,6 +5568,10 @@ def doctor():
     temp_warning = system_temp_warning()
     if temp_warning:
         rows.append(temp_warning)
+    differences = chain_engine.workflow_differences((config.SHARED_CONFIG or {}).get("workflow") or {})
+    if differences:
+        rows.append(dict(kind="workflow-differs", what="the saved workflow.json differs from this release: " + "; ".join(differences),
+                         action="none: change a limit in the file if it was not meant"))
     rows += [dict(kind="github-paused", what=line, action="none: the loop starts nothing until the pause ends")
              for line in github_lines() if "paused" in line]
     try:
