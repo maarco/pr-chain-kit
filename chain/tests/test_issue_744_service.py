@@ -30,13 +30,13 @@ class ServiceLife(unittest.TestCase):
         self.assertEqual(down.returncode, 1)
         self.assertIn("pr-chain gateway start", down.stdout)
         self.assertFalse(self.host.sock.parent.exists(), "looking must leave nothing behind")
-        self.assertIn(f"pid {self.pid()}" if self.started() and self.pid() else "", self.host.gateway("status").stdout)
+        self.assertIn("the gateway runs", self.started())
         first = self.pid()
         self.assertIn("already running", self.started())
         self.assertEqual(self.pid(), first)
         up = self.host.gateway("status")
         self.assertEqual(up.returncode, 0)
-        for text in (REPO, "status/blocked", str(self.host.sock), "pr-chain gateway install"):  # no environment for agents yet
+        for text in (f"pid {first}", REPO, "status/blocked", str(self.host.sock), "pr-chain gateway install"):  # no environment for agents yet
             self.assertIn(text, up.stdout)
         self.assertEqual(stat.S_IMODE((self.host.sock.parent / "log").stat().st_mode), 0o600)
         self.assertEqual(self.host.gateway("stop").returncode, 0)

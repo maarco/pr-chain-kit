@@ -14,6 +14,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import socket
 import socketserver
@@ -26,10 +27,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 import config
+import gh_line
 import github
 
 ROOT = Path(__file__).resolve().parents[1]
-START = "pr-chain gateway start"
+REQUIREMENTS = ROOT / "chain" / "gateway-requirements.txt"
+START, INSTALL = "pr-chain gateway start", "pr-chain gateway install"
 DOWN = f"The GitHub gateway is not running, so nothing was sent to GitHub. A person starts it with: {START}"
 AGENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 MOST_BYTES = 1 << 20  # of one request; the longest comment GitHub takes has 65,536 characters
@@ -37,6 +40,7 @@ AT_ONCE = 32  # requests carried out at once; the next ones wait, so many agents
 SECONDS_TO_ASK = 10  # for a request to arrive once its connection is open
 SECONDS_TO_START = 30
 SECONDS_TO_END = 10  # for calls that are out when the service is told to stop
+MOST_LOG = 5_000_000  # bytes; a longer log is put aside at the next start
 
 
 class Refused(Exception):
@@ -323,13 +327,12 @@ class Service(socketserver.ThreadingUnixStreamServer):
         log(f"a connection ended early: {type(sys.exception()).__name__}")
 
 
-def _folder():
+def _make_private(folder):
     """The service's own folder. Who can open the socket can use the token, so nobody else may look in."""
-    folder = github.private_dir(github.private_dir(github.state_dir()) / "gateway")
+    github.private_dir(github.private_dir(folder.parent) / folder.name)
     info = folder.lstat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise SystemExit(f"pr-chain gateway: {folder} must belong to you and be closed to everyone else")
-    return folder
 
 
 def _served():
@@ -347,6 +350,8 @@ def _served():
 
 def running(folder):
     """The process number of the service, or None. The service holds the lock as long as it lives."""
+    if not (folder / "lock").exists():
+        return None
     try:
         with github._locked(folder / "lock", most=0):
             return None
@@ -359,6 +364,7 @@ def running(folder):
 def run(folder):
     """The service itself, until it is told to stop."""
     served = _served()
+    _make_private(folder)
     try:
         with github._locked(folder / "lock", most=2):
             (folder / "pid").write_text(str(os.getpid()))
@@ -395,6 +401,9 @@ def start(folder):
         print(f"the gateway is already running (pid {pid})")
         return 0
     _served()  # what is wrong with the settings is said here, not in the log
+    _make_private(folder)
+    if (folder / "log").exists() and (folder / "log").stat().st_size > MOST_LOG:
+        os.replace(folder / "log", folder / "log.old")
     with open(folder / "log", "a", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
         service = subprocess.Popen([sys.executable, "-B", str(ROOT / "bin" / "pr-chain-gateway"), "run"],
                                    stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
@@ -412,10 +421,18 @@ def status(folder):
     if running(folder) is None:
         print(f"the gateway is not running; start it with: {START}")
         return 1
-    about = ask(folder / "sock", {"service": "status"}, 5)
+    try:
+        about = ask(folder / "sock", {"service": "status"}, 5)
+    except (OSError, ValueError) as exc:
+        print(f"the gateway does not answer ({exc}); its log is {folder / 'log'}")
+        return 1
     print(f"the gateway runs (pid {about['pid']}) since {time.strftime('%Y-%m-%d %H:%M', time.localtime(about['since']))}, "
           f"{about['busy']} requests at work\nsocket: {folder / 'sock'}\nrepositories: {', '.join(about['repos'])}\n"
           f"labels an agent may set: {', '.join(about['labels']) or 'none'}")
+    if about["kit"] != str(ROOT):
+        print(f"it runs another copy of the kit ({about['kit']}); stop and start it")
+    if not _installed(folder):
+        print(f"agents cannot reach it yet: its MCP server is missing or older than the kit; run: {INSTALL}")
     return 0
 
 
@@ -432,11 +449,82 @@ def stop(folder):
     return 0
 
 
+def _installed(folder):
+    with suppress(OSError):
+        return (folder / "venv" / "bin" / "python").exists() and (folder / "installed").read_text() == REQUIREMENTS.read_text()
+    return False
+
+
+def _drop(env):
+    if env.is_symlink():
+        env.unlink()
+    else:
+        shutil.rmtree(env, ignore_errors=True)
+
+
+def _agent_lines(folder):
+    """What an agent's MCP configuration needs. The `pr-chain` on PATH still fits after an update of the kit; when that one
+    is another copy, this Python runs this copy."""
+    command, args = sys.executable, ["-B", str(ROOT / "bin" / "pr-chain-gateway")]
+    if kit := shutil.which("pr-chain"):
+        with suppress(OSError, subprocess.TimeoutExpired):
+            if subprocess.run([kit, "path"], capture_output=True, text=True, timeout=30, check=False).stdout.strip() == str(ROOT):
+                command, args = os.path.abspath(kit), ["gateway"]
+    args += ["mcp", "--agent", "NAME", "--socket", str(folder / "sock")]
+    claude = json.dumps({"mcpServers": {"pr-chain-github": {"command": command, "args": args}}}, indent=2)
+    return f"""Give each agent a NAME of its own; its calls are counted under it. An agent that works on one pull request also gets
+"--only", "<number>" and can then write nowhere else.
+
+Claude Code, in .mcp.json:
+
+{claude}
+
+Codex, in config.toml (its own limit for a call is a minute, but a call can wait in line for longer):
+
+[mcp_servers.pr-chain-github]
+command = {json.dumps(command)}
+args = {json.dumps(args)}
+tool_timeout_sec = {int(gh_line.setting("gh_wait_max_seconds")) + 60}
+
+Then start the service with: {START}"""
+
+
+def install(folder):
+    """Make the MCP server's own environment, once per set of packages, and print what an agent needs."""
+    _make_private(folder)
+    env, python = folder / "venv", str(folder / "venv" / "bin" / "python")
+    if not _installed(folder):
+        (folder / "installed").unlink(missing_ok=True)
+        _drop(env)
+        print("making the environment of the MCP server ...", flush=True)
+        for argv in ([sys.executable, "-m", "venv", str(env)],
+                     # ready-made packages of exactly these versions: no other one, and no package's own code runs here
+                     [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-deps", "--only-binary", ":all:",
+                      "-r", str(REQUIREMENTS)],
+                     [python, "-c", "import mcp.server.lowlevel, mcp.server.stdio"]):
+            p = subprocess.run(argv, env=config.child_env(), capture_output=True, text=True, check=False)
+            if p.returncode:
+                _drop(env)
+                raise SystemExit("pr-chain gateway: the environment could not be made, and nothing else has changed:\n"
+                                 + github.scrub(p.stderr or p.stdout)[-1500:])
+        (folder / "installed").write_text(REQUIREMENTS.read_text())
+    print(_agent_lines(folder))
+    return 0
+
+
+def uninstall(folder):
+    stop(folder)
+    if folder.exists():
+        shutil.rmtree(folder)
+    print("the gateway is removed; take its lines out of your agents' MCP configuration too")
+    return 0
+
+
 def mcp(sock, agent, only):
     """Become the MCP server, which runs in the gateway's own environment. Reads no configuration: an agent has none."""
     python = Path(sock).parent / "venv" / "bin" / "python"
     if not python.exists():
-        raise SystemExit("pr-chain gateway: its environment is missing; a person makes it with: pr-chain gateway install")
+        raise SystemExit("pr-chain gateway: its environment is missing; a person makes it with: " + INSTALL)
     os.execv(python, [str(python), "-B", str(ROOT / "chain" / "gateway_mcp.py"), "--agent", agent, "--socket", str(sock),
                       *(["--only", str(only)] if only else [])])
 
@@ -445,9 +533,11 @@ def main(argv):
     ap = argparse.ArgumentParser(prog="pr-chain gateway", description="GitHub for agents: one service that holds the token, "
                                                                       "and an MCP server that hands an agent's calls to it")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    commands = {"start": start, "status": status, "stop": stop, "run": run}
-    for name, about in (("start", "start the service"), ("status", "say whether it runs and what it serves"),
-                        ("stop", "stop the service"), ("run", "run the service in this terminal")):
+    commands = {"install": install, "start": start, "status": status, "stop": stop, "uninstall": uninstall, "run": run}
+    for name, about in (("install", "make the MCP server's environment and print the lines an agent's configuration needs"),
+                        ("start", "start the service"), ("status", "say whether it runs and what it serves"),
+                        ("stop", "stop the service"), ("uninstall", "stop the service and remove all it made"),
+                        ("run", "run the service in this terminal")):
         sub.add_parser(name, help=about)
     server = sub.add_parser("mcp", help="the MCP server; an agent's configuration starts it")
     server.add_argument("--agent", required=True, help="the name the agent's calls are counted under")
@@ -456,4 +546,4 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.cmd == "mcp":
         return mcp(a.socket, a.agent, a.only)
-    return commands[a.cmd](_folder())
+    return commands[a.cmd](github.state_dir() / "gateway")
