@@ -884,21 +884,30 @@ def agent_run_count(pr):
         if not isinstance(row, dict):
             raise SystemExit("agent-run cap cannot read ledger: malformed row")
         rows.append(row)
-    machine_failed_stages = {
-        (str(row["pr"]), str(row["run_id"]), str(row["machine_stage"]))
-        for row in rows
-        if row.get("stage") == "machine-failure"
-        and row.get("pr") is not None
-        and row.get("run_id") is not None
-        and row.get("machine_stage") is not None
-    }
+    machine_failed_roles = set()
+    nodes = FLOW.get("nodes", {}) if isinstance(FLOW, dict) else {}
+    for row in rows:
+        if (
+            row.get("stage") != "machine-failure"
+            or row.get("pr") is None
+            or row.get("run_id") is None
+            or row.get("machine_stage") is None
+        ):
+            continue
+        machine_stage = str(row["machine_stage"])
+        node = nodes.get(machine_stage)
+        args = node.get("args") if isinstance(node, dict) else None
+        role = args.get("role") if isinstance(args, dict) else None
+        machine_failed_roles.add(
+            (str(row["pr"]), str(row["run_id"]), str(role or machine_stage))
+        )
     return sum(
         row.get("stage") == "agent"
         and str(row.get("pr")) == str(pr)
         and (
             row.get("run_id") is None
             or (str(row.get("pr")), str(row.get("run_id")), str(row.get("role")))
-            not in machine_failed_stages
+            not in machine_failed_roles
         )
         for row in rows
     )
