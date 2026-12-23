@@ -108,6 +108,50 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.assertEqual(result, "NEEDS-PERSON")
         self.assertRegex(state["needs_person_config_version"], r"^[0-9a-f]{64}$")
 
+    def test_failed_finalization_starts_stale_observation_immediately(self):
+        resource = ResourceIdentity(REPO, ResourceKind.PR, PR)
+        events = []
+
+        def fail_release(*_args, **_kwargs):
+            events.append("release")
+            raise RuntimeError("temporary finalization failure")
+
+        def observe_staleness(observed_resource):
+            events.append("observe")
+            self.assertEqual(observed_resource, resource)
+
+        authority = SimpleNamespace(
+            verify=Mock(return_value=True),
+            release=fail_release,
+            observe_staleness=observe_staleness,
+        )
+        owner = SimpleNamespace(
+            kind="pr",
+            number=PR,
+            resource=resource,
+            generation="failed-generation",
+            run_id="failed-run",
+            authority=authority,
+            supervisor=None,
+        )
+        pc = SimpleNamespace(DRY=False, log=Mock(), set_state=Mock(), ledger=Mock())
+        ctx = SimpleNamespace(
+            pc=pc,
+            shared=SimpleNamespace(owner=owner, config={}, verified=True),
+            why="needs a person",
+            node="agent_fix",
+        )
+
+        with patch.object(shared_steps, "_visibility", return_value=True), patch.object(
+            shared_steps, "_deactivate"
+        ):
+            result = shared_steps.finish(
+                ctx, "NEEDS-PERSON", {"group": "stopped", "means": "wait"}
+            )
+
+        self.assertEqual(result, "RECOVERY-RETRY")
+        self.assertEqual(events, ["release", "observe"])
+
     def test_configuration_park_waits_for_a_change_then_wakes(self):
         snapshot, saved_state = parked_snapshot()
         reason = "no escalation agent is set up"
