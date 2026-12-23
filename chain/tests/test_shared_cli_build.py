@@ -161,8 +161,7 @@ def transport(args):
                 raise SystemExit("fixture timed out waiting for the second controller")
             time.sleep(0.05)
     if barrier and isinstance(value, dict) and "confirmed checkpoint for issue #34" in value.get("body", ""):
-        match = re.search(r"checkpoint `([0-9a-f]{40})`", value["body"])
-        if match:
+        for match in re.finditer(r"checkpoint `([0-9a-f]{40})`", value["body"]):
             saved = subprocess.run(["git", "--git-dir", os.environ["FIXTURE_BARE"], "show",
                                     match[1] + ":working/pending.txt"], check=False, capture_output=True, text=True)
             if saved.returncode == 0 and saved.stdout == "scratch\n":
@@ -171,6 +170,7 @@ def transport(args):
                 deadline = time.monotonic() + 135
                 while not gate.with_suffix(".disconnect").exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
+                break
     if "-i" in args or "--include" in args:
         print("HTTP/1.1 200 OK\n")
     if "--slurp" in args:
