@@ -810,7 +810,7 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `price_table_max_age_seconds` | 86400 | 60 to 2592000 | seconds | age at which the board refreshes model prices |
 | `price_table_retry_seconds` | 3600 | 60 to 604800 | seconds | gap between price refresh tries |
 | `price_age_warning_days` | 30 | 1 to 3650 | days | age at which the board warns that prices are old |
-| `git_timeout_seconds` | 60 | 1 to 86400 | seconds | time limit for a git command of the shared state |
+| `git_timeout_seconds` | 60 | 1 to 86400 | seconds | time limit for local git commands that do not set their own |
 | `git_push_timeout_seconds` | 300 | 1 to 86400 | seconds | time limit for a git push |
 | `command_timeout_seconds` | 300 | 1 to 86400 | seconds | time limit for a command with no limit of its own |
 | `gh_call_timeout_seconds` | 300 | 1 to 86400 | seconds | time limit for a GitHub call with no limit of its own |
