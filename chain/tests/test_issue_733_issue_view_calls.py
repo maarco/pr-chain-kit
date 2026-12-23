@@ -26,13 +26,14 @@ class IssueViewCalls(unittest.TestCase):
         """Choose among five old "cannot reproduce" failures; return the eligible numbers and the `gh issue view` calls."""
         failed_at = time.time() - 10 * 24 * 3600
         stamp = "%Y-%m-%dT%H:%M:%SZ"
-        calls = []
+        calls, self.git_calls = [], []
 
         def gh_json(*args, **_kwargs):
             calls.append(args)
             return {"updatedAt": time.strftime(stamp, time.gmtime(failed_at - 60))}
 
-        def git(*_args, **_kwargs):
+        def git(*args, **_kwargs):
+            self.git_calls.append(args)
             return SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{pc.CFG.branch}\n")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,6 +65,13 @@ class IssueViewCalls(unittest.TestCase):
 
     def test_old_failures_cost_no_call_each(self):
         self.assertEqual(self.choose(), ([], []))
+
+    def test_old_failures_ask_for_the_base_branch_once_together(self):
+        """#731: every one of them compares its base with the branch; the answer is the same for the whole pass."""
+        pc._BASE_HEAD[:] = [0.0, ""]
+        with patch.object(pc.gh_line, "setting", side_effect=lambda name: 60 if name == "gh_shared_read_seconds" else 1):
+            self.assertEqual(self.choose(), ([], []))
+        self.assertEqual(len([args for args in self.git_calls if "ls-remote" in args]), 1)
 
     def test_an_issue_edited_after_its_failure_is_chosen_again(self):
         self.assertEqual(self.choose(edited=(3,)), ([3], []))
