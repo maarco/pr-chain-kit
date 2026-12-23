@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
 __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
-import config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
+import chain_steps, config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
 import shared_authority, shared_batch, shared_checkpoint, shared_steps  # noqa: E402,E401  a BATCH-READY PR is a shared claim
 fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
 config.SHARED_CONFIG["workflow"]["ownership_verification"]["wait_seconds"] = 0  # the origin is local: nothing to wait for
@@ -655,6 +655,82 @@ with section("no review required"):
     pc.batch_step(ARGS)
     check("no review required: the batch lands and both PRs end MERGED",
           ([p for p, _, _ in w.lands], st(1)["status"], st(2)["status"]), ([900], "MERGED", "MERGED"))
+
+with section("issue 734: member review threads go to the fixer before batch approval"):
+    w = World()
+    head = w.pr(1, {"f1.py": "1\n"})
+    landed, fixed_head = [], "f" * 40
+    pc.land = lambda *args, **kwargs: (landed.append(args), "APPROVED")[1]
+    pc.review_thread_gate = lambda *args, **kwargs: {"state": "changed", "head": fixed_head}
+    ctx = types.SimpleNamespace(
+        pc=pc, pr=1, head=head, reviewer="reviewer", counts={"land_laps": 1}, approved=None,
+        a=types.SimpleNamespace(land=True, fix_model="fix"),
+    )
+    outcome = chain_steps.land(ctx, {})
+    check("issue 734: a thread fix restarts review before approval",
+          (outcome, landed, ctx.head), ("threads_changed", [], fixed_head))
+
+with section("issue 734: bot comment arrives on a green open batch"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    h2 = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["checks"] = "SUCCESS"
+    thread = {"id": "PRRT_bot", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Fix the unsafe branch.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 900 else []
+    replies, resolved, fixed = [], [], []
+
+    def fix_member(pr, rnd, model, verdict, head, last_head, **kwargs):
+        fixed.append(pr)
+        new_head = w.push(pr, {"f1.py": "fixed\n"})
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("Fixed the unsafe branch.\nReview thread reply 1: Fixed in this commit.\nFIXED\n")
+        return new_head, "pushed"
+
+    pc.fix = fix_member
+    pc.reply_review_thread = lambda pr, thread_id, body: replies.append((pr, thread_id, body))
+    pc.resolve_review_thread = lambda pr, thread_id: resolved.append((pr, thread_id))
+    pc.batch_step(ARGS)
+    check("issue 734: comment file and line identify member #1",
+          (fixed, replies[0][:2] if replies else None, resolved), ([1], (900, "PRRT_bot"), [(900, "PRRT_bot")]))
+    check("issue 734: only the owner leaves; the other member is planned again",
+          (w.lands, w.batch().get("heads"), st(1).get("batch_strikes"), st(2).get("batch_strikes"), w.chains),
+          ([], {"2": h2}, None, None, [{"pr": 1, "seed": None, "approved": None, "from_gate": False}]))
+
+with section("issue 734: a person-authored batch thread stays unresolved"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    h2 = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["checks"] = "SUCCESS"
+    thread = {"id": "PRRT_person", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Please explain this change.",
+                                         "author": {"login": "reviewer", "__typename": "User"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 900 else []
+    replies, resolved = [], []
+
+    def answer_member(pr, rnd, model, verdict, head, last_head, **kwargs):
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change was needed.\nReview thread reply 1: The existing check already covers this case.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    pc.fix = answer_member
+    pc.reply_review_thread = lambda pr, thread_id, body: replies.append((pr, thread_id, body))
+    pc.resolve_review_thread = lambda pr, thread_id: resolved.append((pr, thread_id))
+    pc.batch_step(ARGS)
+    reasons = closes(w)
+    check("issue 734: a human comment gets a reply but is never resolved",
+          (replies[0][:2] if replies else None, resolved), ((900, "PRRT_person"), []))
+    check("issue 734: an unresolved human comment names its owner and stays out of the batch",
+          (w.lands, st(1)["status"], st(2).get("batch_strikes"), w.batch().get("heads"),
+           any("#1" in reason and "f1.py:1" in reason and "@reviewer" in reason for reason in reasons)),
+          ([], "NEEDS-PERSON", None, {"2": h2}, True))
 
 with section("withdrawn approval, dry run"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
