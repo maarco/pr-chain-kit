@@ -501,16 +501,13 @@ def run(cfg, work, *, ledger=None, dry_run=False, runner=None, claim_reader=None
         local_claim_reader=None, exclusion_reader=None):
     """Run the configured type-label job once, with one cross-process write budget."""
     result = _new_result(cfg)
-    if dry_run or _mode(cfg) != "act":
+    if dry_run:
         try:
             return _run_pass(cfg, ledger=ledger, dry_run=dry_run, runner=runner,
                              claim_reader=claim_reader, local_claim_reader=local_claim_reader,
                              exclusion_reader=exclusion_reader, result=result)
         except _RateLimited:
             result["status"] = "rate_limited"
-            if not dry_run:
-                _record(ledger, {"stage": "steward", "role": "steward", "job": _TYPE_JOB,
-                                 "status": "rate_limited"})
             return result
 
     with _pass_lock(work):
