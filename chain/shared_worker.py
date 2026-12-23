@@ -28,6 +28,11 @@ from pathlib import Path
 from typing import Self
 from urllib.parse import urlsplit
 
+if __package__:
+    from . import procs
+else:
+    import procs
+
 
 class WorkerIsolationError(RuntimeError):
     """The worker could not be started inside the required isolation boundary."""
@@ -1629,17 +1634,11 @@ def _cleanup_egress_proxy(spec) -> None:
 def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env: Mapping[str, str]) -> None:
     _docker_stop(runtime, name, env)
     if child.poll() is None:
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        procs.kill_group(child.pid, signal.SIGTERM)
         try:
             child.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            procs.kill_group(child.pid, signal.SIGKILL)
             try:
                 child.wait(timeout=3)
             except subprocess.TimeoutExpired:
