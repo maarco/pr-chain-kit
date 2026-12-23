@@ -296,11 +296,28 @@ class LoopTurns(unittest.TestCase):
         self.assertEqual(self.long_pass(fails_once), [12, "batch", 13, 14, "batch"])
 
     def test_a_pr_approved_during_the_pass_is_left_to_its_batch(self):
-        def approve_13(work, number):
-            if number == 12:
-                (work / "prs" / "13" / "STATE.json").write_text(json.dumps({"status": "BATCH-READY"}))
+        steps = pc.chain_engine.shared_steps
+        claim = types.SimpleNamespace(oid="c1", record=types.SimpleNamespace(
+            generation="g1", resource=types.SimpleNamespace(kind=types.SimpleNamespace(value="pr"), number=13)))
 
-        self.assertEqual(self.long_pass(lambda _order: None, approve_13), [12, "batch", 14, "batch"])
+        saved = types.SimpleNamespace(claim_snapshot=claim, manifest={"workflow_state": {"saved_state": {"status": "BATCH-READY"}}})
+
+        def taken(listed, land_mode="batch"):
+            ctx = types.SimpleNamespace(
+                pc=types.SimpleNamespace(CFG=types.SimpleNamespace(land_mode=land_mode)), external_entry="resume",
+                external_context={"resume_candidates": [(13, {"status": listed})]})
+            with (
+                patch.object(steps, "_record_value", side_effect=lambda _snapshot, name: {"wake_condition": "status:BATCH-READY"}.get(name)),
+                patch.object(steps, "_claim_lifecycle", return_value="waiting"), patch.object(steps, "_limit_park", return_value=False),
+                patch.object(steps, "_read_remote_checkpoint", return_value=saved),
+                patch.object(steps, "_clear_checkpoint_mismatch_reason"),
+                patch.object(steps, "_machine_park_wakes", return_value=None),
+            ):
+                return steps._wake_satisfied(ctx, {"kind": "pr", "number": 13}, claim)[1]
+
+        self.assertFalse(taken("WAITING-CI"), "a long pass took back a pull request that waits for its batch")
+        self.assertTrue(taken("BATCH-READY"), "the batch step's own pull requests stay reachable")
+        self.assertTrue(taken("WAITING-CI", land_mode="pr"))
 
     def test_resume_keeps_running_while_there_is_no_new_work(self):
         started = self.starts(2, lambda _: 60, auto_takes=20, built_nothing=True)

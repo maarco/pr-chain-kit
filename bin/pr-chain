@@ -5844,15 +5844,6 @@ def shared_resume_all(a, workers=None):
     a.land = True
     worker_limit = resume_worker_limit()
 
-    def approved_here(number):
-        try:
-            return json.loads(state_path(number).read_text()).get("status") == "BATCH-READY"
-        except (OSError, ValueError, AttributeError):
-            return False
-
-    # A long pass must not take back a PR that another process approves in the meantime: its batch could not land (#719).
-    approved_before = {number for number in by_number if approved_here(number)}
-
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
@@ -5863,9 +5854,6 @@ def shared_resume_all(a, workers=None):
             if slot is None:
                 return None
             if STOPFILE.exists():
-                return None
-            if CFG.land_mode == "batch" and number not in approved_before and approved_here(number):
-                log(f"#{number} not resumed: it was approved during this pass and waits for its batch")
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
