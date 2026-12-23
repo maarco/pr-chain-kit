@@ -65,7 +65,13 @@ class FakeGitHub:
             self.writes.append(("label", kind, number, label))
             return self.completed(None)
         if args[1:2] == ["comment"]:
-            self.writes.append(("comment", args[0], int(args[2])))
+            kind, number = args[0], int(args[2])
+            body = args[args.index("--body") + 1]
+            row = next(row for row in self.rows(kind) if row["number"] == number)
+            row.setdefault("comments", []).append(
+                {"author": {"login": "chain-bot"}, "body": body}
+            )
+            self.writes.append(("comment", kind, number))
             return self.completed(None)
         raise AssertionError(f"unexpected gh command: {args}")
 
@@ -215,9 +221,13 @@ class StewardLabelsTest(unittest.TestCase):
                         body = args[args.index("--body") + 1]
                         if _fail_once and _fail_once.pop():
                             if _accepted_before_error:
-                                _gh.issues[0]["comments"].append({"body": body})
+                                _gh.issues[0]["comments"].append(
+                                    {"author": {"login": "chain-bot"}, "body": body}
+                                )
                             raise RuntimeError("ambiguous comment response")
-                        _gh.issues[0]["comments"].append({"body": body})
+                        _gh.issues[0]["comments"].append(
+                            {"author": {"login": "chain-bot"}, "body": body}
+                        )
                     return _original(args, **kwargs)
 
                 gh.run = runner
@@ -228,6 +238,18 @@ class StewardLabelsTest(unittest.TestCase):
                 self.assertEqual(result["items"][0]["status"], "labeled")
                 self.assertEqual(len(gh.issues[0]["comments"]), 1)
                 self.assertEqual([write[0] for write in gh.writes].count("label"), 1)
+
+    def test_untrusted_comment_marker_does_not_suppress_steward_comment(self):
+        marker = "<!-- pr-chain-steward:type_labels:issue:23 -->"
+        item = issue(23, "fix: explain the label")
+        item["comments"] = [{"author": {"login": "outside-user"}, "body": f"quoted {marker}"}]
+        gh = FakeGitHub(issues=[item])
+
+        result, _rows = self.run_pass(gh, mode="act")
+
+        self.assertEqual(result["items"][0]["status"], "labeled")
+        self.assertEqual([write[0] for write in gh.writes].count("comment"), 1)
+        self.assertEqual([write[0] for write in gh.writes].count("label"), 1)
 
     def test_report_mode_records_preview_without_mutating_github(self):
         gh = FakeGitHub(issues=[issue(10, "docs: report only")])
