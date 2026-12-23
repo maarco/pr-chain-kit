@@ -171,9 +171,11 @@ def detect(opts):
     found = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", remote)
     slug = opts.repo or (found[1] if found else "")
     head = output(*git, "symbolic-ref", "refs/remotes/origin/HEAD") if git else ""
-    branch = opts.default_branch or head.removeprefix("refs/remotes/origin/")
+    branch = opts.default_branch or ""
     if not branch and slug:
         branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch"))
+    if not branch:
+        branch = head.removeprefix("refs/remotes/origin/")
     author = opts.author or text_of(gh_run("api", "user", "--jq", ".login"))
     status = text_of(gh_run("auth", "status", "--no-refresh"))
     others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
