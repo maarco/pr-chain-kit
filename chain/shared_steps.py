@@ -78,6 +78,7 @@ def init(ctx):
         pr=None,
         resume_status=None,
         candidate_pr=None,
+        candidate_prs=[],
         candidate_issue=None,
         issue_snapshot=None,
         pr_snapshot=None,
@@ -1400,14 +1401,23 @@ def _pr_is_candidate(ctx, pr):
         state = json.loads(st_path.read_text()) if st_path.exists() else {}
     except (OSError, ValueError):
         return False
+    status = state.get("status")
+    saved_head = state.get("head")
+    current_head = pr.get("headRefOid")
+    new_head_lift = (
+        status in ("STUCK", "POLICY-HOLD")
+        and isinstance(saved_head, str)
+        and bool(saved_head)
+        and isinstance(current_head, str)
+        and bool(current_head)
+        and saved_head != current_head
+    )
     # GitHub can reopen a PR at the same head. A local CLOSED record on the host
     # that saw its closure should agree with a fresh host when GitHub reports OPEN.
     if state.get("status") == "CLOSED" and pr.get("state") != "OPEN":
         return False
-    if state.get("operator_stopped") or state.get("status") in (
-        "STUCK",
-        "POLICY-HOLD",
-        "MERGED",
+    if state.get("operator_stopped") or (
+        status in ("STUCK", "POLICY-HOLD", "MERGED") and not new_head_lift
     ):
         return False
     if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
@@ -1720,7 +1730,9 @@ def _first_available(ctx, kind, rows):
             continue
         if snapshot and _claim_lifecycle(snapshot) == "waiting":
             if kind == "pr":
-                selected = {"kind": "pr", "number": row["number"], "requested": False}
+                selected = {
+                    "kind": "pr", "number": row["number"], "pr": row, "requested": False
+                }
                 if not _resting_claim_wake_satisfied(ctx, selected, snapshot):
                     continue
             elif not (
@@ -1770,7 +1782,9 @@ def preview_prs(pc):
             if snap and state not in ("ready", "stale"):
                 reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
             elif snap and _claim_lifecycle(snap) == "waiting":
-                selected = {"kind": "pr", "number": row["number"], "requested": False}
+                selected = {
+                    "kind": "pr", "number": row["number"], "pr": row, "requested": False
+                }
                 if not _resting_claim_wake_satisfied(ctx, selected, snap):
                     reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
         row.update(owner=reason, size=row["additions"] + row["deletions"],
@@ -1781,6 +1795,7 @@ def preview_prs(pc):
 def _choose(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
+    ctx.shared.candidate_prs = []
     if entry in ("run", "land"):
         number = requested.get("requested_pr", ctx.pr)
         return (
@@ -1811,6 +1826,7 @@ def _choose(ctx):
     order = _settings(ctx, "shared_pick_issue").get("priority_order", [f"priority/p{i}" for i in range(4)])
     issues = _open_issues(ctx) if prs or not ctx.pc.NO_BUILD.exists() else []
     _rank_open_prs(ctx, prs, issues, order)
+    ctx.shared.candidate_prs = prs
     selected_pr = _first_available(ctx, "pr", prs)
     ctx.shared.candidate_pr = selected_pr
     selected_issue = None
@@ -2092,6 +2108,31 @@ def _wake_satisfied(ctx, selected, snapshot):
         if wakes is not None:
             return True, wakes
     if (
+        status in ("POLICY-HOLD", "STUCK")
+        and condition == f"status:{status}"
+        and snapshot.record.resource.kind.value == "pr"
+    ):
+        saved_head = state.get("head")
+        if not isinstance(saved_head, str) or not saved_head:
+            return True, False
+        candidate = selected.get("pr")
+        current_head = (
+            candidate.get("headRefOid")
+            if isinstance(candidate, dict) and candidate.get("number") == selected.get("number")
+            else None
+        )
+        if not isinstance(current_head, str) or not current_head:
+            try:
+                info = ctx.pc.pr_info(selected["number"], fresh=True)
+                current_head = ctx.pc.branch_head(info)
+            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed head
+                return True, False
+        return True, (
+            isinstance(current_head, str)
+            and bool(current_head)
+            and current_head != saved_head
+        )
+    if (
         status == "RECOVERY-RETRY"
         and snapshot.record.resource.kind.value == "pr"
     ):
@@ -2205,7 +2246,7 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
-    wakes = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
+    wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )
@@ -2322,12 +2363,62 @@ def shared_select(ctx, args):
     snapshot = ctx.shared.pr_snapshot
     if status == "stale":
         return "stale"
+    skip_candidate = status == "unavailable"
+    if (
+        status == "ready"
+        and snapshot is not None
+        and _claim_lifecycle(snapshot) == "waiting"
+        and ctx.external_entry != "resume"
+        and not selected.get("requested")
+        and not _resting_claim_wake_satisfied(ctx, selected, snapshot)
+    ):
+        skip_candidate = True
     if status == "unavailable":
         if selected.get("requested"):
             return "error"
-        # Keep scanning: a held head is not a reason to skip another free PR.
-        ctx.shared.selected = None
-        return "none"
+    if skip_candidate and not selected.get("requested"):
+        # Reuse the ranked list and read ownership only for later candidates.
+        candidate_prs = getattr(ctx.shared, "candidate_prs", ())
+        next_index = next(
+            (
+                index + 1
+                for index, candidate in enumerate(candidate_prs)
+                if candidate["number"] == number
+            ),
+            len(candidate_prs),
+        )
+        for candidate in candidate_prs[next_index:]:
+            next_selected = {
+                "kind": "pr",
+                "number": candidate["number"],
+                "pr": candidate,
+                "requested": False,
+            }
+            ctx.shared.selected = next_selected
+            ctx.shared.candidate_pr = candidate
+            status = _route_candidate(ctx, "pr", candidate["number"])
+            snapshot = ctx.shared.pr_snapshot
+            if status == "unavailable":
+                continue
+            if status == "unresolved":
+                return "error"
+            if status == "stale":
+                return "stale"
+            if status != "ready":
+                return "error"
+            if (
+                snapshot is not None
+                and _claim_lifecycle(snapshot) == "waiting"
+                and ctx.external_entry != "resume"
+                and not _resting_claim_wake_satisfied(ctx, next_selected, snapshot)
+            ):
+                continue
+            selected = next_selected
+            number = candidate["number"]
+            break
+        else:
+            ctx.shared.selected = None
+            return "none"
     if status == "unresolved":
         return "error"
     if (
@@ -2549,6 +2640,8 @@ def _acquire(ctx, kind, number):
         "snapshot": snapshot,
         "fresh": True,
     }
+    if getattr(ctx, "why", "").endswith(" was claimed by another worker"):
+        ctx.why = ""
     return "acquired"
 
 
@@ -2603,6 +2696,52 @@ def shared_claim(ctx, args):
         ctx.why = f"shared claim failed: {str(exc)[:160]}"
         return "error"
     if result == "unavailable":
+        candidate_prs = getattr(ctx.shared, "candidate_prs", ())
+        if kind != "pr" or selected.get("requested") or ctx.external_entry == "resume" or not candidate_prs:
+            return result
+        next_index = next(
+            (
+                index + 1
+                for index, candidate in enumerate(candidate_prs)
+                if candidate["number"] == number
+            ),
+            len(candidate_prs),
+        )
+        for candidate in candidate_prs[next_index:]:
+            next_selected = {
+                "kind": "pr",
+                "number": candidate["number"],
+                "pr": candidate,
+                "requested": False,
+            }
+            ctx.shared.selected = next_selected
+            ctx.shared.candidate_pr = candidate
+            status = _route_candidate(ctx, "pr", candidate["number"])
+            snapshot = ctx.shared.pr_snapshot
+            if status == "unavailable":
+                continue
+            if status == "unresolved":
+                return "error"
+            if status == "stale":
+                return "stale"
+            if status != "ready":
+                return "error"
+            if (
+                snapshot is not None
+                and _claim_lifecycle(snapshot) == "waiting"
+                and not _resting_claim_wake_satisfied(ctx, next_selected, snapshot)
+            ):
+                continue
+            try:
+                result = _acquire(ctx, "pr", candidate["number"])
+            except Exception as exc:  # noqa: BLE001 -- claim storage and transport failures become an explicit error outcome
+                ctx.why = f"shared claim failed: {str(exc)[:160]}"
+                return "error"
+            if result == "unavailable":
+                continue
+            if result != "acquired":
+                return "error"
+            return "pr_acquired"
         return result
     if result != "acquired":
         return "error"

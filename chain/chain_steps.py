@@ -650,6 +650,7 @@ def agent_land_cover(ctx, args):
     g, gp, covered, how = pc.cover_moved_head(pr, ctx.a, ctx.head, f"land{tries}", ctx.first_head)
     if g == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.cur, f"the remote fetch of {ctx.cur[:8]} failed before the addendum")
+    ctx.cur = covered or ctx.cur  # the audit folds main in when it moved again, so it can judge a newer head than land_try saw (#652)
     ctx.how, ctx.gp = how, gp
     if g in ("BEHIND", "CONFLICT") and tries < pc.DRIFT_TRIES:
         return "retry"  # main moved again before the reviewer could start: fold again; head stays the audited one

@@ -7,6 +7,8 @@ merging {{BASE_BRANCH}}. The old verdict carries over only if both are true:
 (b) nothing {{BASE_BRANCH}} brought in since {{OLD_BASE}} touches what the PR changes or relies on.
 
 Pinned head: {{HEAD}}   Current {{BASE_BRANCH}}: {{MAIN}}   Worktree at the head: {{WT}}   PR text: {{DIR}}/pr.md
+{{CI_EVIDENCE}}
+Required CI gate policy: Flag any change that makes a required check accept more results than before, or removes or skips a required test job, as P1 unless the linked issue explicitly asks for that exact change. Cancelled, skipped, or missing required test jobs are not successful results.
 Work only inside {{DIR}}. {{CALLS_RULE}} Pipe long output through `tail -40`. Put `HOME={{SCRATCH_HOME}}` in front of any python/node command.
 
 1. `git -C {{WT}} log --oneline {{OLD}}..{{HEAD}}`: every commit must be a merge of {{BASE_BRANCH}}, one of {{BASE_BRANCH}}'s own commits, or a commit that only
