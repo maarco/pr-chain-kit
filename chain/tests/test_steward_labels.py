@@ -378,7 +378,7 @@ class StewardLabelsTest(unittest.TestCase):
                     local_claim_reader=lambda *_: False,
                     exclusion_reader=lambda *_: False,
                 )
-            except Exception as exc:
+            except (AssertionError, RuntimeError, ValueError) as exc:
                 errors.append(exc)
 
         workers = [threading.Thread(target=run_pass) for _ in range(2)]
