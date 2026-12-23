@@ -458,26 +458,33 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                     status = "would_label"
                 elif mode == "report":
                     status = "report"
-                elif settings["max_writes_per_pass"] - result["writes"] < 2:
-                    status = "skip_write_cap"
                 else:
                     prefix, label = item["prefix"], item["label"]
-                    writes_before = result["writes"]
-                    try:
+                    remaining = settings["max_writes_per_pass"] - result["writes"]
+                    if remaining < 1:
+                        status = "skip_write_cap"
+                    else:
                         marker = _steward_comment_marker(kind, number)
-                        if not _has_steward_comment(current, marker):
-                            gh("comment", [kind, "comment", str(number), "--body",
-                                           f"Steward identified `{label}` from the `{prefix}:` title prefix. {marker}",
-                                           *repo_arg])
-                            result["writes"] += 1
-                        gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
-                        result["writes"] += 1
-                        status = "labeled"
-                    except Exception:
-                        if result["writes"] > writes_before:
-                            _record(ledger, _ledger_row(kind, number, "partial_write", prefix=prefix,
-                                                        label=label, title=current.get("title", "")))
-                        raise
+                        has_comment = _has_steward_comment(current, marker)
+                        writes_needed = 1 if has_comment else 2
+                        if remaining < writes_needed:
+                            status = "skip_write_cap"
+                        else:
+                            writes_before = result["writes"]
+                            try:
+                                if not has_comment:
+                                    gh("comment", [kind, "comment", str(number), "--body",
+                                                   f"Steward identified `{label}` from the `{prefix}:` title prefix. {marker}",
+                                                   *repo_arg])
+                                    result["writes"] += 1
+                                gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
+                                result["writes"] += 1
+                                status = "labeled"
+                            except Exception:
+                                if result["writes"] > writes_before:
+                                    _record(ledger, _ledger_row(kind, number, "partial_write", prefix=prefix,
+                                                                label=label, title=current.get("title", "")))
+                                raise
 
         item["status"] = status
         if not dry_run:
