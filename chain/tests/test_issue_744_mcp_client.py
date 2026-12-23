@@ -59,6 +59,16 @@ class McpClient(unittest.TestCase):
         self.assertIn("someone/else", other.content[0].text)
         self.assertEqual(self.github.calls, [])
 
+    def test_it_reads_an_issue_and_writes_a_comment_and_both_show_under_the_agent_s_name(self):
+        async def work(client):
+            return (await client.call_tool("read_issue", {"number": 7}), await client.call_tool("add_comment", {"number": 7, "body": "Hi"}),
+                    await client.call_tool("add_comment", {"number": 8, "body": "Elsewhere"}))
+        read, wrote, elsewhere = self.talk(work, "--only", "7", agent="fixer-7")
+        self.assertFalse(read.is_error or wrote.is_error)
+        self.assertTrue(elsewhere.is_error)
+        self.assertEqual([c["body"] for c in self.github.comments[7]][1:], ["<!-- agent-note -->\nHi"])
+        self.assertIn("agent fixer-7: last hour add_comment 1, read_issue 1", self.host.run("pr-chain", "status").stdout)
+
     def test_a_service_that_is_down_is_named_with_the_command_that_starts_it(self):
         self.assertEqual(self.host.gateway("stop").returncode, 0)
 
