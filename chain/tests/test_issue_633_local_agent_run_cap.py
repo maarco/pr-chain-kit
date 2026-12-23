@@ -1,4 +1,5 @@
 """Local workflow runs still identify only the agent invocation that machine-failed (#633)."""
+import importlib
 import importlib.machinery
 import importlib.util
 import json
@@ -8,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain/tests"))
-import fixture_config  # noqa: E402,I001
+fixture_config = importlib.import_module("fixture_config")
 
 os.environ.update(
     PR_CHAIN_CONFIG=fixture_config.path(),
