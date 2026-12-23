@@ -109,8 +109,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    of calling a fixer (`main_flake_rerun`). Missing or pending required checks keep the PR in `WAITING-CI`;
    after `ci_wait_max_minutes` the reason asks an operator to inspect CI and frees the focus slot for other work.
    Resume keeps checking without launching a fixer merely because time passed.
-2. REVIEW (read-only, clean copy at the exact head). Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
-3. FAIL → FIX (new agent, red-first, commits locally; the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
+2. REVIEW (read-only, clean copy at the exact head). Its brief includes the configured required checks and the CI results and run IDs reported for that head. Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
+3. FAIL → FIX (new agent, red-first, commits locally; its brief includes the same head-pinned CI evidence, then the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
    When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
    the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
    content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
@@ -200,8 +200,8 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
 | `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it on the next scheduled lap with fresh per-run counters, once GitHub's issue timeline shows the label removed after the park (a park whose label never landed, or whose timeline cannot be read, stays parked). A cap park also needs runs under the cap: Allow More Runs gives that. A park whose reason names a missing capability or configuration is reconsidered after that configuration or the chain version changes. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
-| `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the chain does not retry it, and removing `chain/needs-person` does not restart it |
-| `BATCH-READY` | approved at the audited head; batch mode waits for batch landing | `resume` lands it in a batch PR in batch mode. In PR mode, it rechecks the head and approval, then resumes the chain; a moved head starts a fresh chain, and withdrawn approval waits for a person |
+| `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the saved head stays parked even if `chain/needs-person` is removed, and a new head makes it eligible for another pick |
+| `BATCH-READY` | approved at the audited head; batch mode waits for batch landing | In batch mode, `resume` plans it into a batch PR; a moved head or main conflict starts a fresh chain at the current head first. In PR mode, it rechecks the head and approval, then resumes the chain; a moved head starts a fresh chain, and withdrawn approval waits for a person |
 | `WAITING-CI` | everything passed, required checks still running; the slot is free | nothing: `resume` lands it when CI is green |
 | `CI-TIMEOUT` / `CI-RED` | required checks did not go green (a base flake was already rerun once) | nothing: the loop runs it again (3 per head); red required checks go to the fixer before any review |
 | `STACK-DOWN` | the scratch UI stack did not start, the UI reviewer answered `STACK-BROKEN`, or no `[ui] stack_script` is configured | the loop retries (3 per head); with no `[ui] stack_script` it does not retry until one is configured. `BUILD-FAILED` is a state of an issue, not a PR: see [Failed and Blocked Issue Builds](#failed-and-blocked-issue-builds) |
@@ -255,7 +255,7 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
-For `resume`, `--count N` limits the number of eligible PRs resumed per pass. `--count 0` skips resume work.
+`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
@@ -320,10 +320,12 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   needs at least three usable samples per stage or the total is shown as unknown. Effort scales recorded tokens,
   dollars and time by 0.75 (low), 1.0 (medium) or 1.5 (high). Parallelism changes elapsed time only. It is a
   planning estimate, not a charge or a live query of issue state.
-- Stages with a model setting: review, fix, gate, ui, build, scout, redesign (rewrites a PR stuck on one class of finding), escalate (continue or park at the run cap) and addendum (checks a head moved only by merging main). No agent picks its model any other way.
-- Model for a stage: CLI flag > env `PR_CHAIN_<ROLE>_MODEL` > the models file (`[paths] models_file`, env `PR_CHAIN_MODELS_FILE`; `pr-chain init` copies the kit's to `~/.config/pr-chain/`) > built-in default. The shipped `chain/models.json` uses Claude CLI commands (Sonnet for work stages, Opus for the gate).
-  A `cmd:<name>` value runs the full command stored under that name in `chain/commands.json` (must
-  contain `<brief.md>`; editable on the board /config page; profiles in `profiles.json`). Both sit beside the models file.
+- Each of the nine roles has a model setting. The `escalate` role judges fixer disputes and decides whether to allow more runs.
+  The other roles are `review`, `fix`, `gate`, `ui`, `build`, `scout`, `redesign` and `addendum`.
+- The CLI checks the stage flag first, then `PR_CHAIN_<ROLE>_MODEL`, then `role_models` in the manifest's models file,
+  then the built-in default. Run `pr-chain models` with the loop's configuration to see the defaults and their sources.
+  A `cmd:<name>` value selects an entry in `commands` in the same file. The command must contain `<brief.md>`.
+  The board's Config page edits the stage settings, commands and profiles.
 - The board's provider catalog in `providers.json` records subscription or per-token billing, per-model prices,
   and quota fallback order. A stage provider change checks the configured command with the executable's local `--version` and `--help` output, without sending a model request.
   A quota error can advance to the next configured provider; ordinary errors do not. Missing or old prices are
@@ -384,14 +386,14 @@ On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also r
 For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
 
 To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.
-On restart, the controller keeps a valid persisted stale-observation clock. It discards malformed, non-finite, out-of-order, or deadlines that do not match the configured stale interval and starts the interval again.
+Release and parking retry a heartbeat from the same run. If finalization still fails while its claim remains active, the controller starts the persisted stale-observation clock immediately. On restart, it keeps a valid persisted clock and discards malformed, non-finite, out-of-order, or deadlines that do not match the configured stale interval.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
 If another worker claims a PR after an automatic worker selects it, that worker checks later rows from the same priority-ranked list before ending its turn.
 
 After a refused landing (`LAND-STOPPED`), the controller records GitHub's last PR update time on the parked claim after posting its final checkpoint. Another host can retry the same head after a later PR update while the per-head landing budget allows it. A changed head goes back through review. Older remote claims without the timestamp can still wake on a changed head.
 
-Controllers can have different checkout, worktree, Python, and GitHub CLI locations. Checkpoint recovery verifies the repository, issue or PR, run and saved contents. Models, prompts, required checks and other settings never block a resume; the current settings apply to everything that runs after it. `pr-chain adopt-checkpoint issue N` or `pr N` is only needed on releases before this change. The scheduler checks whether its runner is available before taking work. A missing runner leaves the job available to another controller.
+Controllers can have different checkout, worktree, Python, and GitHub CLI locations. Checkpoint recovery verifies the repository, issue or PR, run and saved contents. Models, prompt changes (including added, removed or renamed templates), required checks and other settings never block a resume; current settings apply to subsequent stages. `pr-chain adopt-checkpoint issue N` or `pr N` is only needed on releases before this change. The scheduler checks whether its runner is available before taking work. A missing runner leaves the job available to another controller.
 
 Every key `pr-chain.toml` is read for (`chain/config.py`). Relative paths resolve next to the config file when
 they exist there, else under the kit. `chain/tests/test_docs_coverage.py` fails when a key or section the code reads
@@ -629,7 +631,7 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
 - Ours only: PRs whose author is not in `[accounts] authors` are never touched (`NOT-OURS`).
 - One chain per PR (`<work>/locks/<pr>`) and one file-locked claim per PR. Every other command, `issue` and `scout` included, shares the `ops` lock. Each `auto` process holds its own `auto-<pid>` lock and each `resume` process its own `resume-<pid>` lock, so several can run at once.
 - Agent timeout defaults to 60 minutes. On timeout the agent's whole process group is stopped. Set `[limits] agent_timeout_minutes = -1` to disable it.
-- A PR can use at most `limits.max_agent_runs_per_pr` agent runs across all chain runs and heads (24 by default). When the cap is reached, one escalation agent (the gate model) reads the PR's verdicts, folds and runs and decides: `CONTINUE` when reviewers keep finding new real problems or the runs went to main conflicts, host failures or flaky tests, which records an `agent-runs-granted` row (`by: escalation-agent`) for another `max_agent_runs_per_pr` runs; `ESCALATE` when the same finding keeps coming back or the PR needs a person's decision, which stops it at `NEEDS-PERSON` with the agent's reason. It never grants past `limits.agent_runs_ceiling` (48 by default); there the PR waits on a person. Override it for every PR in `pr-chain.toml` under `[limits]`. To let one capped PR continue, open it on the board's `/prs` page and use **Allow More Runs**: the board records an `agent-runs-granted` ledger row with that PR's new cap (runs used plus 6, 12 or 24) and removes `chain/needs-person`, so the next lap takes it again and stops it at the new cap.
+- A PR can use at most `limits.max_agent_runs_per_pr` agent runs across all chain runs and heads (24 by default). At the cap, the model configured for the `escalate` role reads the PR's verdicts, folds and runs and decides: `CONTINUE` when reviewers keep finding new real problems or the runs went to main conflicts, host failures or flaky tests, which records an `agent-runs-granted` row (`by: escalation-agent`) for another `max_agent_runs_per_pr` runs; `ESCALATE` when the same finding keeps coming back or the PR needs a person's decision, which stops it at `NEEDS-PERSON` with the agent's reason. It never grants past `limits.agent_runs_ceiling` (48 by default); there the PR waits on a person. Override it for every PR in `pr-chain.toml` under `[limits]`. To let one capped PR continue, open it on the board's `/prs` page and use **Allow More Runs**: the board records an `agent-runs-granted` ledger row with that PR's new cap (runs used plus 6, 12 or 24) and removes `chain/needs-person`, so the next lap takes it again and stops it at the new cap.
 - When a fixer disputes findings the chain wrote itself (tests red after merging main, red CI, a conflict, the merge gates) instead of changing code, the same escalation agent reads the findings, the fixer's evidence and the PR's history (`chain/prompts/escalate-dispute.md`). `CONTINUE` (a flaky test, a host failure, a failure outside the PR) runs the next round with the fixer's evidence; `ESCALATE` stops it at `NEEDS-PERSON` with the agent's reason. Each decision is an `escalation` ledger row with `kind: dispute`.
 - The `agent_calls` budgets in `flow.json` are instructions in agent prompts, not enforced call counters. For these budgets and the agent timeout, use `-1` for unlimited or a nonnegative number; other negative and non-finite values are rejected. `CHAIN_AGENT_TIMEOUT` overrides the timeout in seconds and follows the same rule.
 - Daily agent-token limiting defaults off in the template; `pr-chain init` enables a 500,000-token daily cap for new configs. Set `[limits] daily_token_cap = -1` to disable it; other negative values are rejected. The cap uses agent result usage recorded in the work ledger; if today's usage is absent or unreadable while the cap is enabled, the chain stops before starting another agent. An already-running agent may finish above the cap.
@@ -702,16 +704,16 @@ The loop does not pick a `BUILD-FAILED` or `BLOCKED` issue again, with one excep
 issue by hand, fix or clarify what the reason names, then run `pr-chain issue <N>`. Issue building must be on
 (no `NO-BUILD` file in the work folder).
 
-The loop can pick a `BUILD-FAILED` issue again by itself only when all of these hold:
+The loop can pick a `BUILD-FAILED` issue again by itself when all of these hold:
 
-- The recorded reason starts with `builder said: blocked cannot reproduce` or `main CI incomplete:` (case is ignored).
 - The issue has been reconsidered fewer than 2 times.
 - At least 15 minutes have passed since the failure.
-- One of the following is true:
-  - The issue title or body changed since the build. This needs the text fingerprint that the build saved. A cannot-reproduce failure saved without a fingerprint also qualifies when GitHub reports an issue update after the failure.
-  - The reason is `cannot reproduce`, the default branch moved since the build, and the issue is an unedited generated
-    main-red report whose failed run is explained by cancelled jobs while CI passed on the current head of the default
-    branch. A failure recorded without a text fingerprint qualifies this way only within 24 hours of the failure.
+- The issue title or body changed since the build. A legacy failure without a text fingerprint also qualifies when
+  GitHub reports any issue update after the failure.
+
+A `cannot reproduce` failure also qualifies when the default branch moved and the issue is an unedited generated
+main-red report whose failed run is explained by cancelled jobs while CI passed on the current default-branch head.
+For a failure without a text fingerprint, this base-change path is available only within 24 hours of the failure.
 
 Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching
 claim must also be confirmed before waking.
@@ -722,7 +724,7 @@ For an unchanged generated main-red report, the builder checks the linked same-r
 
 A builder that exits quickly without a report or commits is recorded as `BUILD-ERROR` when it fails to start. The issue becomes eligible for selection again after a 15-minute cooldown. Errors before any agent tool call are treated the same way.
 
-An unreproduced build can be reconsidered twice after a 15-minute cooldown when the issue title or body changes. Legacy states without a text fingerprint can also wake when GitHub reports an issue update after the recorded failure time; unchanged legacy issues stay parked. A base change alone qualifies only for a generated main-red report whose current-base CI and cancelled-job evidence confirm the report is incomplete. Legacy states without a text fingerprint qualify for that base-change path only within 24 hours of the failure. Other failures stay parked. Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching claim must also be confirmed before waking. Use `pr-chain issue N` for an explicit retry after addressing another failure.
+Any failed issue build can be reconsidered twice after a 15-minute cooldown when the issue title or body changes. Legacy states without a text fingerprint can wake on any GitHub issue update after the recorded failure time. A base change alone qualifies only for a generated main-red report whose current-base CI and cancelled-job evidence confirm the report is incomplete. Legacy states without a text fingerprint qualify for that base-change path only within 24 hours of the failure. Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching claim must also be confirmed before waking. Use `pr-chain issue N` for an explicit retry after addressing another failure.
 
 For an unchanged generated main-red report, the builder checks the linked same-repository Actions run and commit, and requires a successful push run for the current base. If the failed `ci/tests` aggregate is explained solely by a job cancelled before runner assignment, it records `BUILD-FAILED` with both run links and leaves the issue open. The cancellation reason itself remains unknown. Changed issue text can wake the report after the cooldown, within the same retry cap. Failed test jobs, incomplete job data, other cancellations and mismatched runs retain the normal review and build path.
 
