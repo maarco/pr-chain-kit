@@ -781,10 +781,38 @@ def wait_ci(ctx, args):
     return "green"
 
 
+def _review_thread_outcome(ctx, result):
+    """Route review-thread fixes before approval; any code push must take a fresh full review."""
+    state = result.get("state")
+    if state == "changed":
+        ctx.head = ctx.first_head = result["head"]
+        ctx.approved = None
+        info = ctx.pc.pr_info(ctx.pr)
+        ctx.ui = any(ctx.pc.UI_RE.search(f["path"]) for f in info.get("files") or [])
+        ctx.need_ui = ctx.ui and not getattr(ctx.a, "vision_ok", False)
+        ctx.pc.set_state(ctx.pr, status="running", head=ctx.head, gate_head="", reviewer="")
+        ctx.pc.log(f"#{ctx.pr} a review-thread fixer pushed code; rerunning review at {ctx.head[:8]}")
+        return "threads_changed"
+    if state == "needs-person":
+        ctx.why = result.get("details") or "a person-authored review thread still needs resolution"
+        return "threads_needs_person"
+    if state == "blocked":
+        ctx.why = result.get("details") or "review threads could not be processed"
+        return "threads_failed"
+    return None
+
+
 def land(ctx, args):
     pc, pr, tries = ctx.pc, ctx.pr, ctx.counts["land_laps"]
     batch = pc.CFG.land_mode == "batch"
-    r = pc.land(pr, ctx.head, ctx.reviewer, approve_only=True) if batch else pc.land(pr, ctx.head, ctx.reviewer)
+    r = ""
+    for _ in range(2):  # one fresh check handles a thread posted between the first check and the merge attempt
+        thread_result = pc.review_thread_gate(pr, _model(ctx, {"role": "fix"}), f"land{tries}")
+        if outcome := _review_thread_outcome(ctx, thread_result):
+            return outcome
+        r = pc.land(pr, ctx.head, ctx.reviewer, approve_only=True) if batch else pc.land(pr, ctx.head, ctx.reviewer)
+        if not r.startswith("LAND-FAILED: unresolved review comment"):
+            break
     if r == "APPROVED":
         pc.set_state(pr, gate_head=ctx.head, reviewer=ctx.reviewer)
         ctx.why = f"approved at {ctx.head[:8]}; waits for a merge-flow batch"

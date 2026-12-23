@@ -66,7 +66,7 @@ import tempfile
 import threading
 import time
 import uuid
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
@@ -804,6 +804,192 @@ def gh_json(*args):
             if wait is None or not GH_TRANSIENT.search(str(e)):
                 raise
             time.sleep(wait)
+
+
+def conversation_resolution_required(branch):
+    """Whether any active GitHub branch rule requires resolved review conversations for this base."""
+    rules = gh_json("api", f"repos/{REPO}/rules/branches/{quote(str(branch), safe='')}")
+    if not isinstance(rules, list):
+        raise RuntimeError("GitHub did not return active branch rules")
+    return any(rule.get("type") == "pull_request"
+               and isinstance(rule.get("parameters"), dict)
+               and rule["parameters"].get("required_review_thread_resolution") is True
+               for rule in rules if isinstance(rule, dict))
+
+
+def review_threads(pr):
+    """Every unresolved review thread with its path, line, and comment authors; malformed pagination fails closed."""
+    owner, name = REPO.split("/", 1)
+    query = (
+        "query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { "
+        "repository(owner: $owner, name: $name) { pullRequest(number: $pr) { "
+        "reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { "
+        "id isResolved path line originalLine comments(first: 100) { "
+        "pageInfo { hasNextPage } nodes { body author { login __typename } } } } } } } }"
+    )
+    found, cursor, seen = [], None, set()
+    for _ in range(100):
+        args = ["api", "graphql", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"pr={pr}"]
+        if cursor:
+            args += ["-f", f"cursor={cursor}"]
+        result = gh_json(*args, "-f", f"query={query}")
+        try:
+            connection = result["data"]["repository"]["pullRequest"]["reviewThreads"]
+            nodes, page = connection["nodes"], connection["pageInfo"]
+        except (KeyError, TypeError) as exc:
+            raise RuntimeError(f"GitHub did not return review threads for PR #{pr}") from exc
+        if not isinstance(nodes, list) or not isinstance(page, dict) or type(page.get("hasNextPage")) is not bool:
+            raise RuntimeError(f"GitHub returned invalid review-thread pagination for PR #{pr}")
+        for thread in nodes:
+            if (not isinstance(thread, dict) or not isinstance(thread.get("id"), str) or not thread["id"]
+                    or type(thread.get("isResolved")) is not bool):
+                raise RuntimeError(f"GitHub returned an invalid review thread for PR #{pr}")
+            comments = thread.get("comments") or {}
+            comment_page = comments.get("pageInfo") if isinstance(comments, dict) else None
+            comment_nodes = comments.get("nodes") if isinstance(comments, dict) else None
+            if (not isinstance(comments, dict) or not isinstance(comment_page, dict)
+                    or type(comment_page.get("hasNextPage")) is not bool or not isinstance(comment_nodes, list)):
+                raise RuntimeError(f"GitHub returned invalid review-thread comments for PR #{pr}")
+            thread["commentsComplete"] = not comment_page["hasNextPage"]
+            thread["comments"] = comment_nodes
+            if not thread["isResolved"]:
+                found.append(thread)
+        if not page.get("hasNextPage"):
+            return found
+        cursor = page.get("endCursor")
+        if not cursor or cursor in seen:
+            raise RuntimeError(f"reviewThreads pagination did not advance for PR #{pr}")
+        seen.add(cursor)
+    raise RuntimeError(f"reviewThreads pagination exceeded 100 pages for PR #{pr}")
+
+
+def review_thread_comments(thread):
+    """The comments in a GraphQL thread, accepting both the API connection and the normalized test shape."""
+    comments = thread.get("comments") or []
+    return comments.get("nodes") or [] if isinstance(comments, dict) else comments
+
+
+def review_thread_author(thread):
+    authors = sorted({str((comment.get("author") or {}).get("login") or "unknown")
+                      for comment in review_thread_comments(thread) if isinstance(comment, dict)})
+    return ", ".join(f"@{author}" for author in authors) or "@unknown"
+
+
+def review_thread_location(thread):
+    path = str(thread.get("path") or "unknown file").replace("\n", " ")[:160]
+    line = thread.get("line") or thread.get("originalLine") or "unknown line"
+    return f"{path}:{line}"
+
+
+def review_thread_description(pr, thread, member=None):
+    owner = f" for member #{member}" if member is not None else ""
+    return (f"unresolved review comment on PR #{pr}{owner} at {review_thread_location(thread)} "
+            f"by {review_thread_author(thread)}")
+
+
+def reply_review_thread(pr, thread_id, body):
+    """Reply in a review thread, failing if GitHub does not confirm the new comment."""
+    query = ("mutation($threadId: ID!, $body: String!) { addPullRequestReviewThreadReply(input: "
+             "{pullRequestReviewThreadId: $threadId, body: $body}) { comment { id } } }")
+    result = gh_json("api", "graphql", "-f", f"threadId={thread_id}", "-f", f"body={body}", "-f", f"query={query}")
+    try:
+        return bool(result["data"]["addPullRequestReviewThreadReply"]["comment"]["id"])
+    except (KeyError, TypeError) as exc:
+        raise RuntimeError(f"GitHub did not confirm a reply on PR #{pr}") from exc
+
+
+def resolve_review_thread(pr, thread_id):
+    """Resolve one bot-only thread, returning only after GitHub confirms the resolved state."""
+    query = ("mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) "
+             "{ thread { isResolved } } }")
+    result = gh_json("api", "graphql", "-f", f"threadId={thread_id}", "-f", f"query={query}")
+    try:
+        resolved = result["data"]["resolveReviewThread"]["thread"]["isResolved"] is True
+    except (KeyError, TypeError) as exc:
+        raise RuntimeError(f"GitHub did not confirm resolution on PR #{pr}") from exc
+    if not resolved:
+        raise RuntimeError(f"GitHub left a review thread unresolved on PR #{pr}")
+    return True
+
+
+def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required=None):
+    """Send required unresolved threads to the fixer; resolve bot-only threads and leave people-authored threads open."""
+    source_pr = source_pr or pr
+    if required is None:
+        source_info = pr_info(source_pr)
+        required = conversation_resolution_required(source_info.get("baseRefName") or "")
+    if not required:
+        return {"state": "clear"}
+    threads = review_threads(source_pr) if threads is None else threads
+    threads = [thread for thread in threads if not thread.get("isResolved")]
+    if not threads:
+        return {"state": "clear"}
+    info = pr_info(pr)
+    if info.get("state") != "OPEN" or info.get("isCrossRepository"):
+        return {"state": "blocked", "details": f"cannot fix review threads on PR #{pr}: it is not an open same-repository PR"}
+    head = branch_head(info)
+    seed = WORK / "prs" / str(pr) / f"r{tag}-review-threads.md"
+    findings = [f"FAIL\nhead {head}\nFindings:"]
+    for index, thread in enumerate(threads, 1):
+        findings.append(f"- P1 review-thread:{thread.get('line') or thread.get('originalLine') or 0} - "
+                        f"{review_thread_description(source_pr, thread, pr if source_pr != pr else None)}")
+        for comment in review_thread_comments(thread):
+            author = (comment.get("author") or {}).get("login") or "unknown"
+            body = scrub(str(comment.get("body") or "").strip())[:4000]
+            findings.append(f"    Thread {index}, @{author}: {body}")
+        findings.append(f"    Include `Review thread reply {index}: <reason>` in the fix report. State what changed, or why no code change was needed.")
+    seed.parent.mkdir(parents=True, exist_ok=True)
+    seed.write_text("\n".join(findings) + "\n")
+    new_head, note = fix(pr, tag, model, seed, head, None)
+    report_path = WORK / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
+    report = report_path.read_text(errors="replace") if report_path.exists() else ""
+    status = report.strip().splitlines()[-1].strip() if report.strip() else "NO-REPORT"
+    replies = {int(match.group(1)): match.group(2).strip() for match in
+               re.finditer(r"(?m)^Review thread reply (\d+):\s*(.+?)\s*$", report) if match.group(2).strip()}
+    fresh = {thread["id"]: thread for thread in review_threads(source_pr)}
+    active = {index for index, thread in enumerate(threads, 1) if thread.get("id") in fresh}
+    if (new_head is None and note == "fixer made no commit" and status == "FIXED"
+            and all(index in replies for index in active)):
+        new_head = head
+    if not new_head or new_head in ("DISPUTE", "FETCH-FAILED") or status != "FIXED":
+        return {"state": "blocked", "details": f"fixer did not clear {review_thread_description(source_pr, threads[0], pr if source_pr != pr else None)}"}
+
+    for index, original in enumerate(threads, 1):
+        thread = fresh.get(original.get("id"))
+        if not thread:
+            continue
+        reply = replies.get(index)
+        if not reply and new_head != head:
+            reply = f"Addressed in commit {new_head[:8]}."
+        if not reply:
+            return {"state": "blocked", "details": f"fixer gave no reason for {review_thread_description(source_pr, thread, pr if source_pr != pr else None)}"}
+        comments = review_thread_comments(thread)
+        marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread["id"].encode()).hexdigest()[:16] + " -->"
+        if not any(marker in str(comment.get("body") or "") for comment in comments if isinstance(comment, dict)):
+            clean_reply = scrub(reply)[:1000].rstrip()
+            if not clean_reply:
+                return {"state": "blocked", "details": f"fixer gave no usable reason for {review_thread_description(source_pr, thread, pr if source_pr != pr else None)}"}
+            body = clean_reply + "\n\n" + marker
+            if reply_review_thread(source_pr, thread["id"], body) is False:
+                raise RuntimeError(f"GitHub did not confirm a reply on PR #{source_pr}")
+
+    latest = {thread["id"]: thread for thread in review_threads(source_pr)}
+    human = []
+    for original in threads:
+        thread = latest.get(original.get("id"))
+        if not thread:
+            continue
+        comments = review_thread_comments(thread)
+        bot_only = bool(comments) and thread.get("commentsComplete", True) and all(
+            (comment.get("author") or {}).get("__typename") == "Bot" for comment in comments
+        )
+        if bot_only:
+            resolve_review_thread(source_pr, thread["id"])
+        else:
+            human.append(review_thread_description(source_pr, thread, pr if source_pr != pr else None))
+    if human:
+        return {"state": "needs-person", "head": new_head, "details": "; ".join(human)}
+    return {"state": "changed" if new_head != head else "clear", "head": new_head}
 
 
 GH_CACHE = WORK / "gh-cache"
@@ -3896,6 +4082,10 @@ def wait_ci(pr, head, minutes=45):
 def land(pr, head, reviewer, approve_only=False):
     """Approve and merge at an exact head. approve_only (batch mode): approve and stop; returns APPROVED."""
     info = pr_info(pr)
+    if not DRY and info.get("baseRefName") and conversation_resolution_required(info["baseRefName"]):
+        threads = review_threads(pr)
+        if threads:
+            return "LAND-FAILED: " + review_thread_description(pr, threads[0])
     author = info["author"]["login"]
     approver = CFG.approver_of.get(author) or CFG.merger  # a non-author account approves the merge
     if DRY:
@@ -6762,8 +6952,88 @@ def batch_red(b, bad, rollup, live, rows):
         batch_settle_red(b, rows)
 
 
-def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
+def batch_review_thread_member(b, thread):
+    """Attribute a batch review line to exactly one member using the line's introducing commit."""
+    path = thread.get("path") or ""
+    line = thread.get("line") or thread.get("originalLine")
+    if (not path or Path(path).is_absolute() or ".." in Path(path).parts
+            or type(line) is not int or line < 1):
+        return None
+    blame = sh("git", "-C", str(CHECKOUT), "blame", "--line-porcelain", "-L", f"{line},{line}",
+               b["commit"], "--", path, check=False)
+    if blame.returncode:
+        return None
+    match = re.match(r"\^?([0-9a-f]{40,64}) ", blame.stdout)
+    if not match:
+        return None
+    blamed = match.group(1)
+    if sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", blamed, b["base"], check=False).returncode == 0:
+        return None
+    owners = []
+    for number, head in sorted((int(n), sha) for n, sha in b["heads"].items()):
+        ancestry = sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", blamed, head, check=False)
+        if ancestry.returncode == 0:
+            distance = sh("git", "-C", str(CHECKOUT), "rev-list", "--count", f"{blamed}..{head}", check=False)
+            if distance.returncode == 0 and distance.stdout.strip().isdigit():
+                owners.append((int(distance.stdout.strip()), number))
+    if not owners:
+        return None
+    closest = min(distance for distance, _ in owners)
+    matches = [number for distance, number in owners if distance == closest]
+    return matches[0] if len(matches) == 1 else None
+
+
+def batch_review_thread_gate(b, view, live, ready, rows, chains, skip, fix_model):
+    """Resolve the batch's own review threads before merge; remove only their identified member when code or a person is needed."""
+    base = view.get("baseRefName") or ""
+    if not base or not conversation_resolution_required(base):
+        return None
+    threads = review_threads(b["pr"])
+    if not threads:
+        return None
+    by_member = {}
+    for thread in threads:
+        member = batch_review_thread_member(b, thread)
+        if member is None:
+            log(f"batch #{b['pr']} has an unresolved review thread that cannot be attributed: "
+                f"{review_thread_description(b['pr'], thread)}")
+            return b, False
+        by_member.setdefault(member, []).append(thread)
+
+    changed, held, descriptions = {}, {}, []
+    for member, member_threads in sorted(by_member.items()):
+        result = review_thread_gate(member, fix_model, f"batch{b['pr']}", source_pr=b["pr"],
+                                    threads=member_threads, required=True)
+        if result.get("state") == "clear":
+            continue
+        details = [review_thread_description(b["pr"], thread, member) for thread in member_threads]
+        descriptions.extend(details)
+        if result.get("state") == "changed":
+            changed[member] = result["head"]
+        else:
+            held[member] = result.get("details") or "; ".join(details)
+
+    if not changed and not held:
+        return None
+    reason = "Closed: unresolved batch review comment(s): " + "; ".join(descriptions) + "; planning again."
+    after = batch_end(b, reason, rows)
+    if after is None:
+        return b, False
+    for member, head in changed.items():
+        live[member] = head
+        ready.pop(member, None)
+        skip.add(member)
+        chains.append((member, None))
+    for member, why in held.items():
+        ready.pop(member, None)
+        skip.add(member)
+        rows.append((member, die(member, "NEEDS-PERSON", why)))
+    return after, True
+
+
+def batch_open_step(b, live, ready, rows, chains, stacked, skip=None, fix_model=None):
     """Look at the open batch PR. Returns the state left behind and whether this lap may plan a new batch."""
+    skip = skip if skip is not None else set()
     num = b["pr"]
     view = gh_json("pr", "view", str(num), "-R", REPO, "--json", "state,isDraft,headRefOid,baseRefName,statusCheckRollup")
     if view["state"] == "MERGED":
@@ -6852,6 +7122,10 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         if skip is not None:
             skip.update(red)
         return after, True
+    thread_step = batch_review_thread_gate(b, view, live, ready, rows, chains, skip,
+                                           fix_model or MODEL_ROLES["fix"])
+    if thread_step is not None:
+        return thread_step
     reviewers = "; ".join(f"#{n}: {ready[n].get('reviewer') or 'reviewed'}" for n in sorted(heads))
     if DRY:
         log(f"[dry] would land batch #{num} at {b['commit'][:8]} ({reviewers})")
@@ -6860,6 +7134,10 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
     tries = (b.get("land_tries") or {}).get(commit, 0)
     if tries < BATCH_LAND_TRIES:  # at the limit only a close is left (an earlier one failed)
         r = land(num, commit, f"merge-flow batch of {reviewers}")
+        if r.startswith("LAND-FAILED: unresolved review comment"):
+            thread_step = batch_review_thread_gate(b, view, live, ready, rows, chains, skip,
+                                                   fix_model or MODEL_ROLES["fix"])
+            return (b, False) if thread_step is None else thread_step
         if r == "MERGED" and pr_state(num) == "MERGED":
             batch_landed(b, rows)
             return b, False
@@ -7046,7 +7324,8 @@ def _batch_step_body(a):
         if b.get("pr"):
             for n in b["heads"]:  # a PR of the batch that stopped waiting (a manual run, closed) counts as changed
                 ready.setdefault(int(n), {})
-            b, plan_now = batch_open_step(b, live, ready, rows, chains, stacked, skip)
+            b, plan_now = batch_open_step(b, live, ready, rows, chains, stacked, skip,
+                                          fix_model=getattr(a, "fix_model", MODEL_ROLES["fix"]))
             ready = ready_batch_members()
         if plan_now:
             batch_plan(b, live, ready, skip, stacked, rows, chains)

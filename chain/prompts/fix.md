@@ -69,6 +69,10 @@ attribution; never rebase or force; the order of commits that already exist cann
 checks you ran with their result lines, then anything you could not do. Its LAST line is exactly one of these, and your last
 output line repeats it:
 
+When a finding names a review thread, include one `Review thread reply N: <reason>` line in this report for that thread,
+before the final status. Say what changed or why no code change was needed. The chain posts this reply and resolves the thread
+only when every comment in it was written by a bot.
+
 | Last line | Use it when | What happens next |
 |---|---|---|
 | `FIXED` | every confirmed P0, P1 and P2 is committed (or written to new-pr-body.md) and the tree is clean. Skipped P3 notes are fine. | the script pushes; a fresh reviewer reviews the new head |

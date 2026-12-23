@@ -192,6 +192,12 @@ The brief an agent actually got is `brief.md` in its round folder under `<work>/
 Batch landing supports GitHub SSH remotes with explicit ports, such as
 `ssh://git@github.com:22/owner/repo.git`.
 
+When a target branch requires resolved conversations, the chain reads unresolved review threads before it approves a PR for
+batch landing. It sends each thread to a fixer, then posts the fixer's reason and resolves bot-only threads. Any thread with
+a person-authored comment remains open and leaves that PR waiting for a person. Before a green batch merges, the chain
+checks the batch PR's own threads and maps each comment's file and line back to one member. A member that needs a code fix
+or a person leaves that batch; the other members are planned again without it.
+
 | Status | Meaning | Next action |
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
