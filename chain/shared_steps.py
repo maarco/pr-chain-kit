@@ -1408,14 +1408,23 @@ def _pr_is_candidate(ctx, pr):
         state = json.loads(st_path.read_text()) if st_path.exists() else {}
     except (OSError, ValueError):
         return False
+    status = state.get("status")
+    saved_head = state.get("head")
+    current_head = pr.get("headRefOid")
+    new_head_lift = (
+        status in ("STUCK", "POLICY-HOLD")
+        and isinstance(saved_head, str)
+        and bool(saved_head)
+        and isinstance(current_head, str)
+        and bool(current_head)
+        and saved_head != current_head
+    )
     # GitHub can reopen a PR at the same head. A local CLOSED record on the host
     # that saw its closure should agree with a fresh host when GitHub reports OPEN.
     if state.get("status") == "CLOSED" and pr.get("state") != "OPEN":
         return False
-    if state.get("operator_stopped") or state.get("status") in (
-        "STUCK",
-        "POLICY-HOLD",
-        "MERGED",
+    if state.get("operator_stopped") or (
+        status in ("STUCK", "POLICY-HOLD", "MERGED") and not new_head_lift
     ):
         return False
     if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
@@ -1734,7 +1743,9 @@ def _first_available(ctx, kind, rows):
         if snapshot and _claim_lifecycle(snapshot) == "waiting":
             condition = str(_record_value(snapshot, "wake_condition") or "")
             if kind == "pr":
-                selected = {"kind": "pr", "number": row["number"], "requested": False}
+                selected = {
+                    "kind": "pr", "number": row["number"], "pr": row, "requested": False
+                }
                 if not _resting_claim_wake_satisfied(ctx, selected, snapshot):
                     continue
             elif condition.startswith("stage-break:"):
@@ -1790,7 +1801,9 @@ def preview_prs(pc):
             if snap and state not in ("ready", "stale"):
                 reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
             elif snap and _claim_lifecycle(snap) == "waiting":
-                selected = {"kind": "pr", "number": row["number"], "requested": False}
+                selected = {
+                    "kind": "pr", "number": row["number"], "pr": row, "requested": False
+                }
                 if not _resting_claim_wake_satisfied(ctx, selected, snap):
                     reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
         row.update(owner=reason, size=row["additions"] + row["deletions"],
@@ -2152,6 +2165,31 @@ def _wake_satisfied(ctx, selected, snapshot):
         if wakes is not None:
             return True, wakes
     if (
+        status in ("POLICY-HOLD", "STUCK")
+        and condition == f"status:{status}"
+        and snapshot.record.resource.kind.value == "pr"
+    ):
+        saved_head = state.get("head")
+        if not isinstance(saved_head, str) or not saved_head:
+            return True, False
+        candidate = selected.get("pr")
+        current_head = (
+            candidate.get("headRefOid")
+            if isinstance(candidate, dict) and candidate.get("number") == selected.get("number")
+            else None
+        )
+        if not isinstance(current_head, str) or not current_head:
+            try:
+                info = ctx.pc.pr_info(selected["number"], fresh=True)
+                current_head = ctx.pc.branch_head(info)
+            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed head
+                return True, False
+        return True, (
+            isinstance(current_head, str)
+            and bool(current_head)
+            and current_head != saved_head
+        )
+    if (
         status == "RECOVERY-RETRY"
         and snapshot.record.resource.kind.value == "pr"
     ):
@@ -2265,7 +2303,7 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
-    wakes = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
+    wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )
