@@ -333,6 +333,8 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
                 return subprocess_module.CompletedProcess(argv, 0, url, "")
             if args[:1] == ["api"] and len(args) > 1 and "/rules/branches/" in args[1]:
                 return subprocess_module.CompletedProcess(argv, 0, "[]", "")
+            if args[:1] == ["api"] and len(args) > 1 and args[1].endswith("/protection"):
+                return subprocess_module.CompletedProcess(argv, 0, "{}", "")
             if args[:1] == ["api"] and len(args) > 1 and "/pulls?" in args[1]:
                 return subprocess_module.CompletedProcess(argv, 0, json.dumps([list(self.prs.values())]), "")
             if args[:1] == ["api"] and args[1:2] == ["rate_limit"]:
