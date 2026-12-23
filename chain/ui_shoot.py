@@ -31,7 +31,8 @@ LOADING_GONE = r"""() => {
     };
     const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (text.nextNode()) {
-        if (/\bloading\b/i.test(text.currentNode.nodeValue || "") && visible(text.currentNode.parentElement)) return false;
+        if (/\b(?:loading|cargando|carregando|chargement|caricamento)\b/i.test(text.currentNode.nodeValue || "") &&
+            visible(text.currentNode.parentElement)) return false;
     }
     const selectors = '[aria-busy="true"],[role="progressbar"],[aria-label*="loading" i],' +
         '[aria-label*="spinner" i],[data-loading="true"],[data-skeleton],' +
