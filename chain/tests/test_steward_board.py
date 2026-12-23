@@ -1,4 +1,5 @@
 """Steward report rows are visible in an issue timeline before a build starts."""
+import atexit
 import importlib.machinery
 import importlib.util
 import json
@@ -9,7 +10,9 @@ from pathlib import Path
 import fixture_config
 
 ROOT = Path(__file__).resolve().parents[2]
-WORK = Path(tempfile.mkdtemp(prefix="steward-board--"))
+_WORK_TEMP = tempfile.TemporaryDirectory(prefix="steward-board--")
+WORK = Path(_WORK_TEMP.name)
+atexit.register(_WORK_TEMP.cleanup)
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 os.environ["KIT_WORK"] = str(WORK)
 loader = importlib.machinery.SourceFileLoader("board", str(ROOT / "bin" / "pr-chain-board"))
