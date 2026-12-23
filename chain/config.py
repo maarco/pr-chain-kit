@@ -118,6 +118,7 @@ TUNING = {
     "loop_idle_seconds": (20, 1, 3600, "seconds", "loop pause when nothing is free"),
     "loop_busy_wait_seconds": (10, 1, 3600, "seconds", "loop pause while chains are running"),
     "resume_gap_seconds": (180, 0, 86400, "seconds", "shortest gap between two resume starts"),
+    "batch_gap_seconds": (180, 1, 86400, "seconds", "gap between two batch steps inside one long resume pass"),
     "slot_backoff_first_seconds": (30, 0, 86400, "seconds", "first wait of a loop slot that ends with no result twice; it doubles"),
     "slot_backoff_max_seconds": (600, 0, 86400, "seconds", "longest such wait"),
     "janitor_interval_seconds": (3600, 0, 604800, "seconds", "gap between worktree clean-ups"),

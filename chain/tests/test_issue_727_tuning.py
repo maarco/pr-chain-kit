@@ -37,7 +37,7 @@ DEFAULTS = dict(
     gh_merge_state_cache_seconds=120, gh_unknown_merge_retry_seconds=30,
     build_error_cooldown_seconds=900, legacy_reconsider_window_seconds=86400,
     ci_rerun_wait_seconds=90, ci_poll_seconds=60, ci_wait_minutes=45,
-    loop_idle_seconds=20, loop_busy_wait_seconds=10, resume_gap_seconds=180,
+    loop_idle_seconds=20, loop_busy_wait_seconds=10, resume_gap_seconds=180, batch_gap_seconds=180,
     slot_backoff_first_seconds=30, slot_backoff_max_seconds=600,
     janitor_interval_seconds=3600, quiet_stage_minutes=45, lane_status_fresh_hours=3, stale_work_hours=24,
     github_secondary_first_wait_seconds=60, github_secondary_max_wait_seconds=900,
@@ -187,7 +187,6 @@ fixed("chain/spend_simulate.py", RULE, "MIN_SAMPLES=3", "compare=20")
 fixed("chain/ui_shoot.py", "blank screenshot rule; the script runs alone under uv", "compare=5")
 fixed("bin/pr-chain", ALL_PAGES, "max_pages=1000")
 fixed("bin/pr-chain", PAGES, "max=10", "max=30")
-fixed("bin/pr-chain", RULE, "worker_cap=1")
 fixed("bin/pr-chain", CLI, "default=1", "default=2", "default=5.0")
 fixed("bin/pr-chain", POLL, "sleep=0.1")
 fixed("bin/pr-chain", TICK, "sleep=1", "sleep=5")

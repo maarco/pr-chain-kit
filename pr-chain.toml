@@ -192,6 +192,7 @@ field_guide = ""
 # loop_idle_seconds = 20  # loop pause when nothing is free
 # loop_busy_wait_seconds = 10  # loop pause while chains are running
 # resume_gap_seconds = 180  # shortest gap between two resume starts
+# batch_gap_seconds = 180  # gap between two batch steps inside one long resume pass
 # slot_backoff_first_seconds = 30  # first wait of a loop slot that ends with no result twice; it doubles
 # slot_backoff_max_seconds = 600  # longest such wait
 # janitor_interval_seconds = 3600  # gap between worktree clean-ups

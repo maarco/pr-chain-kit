@@ -386,7 +386,7 @@ On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also r
 For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
 
 To see which machines are managing the repository, open the `environments` file named in the manifest. With the generated layout, run `jq '.records[] | {id, repository, status, last_seen_at_utc}' DIR/environments.json`. The controller refreshes its copy when it selects work and when it sends a heartbeat. The last-seen value is a UTC timestamp in milliseconds. A stale environment entry describes when that installation last registered. The claim on each issue or PR determines who may continue its work.
-On restart, the controller keeps a valid persisted stale-observation clock. It discards malformed, non-finite, out-of-order, or deadlines that do not match the configured stale interval and starts the interval again.
+Release and parking retry a heartbeat from the same run. If finalization still fails while its claim remains active, the controller starts the persisted stale-observation clock immediately. On restart, it keeps a valid persisted clock and discards malformed, non-finite, out-of-order, or deadlines that do not match the configured stale interval.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
 If another worker claims a PR after an automatic worker selects it, that worker checks later rows from the same priority-ranked list before ending its turn.
@@ -785,6 +785,7 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `loop_idle_seconds` | 20 | 1 to 3600 | seconds | loop pause when nothing is free |
 | `loop_busy_wait_seconds` | 10 | 1 to 3600 | seconds | loop pause while chains are running |
 | `resume_gap_seconds` | 180 | 0 to 86400 | seconds | shortest gap between two resume starts |
+| `batch_gap_seconds` | 180 | 1 to 86400 | seconds | gap between two batch steps inside one long resume pass |
 | `slot_backoff_first_seconds` | 30 | 0 to 86400 | seconds | first wait of a loop slot that ends with no result twice; it doubles |
 | `slot_backoff_max_seconds` | 600 | 0 to 86400 | seconds | longest such wait |
 | `janitor_interval_seconds` | 3600 | 0 to 604800 | seconds | gap between worktree clean-ups |

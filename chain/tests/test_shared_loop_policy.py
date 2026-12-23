@@ -119,9 +119,9 @@ class SharedLoopPolicyTests(unittest.TestCase):
             self.assertEqual(health["no_result_streak"], 2)
             self.assertGreaterEqual(health["next_start"], before + 30)
 
-    def test_loop_does_not_start_resume_when_the_thread_limit_is_full(self):
+    def test_a_full_thread_limit_holds_resume_no_longer_than_new_work_needs(self):
         calls = self._run_loop(2, shared=True, stop_command="never", external_chains=2)
-        self.assertEqual(calls, [])
+        self.assertEqual([args[0] for args in calls], ["resume"], "resume starts beside a full limit; new work does not")
 
 
 if __name__ == "__main__":

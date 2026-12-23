@@ -1616,7 +1616,8 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         if policy.get("exclude_assigned", True) and issue.get("assignees"):
             continue
         if pc.local_issue_work(n, history, skip_failed=policy.get("skip_previously_blocked_or_failed", True),
-                               respect_cooldown=policy.get("respect_build_error_cooldown", True)):
+                               respect_cooldown=policy.get("respect_build_error_cooldown", True),
+                               issue_updated_at=issue.get("updatedAt")):  # else one `gh issue view` per old failure (#733)
             continue
         preliminary.append(issue)
 
@@ -2048,6 +2049,12 @@ def _wake_satisfied(ctx, selected, snapshot):
         return True, _confirmed_handoff_retry(
             ctx, snapshot, automatic=not _is_explicit_issue_request(ctx, selected)
         ) is not None
+    if condition == "status:BATCH-READY" and ctx.pc.CFG.land_mode == "batch":
+        # Only a pass that listed this PR as approved (the batch step) takes it. A long pass still holds the older state of a
+        # PR approved in the meantime, and taking that one back would stop its batch (#719).
+        listed = dict(ctx.external_context.get("resume_candidates") or ()).get(selected["number"])
+        if listed is not None and listed.get("status") != "BATCH-READY":
+            return True, False
     checker = getattr(ctx.pc, "shared_wake_condition_satisfied", None)
     state = None
     remote = None
@@ -3918,6 +3925,13 @@ def finish(ctx, status, end):
             f"shared finalization failed for {owner.kind} #{owner.number}: {str(exc)[:160]}"
         )
         _deactivate(ctx)
+        try:
+            if owner.authority.verify(owner.resource, owner.generation, owner.run_id):
+                owner.authority.observe_staleness(owner.resource)
+        except (Exception, Limited) as observation_exc:  # noqa: BLE001 -- recovery still reports the finalization failure
+            ctx.pc.log(
+                f"#{owner.number} could not start a stale ownership observation: {str(observation_exc)[:160]}"
+            )
         return "RECOVERY-RETRY"
 
 
