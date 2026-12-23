@@ -609,7 +609,10 @@
         "batch_ready": "BATCH-READY",
         "retry": "land_try",
         "check_red": "CI-RED",
-        "refused": "LAND-STOPPED"
+        "refused": "LAND-STOPPED",
+        "threads_changed": "round",
+        "threads_needs_person": "NEEDS-PERSON",
+        "threads_failed": "RECOVERY-RETRY"
       },
       "settings": {
         "enabled": true
