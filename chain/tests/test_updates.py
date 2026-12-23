@@ -86,7 +86,7 @@ def fixture():
     return base, root
 
 
-def _check_slow_release_validation():
+def _check_slow_release_validation(*, single_slow_page=False):
     with tempfile.TemporaryDirectory(prefix="pr-chain-slow-release-") as name:
         base = pathlib.Path(name)
         release = base / "release"
@@ -105,12 +105,13 @@ def _check_slow_release_validation():
         (release / "chain/board_actions.py").write_text("\n")
         for name in updates.CONTROL_MODULES:
             (release / "chain" / name).write_text("\n")
+        delay = "4.0 if self.path == '/' else 0.01" if single_slow_page else "1.6"
         (release / "bin/pr-chain-board").write_text(
             'from http.server import BaseHTTPRequestHandler\n'
             'import time\n'
             'class H(BaseHTTPRequestHandler):\n'
             ' def do_GET(self):\n'
-            '  time.sleep(1.6)\n'
+            f'  time.sleep({delay})\n'
             '  self.send_response(200)\n'
             '  self.send_header("Content-Type", "text/javascript" if self.path.endswith(".js") else "text/html")\n'
             '  self.end_headers()\n'
@@ -251,6 +252,7 @@ def _run_tests():
                                           capture_output=True, text=True, timeout=15)
     assert result.returncode == 0 and pathlib.Path(result.stdout.strip()).resolve() == (root2 / "current").resolve(), result.stdout + result.stderr
     _check_slow_release_validation()
+    _check_slow_release_validation(single_slow_page=True)
     print("updates: slow responsive release validation passes: ok")
     updates.latest_release = original_latest
     if old_config is None:
