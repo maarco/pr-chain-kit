@@ -5741,8 +5741,8 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
-def note_not_tried(number, why):
-    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why)
+def note_not_tried(number, why, echo=True):
+    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why, echo=echo)
 
 
 def shared_resume_all(a):
@@ -5774,7 +5774,7 @@ def shared_resume_all(a):
     for number in list(by_number):
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
-            note_not_tried(number, why)
+            note_not_tried(number, why, echo=False)
             del by_number[number]
             continue
         try:
@@ -5784,7 +5784,7 @@ def shared_resume_all(a):
             continue
         if why := exclusion(number, info.get("headRefName") or ""):
             log(f"#{number} resume skipped: {why}")
-            note_not_tried(number, why)
+            note_not_tried(number, why, echo=False)
             del by_number[number]
             continue
         if state != "OPEN":

@@ -37,10 +37,11 @@ def _name(kind, number):
     return f"{'issue' if kind == 'issue' else 'PR'} #{number}"
 
 
-def note(pc, kind, number, event, reason, *, report=None):
-    """Record that `kind` #`number` did `event`, because of `reason`. `report` is what a reservation just counted."""
+def note(pc, kind, number, event, reason, *, report=None, echo=True):
+    """Record that `kind` #`number` did `event`, because of `reason`. `report` is what a reservation just counted.
+    `echo=False` leaves the run's own output alone, for a caller that already printed the reason."""
     try:
-        if pc.DRY if hasattr(pc, "DRY") else False:
+        if getattr(pc, "DRY", False):
             return
         reason = " ".join(str(reason).split())[:240]
         key = _name(kind, number)
@@ -53,12 +54,12 @@ def note(pc, kind, number, event, reason, *, report=None):
                     if attempt == 19:
                         return
                     time.sleep(0.01)
-            _write(pc, key, event, reason, report)
+            _write(pc, key, event, reason, report, echo)
     except Exception:  # noqa: BLE001, S110 -- a log line never stops or changes a run
         pass
 
 
-def _write(pc, key, event, reason, report):
+def _write(pc, key, event, reason, report, echo):
     path = pc.WORK / "places-state.json"
     try:
         state = json.loads(path.read_text())
@@ -75,17 +76,20 @@ def _write(pc, key, event, reason, report):
             held[key] = reason
     if limit is None:
         limit = getattr(pc, "LIM", {}).get("prs_at_once")
-    changed = last.get(key) != [event, reason]
-    last[key] = [event, reason]
+    # A full house names its holders; other holders are another reason.
+    holders = ""
+    if report and report.get("full"):
+        holders = " | held by: " + ", ".join(f"{name} ({why})" for name, why in sorted(held.items()))
+    changed = last.get(key) != [event, reason + holders]
+    last[key] = [event, reason + holders]
     if changed:
         shown = "no limit" if limit in (None, -1, float("inf")) else limit
         places = f"places {'not counted yet,' if held is None else len(held)} {'limit' if held is None else 'of'} {shown}"
-        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {key} | {event} | {reason} | {places}"
-        if report and report.get("full"):
-            line += " | held by: " + ", ".join(f"{name} ({why})" for name, why in (held or {}).items())
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {key} | {event} | {reason} | {places}{holders}"
         with open(pc.WORK / "places.log", "a") as fh:
             fh.write(line + "\n")
-        pc.log(line.split(" | ", 1)[1])
+        if echo:
+            pc.log(line.split(" | ", 1)[1])
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps({"last": last, "held": held, "limit": None if limit == float("inf") else limit}))
     temporary.replace(path)
