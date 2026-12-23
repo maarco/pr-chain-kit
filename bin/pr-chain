@@ -3197,6 +3197,58 @@ def read_only_worktree_changed(wt, head):
             or bool(status.stdout.strip()))
 
 
+def ci_evidence(head):
+    """Describe every check run and commit status reported for the exact head, including required check names."""
+    required = tuple(kit.CHECKS)
+    required_names = set(required)
+    try:
+        rollup = gh_client().checks(head, max_age=0)
+    except Exception as exc:  # noqa: BLE001 - make unavailable evidence visible to the agent instead of inferring green
+        names = ", ".join(f"`{name}`" for name in required) if required else "none"
+        return (f"Required checks configured: {names}\n"
+                f"CI evidence for pinned head `{head}` is unavailable ({type(exc).__name__}). "
+                "Required check results and run IDs are unconfirmed; do not treat them as passing.")
+    lines = [
+        f"CI evidence for pinned head `{head}`:",
+        "Required checks configured: " + (", ".join(f"`{name}`" for name in required) if required else "none"),
+        "Missing or pending results are not passing evidence.",
+    ]
+    reported = set()
+    rows = []
+    for check in rollup or []:
+        name = check.get("name") or check.get("context")
+        if not name:
+            continue
+        name = str(name).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        reported.add(name)
+        check_run = check.get("__typename") == "CheckRun"
+        status = check.get("status") or check.get("state") or "UNKNOWN"
+        result = check.get("conclusion") or check.get("state") or "PENDING"
+        status = str(status).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        result = str(result).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        run_id = check.get("databaseId") if check_run else None
+        run_id = str(run_id) if isinstance(run_id, int) and not isinstance(run_id, bool) else "unavailable"
+        kind = "check run" if check_run else "commit status"
+        requirement = "required" if name in required_names else "optional"
+        row = (f"- `{name}` ({requirement} {kind}): status `{status}`, result `{result}`, "
+               f"check-run ID `{run_id}`")
+        details = check.get("detailsUrl") or check.get("targetUrl")
+        if details:
+            match = re.search(r"/actions/runs/(\d+)(?:/|$)", str(details))
+            if match:
+                row += f", workflow run ID `{match.group(1)}`"
+            row += f", details {details}"
+        rows.append(row)
+    if not rows:
+        lines.append("No CI jobs or commit statuses were reported for this head.")
+    else:
+        lines.extend(rows)
+    for name in required:
+        if name not in reported:
+            lines.append(f"- `{name}` (required): status `MISSING`, result `NO RESULT`, check-run ID `unavailable`")
+    return "\n".join(lines)
+
+
 def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
     """Run a fresh exact-head review; only review-fix mode may edit after writing a FAIL verdict."""
     info = pr_info(pr)
@@ -3236,7 +3288,8 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         write_open_issues(d)
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
     kv = dict(PR=pr, KIND=kind, HEAD=head, MAIN=main, WT=wt, DIR=d, EXTRA=extra, CALLS=caps, CALLS_SOFT=caps - 8,
-              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py")
+              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py",
+              CI_EVIDENCE=(ci_evidence(head) if not DRY else "CI evidence is not queried during a dry run."))
     if kind == "addendum":
         kv.update(OLD=old, OLD_BASE=sh("git", "-C", str(CHECKOUT), "merge-base", old, main).stdout.strip())
     brief = d / "brief.md"
@@ -3343,6 +3396,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                                 MERGE_STATE=state,
                                 WT=wt, DIR=d, BRANCH=info["headRefName"], SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY,
                                 RUFF_GATE=ROOT / "chain/ruff_gate.py",
+                                CI_EVIDENCE=ci_evidence(head),
                                 CALLS=CAPS["redesign" if prompt == "redesign.md" else "fix"], CALLS_SOFT=CAPS["redesign" if prompt == "redesign.md" else "fix"] - 10)
                          + pr_body_guidance(info, d))
         if worker_merge_head is None:
