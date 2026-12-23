@@ -1,5 +1,6 @@
 """#424: the scout's all-state issue read must reach its limit when pull requests fill most of each page."""
 import ast
+import importlib
 import math
 import re
 import sys
@@ -7,8 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import config  # noqa: E402
-import github  # noqa: E402
+config = importlib.import_module("config")
+github = importlib.import_module("github")
 
 TREE = ast.parse((ROOT / "bin" / "pr-chain").read_text())
 SCOUT = next(node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "scout")

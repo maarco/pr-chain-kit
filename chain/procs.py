@@ -25,7 +25,7 @@ def proc_cwds(own_only=False):
         raise RuntimeError("neither /proc nor lsof is available to read process working folders")
     cmd = [lsof, "-a", "-d", "cwd", "-Fpn"] + (["-u", str(os.getuid())] if own_only else ["-c", ""])
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=config.tune("process_scan_timeout_seconds"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=config.tune("process_scan_timeout_seconds"), check=False)
     except subprocess.TimeoutExpired as e:
         raise RuntimeError("lsof timed out") from e
     if r.returncode and not r.stdout:

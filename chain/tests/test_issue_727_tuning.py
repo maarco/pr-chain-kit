@@ -1,5 +1,6 @@
 """#727: every count, cap, wait time and time limit is a named [tuning] setting, declared once in chain/config.py."""
 import ast
+import importlib
 import importlib.machinery
 import importlib.util
 import json
@@ -17,7 +18,7 @@ import fixture_config
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import config  # noqa: E402
+config = importlib.import_module("config")
 
 _config_names = ("CFG", "CONFIGURED", "CFG_PATH", "FLOW_FILE", "PROMPTS_USER", "SHARED_CONFIG", "SHARED_PATHS", "SHARED_PROMPTS")
 _saved_config = {name: getattr(config, name) for name in _config_names}
@@ -40,52 +41,52 @@ finally:
     os.environ.update(_saved_env)
 
 # name: the v0.1.27 value (resume_prs_per_pass follows #719: -1, every parked pull request)
-DEFAULTS = dict(
-    auto_prs_per_pass=1, resume_prs_per_pass=-1, resume_processes=2,
-    transient_retry_cap=10, rate_limit_retry_cap=50, issue_reconsider_cap=2,
-    batch_land_tries=2, batch_red_cap=2, batch_strike_cap=2,
-    fix_agents_estimate=4, ci_minutes_estimate=7.2, fix_minutes_estimate=8.4,
-    open_pr_scan_limit=1000, batch_pr_scan_limit=500, ready_pr_scan_limit=200, pick_pr_scan_limit=100,
-    pick_issue_scan_limit=500, open_issue_scan_limit=400, link_scan_max_pages=20,
-    hot_file_commits=8, followup_days=14, finding_history_limit=15, repeated_findings_limit=5,
-    error_tail_chars=3000, build_rest_max_hours=8,
-    gh_retry_first_wait_seconds=10, gh_retry_second_wait_seconds=30,
-    gh_list_cache_seconds=60, gh_read_cache_seconds=15, gh_links_cache_seconds=600,
-    gh_merge_state_cache_seconds=120, gh_unknown_merge_retry_seconds=30,
-    build_error_cooldown_seconds=900, legacy_reconsider_window_seconds=86400,
-    ci_rerun_wait_seconds=90, ci_poll_seconds=60, ci_wait_minutes=45,
-    loop_idle_seconds=20, loop_busy_wait_seconds=10, resume_gap_seconds=180, batch_gap_seconds=180,
-    slot_backoff_first_seconds=30, slot_backoff_max_seconds=600,
-    janitor_interval_seconds=3600, quiet_stage_minutes=45, lane_status_fresh_hours=3, stale_work_hours=24,
-    github_secondary_first_wait_seconds=60, github_secondary_max_wait_seconds=900,
-    github_min_block_seconds=60, github_corrupt_block_seconds=60, github_low_water_fraction=0.10,
-    label_retry_seconds=3600, lock_wait_seconds=60.0, heartbeat_retry_seconds=30.0,
-    environment_refresh_seconds=900, environment_stale_seconds=2700,
-    board_cache_seconds=60, board_table_cache_seconds=5, board_pick_cache_seconds=180,
-    board_stale_max_seconds=600, board_settled_checks_cache_seconds=600,
-    price_table_max_age_seconds=86400, price_table_retry_seconds=3600, price_age_warning_days=30,
-    git_timeout_seconds=60, git_push_timeout_seconds=300, command_timeout_seconds=300,
-    gh_call_timeout_seconds=300, gh_quick_timeout_seconds=30, gh_auth_timeout_seconds=20,
-    gh_api_timeout_seconds=60, gh_diff_timeout_seconds=90, gh_log_timeout_seconds=120,
-    gh_slow_timeout_seconds=180, npm_install_timeout_seconds=900, node_check_timeout_seconds=30,
-    quick_build_failure_seconds=60, process_term_grace_seconds=30, branch_update_wait_seconds=60,
-    github_budget_poll_seconds=60, container_start_wait_seconds=8,
-    fold_timeout_floor_seconds=900, merge_check_timeout_seconds=900, land_timeout_seconds=1500, term_shots_timeout_seconds=1800,
-    ui_stack_timeout_seconds=1200, janitor_timeout_seconds=120, process_scan_timeout_seconds=60,
-    report_timeout_seconds=120, board_pick_timeout_seconds=120, http_timeout_seconds=60,
-    agent_probe_timeout_seconds=8, signing_timeout_seconds=10, remote_cleanup_timeout_seconds=30,
-    agent_start_timeout_seconds=10, service_query_timeout_seconds=5, worker_scan_timeout_seconds=5,
-    container_command_timeout_seconds=15, container_cleanup_timeout_seconds=8, container_logs_timeout_seconds=10,
-    container_worker_timeout_seconds=3600, worker_stop_timeout_seconds=25, checkpoint_stop_timeout_seconds=5.0,
-    ui_screenshot_desktop_width_pixels=1440, ui_screenshot_desktop_height_pixels=900,
-    ui_screenshot_tablet_width_pixels=820, ui_screenshot_tablet_height_pixels=1180,
-    ui_screenshot_phone_width_pixels=390, ui_screenshot_phone_height_pixels=844,
-)
+DEFAULTS = {
+    "auto_prs_per_pass": 1, "resume_prs_per_pass": -1, "resume_processes": 2,
+    "transient_retry_cap": 10, "rate_limit_retry_cap": 50, "issue_reconsider_cap": 2,
+    "batch_land_tries": 2, "batch_red_cap": 2, "batch_strike_cap": 2,
+    "fix_agents_estimate": 4, "ci_minutes_estimate": 7.2, "fix_minutes_estimate": 8.4,
+    "open_pr_scan_limit": 1000, "batch_pr_scan_limit": 500, "ready_pr_scan_limit": 200, "pick_pr_scan_limit": 100,
+    "pick_issue_scan_limit": 500, "open_issue_scan_limit": 400, "link_scan_max_pages": 20,
+    "hot_file_commits": 8, "followup_days": 14, "finding_history_limit": 15, "repeated_findings_limit": 5,
+    "error_tail_chars": 3000, "build_rest_max_hours": 8,
+    "gh_retry_first_wait_seconds": 10, "gh_retry_second_wait_seconds": 30,
+    "gh_list_cache_seconds": 60, "gh_read_cache_seconds": 15, "gh_links_cache_seconds": 600,
+    "gh_merge_state_cache_seconds": 120, "gh_unknown_merge_retry_seconds": 30,
+    "build_error_cooldown_seconds": 900, "legacy_reconsider_window_seconds": 86400,
+    "ci_rerun_wait_seconds": 90, "ci_poll_seconds": 60, "ci_wait_minutes": 45,
+    "loop_idle_seconds": 20, "loop_busy_wait_seconds": 10, "resume_gap_seconds": 180, "batch_gap_seconds": 180,
+    "slot_backoff_first_seconds": 30, "slot_backoff_max_seconds": 600,
+    "janitor_interval_seconds": 3600, "quiet_stage_minutes": 45, "lane_status_fresh_hours": 3, "stale_work_hours": 24,
+    "github_secondary_first_wait_seconds": 60, "github_secondary_max_wait_seconds": 900,
+    "github_min_block_seconds": 60, "github_corrupt_block_seconds": 60, "github_low_water_fraction": 0.10,
+    "label_retry_seconds": 3600, "lock_wait_seconds": 60.0, "heartbeat_retry_seconds": 30.0,
+    "environment_refresh_seconds": 900, "environment_stale_seconds": 2700,
+    "board_cache_seconds": 60, "board_table_cache_seconds": 5, "board_pick_cache_seconds": 180,
+    "board_stale_max_seconds": 600, "board_settled_checks_cache_seconds": 600,
+    "price_table_max_age_seconds": 86400, "price_table_retry_seconds": 3600, "price_age_warning_days": 30,
+    "git_timeout_seconds": 60, "git_push_timeout_seconds": 300, "command_timeout_seconds": 300,
+    "gh_call_timeout_seconds": 300, "gh_quick_timeout_seconds": 30, "gh_auth_timeout_seconds": 20,
+    "gh_api_timeout_seconds": 60, "gh_diff_timeout_seconds": 90, "gh_log_timeout_seconds": 120,
+    "gh_slow_timeout_seconds": 180, "npm_install_timeout_seconds": 900, "node_check_timeout_seconds": 30,
+    "quick_build_failure_seconds": 60, "process_term_grace_seconds": 30, "branch_update_wait_seconds": 60,
+    "github_budget_poll_seconds": 60, "container_start_wait_seconds": 8,
+    "fold_timeout_floor_seconds": 900, "merge_check_timeout_seconds": 900, "land_timeout_seconds": 1500, "term_shots_timeout_seconds": 1800,
+    "ui_stack_timeout_seconds": 1200, "janitor_timeout_seconds": 120, "process_scan_timeout_seconds": 60,
+    "report_timeout_seconds": 120, "board_pick_timeout_seconds": 120, "http_timeout_seconds": 60,
+    "agent_probe_timeout_seconds": 8, "signing_timeout_seconds": 10, "remote_cleanup_timeout_seconds": 30,
+    "agent_start_timeout_seconds": 10, "service_query_timeout_seconds": 5, "worker_scan_timeout_seconds": 5,
+    "container_command_timeout_seconds": 15, "container_cleanup_timeout_seconds": 8, "container_logs_timeout_seconds": 10,
+    "container_worker_timeout_seconds": 3600, "worker_stop_timeout_seconds": 25, "checkpoint_stop_timeout_seconds": 5.0,
+    "ui_screenshot_desktop_width_pixels": 1440, "ui_screenshot_desktop_height_pixels": 900,
+    "ui_screenshot_tablet_width_pixels": 820, "ui_screenshot_tablet_height_pixels": 1180,
+    "ui_screenshot_phone_width_pixels": 390, "ui_screenshot_phone_height_pixels": 844,
+}
 
 SCANNED = ("chain/*.py", "bin/pr-chain", "bin/pr-chain-loop", "bin/pr-chain-board", "bin/worktree-janitor")
 NAME = re.compile(r"(timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
                   r"agents|slots|idle|strikes|reds|first|block|water|commits|sizes|interval|age|bytes|depth|pages|delay|grace|stale)",
-                  re.I)
+                  re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
 
 
@@ -122,7 +123,7 @@ def scan(source):
                     if _number(arg) and ast.unparse(arg) not in ("1", "2", "3"):
                         hit(node, fn, arg)
         elif isinstance(node, ast.Compare):
-            if re.search(r"time|age|elapsed|since|tries|attempt|retr|count|deadline|monotonic|streak|rounds", ast.unparse(node), re.I):
+            if re.search(r"time|age|elapsed|since|tries|attempt|retr|count|deadline|monotonic|streak|rounds", ast.unparse(node), re.IGNORECASE):
                 for side in [node.left, *node.comparators]:
                     if _number(side) and ast.unparse(side) not in ("1", "2"):
                         hit(node, "compare", side)
@@ -299,7 +300,7 @@ class ChangedValuesReachTheCode(unittest.TestCase):
             with (patch.dict(config.CFG.tuning, {"auto_prs_per_pass": 3}), patch.object(sys, "argv", ["pr-chain", *args]),
                   patch.object(pc, "DRY", False), patch.object(pc, "backup_config"), patch("builtins.print"),
                   patch.object(pc, "with_lock", side_effect=lambda go, key: go()),
-                  patch.object(pc, "_run_workflow", side_effect=lambda *a, **k: ran.append(1) or "DONE")):
+                  patch.object(pc, "_run_workflow", side_effect=lambda *a, ran=ran, **k: ran.append(1) or "DONE")):
                 pc.main()
             self.assertEqual(len(ran), laps, args)
 

@@ -242,7 +242,7 @@ def git_history(checkout, branch="main", since=None):
         cmd.append(f"--since={since}")
     cmd.extend(["--end-of-options", branch])
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=config.tune("report_timeout_seconds"))
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=config.tune("report_timeout_seconds"), check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if p.returncode != 0:
