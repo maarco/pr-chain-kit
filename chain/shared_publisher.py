@@ -121,14 +121,14 @@ def _find_created_pr(details):
     repo, branch = details["repository"], details["head"]
     query = urlencode({"state": "all", "head": repo.split("/")[0] + ":" + branch, "base": details["base"], "per_page": 100})
     response = github.run(["api", f"repos/{repo}/pulls?{query}", "--paginate", "--slurp"], check=True)
-    matches = [pr for page in json.loads(response.stdout) for pr in page
+    rows = [pr for page in json.loads(response.stdout) for pr in page]
+    matches = [pr for pr in rows
                if matches_publisher(pr, details) and details["marker"] in (pr.get("body") or "").splitlines()
                and pr["base"]["ref"] == details["base"] and pr["head"]["ref"] == branch
                and ((pr["head"].get("repo") or {}).get("full_name") or "").lower() == repo.lower()]
-    if not matches:
-        return Absent
     if len(matches) != 1:
-        return Unknown
+        # A row with this marker that does not match in full, such as another account's, is not proof of absence.
+        return Unknown if any(details["marker"] in (pr.get("body") or "") for pr in rows) else Absent
     return _pr_receipt(matches[0].get("html_url"), repo)
 
 

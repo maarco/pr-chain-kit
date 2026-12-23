@@ -156,6 +156,12 @@ class RefusedRequests(unittest.TestCase):
             self.assertTrue(self.recover(self.pending(3)))
         self.assertIn("open", self.pending(4).record.effect_results)
 
+    def test_a_pull_request_with_the_marker_from_another_account_drops_nothing(self):
+        self.batch()
+        with self.answer([{**self.pull(1), "user": {"login": "someone-else"}}]), self.later():
+            self.assertFalse(self.recover(self.pending(3)))
+        self.assertEqual(self.held(), [True, True])
+
     def test_an_unreadable_answer_drops_nothing(self):
         self.batch()
         with patch.object(github, "run", side_effect=github.GitHubError("bad gateway", 502)), self.later(), \
