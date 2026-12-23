@@ -577,6 +577,88 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertIsNone(authority.store.read_ref(ref))
         self.assertIsNone(authority.read(self.resource).record.checkpoint_oid)
 
+    def test_changed_prompt_filenames_do_not_prevent_checkpoint_resume(self):
+        repo = make_repo(self.tmp / "prompt-change")
+        resource = self.resource
+        old_prompt = self.tmp / "old-prompt.md"
+        new_prompt = self.tmp / "renamed-prompt.md"
+        old_prompt.write_text("old instructions\n", encoding="utf-8")
+        new_prompt.write_text("current instructions\n", encoding="utf-8")
+        manifest = {
+            "prompts": {"templates": {"old-prompt": "prompts/old-prompt.md"}},
+            "settings": {},
+        }
+        with patch.object(
+            shared_steps.config, "SHARED_PROMPTS", {"old-prompt.md": old_prompt}
+        ), patch.object(shared_steps.config.CFG, "field_guide", None):
+            saved_version = shared_steps.checkpoint_config_version(manifest)
+        (repo / "mixed.txt").write_text("saved work\n", encoding="utf-8")
+        checkpoint = capture_checkpoint(
+            repo,
+            repository=resource.repository,
+            resource=resource,
+            generation="generation-1",
+            run_id="run-1",
+            stage="BUILD",
+            config_version=saved_version,
+        )
+        owner = SimpleNamespace(
+            snapshot=object(),
+            authority=object(),
+            resource=resource,
+            number=resource.number,
+            kind="issue",
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                DRY=False,
+                WORK=self.tmp,
+                WT_ROOT=self.tmp / "worktrees",
+            ),
+            shared=SimpleNamespace(
+                verified=True,
+                owner=owner,
+                workflow={},
+                config=manifest,
+            ),
+            counts={},
+        )
+
+        def restore_saved_checkpoint(
+            _authority, _owner_snapshot, _resource, _destination, *, worktree_root, **_kwargs
+        ):
+            return restore_checkpoint(
+                repo,
+                checkpoint.commit_oid,
+                Path(worktree_root) / "prompt-change",
+                repository=resource.repository,
+                resource=resource,
+                generation="generation-1",
+                run_id="run-1",
+            )
+
+        with patch.object(
+            shared_steps.config,
+            "SHARED_PROMPTS",
+            {"renamed-prompt.md": new_prompt},
+        ), patch.object(
+            shared_checkpoint,
+            "restore_for_resource",
+            side_effect=restore_saved_checkpoint,
+        ):
+            current_version = shared_steps.checkpoint_config_version(manifest)
+            self.assertNotEqual(current_version, saved_version)
+            result = shared_steps._restore(ctx, "issue")
+
+        self.assertEqual(result, "restored", ctx.why if hasattr(ctx, "why") else "")
+        self.assertEqual(ctx.shared.restored_stage, "BUILD")
+        self.assertEqual(
+            (ctx.shared.restored_checkpoint.worktree / "mixed.txt").read_text(
+                encoding="utf-8"
+            ),
+            "saved work\n",
+        )
+
     def test_changed_required_checks_do_not_strand_a_checkpoint(self):
         repo = make_repo(self.tmp / "required-check-change")
         manifest = {"settings": {"accounts": {"checks": ["test (3.11)"]}}}
