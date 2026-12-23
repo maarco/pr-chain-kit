@@ -1742,7 +1742,7 @@ def gh_fetch(key, args):
         data = args()
     else:
         list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
-        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=config.tune("gh_call_timeout_seconds") if list_read else 60, check=True).stdout or "null")
+        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=config.tune("gh_call_timeout_seconds") if list_read else config.tune("gh_api_timeout_seconds"), check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
     gh_errors.discard(key)
     gh_errors.discard(key)
