@@ -5776,6 +5776,8 @@ def shared_resume_all(a, workers=None):
     # An unreadable PR stays in the list; the shared run decides what to do with it.
     results = []
     for number in list(by_number):
+        if count == 0:
+            continue
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
             note_not_tried(number, why, echo=False)
@@ -5806,7 +5808,7 @@ def shared_resume_all(a, workers=None):
         shared_steps = chain_engine.shared_steps
         probe = SimpleNamespace(
             pc=chain_engine.Live(globals()),
-            external_context={},
+            external_context={"resume_count": count},
             external_entry="resume",
         )
         shared_steps.init(probe)
