@@ -591,6 +591,45 @@ class Records(unittest.TestCase):
             self.assertFalse(patient.is_alive())
 
 
+    def test_a_caller_whose_turn_has_come_never_waits_for_one_still_in_line(self):
+        """A background pass may stand in line for long with the same read. A landing that goes first sends it itself (#742)."""
+        import github
+        gh = Gh(answer=(0, "HTTP/2.0 200 OK\r\n\r\n{\"n\": 1}", ""))
+        with gateway(gh, gh_same_read_wait_seconds=0.1, gh_poll_seconds=0.05) as state:
+            path, work = "repos/o/r/pulls/1", state.parent / "work"
+            with github.Client("o/r", work)._key_lock(path + "#" + github._shape_id(None)):  # it stands in line and has no turn
+                self.assertEqual(within(5, lambda: github.Client("o/r", work).get(path)), {"n": 1})
+
+    def test_a_turn_is_handed_back_at_once_while_another_sends_the_same_read(self):
+        """A turn that waits is a turn nobody else can use (#742)."""
+        import github
+        with gateway(Gh(), gh_same_read_wait_seconds=1) as state:
+            sender, other = (github.Client("o/r", state.parent / "work") for _ in range(2))
+            out, stop, took = threading.Event(), threading.Event(), []
+
+            def send(answered):
+                self.assertFalse(answered())  # its turn: it sends
+                out.set()
+                stop.wait(10)
+                return {"n": 1}
+
+            def ask(answered):
+                start = time.monotonic()
+                self.assertIsNone(answered())  # the other one is sending
+                took.append(time.monotonic() - start)
+                stop.set()
+                sending.join(10)
+                self.assertTrue(answered())
+            sending = threading.Thread(target=sender._query, args=("graphql:x", 0, send), daemon=True)
+            sending.start()
+            self.assertTrue(out.wait(10))
+            asked, github.time = github.time, types.SimpleNamespace(**{**vars(time), "time": lambda: time.time() - 60})
+            try:  # it asked before the other one sent, so that answer is good for it
+                self.assertEqual(within(10, lambda: other._query("graphql:x", 0, ask)), {"n": 1})
+            finally:
+                github.time = asked
+        self.assertLess(took[0], 0.5)
+
     def test_processes_that_want_the_same_read_send_it_once_also_after_a_block(self):
         import github
         gh = Gh(answer=(0, "HTTP/2.0 200 OK\r\n\r\n{\"n\": 1}", ""))
