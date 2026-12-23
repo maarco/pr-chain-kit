@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "chain"))
 sys.path.insert(0, str(ROOT / "chain" / "tests"))
 HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-home-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"), GH_TOKEN="ghp_" + "A" * 36)
-import fixture_config
+import fixture_config  # noqa: E402
 
 MINUTE, HOUR = 3.0, 180.0
 DOCUMENTED = {"concurrent": 100, "rest": 900, "graphql": 2000, "content_minute": 80, "content_hour": 500}
