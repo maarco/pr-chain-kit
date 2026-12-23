@@ -295,6 +295,32 @@ class LoopTurns(unittest.TestCase):
 
         self.assertEqual(self.long_pass(fails_once), [12, "batch", 13, 14, "batch"])
 
+    def test_an_engine_error_in_the_batch_step_leaves_no_owner_behind(self):
+        released = []
+        owner = types.SimpleNamespace(generation="g20", stopped=False, active_worker=(None, None),
+                                      supervisor=types.SimpleNamespace(release=lambda: released.append(True)))
+
+        def chain(_number, *_args, **_kwargs):
+            pc.set_shared_owner(owner)
+            raise RuntimeError("the engine stopped")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            with (
+                patch.object(pc, "WORK", work), patch.object(pc, "BATCH", work / "batch.json"), patch.object(pc, "STOPFILE", work / "STOP"),
+                patch.object(pc, "DRY", False), patch.object(pc, "exclusion", return_value=None),
+                patch.object(pc, "pr_info", return_value={"state": "OPEN", "baseRefName": pc.CFG.branch, "labels": []}),
+                patch.object(pc, "branch_head", return_value="b" * 40), patch.object(pc, "batch_plan"),
+                patch.object(pc, "batch_ready", return_value={20: {"status": "BATCH-READY", "gate_head": "a" * 40}}),
+                patch.object(pc, "_shared_batch_finish_claims"), patch.object(pc, "run_chain", side_effect=chain) as ran,
+                patch.object(pc, "die", return_value="ERROR"), patch("builtins.print"),
+            ):
+                self.addCleanup(pc.set_shared_owner, None)
+                pc._batch_step_body(types.SimpleNamespace(count=None))
+                self.assertEqual(ran.call_count, 1)
+                self.assertIsNone(pc.current_shared_owner(), "the next resume would run under the owner of #20")
+        self.assertTrue(released and owner.stopped, "the helper of #20 keeps its claim alive")
+
     def test_a_pr_approved_during_the_pass_is_left_to_its_batch(self):
         steps = pc.chain_engine.shared_steps
         claim = types.SimpleNamespace(oid="c1", record=types.SimpleNamespace(
