@@ -22,19 +22,24 @@ shared_steps = pc.chain_engine.shared_steps
 
 
 class IssueViewCalls(unittest.TestCase):
-    def choose(self, edited=()):
-        """Choose among five old "cannot reproduce" failures; return the eligible numbers and the `gh issue view` calls."""
+    def choose(self, edited=(), saved_text=False, moved=False, confirmed=True):
+        """Choose among five old "cannot reproduce" failures; return the eligible numbers and the `gh issue view` calls.
+        saved_text: the failure keeps the text of its issue. moved: the base branch is at another commit. confirmed: an
+        edit that the list shows is also in the issue itself."""
         failed_at = time.time() - 10 * 24 * 3600
         stamp = "%Y-%m-%dT%H:%M:%SZ"
         calls, self.git_calls = [], []
 
+        def text(number, changed):
+            return {"title": "Example", "body": "Edited report" if changed and number in edited else "Report"}
+
         def gh_json(*args, **_kwargs):
             calls.append(args)
-            return {"updatedAt": time.strftime(stamp, time.gmtime(failed_at - 60))}
+            return {**text(int(args[2]), confirmed), "updatedAt": time.strftime(stamp, time.gmtime(failed_at - 60))}
 
         def git(*args, **_kwargs):
             self.git_calls.append(args)
-            return SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{pc.CFG.branch}\n")
+            return SimpleNamespace(stdout=f"{('b' if moved else 'a') * 40}\trefs/heads/{pc.CFG.branch}\n")
 
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
@@ -44,9 +49,10 @@ class IssueViewCalls(unittest.TestCase):
                 state.parent.mkdir(parents=True)
                 state.write_text(json.dumps({
                     "status": "BUILD-FAILED", "why": "builder said: BLOCKED cannot reproduce", "base": "a" * 40,
-                    "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(failed_at))}))
+                    "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(failed_at)),
+                    **({"issue_fingerprint": pc.issue_fingerprint(text(number, False))} if saved_text else {})}))
                 updated = failed_at + (3600 if number in edited else -60)
-                rows.append({"number": number, "labels": [{"name": "ready"}], "assignees": [],
+                rows.append({"number": number, "labels": [{"name": "ready"}], "assignees": [], **text(number, True),
                              "updatedAt": time.strftime(stamp, time.gmtime(updated))})
             nodes = {"shared_pick_issue": {"settings": {"eligible_labels": ["ready"], "blocked_labels": []}}}
             ctx = SimpleNamespace(
@@ -72,6 +78,16 @@ class IssueViewCalls(unittest.TestCase):
         for _pass in range(2):
             self.assertEqual(self.choose(), ([], []))
             self.assertEqual(len([args for args in self.git_calls if "ls-remote" in args]), 1)
+
+    def test_old_failures_with_a_saved_text_cost_no_call_each(self):
+        """#731: the list of open issues has the text of every issue. Only one with another text than at its failure is
+        read itself, and that answer decides."""
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                self.assertEqual(self.choose(saved_text=True, moved=moved), ([], []))
+                for confirmed in (True, False):
+                    chosen, reads = self.choose(edited=(3,), saved_text=True, moved=moved, confirmed=confirmed)
+                    self.assertEqual((chosen, [args[2] for args in reads]), ([3] if confirmed else [], ["3"]))
 
     def test_an_issue_edited_after_its_failure_is_chosen_again(self):
         self.assertEqual(self.choose(edited=(3,)), ([3], []))
