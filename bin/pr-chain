@@ -338,6 +338,13 @@ TRUSTED = CFG.trusted          # only these accounts can approve or give feedbac
 EXCLUDE_ISSUES = WORK / "exclude-issues.txt"  # lines: "<issue> <reason>"
 BLOCK_LABELS = set(CFG.block_labels)
 UI_SHOOT = CFG.ui_shoot_script
+def ui_viewports():
+    return ",".join((
+        f"desktop={config.tune('ui_screenshot_desktop_width_pixels')}x{config.tune('ui_screenshot_desktop_height_pixels')}",
+        f"tablet={config.tune('ui_screenshot_tablet_width_pixels')}x{config.tune('ui_screenshot_tablet_height_pixels')}",
+        f"phone={config.tune('ui_screenshot_phone_width_pixels')}x{config.tune('ui_screenshot_phone_height_pixels')}",
+    ))
+
 UI_STACK = CFG.ui_stack_script  # starts/owns the app stack for UI review (up/down), project-provided
 TERM_SHOTS = CFG.term_shots_script or WORK / "absent-term-shots"  # terminal screenshots from a PR's own tmux specs
 UV = shutil.which("uv") or "/opt/homebrew/bin/uv"
@@ -5265,7 +5272,8 @@ def ui_review(pr, rnd, head, a):
         term_note = term_shots(pr, d, wt, main, head, shots)
         brief = d / "brief.md"
         brief.write_text(render("ui-review.md", PR=pr, HEAD=head, MAIN=main, WT=wt, DIR=d, UI_FILES=", ".join(ui_files[:20]),
-                                STACK_URL=url, SHOTS=shots, TERM_SHOTS=term_note, TERM_SHOOT=term_cmd(wt, d, shots), UI_SHOOT=UI_SHOOT, CALLS=CAPS["ui"], CALLS_SOFT=CAPS["ui"] - 10,
+                                STACK_URL=url, SHOTS=shots, TERM_SHOTS=term_note, TERM_SHOOT=term_cmd(wt, d, shots), UI_SHOOT=UI_SHOOT,
+                                UI_VIEWPORTS=ui_viewports(), CALLS=CAPS["ui"], CALLS_SOFT=CAPS["ui"] - 10,
                                 SCRATCH_HOME=SCRATCH_HOME, PY=PY, SRC=src_path(wt))
                          + pr_body_guidance(info, d))
         try:  # the per-PR block replaces a plain marker line, so a chain still running older code is unaffected
@@ -5407,7 +5415,7 @@ def human_gate(pr, head, ui_vp, a):
         sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL, check=True)
         term += (f" The earlier `{HUMAN_LABEL}` label was removed: it was added before these screens, so it does not"
                  f" approve them. Add it again to approve these screens.")
-    lead = f"The UI review passed at {head[:12]}. Screenshots of the changed screens (desktop, 820 and 390 wide, dark and light):{term}"
+    lead = f"The UI review passed at {head[:12]}. Screenshots of the changed screens (configured desktop, tablet and phone sizes, dark and light):{term}"
     body = (f"{MARK}human-gate head={head} -->\n{lead}\n\n{imgs}\n\n{scrub(summary)}\n\n"
             f"To approve, add the `{HUMAN_LABEL}` label. To ask for changes, comment here; a fixer picks the comment up on the next "
             f"`pr-chain resume`.")

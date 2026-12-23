@@ -15,8 +15,10 @@ with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
     loader.exec_module(pc)
     rendered = pc.render("ui-review.md", PR=1, HEAD="head", MAIN="main", WT="/wt", DIR="/out",
                          UI_FILES="index.html", STACK_URL="http://127.0.0.1:8000", SHOTS="/shots",
-                         TERM_SHOTS="", TERM_SHOOT="", UI_SHOOT="/shoot", CALLS=50, CALLS_SOFT=40,
+                         TERM_SHOTS="", TERM_SHOOT="", UI_SHOOT="/shoot",
+                         UI_VIEWPORTS="desktop=640x480,tablet=700x900,phone=320x640", CALLS=50, CALLS_SOFT=40,
                          SCRATCH_HOME="/scratch", PY="python3", SRC="/wt")
     assert "{{RUFF_GATE}}" not in rendered
     assert "chain/ruff_gate.py" in rendered
+    assert "PR_CHAIN_UI_VIEWPORTS=desktop=640x480,tablet=700x900,phone=320x640" in rendered
 print("UI prompt field guide: PASS")

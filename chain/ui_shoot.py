@@ -1,10 +1,12 @@
-"""Screenshot routes at 1440x900, 820x1180 and 390x844, dark and light, and measure horizontal overflow.
-Run through: uv run -q --no-project --with playwright==1.62.0 python -I ui_shoot.py --url U --routes /,/x --out DIR
+"""Screenshot routes at configured desktop, tablet and phone sizes, dark and light, and measure horizontal overflow.
+Run through: uv run -q --no-project --with playwright==1.62.0 python -I ui_shoot.py --url U --routes /,/x
+             --out DIR --viewports NAME=WIDTHxHEIGHT,...
 Copy this file and screenshot_quality.py next to your shots. Edit the copy when a state needs clicks (open a menu, type,
 scroll): the page object is `pg`.
 Writes <slug>-<size>-<theme>.png and overflow.json ({"<slug>-<size>-<theme>": true when the page scrolls sideways})."""
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -13,13 +15,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import sync_playwright
 from screenshot_quality import screenshot_color_count
 
-SIZES = {"desktop": (1440, 900), "tablet": (820, 1180), "phone": (390, 844)}
+
+def parse_viewports(value):
+    names = {"desktop", "tablet", "phone"}
+    sizes = {}
+    for item in value.split(","):
+        name, equals, dimensions = item.partition("=")
+        width_text, by, height_text = dimensions.partition("x")
+        if not equals or not by or name not in names or name in sizes:
+            raise argparse.ArgumentTypeError("expected desktop, tablet, and phone NAME=WIDTHxHEIGHT entries")
+        try:
+            width, height = int(width_text), int(height_text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"invalid viewport dimensions for {name!r}") from None
+        if width <= 0 or height <= 0:
+            raise argparse.ArgumentTypeError(f"viewport dimensions for {name!r} must be positive")
+        sizes[name] = (width, height)
+    if set(sizes) != names:
+        raise argparse.ArgumentTypeError("expected one desktop, one tablet, and one phone viewport")
+    return sizes
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--url", required=True)
 ap.add_argument("--routes", default="/")
 ap.add_argument("--out", required=True)
+ap.add_argument("--viewports", type=parse_viewports, default=os.environ.get("PR_CHAIN_UI_VIEWPORTS"),
+                metavar="NAME=WIDTHxHEIGHT,...")
 a = ap.parse_args()
+if a.viewports is None:
+    ap.error("set --viewports or PR_CHAIN_UI_VIEWPORTS")
+SIZES = a.viewports
 out = Path(a.out)
 out.mkdir(parents=True, exist_ok=True)
 overflow = {}

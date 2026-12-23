@@ -849,3 +849,9 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `container_worker_timeout_seconds` | 3600 | 1 to 604800 | seconds | time limit for a container worker given none |
 | `worker_stop_timeout_seconds` | 25 | 1 to 3600 | seconds | time limit for stopping a worker |
 | `checkpoint_stop_timeout_seconds` | 5.0 | 1 to 3600 | seconds | wait for the checkpoint thread to stop |
+| `ui_screenshot_desktop_width_pixels` | 1440 | 320 to 7680 | pixels | width of the desktop screenshot viewport |
+| `ui_screenshot_desktop_height_pixels` | 900 | 240 to 4320 | pixels | height of the desktop screenshot viewport |
+| `ui_screenshot_tablet_width_pixels` | 820 | 320 to 7680 | pixels | width of the tablet screenshot viewport |
+| `ui_screenshot_tablet_height_pixels` | 1180 | 240 to 4320 | pixels | height of the tablet screenshot viewport |
+| `ui_screenshot_phone_width_pixels` | 390 | 320 to 7680 | pixels | width of the phone screenshot viewport |
+| `ui_screenshot_phone_height_pixels` | 844 | 240 to 4320 | pixels | height of the phone screenshot viewport |

@@ -256,6 +256,12 @@ field_guide = ""
 # container_worker_timeout_seconds = 3600  # time limit for a container worker given none
 # worker_stop_timeout_seconds = 25  # time limit for stopping a worker
 # checkpoint_stop_timeout_seconds = 5.0  # wait for the checkpoint thread to stop
+# ui_screenshot_desktop_width_pixels = 1440  # width of the desktop screenshot viewport
+# ui_screenshot_desktop_height_pixels = 900  # height of the desktop screenshot viewport
+# ui_screenshot_tablet_width_pixels = 820  # width of the tablet screenshot viewport
+# ui_screenshot_tablet_height_pixels = 1180  # height of the tablet screenshot viewport
+# ui_screenshot_phone_width_pixels = 390  # width of the phone screenshot viewport
+# ui_screenshot_phone_height_pixels = 844  # height of the phone screenshot viewport
 
 [compute]
 enabled = false                    # opt in to per-agent instance and storage estimates on the Spend page

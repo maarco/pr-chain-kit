@@ -60,10 +60,10 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    (`animations: "disabled"` in JavaScript). It finishes running transitions first, so a screenshot taken right after a
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
-   `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
+   `PR_CHAIN_UI_VIEWPORTS={{UI_VIEWPORTS}} uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
    It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
    blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
-   at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
+   at the configured desktop, tablet, and phone dimensions, plus overflow.json. Kind A: every changed state gets shots at
    every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
    can reach is shot before you judge. Never write a P0, P1 or P2 about a shot you did not take (the one exception is the
@@ -73,7 +73,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 4. Look at every shot with your image reader. Do not judge from code. Kind A: run this full checklist on what you saw: lines and borders as decoration, more than one accent, pills and
    chips, left accent bars, commas in headings, "Learn more" links, icons that are not lucide, components rebuilt instead of
    reused from `src/components/ui/`, hardcoded colors, casing and labels against sibling screens, dense layout broken, text
-   clipped or wrapped badly at 390 and 820, sideways overflow (overflow.json must be all false), contrast in both themes,
+   clipped or wrapped badly at the configured tablet and phone widths, sideways overflow (overflow.json must be all false), contrast in both themes,
    anything that regressed on the sibling screen. Kind B: check only overflow, clipping, contrast and regressions on the
    affected screen; mark the design items `n/a, no markup or style in the diff`.
    Kind C: read every term-*.png for text cut off or wrapped mid-word, misaligned columns, stray debug or traceback
