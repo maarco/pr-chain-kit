@@ -16,11 +16,27 @@ import fixture_config
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+import config  # noqa: E402
+
+_config_names = ("CFG", "CONFIGURED", "CFG_PATH", "FLOW_FILE", "PROMPTS_USER", "SHARED_CONFIG", "SHARED_PATHS", "SHARED_PROMPTS")
+_saved_config = {name: getattr(config, name) for name in _config_names}
+_saved_env = os.environ.copy()
+config.CFG = config.Cfg()
+config.CONFIGURED = False
+config.CFG_PATH = None
+config.SHARED_CONFIG = None
+config.SHARED_PATHS = {}
+config.SHARED_PROMPTS = {}
 loader = importlib.machinery.SourceFileLoader("issue727_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-loader.exec_module(pc)
-import config  # noqa: E402
+try:
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+    loader.exec_module(pc)
+finally:
+    for name, value in _saved_config.items():
+        setattr(config, name, value)
+    os.environ.clear()
+    os.environ.update(_saved_env)
 
 # name: the v0.1.27 value (resume_prs_per_pass follows #719: -1, every parked pull request)
 DEFAULTS = dict(
