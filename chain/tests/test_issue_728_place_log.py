@@ -297,6 +297,22 @@ class RetryPassTests(Case):
         self.assertIn("PR #77 | not tried by the retry pass", lines[0])
         self.assertIn("takes only 0", lines[0])
 
+    def test_f_zero_count_keeps_local_logs_if_remote_scan_fails(self):
+        pc = load_pc_module()
+        shared = pc.chain_engine.shared_steps
+        path = self.work / "prs" / "12" / "STATE.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"status": "WAITING-CI"}')
+        with patch.object(pc, "WORK", self.work), patch.object(pc.CFG, "land_mode", "pr"), \
+                patch.object(pc, "pr_info", return_value={"state": "OPEN"}), \
+                patch.object(pc, "exclusion", return_value=None), patch.object(pc, "log"), \
+                patch.object(shared, "init"), \
+                patch.object(shared, "remote_resume_candidates", side_effect=RuntimeError("offline")):
+            self.assertEqual(pc.shared_resume_all(types.SimpleNamespace(count=0, land=False)), [])
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("PR #12 | not tried by the retry pass", lines[0])
+
 
 if __name__ == "__main__":
     unittest.main()
