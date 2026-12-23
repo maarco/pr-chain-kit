@@ -289,6 +289,7 @@ def scenario(name, review_script, land_script, ci_script=None, main_only=True, w
         if "BEHIND" in r: st["behind"] = True
         return r
     pc.land = land
+    pc.review_thread_gate = lambda *a, **k: {"state": "clear"}
     a = types.SimpleNamespace(max_rounds=4, max_audits=2, vision_ok=False, no_gate=False, no_post=True, no_human=False, land=True, max_ui=2,
                               review_model="rev", gate_model="gate", addendum_model="gate", escalate_model="gate", ui_model="ui", fix_model="fix")
     got = pc.run_chain(1, a, approved=approved)
