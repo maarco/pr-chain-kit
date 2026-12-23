@@ -311,6 +311,20 @@ class ChangedValuesReachTheCode(unittest.TestCase):
             self.assertEqual(pc.wait_ci(1, "old"), "HEAD-MOVED")
         self.assertEqual(waits, [7])
 
+    def test_ci_poll_does_not_extend_configured_wait_deadline(self):
+        clock, waits = [0], []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            clock[0] += seconds
+
+        with (patch.dict(config.CFG.tuning, {"ci_wait_minutes": 1, "ci_poll_seconds": 3600}),
+              patch.object(pc, "DRY", False), patch.object(pc, "pr_checks", side_effect=OSError("offline")),
+              patch.object(pc.time, "time", side_effect=lambda: clock[0]),
+              patch.object(pc.time, "sleep", side_effect=sleep)):
+            self.assertEqual(pc.wait_ci(1, "head"), "TIMEOUT")
+        self.assertLessEqual(clock[0], 60, f"CI wait exceeded its configured deadline by sleeping {waits}")
+
     def test_command_time_limit(self):
         with patch.dict(config.CFG.tuning, {"command_timeout_seconds": 11}), patch.object(pc, "_spawn") as spawn:
             pc.sh("true")
