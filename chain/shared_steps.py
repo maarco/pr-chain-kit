@@ -1663,7 +1663,7 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         if pc.local_issue_work(n, history, skip_failed=policy.get("skip_previously_blocked_or_failed", True),
                                respect_cooldown=policy.get("respect_build_error_cooldown", True),
                                issue_updated_at=issue.get("updatedAt"),  # else one `gh issue view` per old failure (#733)
-                               read_base=read_base):
+                               read_base=read_base, listed=issue):
             continue
         preliminary.append(issue)
 

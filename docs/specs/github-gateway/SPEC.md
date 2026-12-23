@@ -171,6 +171,7 @@ that started them. The existing test already fails on any new `gh` start outside
 | A pass that finds nothing | at least 3 list reads | 0 when any process of the host read them within a minute | 2 |
 | Project C: 4,066 passes in 24 h, 4,060 found nothing | about 12,200 reads a day | at most 4,320, mostly free 304s | 2 |
 | `ls-remote` for the base branch | 1 per old failure, 131 per pass in project A | 1 per pass | 2 |
+| `issue view` for the text of a failed build | 1 per failed build that kept its text, on every pass | 0; 1 when the text in the list is another one | 2 |
 | `ls-remote` for claims while a pass looks for work | 1 per candidate | 1 per look | 2 |
 | Requests of one state change | 6 | 4 | 2 |
 | New comments of one run | 1 per event | 1, and 1 more when a person is needed | 2 |
