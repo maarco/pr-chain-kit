@@ -196,4 +196,18 @@ board.gh_busy.add("probe-key")
 board.gh_refresh("probe-key", blocked)
 assert "probe-key" not in board.gh_busy
 print("ok e: background refresh survives a limit")
+timeout_calls = []
+old_run, old_save = board.github.run, board.gh_save
+old_tuning = dict(board.config.CFG.tuning)
+try:
+    board.config.CFG.tuning["gh_api_timeout_seconds"] = 7
+    board.github.run = lambda args, **kwargs: timeout_calls.append(kwargs) or subprocess.CompletedProcess(args, 0, "null", "")
+    board.gh_save = lambda: None
+    board.gh_fetch("tuning-timeout", ["api", "user"])
+    assert timeout_calls[0]["timeout"] == 7, f"expected gh_api_timeout_seconds=7, got {timeout_calls[0]}"
+finally:
+    board.github.run, board.gh_save = old_run, old_save
+    board.config.CFG.tuning.clear()
+    board.config.CFG.tuning.update(old_tuning)
+print("ok f: non-list API reads use gh_api_timeout_seconds")
 print("all 353 board limit checks passed")
