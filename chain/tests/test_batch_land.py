@@ -220,6 +220,18 @@ class World:
             return ok_proc("[]")
         if a[:2] == ("issue", "view"):  # review() writes the linked issue's text (issues_text reads these fields)
             return ok_proc(json.dumps(dict(number=int(a[2]), state="OPEN", title=f"issue {a[2]}", body="")))
+        if a[:2] == ("api", "graphql"):
+            query = next((arg[6:] for arg in a if arg.startswith("query=")), "")
+            if "branchProtectionRules" in query:
+                return ok_proc(json.dumps({"data": {"repository": {"branchProtectionRules": {"nodes": []}}}}))
+            if "reviewThreads" in query:
+                raw_pr = next((arg[3:] for arg in a if arg.startswith("pr=")), "0")
+                pr = int(raw_pr)
+                return ok_proc(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": self.prs.get(pr, {}).get("threads", []),
+                }}}}}))
+            return ok_proc("{}")
         if a[:2] == ("pr", "create"):
             opt = {a[i]: a[i + 1] for i in range(2, len(a) - 1) if a[i].startswith("--")}
             n, branch = self.next_batch, opt["--head"]
