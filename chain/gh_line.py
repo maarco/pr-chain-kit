@@ -251,7 +251,7 @@ class Line:
                 return ticket
             left = deadline - self.clock()
             if left <= 0:
-                self._do(lambda db: db.execute("DELETE FROM waiting WHERE id = ?", (me,)))
+                self._do(lambda db, place=me: db.execute("DELETE FROM waiting WHERE id = ?", (place,)))
                 return None
             self.sleep(max(0.005, min(wait, left, setting("gh_line_stale_seconds") / 3)))
 
