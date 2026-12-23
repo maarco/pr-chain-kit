@@ -162,6 +162,7 @@ def _alive(pid) -> bool:
     return True
 
 
+VERSION = 2
 _TABLES = (
     ("CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY, pid INT, resource TEXT, caller TEXT, points INT, quota INT, "
      "wrote INT, content INT, started REAL, until REAL, ended REAL, waited REAL, refused INT DEFAULT 0)"),
@@ -170,7 +171,10 @@ _TABLES = (
     ("CREATE TABLE IF NOT EXISTS waiting(id INTEGER PRIMARY KEY AUTOINCREMENT, call_rank INT, wrote INT, content INT, "
      "since REAL, seen REAL, ready_at REAL)"),
     "CREATE TABLE IF NOT EXISTS free(at REAL, seconds REAL)",
-    "PRAGMA user_version = 1",  # the last one: a file that says 1 has them all
+    # GitHub's own counter, as the answer of a call showed it, and the typed calls that went out without a turn (#743)
+    "CREATE TABLE IF NOT EXISTS seen(call INTEGER PRIMARY KEY, used INT, reset INT, free INT)",
+    "CREATE TABLE IF NOT EXISTS around(at REAL, caller TEXT, resource TEXT)",
+    f"PRAGMA user_version = {VERSION}",  # the last one: a file that says so has them all
 )
 
 
@@ -196,7 +200,7 @@ class Line:
         db = sqlite3.connect(self.path, timeout=self.lock_seconds, isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=NORMAL")
-            if not db.execute("PRAGMA user_version").fetchone()[0]:
+            if db.execute("PRAGMA user_version").fetchone()[0] < VERSION:
                 self._make(db)
         except BaseException:
             db.close()
@@ -243,6 +247,7 @@ class Line:
         db.execute("UPDATE calls SET ended = until WHERE ended IS NULL AND until <= ?", (now,))  # its end was never noted
         db.execute("DELETE FROM calls WHERE ended IS NOT NULL AND ended < ? AND started < ?",
                    (now - setting("gh_hour_seconds"),) * 2)
+        db.execute("DELETE FROM seen WHERE call NOT IN (SELECT id FROM calls)")
         for pid, in db.execute("SELECT DISTINCT pid FROM calls WHERE ended IS NULL").fetchall():
             if not _alive(pid):
                 db.execute("UPDATE calls SET ended = ? WHERE ended IS NULL AND pid = ?", (now, pid))
@@ -324,9 +329,24 @@ class Line:
                 return None
             self.sleep(max(0.005, min(wait, left, setting("gh_line_stale_seconds") / 3)))
 
-    def done(self, ticket, refused=False):
-        self._do(lambda db: db.execute("UPDATE calls SET ended = ?, refused = ? WHERE id = ? AND ended IS NULL",
-                                       (self.clock(), int(refused), ticket)))
+    def done(self, ticket, refused=False, status=None, headers=None):
+        """The call is over. When its answer showed GitHub's counter of REST requests, keep that too: see _gap()."""
+        used, reset = ((headers or {}).get("x-ratelimit-" + name, "") for name in ("used", "reset"))
+
+        def note(db):
+            db.execute("UPDATE calls SET ended = ?, refused = ? WHERE id = ? AND ended IS NULL", (self.clock(), int(refused), ticket))
+            if used.isdigit() and reset.isdigit() and headers.get("x-ratelimit-resource") == "core":
+                db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, ?, ?)", (ticket, int(used), int(reset), status == 304))
+        self._do(note)
+
+    def around(self, call):
+        """This call goes out without a turn."""
+        now = self.clock()
+
+        def note(db):
+            db.execute("DELETE FROM around WHERE at < ?", (now - setting("gh_hour_seconds"),))
+            db.execute("INSERT INTO around VALUES (?, ?, ?)", (now, call.caller, call.resource))
+        self._do(note)
 
     def free(self, seconds):
         """A call that costs GitHub nothing ran this long: so long every call takes on this host before GitHub works on it.
@@ -345,6 +365,20 @@ class Line:
     def set_owner(self, ticket, pid):
         self._do(lambda db: db.execute("UPDATE calls SET pid = ? WHERE id = ?", (pid, ticket)))
 
+    @staticmethod
+    def _gap(db, since):
+        """(requests, start): how many REST requests GitHub counted that this line did not, between the first and the last time
+        an answer showed GitHub's counter in its present hour. Never too many because of calls that overlap: each one counts as
+        the line's. A call of the line that sends several requests is one call here, so the rest of them shows as a gap."""
+        looks = db.execute("SELECT used, started, ended, id FROM seen JOIN calls ON id = call WHERE started > ? AND ended IS NOT NULL "
+                           "AND reset > (SELECT MAX(reset) FROM seen) - 60 ORDER BY used, ended", (since,)).fetchall()
+        if not looks:
+            return 0, since
+        (before, start, _, first), (after, _, end, _) = looks[0], looks[-1]
+        ours = db.execute("SELECT COUNT(*) FROM calls LEFT JOIN seen ON call = id WHERE id != ? AND resource IN ('core', '') "
+                          "AND started <= ? AND (ended IS NULL OR ended > ?) AND NOT COALESCE(free, 0)", (first, end, start)).fetchone()[0]
+        return max(0, after - before - ours), start
+
     def report(self):
         """The last hour of this line: counts, the longest wait and the busiest callers. {} when there is no line yet."""
         if not self.path.exists():
@@ -359,7 +393,10 @@ class Line:
                              (since,)).fetchall()
             agents = db.execute("SELECT caller, COUNT(*) FROM calls WHERE started > ? AND caller LIKE 'agent:%' GROUP BY caller "
                                 "ORDER BY caller", (since,)).fetchall()
-            return {"calls": calls, "content": int(content), "refused": int(refused), "waited": waited or 0.0,
+            gap, start = self._gap(db, since)
+            around = db.execute("SELECT caller, COUNT(*) FROM around WHERE at > ? GROUP BY caller ORDER BY 2 DESC", (since,)).fetchall()
+            known = db.execute("SELECT COUNT(*) FROM around WHERE at > ? AND resource IN ('core', '')", (start,)).fetchone()[0]
+            return {"gap": gap, "gap_since": start, "around": around, "unknown": max(0, gap - known), "calls": calls, "content": int(content), "refused": int(refused), "waited": waited or 0.0,
                     "running": running, "waiting": db.execute("SELECT COUNT(*) FROM waiting").fetchone()[0], "top": top,
                     "agents": agents}
         try:

@@ -355,13 +355,15 @@ def guard_for(env=None) -> Guard:
 
 
 def accounts() -> dict:
-    """Every account with a guard file on this host: {login: {resource: state}} (for status and doctor)."""
+    """Every account with a guard file or a line on this host: {login: {resource: state}} (for status and doctor)."""
     root = state_dir() / "gh-limit"
     out: dict = {}
     for f in sorted(root.glob("*.json")) if root.exists() else []:
         login, _, resource = f.stem.rpartition(".")
         if resource in RESOURCES and login:
             out.setdefault(login, {})[resource] = Guard(login, root)._read(resource)
+    for f in sorted(root.glob("*.line.db")):  # an account that only typed calls or the updater use (#743)
+        out.setdefault(f.name.removesuffix(".line.db"), {})
     return out
 
 
@@ -571,7 +573,7 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
                         reason="the shared read is still in progress")
                 time.sleep(min(gh_line.setting("gh_poll_seconds"), remaining))
                 continue
-            refused = False
+            refused, status, headers = False, None, {}
             try:
                 p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
                 status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
@@ -581,7 +583,7 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
                     return p, status, headers, None
                 lim = _refusal(resource, status, headers, p, text, env)
             finally:  # a refused call keeps its turn until the block is noted, so nobody starts in between
-                _save("the end of a call", line.done, ticket, refused)
+                _save("the end of a call", line.done, ticket, refused, status, headers)
         if lim.until <= deadline and not (p and _MADE.search(p.stdout or "")):
             time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
             continue
@@ -643,6 +645,7 @@ def turn_for_typed(args) -> str:
             if lim is None:
                 break
             if lim.until > deadline:
+                _save("a call without a turn", line.around, call)
                 return f"{lim}" + (f", {lim.reason}" if lim.reason else "")
             time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
     finally:

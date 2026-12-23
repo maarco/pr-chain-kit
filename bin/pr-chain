@@ -7233,6 +7233,12 @@ def github_lines():
                 agent, tool = who.removeprefix("agent:").split(" ")[:2]
                 by_agent.setdefault(agent, []).append(f"{tool} {n}")
             out += [f"GitHub {login} agent {agent}: last hour {', '.join(tools)}" for agent, tools in by_agent.items()]
+            if d["gap"] or d["around"]:  # what the line did not count (#743)
+                names = [f"{who} {n}" for who, n in d["around"]] + ([f"unknown {d['unknown']}"] if d["unknown"] else [])
+                more = (f"; GitHub counted {d['gap']} REST request{'s' * (d['gap'] > 1)} more than the line since "
+                        f"{time.strftime('%H:%M', time.localtime(d['gap_since']))} (another computer, or a call that asks for several "
+                        "pages, shows here too)") if d["gap"] else ""
+                out.append(f"GitHub {login} around the line: {', '.join(names)}{more}")
     return out
 
 
