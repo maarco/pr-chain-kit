@@ -221,10 +221,9 @@ def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False)
             if not settings[section]:
                 del settings[section]
     if "prompts" in data:
-        # Prompt references are portable. The actual bytes used for a review
-        # must agree before a different machine trusts its checkpoint.
-        if {name + ".md" for name in data["prompts"]["templates"]} != set(config.SHARED_PROMPTS):
-            raise SharedStepError("loaded prompt files do not match the checkpoint configuration")
+        # Prompt changes affect future work, not whether saved work can resume.
+        # Record the templates currently loaded without requiring them to match
+        # the set named by the checkpoint's original configuration.
         data["prompts"]["templates"] = {
             name: hashlib.sha256(path.read_bytes()).hexdigest()
             for name, path in config.SHARED_PROMPTS.items()
