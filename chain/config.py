@@ -189,6 +189,8 @@ class Cfg:
         is whatever the caller passes (a host passes {}), so no variable can move anything."""
         standalone = folder is None
         repo = data.get("repo", {})
+        if not isinstance(repo, dict):
+            raise SystemExit("settings [repo] must be a table")
         acc = data.get("accounts", {})
         if not isinstance(acc, dict):
             raise SystemExit("settings [accounts] must be a table")

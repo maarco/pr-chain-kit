@@ -31,8 +31,8 @@ When `[ui] frontend_dir` is set, stage worktrees with the checkout's lockfile sh
 Stages with a different lockfile install their own dependencies. Shared installs are stored under the work folder
 and retained when the checkout lockfile changes, so stages already using an older install can finish safely.
 
-`[accounts]` must be a TOML table; a scalar setting such as `accounts = "broken"` is rejected at startup with a
-configuration error. `[accounts] checks` must be a TOML string list; a scalar string is also rejected. Empty and
+`[repo]` and `[accounts]` must be TOML tables; a scalar setting such as `repo = []` or `accounts = "broken"` is
+rejected at startup with a configuration error. `[accounts] checks` must be a TOML string list; a scalar string is also rejected. Empty and
 whitespace-only check names are rejected. Names containing commas stay intact. The chain passes the list to agent-kit as a
 `json:`-prefixed JSON array in `KIT_CHECKS`; existing comma-separated `KIT_CHECKS` values remain supported.
 The `pr-chain init` prompt accepts comma-separated names or a JSON array (with or without a `json:` prefix), and
