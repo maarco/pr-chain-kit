@@ -80,6 +80,12 @@ class StatusComments(unittest.TestCase):
         self.assertFalse(self.visibility.wrote(body + "\n\nPlease look at this"))
         self.assertFalse(self.visibility.wrote("Please look at this:\n\n" + body))
 
+    def test_a_restarted_process_edits_the_same_run_status_comment(self):
+        self.event("event-1", "starting review at abc123")
+        self.visibility._STATUS.clear()
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 1))
+
     def test_what_a_person_has_to_see_is_a_comment_of_its_own(self):
         """An edit notifies nobody."""
         self.event("event-1", "starting review at abc123", stage="review")
