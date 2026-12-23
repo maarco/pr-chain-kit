@@ -76,6 +76,32 @@ class OtherRemoteGitCallsTest(unittest.TestCase):
         self.assertEqual(merge_flow._ENV["GIT_HTTP_LOW_SPEED_TIME"], "30")
 
 
+def _run_git_after_child_recorded(
+    store: GitPushRefStore,
+    pidfile: Path,
+    *args: str,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    real_popen = subprocess.Popen
+
+    def start_and_wait_for_child(*popen_args, **popen_kwargs):
+        process = real_popen(*popen_args, **popen_kwargs)
+        deadline = time.monotonic() + 10
+        while not pidfile.is_file():
+            if process.poll() is not None:
+                raise AssertionError("fake git exited before recording its transport child")
+            if time.monotonic() >= deadline:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                raise AssertionError("fake git did not record its transport child")
+            time.sleep(0.01)
+        return process
+
+    with mock.patch.object(shared_authority.subprocess, "Popen", side_effect=start_and_wait_for_child):
+        return store._git(*args, check=check)
+
+
 class TimedOutOutcomeTest(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
@@ -127,7 +153,7 @@ class TimedOutOutcomeTest(unittest.TestCase):
         fake_git.chmod(0o755)
         with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
                 mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}):
-            self.store._git("push", "origin", check=False)
+            _run_git_after_child_recorded(self.store, pidfile, "push", "origin", check=False)
         child = int(pidfile.read_text())
         for _ in range(50):
             try:
@@ -174,7 +200,7 @@ class GitProcessTreeTest(unittest.TestCase):
         self._write_fake_git(f"{grandchild}\necho $! > {shlex.quote(str(self.pidfile))}\nwait\n")
         started = time.monotonic()
         with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1):
-            result = self.store._git("push", "origin", check=False)
+            result = _run_git_after_child_recorded(self.store, self.pidfile, "push", "origin", check=False)
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(result.returncode, shared_authority.GIT_TIMEOUT_RC)
         os.kill(int(self.pidfile.read_text()), 0)  # still alive, so it really did hold the pipes open
