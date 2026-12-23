@@ -48,6 +48,25 @@ def main():
         pr = {"number": 648, "author": {"login": "worker"}, "baseRefName": "main", "isCrossRepository": False}
         assert shared_steps._pr_is_candidate(ctx, pr), f"doctor recovery failed to free STOPPED PR: {recovery_state}"
 
+        stale_doctor_pr = {
+            "number": 650, "author": {"login": "owner"}, "baseRefName": "main",
+            "headRefName": "doctor", "headRefOid": "ghi", "state": "OPEN",
+            "isCrossRepository": False,
+        }
+        pc.state_path(650).write_text(json.dumps({
+            "status": "STOPPED",
+            "why": "doctor: the chain process is gone; free for the next run",
+            "operator_stopped": True,
+            "head": "ghi",
+        }), encoding="utf-8")
+        stale_doctor_observed = (
+            pc.owner_reason(stale_doctor_pr, ""),
+            shared_steps._pr_is_candidate(ctx, stale_doctor_pr),
+        )
+        assert stale_doctor_observed == (None, True), (
+            f"doctor STOPPED with a legacy operator flag stayed parked: {stale_doctor_observed!r}"
+        )
+
         legacy_state = pc.state_path(649)
         legacy_state.write_text(json.dumps({
             "status": "STOPPED", "why": "STOP file", "head": "abc", "operator_stopped": False,
