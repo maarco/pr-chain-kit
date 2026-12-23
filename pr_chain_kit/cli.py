@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit" if (HERE / "kit" / "bin").is_dir() else HERE.parent  # installed wheel, else a clone
@@ -189,22 +190,23 @@ def detect(opts):
     others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
     required, seen = [], []
     if slug and branch and api_env:
+        encoded_branch = quote(branch, safe="")
         try:
-            rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{branch}", env=api_env)) or "[]")
+            rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{encoded_branch}", env=api_env)) or "[]")
             required = [c["context"] for rule in rules if rule.get("type") == "required_status_checks"
                         for c in rule["parameters"]["required_status_checks"]]
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
         try:
             protection = json.loads(text_of(gh_run(
-                "api", f"repos/{slug}/branches/{branch}/protection/required_status_checks", env=api_env)) or "{}")
+                "api", f"repos/{slug}/branches/{encoded_branch}/protection/required_status_checks", env=api_env)) or "{}")
             required += protection.get("contexts", [])
             required += [check["context"] for check in protection.get("checks", [])]
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
         if not required:
-            names = text_of(gh_run("api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name",
-                                   env=api_env))
+            names = text_of(gh_run("api", f"repos/{slug}/commits/{encoded_branch}/check-runs", "--jq",
+                                   ".check_runs[].name", env=api_env))
             seen = sorted(set(names.splitlines()))
     return {"repo": slug, "checkout": checkout, "default_branch": branch, "author": author,
             "other_accounts": others, "checks": list(dict.fromkeys(required)), "seen_checks": seen}
