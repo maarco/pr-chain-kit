@@ -665,6 +665,45 @@ with authority.serialize_resources((resource,)):
             pr["user"] = {"login": "agent[bot]", "type": "Bot"}
             self.assertIsInstance(_find_created_pr({**intent, "app_slug": "agent"}), Confirmed)
 
+    def test_batch_timeline_post_retries_after_a_day(self):
+        import shared_timeline
+
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(801), self.claim(802)]
+        publisher = BatchPublisher(self.hosts[0], members)
+        argv = ["gh", "pr", "comment", "801", "-R", self.slug, "--body", "batch audit"]
+        sends = []
+        url = f"https://github.com/{self.slug}/pull/801#issuecomment-1801"
+
+        def read(path, pages=False, env=None):
+            if path == "user":
+                return {"login": "controller"}
+            self.assertTrue(pages)
+            return []
+
+        def send(args):
+            sends.append(args)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PendingEffect):
+            shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                    operation_id="batch-timeline", read=read)
+        self.assertEqual(len(sends), 1)
+
+        now[0] += 24 * 60 * 60 * 1000
+        receipt = shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                          operation_id="batch-timeline", read=read)
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 2)
+        for member in members:
+            current = self.hosts[0].read(member.record.resource)
+            self.assertIn("batch-timeline", current.record.effect_results)
+
     def test_unconfirmed_timeline_post_retries_after_a_day_and_confirms_late_posts(self):
         import shared_timeline
         from shared_publisher import PendingEffect, Publisher
