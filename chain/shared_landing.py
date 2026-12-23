@@ -67,6 +67,9 @@ def observe(details, *, env=None):
                    for r in rows)
     else:
         pr = read(f"{prefix}/pulls/{number}")
+        observed_head = (pr.get("head") or {}).get("sha")
+        if kind == "merge" and pr.get("state") == "open" and observed_head and observed_head != head:
+            return Confirmed({"returncode": 1, "stdout": "", "stderr": "the pinned merge head changed"})
         done = ((pr.get("base") or {}).get("ref") == details["base"] and pr["head"]["sha"] == head
                 and (pr.get("merged") is True if kind == "merge" else pr.get("draft") is False))
     return Confirmed({"returncode": 0, "stdout": "", "stderr": ""}) if done else Unknown
@@ -97,9 +100,13 @@ def run(publisher, repo, pr, head, actor, args, env, *, base):
             return {"returncode": 0, "stdout": "", "stderr": ""}
         # These HTTP responses establish rejection. A disconnect or server error
         # needs a provider read before retrying or transferring ownership.
-        denial = re.search(r"\bHTTP (401|403|404|422)\b", result.stderr or "")
-        if denial:
-            return {"returncode": result.returncode, "stdout": "", "stderr": denial.group(0)}
+        text = (result.stderr or "") + "\n" + (result.stdout or "")
+        denial = re.search(r"\bHTTP (401|403|404|422)\b", text)
+        merge_refusal = (re.search(r"\bnot mergeable:\s+the head branch is not up to date with the base branch\b", text,
+                                   re.IGNORECASE) if action == "merge" else None)
+        refusal = denial or merge_refusal
+        if refusal:
+            return {"returncode": result.returncode, "stdout": "", "stderr": refusal.group(0)}
         raise PendingEffect("GitHub landing request is unconfirmed")
     result = publisher.perform(op, "github-land", details, send, lambda d: observe(d, env=env))
     proc = subprocess.CompletedProcess(args, result["returncode"], result["stdout"], result["stderr"])

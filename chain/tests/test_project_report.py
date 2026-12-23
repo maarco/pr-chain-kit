@@ -74,6 +74,98 @@ def test_digit_string_pr_ids_keep_issue_outcome_and_rework_associations():
     }]
 
 
+def test_issue_builder_agent_rows_resolve_linked_pr_outcomes():
+    rows = report.project_rows([
+        {"pr": "i7", "stage": "agent", "role": "build", "model": "model-x", "secs": 60, "cost": 0.5},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "agent", "role": "review", "model": "model-x", "secs": 120, "cost": 0.2},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+    ])
+
+    assert rows[0]["issue"] == 7
+    assert rows[0]["pr"] == 70
+    assert rows[0]["outcome"] == "MERGED"
+
+
+def test_issue_builder_agent_rows_resolve_shared_end_outcomes(tmp_path):
+    work = tmp_path
+    rows = [
+        {"pr": "i7", "stage": "agent", "role": "build", "model": "model-x", "secs": 60, "cost": 0.5},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "shared-end", "status": "MERGED"},
+    ]
+    (work / "ledger.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    output = io.StringIO()
+
+    assert report.run(work, use_git=False, export="csv", out=output) == 0
+
+    exported = list(csv.DictReader(output.getvalue().splitlines()))
+    assert (exported[0]["pr"], exported[0]["outcome"]) == ("70", "MERGED")
+
+
+def test_live_issue_builder_attempt_does_not_inherit_previous_pr():
+    rows = report.project_rows([
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+        {"issue": 7, "stage": "issue-start"},
+        {"pr": "i7", "stage": "agent", "role": "build", "secs": 60},
+    ])
+
+    assert (rows[0]["pr"], rows[0]["outcome"]) == ("unknown", "unknown")
+
+
+def test_legacy_live_issue_builder_attempt_does_not_inherit_previous_pr():
+    rows = report.project_rows([
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+        {"pr": "i7", "stage": "agent", "role": "build", "secs": 60},
+    ])
+
+    assert (rows[0]["pr"], rows[0]["outcome"]) == ("unknown", "unknown")
+
+
+def test_failed_issue_builder_attempt_does_not_inherit_retry_pr():
+    rows = report.project_rows([
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "issue-end", "status": "BUILD-FAILED"},
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+    ])
+
+    assert (rows[0]["pr"], rows[0]["outcome"]) == ("unknown", "unknown")
+    assert (rows[1]["pr"], rows[1]["outcome"]) == (70, "MERGED")
+
+
+def test_interrupted_issue_builder_attempt_does_not_inherit_retry_pr():
+    rows = report.project_rows([
+        {"issue": 7, "stage": "issue-start"},
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "issue-start"},
+        {"pr": "i7", "stage": "agent", "role": "build"},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"issue": 7, "stage": "issue-end", "status": "PR-OPENED", "pr": 70},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+    ])
+
+    assert [(row["pr"], row["outcome"]) for row in rows] == [
+        ("unknown", "unknown"), (70, "MERGED"),
+    ]
+
+
+def test_repeated_issue_builds_keep_agent_rows_with_each_linked_pr():
+    rows = report.project_rows([
+        {"pr": "i7", "stage": "agent", "role": "build", "cost": 0.5},
+        {"issue": 7, "stage": "build", "pr": 70},
+        {"pr": 70, "stage": "end", "status": "MERGED"},
+        {"pr": "i7", "stage": "agent", "role": "build", "cost": 0.6},
+        {"issue": 7, "stage": "build", "pr": 71},
+        {"pr": 71, "stage": "end", "status": "CLOSED"},
+    ])
+
+    assert [(row["pr"], row["outcome"]) for row in rows] == [(70, "MERGED"), (71, "CLOSED")]
+
+
 def test_csv_export_marks_huge_integer_cost_unknown(tmp_path):
     work = tmp_path
     (work / "ledger.jsonl").write_text(json.dumps({

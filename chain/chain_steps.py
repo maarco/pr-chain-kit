@@ -116,8 +116,8 @@ def pr_open(ctx, args):
 
 def lift_or_release(ctx, args):
     pc, pr, prev, fh = ctx.pc, ctx.pr, ctx.prev, ctx.first_head
-    if not pc.DRY and prev.get("chain_label") == pc.NEEDS_PERSON_LABEL:
-        # owner_reason hands this PR out only after a person removed chain/needs-person (or a retry cap's head moved): start over
+    if not pc.DRY and (prev.get("status") == "NEEDS-PERSON" or prev.get("chain_label") == pc.NEEDS_PERSON_LABEL):
+        # a NEEDS-PERSON start passed the claim gate's release; a retry cap's head moved: start over
         fresh = (dict(retries={}, rest_total=0, rests={}, redesigns=0, stuck_lifts=0, stuck_head="")
                  if prev.get("status") == "NEEDS-PERSON" else dict(retries={}))
         pc.set_state(pr, **fresh)
@@ -650,6 +650,7 @@ def agent_land_cover(ctx, args):
     g, gp, covered, how = pc.cover_moved_head(pr, ctx.a, ctx.head, f"land{tries}", ctx.first_head)
     if g == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.cur, f"the remote fetch of {ctx.cur[:8]} failed before the addendum")
+    ctx.cur = covered or ctx.cur  # the audit folds main in when it moved again, so it can judge a newer head than land_try saw (#652)
     ctx.how, ctx.gp = how, gp
     if g in ("BEHIND", "CONFLICT") and tries < pc.DRIFT_TRIES:
         return "retry"  # main moved again before the reviewer could start: fold again; head stays the audited one

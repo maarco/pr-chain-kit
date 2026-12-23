@@ -881,6 +881,40 @@ def agent_run_count(pr):
     return count
 
 
+def last_end(pr):
+    """The ledger row of this PR's latest finished run plus "at" (its time in epoch seconds), or {}. Read from the ledger
+    because a stopped run releases its claim, and later writes move STATE.json's time (#640). Raises when unreadable."""
+    for line in reversed(LEDGER.read_text().splitlines()):
+        if 'end"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") in ("end", "shared-end") and str(row.get("pr")) == str(pr):
+            return dict(row, at=time.mktime(time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")))
+    return {}
+
+
+def label_events(pr):
+    """(event, epoch seconds) for each chain/needs-person event on one PR, oldest first, from the issue timeline (#640).
+    Raises on any failure: a timeline that cannot be read is never a release."""
+    from datetime import datetime, timezone
+
+    r = sh("gh", "api", f"repos/{REPO}/issues/{pr}/events", "--paginate", "--jq",
+           '.[] | select(.event == "labeled" or .event == "unlabeled") | [.event, .label.name, .created_at] | @tsv')
+    if r.returncode != 0:
+        raise RuntimeError(f"issue timeline unreadable: {(r.stderr or r.stdout)[:120]}")
+    events = []
+    for line in r.stdout.splitlines():
+        kind, name, created = line.split("\t")
+        if name == NEEDS_PERSON_LABEL:
+            at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+            events.append((kind, at))
+    return events
+
+
+AGENT_CAP_WHY = "total agent-run cap reached"  # NEEDS-PERSON reason at the agent-run cap; releases read it (#640)
 RUNS_GRANTED = "agent-runs-granted"  # ledger row the board writes when a person allows a capped PR more agent runs
 
 
@@ -907,7 +941,7 @@ def agent_run_cap(pr):
 
 
 ESCALATE_ROLE = "escalate"
-ESCALATE_MODEL = None  # run_chain sets it to the escalate model; without it the cap parks the PR as before
+ESCALATE_MODEL = None  # Set at workflow entry for both dispute resolution and the run cap.
 
 
 def cap_stop(pr):
@@ -920,7 +954,7 @@ def cap_stop(pr):
     if runs < cap:
         return None
     findings = repeated_findings(pr)
-    why = (f"total agent-run cap reached ({runs} of {cap:g} across all runs and heads); "
+    why = (f"{AGENT_CAP_WHY} ({runs} of {cap:g} across all runs and heads); "
            f"repeated findings: {'; '.join(findings) if findings else 'none recorded'}")
     ceiling = LIM["agent_runs_ceiling"]
     if runs >= ceiling:
@@ -2128,6 +2162,8 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             workspace_writable=shared_workspace_writable(role, profile, report_only),
             network=worker_network, model_credentials=credential_names,
             backend=runner_type if runner_type in ("host", "container") else "bwrap",
+            dependency_dir=f"{CFG.ui_frontend_dir}/node_modules" if CFG.ui_frontend_dir else None,
+            dependency_copies=WORK / "frontend-deps" / "worker-copies",
             allow_untracked=checkpoint.get("allow_untracked", ()),
             exclusions=checkpoint.get("exclusions", ()),
             max_file_bytes=int(checkpoint.get("max_file_bytes", 8 * 1024 * 1024)),
@@ -2188,7 +2224,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                 else:
                     proc = subprocess.Popen(sandbox.argv, cwd=sandbox.cwd, env=sandbox.env,
                                             stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                            start_new_session=True)
+                                            start_new_session=True, pass_fds=sandbox.pass_fds)
                 _set_shared_active_worker(
                     sandbox.workspace_root if source_git_root is not None else None,
                     proc.pid,
@@ -3161,6 +3197,58 @@ def read_only_worktree_changed(wt, head):
             or bool(status.stdout.strip()))
 
 
+def ci_evidence(head):
+    """Describe every check run and commit status reported for the exact head, including required check names."""
+    required = tuple(kit.CHECKS)
+    required_names = set(required)
+    try:
+        rollup = gh_client().checks(head, max_age=0)
+    except Exception as exc:  # noqa: BLE001 - make unavailable evidence visible to the agent instead of inferring green
+        names = ", ".join(f"`{name}`" for name in required) if required else "none"
+        return (f"Required checks configured: {names}\n"
+                f"CI evidence for pinned head `{head}` is unavailable ({type(exc).__name__}). "
+                "Required check results and run IDs are unconfirmed; do not treat them as passing.")
+    lines = [
+        f"CI evidence for pinned head `{head}`:",
+        "Required checks configured: " + (", ".join(f"`{name}`" for name in required) if required else "none"),
+        "Missing or pending results are not passing evidence.",
+    ]
+    reported = set()
+    rows = []
+    for check in rollup or []:
+        name = check.get("name") or check.get("context")
+        if not name:
+            continue
+        name = str(name).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        reported.add(name)
+        check_run = check.get("__typename") == "CheckRun"
+        status = check.get("status") or check.get("state") or "UNKNOWN"
+        result = check.get("conclusion") or check.get("state") or "PENDING"
+        status = str(status).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        result = str(result).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        run_id = check.get("databaseId") if check_run else None
+        run_id = str(run_id) if isinstance(run_id, int) and not isinstance(run_id, bool) else "unavailable"
+        kind = "check run" if check_run else "commit status"
+        requirement = "required" if name in required_names else "optional"
+        row = (f"- `{name}` ({requirement} {kind}): status `{status}`, result `{result}`, "
+               f"check-run ID `{run_id}`")
+        details = check.get("detailsUrl") or check.get("targetUrl")
+        if details:
+            match = re.search(r"/actions/runs/(\d+)(?:/|$)", str(details))
+            if match:
+                row += f", workflow run ID `{match.group(1)}`"
+            row += f", details {details}"
+        rows.append(row)
+    if not rows:
+        lines.append("No CI jobs or commit statuses were reported for this head.")
+    else:
+        lines.extend(rows)
+    for name in required:
+        if name not in reported:
+            lines.append(f"- `{name}` (required): status `MISSING`, result `NO RESULT`, check-run ID `unavailable`")
+    return "\n".join(lines)
+
+
 def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
     """Run a fresh exact-head review; only review-fix mode may edit after writing a FAIL verdict."""
     info = pr_info(pr)
@@ -3200,7 +3288,8 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         write_open_issues(d)
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
     kv = dict(PR=pr, KIND=kind, HEAD=head, MAIN=main, WT=wt, DIR=d, EXTRA=extra, CALLS=caps, CALLS_SOFT=caps - 8,
-              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py")
+              SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py",
+              CI_EVIDENCE=(ci_evidence(head) if not DRY else "CI evidence is not queried during a dry run."))
     if kind == "addendum":
         kv.update(OLD=old, OLD_BASE=sh("git", "-C", str(CHECKOUT), "merge-base", old, main).stdout.strip())
     brief = d / "brief.md"
@@ -3307,6 +3396,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                                 MERGE_STATE=state,
                                 WT=wt, DIR=d, BRANCH=info["headRefName"], SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY,
                                 RUFF_GATE=ROOT / "chain/ruff_gate.py",
+                                CI_EVIDENCE=ci_evidence(head),
                                 CALLS=CAPS["redesign" if prompt == "redesign.md" else "fix"], CALLS_SOFT=CAPS["redesign" if prompt == "redesign.md" else "fix"] - 10)
                          + pr_body_guidance(info, d))
         if worker_merge_head is None:
@@ -4056,17 +4146,22 @@ def landing_conflict(pr, a, tag, approved):
     return None, ""
 
 
+def _run_workflow(pr, a, **options):
+    """Bind the resolved escalation command even when the workflow selects its PR later."""
+    global ESCALATE_MODEL
+    ESCALATE_MODEL = getattr(a, "escalate_model", None)
+    return chain_engine.run(globals(), pr, a, **options)
+
+
 def run_chain(pr, a, from_gate=False, approved=None, seed=None, *, entry=None, context=None):
     """One PR's chain, run as flow.json dictates (chain_engine)."""
-    global ESCALATE_MODEL
     global REDESIGN_MODEL
-    ESCALATE_MODEL = getattr(a, "escalate_model", None)
     REDESIGN_MODEL = getattr(a, "redesign_model", None) or REDESIGN_MODEL
     for k in ("max_rounds", "max_audits", "max_ui"):  # only -1 means no limit
         if isinstance(getattr(a, k, None), int) and getattr(a, k) == -1:
             setattr(a, k, math.inf)
-    return chain_engine.run(
-        globals(), pr, a, from_gate=from_gate, approved=approved, seed=seed,
+    return _run_workflow(
+        pr, a, from_gate=from_gate, approved=approved, seed=seed,
         entry=entry or ("land" if from_gate else "run"), context=context or {"requested_pr": pr},
     )
 
@@ -5647,6 +5742,11 @@ def _local_needs_person_why(number):
 
 def shared_resume_all(a):
     """Resume local saves and remote-only parked PRs through the shared graph."""
+    count = getattr(a, "count", None)
+    if count is not None:
+        count = max(0, int(count))
+        if count == 0:
+            return []
     owned = tuple(status for status in RESUME_OWNED
                   if status != "BATCH-READY" or CFG.land_mode != "batch")
     by_number = {}
@@ -5769,9 +5869,7 @@ def shared_resume_all(a):
                         set_state(number, status="BATCH-READY", why="approval is back on the same head; resume lands it")
                     result = run_chain(number, a, approved=state, entry="resume", context=resume_context)
             else:
-                result = chain_engine.run(
-                    globals(), number, a, entry="resume", context=resume_context,
-                )
+                result = _run_workflow(number, a, entry="resume", context=resume_context)
         except Exception as exc:
             log(f"#{number} shared resume stopped safely: {str(exc)[:160]}")
             result = "RECOVERY-RETRY"
@@ -5790,6 +5888,8 @@ def shared_resume_all(a):
         return number, result
 
     candidates = sorted(by_number.items())
+    if count is not None:
+        candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
     if candidates:
@@ -5808,10 +5908,6 @@ BATCH_LAND_TRIES = 2  # failed lands of one batch commit before the batch closes
 BATCH_REDS = 2  # red batches of one for the same head before the PR rests instead of getting another fixer
 BATCH_STRIKES = 2  # closes that would repeat (see batch_strikes) at the same head before the PR rests
 merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's gh ([tools] gh); a failure is a RuntimeError
-
-
-def _shared_batch_config_version():
-    return chain_engine.shared_steps.accepted_checkpoint_config_versions(config.SHARED_CONFIG)
 
 
 def _shared_batch_authority():
@@ -5836,7 +5932,7 @@ def _shared_batch_manifest(authority, resource, snapshot):
     import shared_checkpoint
 
     confirmed = shared_checkpoint.read_checkpoint_manifest_for_resource(
-        authority, resource, config_version=_shared_batch_config_version(),
+        authority, resource,
     )
     if confirmed is None:
         return None
@@ -5931,7 +6027,7 @@ def _shared_batch_open_members(authority, batch):
             if record.pending_effect:
                 from shared_publisher import reconcile_pending_publication
 
-                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"]):
+                if not reconcile_pending_publication(authority, snapshot, config.SHARED_CONFIG["github"], resend=not DRY):
                     raise RuntimeError("pending shared effect is not confirmed")
                 snapshot = authority.read(resource)
                 if snapshot is None:
@@ -6976,8 +7072,9 @@ def _batch_step_body(a):
         if seed:
             batch_forget_fix(n)
         try:
-            rows.append((n, run_chain(n, a, seed=seed, entry="resume") if seed
-                         else run_chain(n, a, entry="resume")))
+            resume_context = {"resume_candidates": [(n, ready[n])]}
+            rows.append((n, run_chain(n, a, seed=seed, entry="resume", context=resume_context) if seed
+                         else run_chain(n, a, entry="resume", context=resume_context)))
         except RuntimeError as e:
             rows.append((n, die(n, "ERROR", str(e)[:200])))
     return rows
@@ -7010,6 +7107,32 @@ def command_lock_key(a):
     return f"auto-{os.getpid()}" if a.cmd == "auto" else "ops"
 
 
+def lock_held(lk):
+    """True while the process that took this lock runs. It holds an flock on the folder, which the system drops when it
+    dies, so a reused process number or another container is never taken for the owner (#666)."""
+    folder = os.open(lk, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(folder)
+    # a lock taken by a version before #666 has no flock: its process number is all there is to go by
+    return not (lk / "flock").exists() and pid_alive((lk / "pid").read_text().strip() if (lk / "pid").exists() else "")
+
+
+@contextmanager
+def lock_guard():
+    """One process at a time takes or drops a lock, so nobody sees a lock folder without its owner in it."""
+    LOCKS.mkdir(parents=True, exist_ok=True)
+    folder = os.open(LOCKS, os.O_RDONLY)  # the folder itself is the guard: a dry run must leave no file behind
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
 def with_lock(fn, key="ops", if_held=_RAISE):
     """One chain per key: locks/<pr> for a single PR, locks/ops for commands that
     touch several PRs (auto, issue, scout). Chains on different PRs may
@@ -7020,24 +7143,27 @@ def with_lock(fn, key="ops", if_held=_RAISE):
         pid = (LOCK / "pid").read_text().strip() if (LOCK / "pid").exists() else ""
         if not pid_alive(pid):
             shutil.rmtree(LOCK, ignore_errors=True)
-    LOCKS.mkdir(parents=True, exist_ok=True)
     lk = LOCKS / str(key)
-    try:
+    with lock_guard():
+        if lk.exists():
+            if lock_held(lk):
+                if if_held is not _RAISE:
+                    return if_held
+                scope = "another chain" if key != "ops" else "a multi-PR command"
+                pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else "unknown"
+                raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
+            shutil.rmtree(lk)
         lk.mkdir()
-    except FileExistsError:
-        pid = (lk / "pid").read_text().strip() if (lk / "pid").exists() else ""
-        if pid_alive(pid):
-            if if_held is not _RAISE:
-                return if_held
-            scope = "another chain" if key != "ops" else "a multi-PR command"
-            raise SystemExit(f"{scope} holds the lock for '{key}' (pid {pid})")
-        shutil.rmtree(lk)
-        lk.mkdir()
-    (lk / "pid").write_text(str(os.getpid()))
+        (lk / "flock").touch()
+        (lk / "pid").write_text(str(os.getpid()))
+        owner = os.open(lk, os.O_RDONLY)  # not inherited by the agents a chain starts
+        fcntl.flock(owner, fcntl.LOCK_EX)
     try:
         return fn()
     finally:
-        shutil.rmtree(lk, ignore_errors=True)
+        with lock_guard():
+            shutil.rmtree(lk, ignore_errors=True)
+        os.close(owner)
 
 
 def backup_config():
@@ -7220,7 +7346,7 @@ def main():
         s.add_argument("--build-model", default=MD["build"][0])
         s.add_argument("--scout-model", default=MD["scout"][0])
         s.add_argument("--redesign-model", default=MD["redesign"][0], help="agent that redesigns a PR stuck on one class of finding")
-        s.add_argument("--escalate-model", default=MD["escalate"][0], help="agent that decides continue or park at the run cap")
+        s.add_argument("--escalate-model", default=MD["escalate"][0], help="agent that judges fixer disputes and decides whether to allow more runs")
         s.add_argument("--addendum-model", default=MD["addendum"][0], help="agent that checks a head moved only by merging main")
         s.add_argument("--scout-max", type=int, default=None,
                        help="maximum issues this run may file (shared workflow cap still applies)")
@@ -7325,12 +7451,9 @@ def main():
                 if a.cmd in ("run", "land"):
                     return run_chain(a.pr, a, from_gate=(a.cmd == "land"))
                 if a.cmd == "issue":
-                    return chain_engine.run(
-                        globals(), a.pr, a, entry="issue",
-                        context={"requested_issue": a.pr},
-                    )
+                    return _run_workflow(a.pr, a, entry="issue", context={"requested_issue": a.pr})
                 if a.cmd == "scout":
-                    return chain_engine.run(globals(), None, a, entry="scout")
+                    return _run_workflow(None, a, entry="scout")
                 if a.cmd == "resume":
                     return resume_all(a) or resume_note()
                 if a.cmd == "auto":
@@ -7338,7 +7461,7 @@ def main():
                     for lap in range(max(0, a.count)):
                         if STOPFILE.exists():
                             break
-                        result = chain_engine.run(globals(), None, a, entry="auto")
+                        result = _run_workflow(None, a, entry="auto")
                         results.append((f"auto {lap + 1}", result))
                         if DRY or result in {
                             "DRY", "IDLE", "CLAIMED", "RECOVERY-RETRY", "ERROR", "STOPPED",

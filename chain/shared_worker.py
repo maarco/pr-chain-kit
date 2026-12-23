@@ -7,6 +7,7 @@ Unsupported platforms and remote runner transports fail closed.
 """
 from __future__ import annotations
 
+import fcntl
 import ctypes
 import hashlib
 import json
@@ -325,6 +326,123 @@ def _validate_workspace_trees(
         max_file_bytes=max_file_bytes,
         max_total_bytes=max_total_bytes,
     )
+
+
+def _hold_folder(folder: Path):
+    """Mark a worker folder as in use until the returned handle closes, also when this process is killed."""
+    handle = (folder / "lock.new").open("wb")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH)  # shared: the container supervisor holds it too
+        os.rename(folder / "lock.new", folder / "lock")  # a sweep never sees a lock that nobody holds yet
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def _legacy_worker_active(folder: Path) -> bool:
+    """Keep a lockless legacy folder while a process still has it as its working directory."""
+    try:
+        folder = folder.resolve()
+    except OSError:
+        return True
+    if sys.platform == "linux":
+        try:
+            for process in Path("/proc").iterdir():
+                if not process.name.isdecimal():
+                    continue
+                try:
+                    cwd = Path(os.readlink(process / "cwd"))
+                except OSError:
+                    continue
+                if cwd == folder or folder in cwd.parents:
+                    return True
+        except OSError:
+            return True
+        return False
+    if sys.platform == "darwin":
+        lsof = shutil.which("lsof")
+        if lsof is None:
+            return True
+        try:
+            result = subprocess.run(
+                [lsof, "-n", "-F0n", "-a", "-u", str(os.getuid()), "-d", "cwd"],
+                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+        if result.returncode != 0:
+            return True
+        for field in result.stdout.split("\0"):
+            if field.startswith("n"):
+                cwd = Path(field[1:])
+                if cwd == folder or folder in cwd.parents:
+                    return True
+        return False
+    return True
+
+
+def _sweep_dead_workers(parent: Path) -> None:
+    """Remove worker folders whose process is gone. A killed process never removes its own (#659).
+
+    A folder without a lock is still being made, or an older version made it: it goes after a day without a change inside.
+    """
+    for old in parent.glob("pr-chain-worker-*"):
+        try:
+            info = old.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            try:
+                handle = (old / "lock").open("rb")
+            except FileNotFoundError:
+                latest_change = info.st_mtime
+                pending = [old]
+                while pending and time.time() - latest_change > 24 * 60 * 60:
+                    directory = pending.pop()
+                    for entry in directory.iterdir():
+                        entry_info = entry.lstat()
+                        latest_change = max(latest_change, entry_info.st_mtime)
+                        if stat.S_ISDIR(entry_info.st_mode):
+                            pending.append(entry)
+                if (time.time() - latest_change > 24 * 60 * 60
+                        and not _legacy_worker_active(old)):
+                    shutil.rmtree(old, ignore_errors=True)
+                continue
+            with handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:  # held by a live worker, or another sweep got there first
+            continue
+
+
+def _copy_dependencies(installed: Path, workspace: Path, relative: Path, copies: Path, worker: Path):
+    """Give a worker checkout its own copy of an installed dependency folder. Return the copy and its held lock, which
+    ``close`` releases, or None when nothing is installed.
+
+    The copy lives in ``copies``, beside the shared install, so a copy-on-write filesystem stores it almost for free and
+    it does not fill a memory-backed temp folder. Links into the shared install are not enough: `npm ci` empties a linked
+    package folder through the link (#631).
+    """
+    link = workspace / relative
+    if not installed.is_dir() or not link.parent.is_dir() or link.exists() or link.is_symlink():
+        return None
+    copies.mkdir(parents=True, exist_ok=True)
+    _sweep_dead_workers(copies)
+    private = copies / worker.name
+    try:
+        private.mkdir()
+        lock = _hold_folder(private)
+        installed.resolve().copy(private / "node_modules", follow_symlinks=False, preserve_metadata=True)
+        exclude = workspace / ".git" / "info" / "exclude"
+        if exclude.parent.parent.is_dir():  # `node_modules/` in .gitignore does not match a link
+            exclude.parent.mkdir(exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as handle:
+                handle.write(f"\n/{relative.as_posix()}\n")
+        link.symlink_to(private / "node_modules")
+    except BaseException:
+        shutil.rmtree(private, ignore_errors=True)
+        raise
+    return private, lock
 
 
 def _private_git_copy(
@@ -694,14 +812,22 @@ class IsolatedCommand:
                  network: bool = True, model_credentials: Iterable[str] = (),
                  allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                  max_file_bytes: int = 8 * 1024 * 1024, max_total_bytes: int = 64 * 1024 * 1024,
-                 backend: str = "bwrap"):
+                 backend: str = "bwrap", dependency_dir: str | None = None,
+                 dependency_copies: str | os.PathLike[str] | None = None):
         if backend not in ("bwrap", "container", "host"):
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
         self.bwrap = _require_bwrap() if backend == "bwrap" else None
+        _sweep_dead_workers(Path(tempfile.gettempdir()))
         self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-"))
+        try:
+            self._root_lock = _hold_folder(self.root)
+        except BaseException:
+            shutil.rmtree(self.root, ignore_errors=True)
+            raise
         os.chmod(self.root, 0o700)
         self._closed = False
+        self.dependency_copy = None
         self.mounts: list[_Mount] = []
         self.workspace_allow_untracked = tuple(allow_untracked)
         self.workspace_exclusions = tuple(exclusions)
@@ -734,6 +860,11 @@ class IsolatedCommand:
                     self.workspace_allow_untracked,
                     self.workspace_exclusions,
                 )
+            # Only a host worker can follow a link out of its copy. The other backends hide the host's files.
+            if dependency_dir and dependency_copies and backend == "host":
+                relative = _safe_relative(dependency_dir)
+                self.dependency_copy = _copy_dependencies(
+                    self.workspace_original / relative, work_copy, relative, Path(dependency_copies), self.root)
         except BaseException:
             self.close()
             raise
@@ -1070,6 +1201,8 @@ class IsolatedCommand:
             # pytest's own temporary tree is never a stage output (#541).
             if len(rel.parts) > 1 and rel.parts[0].startswith("pytest-of-"):
                 continue
+            if "node_modules" in rel.parts:  # an agent's own package install is never a stage output either
+                continue
             if path.is_symlink():
                 if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
                     continue
@@ -1084,10 +1217,23 @@ class IsolatedCommand:
                     changed.append(rel.as_posix())
         return tuple(sorted(changed))
 
+    @property
+    def pass_fds(self) -> tuple[int, ...]:
+        """Locks a host agent inherits: it outlives a killed controller and still works in these folders (#659)."""
+        if self.backend != "host":  # bwrap ends its agent with the controller; the container supervisor takes the lock itself
+            return ()
+        copy_lock = (self.dependency_copy[1].fileno(),) if self.dependency_copy is not None else ()
+        return (self._root_lock.fileno(), *copy_lock)
+
     def close(self) -> None:
         if not self._closed:
             self._closed = True
+            if self.dependency_copy is not None:
+                private, lock = self.dependency_copy
+                shutil.rmtree(private, ignore_errors=True)
+                lock.close()
             shutil.rmtree(self.root, ignore_errors=True)
+            self._root_lock.close()
 
     def __enter__(self) -> Self:
         return self
@@ -1115,7 +1261,8 @@ def isolated_command(command: Sequence[str], workspace: str | os.PathLike[str],
                      allow_untracked: Iterable[str] = (), exclusions: Iterable[str] = (),
                      max_file_bytes: int = 8 * 1024 * 1024,
                      max_total_bytes: int = 64 * 1024 * 1024,
-                     backend: str = "bwrap") -> IsolatedCommand:
+                     backend: str = "bwrap", dependency_dir: str | None = None,
+                     dependency_copies: str | os.PathLike[str] | None = None) -> IsolatedCommand:
     """Prepare a worker command in a minimal Linux namespace.
 
     All input directories are copied. The caller must explicitly select files
@@ -1128,7 +1275,8 @@ def isolated_command(command: Sequence[str], workspace: str | os.PathLike[str],
                            workspace_writable=workspace_writable, network=network,
                            model_credentials=model_credentials, allow_untracked=allow_untracked,
                            exclusions=exclusions, max_file_bytes=max_file_bytes,
-                           max_total_bytes=max_total_bytes, backend=backend)
+                           max_total_bytes=max_total_bytes, backend=backend, dependency_dir=dependency_dir,
+                           dependency_copies=dependency_copies)
 
 
 def _docker_runtime_environment(runtime: str) -> dict[str, str]:
@@ -1506,6 +1654,11 @@ def _stop_container_child(child: subprocess.Popen, runtime: str, name: str, env:
 
 def _container_supervisor(spec_path: Path) -> int:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    try:  # keep the folder while this process cleans up after a dead controller; the lock ends with this process
+        root_lock = (Path(spec["sandbox_root"]) / "lock").open("rb")
+        fcntl.flock(root_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        pass
     parent_pid = int(spec["parent_pid"])
     parent_died = False
     stopping = False
