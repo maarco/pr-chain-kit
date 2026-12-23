@@ -396,7 +396,8 @@ class Line:
             gap, start = self._gap(db, since)
             around = db.execute("SELECT caller, COUNT(*) FROM around WHERE at > ? GROUP BY caller ORDER BY 2 DESC", (since,)).fetchall()
             known = db.execute("SELECT COUNT(*) FROM around WHERE at > ? AND resource IN ('core', '')", (start,)).fetchone()[0]
-            return {"gap": gap, "gap_since": start, "around": around, "unknown": max(0, gap - known), "calls": calls, "content": int(content), "refused": int(refused), "waited": waited or 0.0,
+            return {"gap": gap, "gap_since": start, "around": around, "unknown": max(0, gap - known),
+                    "calls": calls, "content": int(content), "refused": int(refused), "waited": waited or 0.0,
                     "running": running, "waiting": db.execute("SELECT COUNT(*) FROM waiting").fetchone()[0], "top": top,
                     "agents": agents}
         try:

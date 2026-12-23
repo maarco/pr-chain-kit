@@ -704,7 +704,7 @@ def is_stand_in(path) -> bool:
 def gh_bin() -> str:
     """The gh to run: [tools] gh when set, else the first gh on PATH, else a known install path, else plain "gh". Never the
     stand-in: a call of the kit already has its turn in the line (#743)."""
-    if CFG.gh and not is_stand_in(CFG.gh):
+    if CFG.gh and not is_stand_in(shutil.which(CFG.gh) or CFG.gh):
         return CFG.gh
     on_path = (shutil.which("gh", path=folder or ".") for folder in os.environ.get("PATH", os.defpath).split(os.pathsep))
     return next((g for g in on_path if g and not is_stand_in(g)), None) or next((g for g in GH_FALLBACKS if os.path.exists(g)), "gh")

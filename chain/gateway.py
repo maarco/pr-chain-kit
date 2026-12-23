@@ -495,7 +495,8 @@ STARTER = """#!/bin/sh
 # pr-chain gh stand-in: `pr-chain gateway uninstall` takes it away
 kit={kit}
 python={python}
-[ -f "$kit" ] && [ -x "$python" ] && exec "$python" -ISB "$kit" "$@"
+cache={cache}
+[ -f "$kit" ] && [ -x "$python" ] && exec "$python" -IS -X pycache_prefix="$cache" "$kit" "$@"
 set -f
 IFS=:
 for folder in $PATH; do
@@ -516,13 +517,14 @@ def _stand_in(folder):
     return folder.parent / "bin" / "gh"
 
 
-def _put_stand_in(gh):
+def _put_stand_in(gh, cache):
     kit = ROOT
     if ROOT.parent.name == "releases" and (current := ROOT.parents[1] / "current").resolve() == ROOT:
         kit = current  # a managed installation: this path still fits after an update
     github.private_dir(gh.parent)
     new = gh.with_name(".gh.new")
-    new.write_text(STARTER.format(kit=shlex.quote(str(kit / "bin" / "gh-stand-in")), python=shlex.quote(sys.executable)))
+    new.write_text(STARTER.format(kit=shlex.quote(str(kit / "bin" / "gh-stand-in")), python=shlex.quote(sys.executable),
+                                  cache=shlex.quote(str(cache))))
     new.chmod(0o755)
     os.replace(new, gh)
     print(f"""
@@ -556,7 +558,7 @@ def install(folder):
                                  + github.scrub(p.stderr or p.stdout)[-1500:])
         (folder / "installed").write_text(REQUIREMENTS.read_text())
     print(_agent_lines(folder))
-    _put_stand_in(gh)
+    _put_stand_in(gh, folder / "pycache")  # without a cache a call starts three times slower; the kit's own folder stays clean
     return 0
 
 
