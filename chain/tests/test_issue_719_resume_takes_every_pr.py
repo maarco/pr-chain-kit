@@ -136,6 +136,118 @@ class ResumeEveryParkedPR(unittest.TestCase):
             self.assertFalse(auto.is_alive(), "the loop auto workflow did not finish")
             self.assertLessEqual(peak, 2, f"resume and auto exceeded threads=2: peak={peak}")
 
+    def test_a_second_resume_process_gets_a_slot_while_the_first_is_stuck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            asked = []
+            real = pc.acquire_resume_worker_slot
+
+            def acquire(limit):
+                asked.append(limit)
+                return real(limit)
+
+            path = work / "prs" / "12" / "STATE.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"status": "WAITING-CI"}))
+            shared = pc.chain_engine.shared_steps
+            with (
+                patch.object(pc, "WORK", work),
+                patch.object(pc, "STOPFILE", work / "STOP"),
+                patch.object(pc, "DRY", False),
+                patch.object(pc.CFG, "land_mode", "pr"),
+                patch.object(pc, "exclusion", return_value=None),
+                patch.object(pc, "pr_info", return_value={"state": "OPEN"}),
+                patch.object(pc, "resume_worker_limit", return_value=2),
+                patch.object(pc, "acquire_resume_worker_slot", side_effect=acquire),
+                patch.object(shared, "init"),
+                patch.object(shared, "remote_resume_candidates", return_value=[]),
+                patch.object(pc.chain_engine, "run", side_effect=lambda *_a, **_k: "IDLE"),
+                patch("builtins.print"),
+            ):
+                stuck = real(2)  # the first resume process, busy with one PR's fixer
+                done = []
+                second = threading.Thread(target=lambda: done.append(pc.resume_all(types.SimpleNamespace(count=None))),
+                                          daemon=True)
+                second.start()
+                second.join(5)
+                finished = bool(done)
+                stuck.close()
+                second.join(5)
+            self.assertTrue(finished, f"the second resume process waited for the first (asked for a slot with limits {asked})")
+
+
+loop_loader = importlib.machinery.SourceFileLoader("issue719_loop", str(ROOT / "bin/pr-chain-loop"))
+loop = importlib.util.module_from_spec(importlib.util.spec_from_loader(loop_loader.name, loop_loader))
+loop_loader.exec_module(loop)
+
+
+class LoopTurns(unittest.TestCase):
+    """The real loop with a fake clock: resume and new work take turns, and neither passes the thread limit."""
+
+    def starts(self, threads, resume_takes, auto_takes=300, hours=6, built_nothing=False):
+        now, started, live = [1000.0], [], []
+
+        class Child:
+            returncode = 0
+
+            def __init__(self, seconds):
+                self.end = now[0] + seconds
+                live.append(self)
+
+            def poll(self):
+                return 0 if now[0] >= self.end else None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            peak = [0]
+
+            def spawn(_log, command, *_args, **_kwargs):
+                takes = resume_takes(sum(kind == "resume" for _, kind in started)) if command == "resume" else auto_takes
+                started.append((now[0] - 1000, command))
+                child = Child(takes)
+                peak[0] = max(peak[0], sum(c.poll() is None for c in live))
+                return child, 0
+
+            def nap(seconds):
+                now[0] += max(seconds, 1)
+                if now[0] > 1000 + hours * 3600:
+                    (work / "STOP").touch()
+
+            clock = types.SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0], strftime=time.strftime,
+                                          localtime=time.localtime, sleep=lambda s: now.__setitem__(0, now[0] + s))
+            with (
+                patch.object(loop, "time", clock), patch.object(loop, "WORK", work), patch.object(loop, "STOP", work / "STOP"),
+                patch.object(loop, "UPDATE_ROOT", None), patch.object(loop, "UPDATE_MODULE", None),
+                patch.object(loop, "spawn_logged_current", spawn), patch.object(loop, "nap", nap),
+                patch.object(loop, "threads", lambda: threads), patch.object(loop, "chains_out", lambda: 0),
+                patch.object(loop, "poll_budget", lambda: None), patch.object(loop, "start_pause", lambda: 0),
+                patch.object(loop, "say", lambda *_: None), patch.object(loop, "slot_ended", lambda *_: None),
+                patch.object(loop, "ended", lambda *_: ""), patch.object(loop, "last_result", lambda *_: "READY"),
+                patch.object(loop, "built_nothing", lambda _: built_nothing),
+            ):
+                loop.main()
+        self.assertLessEqual(peak[0], threads)
+        return started
+
+    def count(self, started, command):
+        return sum(kind == command for _, kind in started)
+
+    def test_long_resume_passes_do_not_starve_new_work(self):
+        for threads in (1, 2, 3):
+            with self.subTest(threads=threads):
+                started = self.starts(threads, lambda _: 600)
+                self.assertGreater(self.count(started, "auto"), 15, started)
+                self.assertGreater(self.count(started, "resume"), 15, started)
+
+    def test_a_stuck_resume_leaves_room_for_a_second_one_and_for_new_work(self):
+        started = self.starts(3, lambda n: 10**9 if n == 0 else 60)
+        self.assertGreater(self.count(started, "auto"), 15, started)
+        self.assertGreater(self.count(started, "resume"), 15, started)
+
+    def test_resume_keeps_running_while_there_is_no_new_work(self):
+        started = self.starts(2, lambda _: 60, auto_takes=20, built_nothing=True)
+        self.assertGreater(self.count(started, "resume"), 60, started)
+
 
 if __name__ == "__main__":
     unittest.main()
