@@ -33,6 +33,7 @@ fails = []
 pc.log = lambda m: None  # the chain's own stage lines would bury the check lines
 GH_CALLS = []  # no test may reach GitHub: the STUCK scenario filed a real issue (#1051) on 11-14 before this stub existed
 pc.sh = lambda *c, **k: (GH_CALLS.append(c), __import__("types").SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+pc.review_thread_gate = lambda *a, **k: {"state": "clear"}
 def check(name, got, want):
     ok = got == want
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": got {got!r}, want {want!r}"))
