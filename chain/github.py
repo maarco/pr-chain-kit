@@ -62,11 +62,15 @@ class NotFound(GitHubError):
     pass
 
 
+class NotCarriedOut(GitHubError):
+    """The gateway cannot keep its records, and GitHub did not carry out the call: it was not sent, or it was refused (#731)."""
+
+
 def _unusable(what, why):
     """The gateway cannot keep its records, so the call stops here: it never goes out uncounted and never waits for a
     pause nobody asked for (#731). The folder stays out of the message, which can end up in a comment."""
-    return GitHubError("the call was not sent: the GitHub gateway cannot keep its records "
-                       f"({what}: {getattr(why, 'strerror', None) or why})")
+    return NotCarriedOut("the call was not sent: the GitHub gateway cannot keep its records "
+                         f"({what}: {getattr(why, 'strerror', None) or why})")
 
 
 def _save(what, save, *args):
@@ -516,7 +520,7 @@ def _refusal(resource, status, headers, p, text, env):
     except OSError as exc:
         if _MADE.search(p.stdout or ""):  # the caller has to hear what the command made, noted or not
             return Limited(resource or "graphql", time.time() + gh_line.setting("gh_block_min_seconds"), reason=str(exc))
-        raise GitHubError(f"GitHub refused the call, and the gateway cannot keep its records ({exc.strerror or exc})") from exc
+        raise NotCarriedOut(f"GitHub refused the call, and the gateway cannot keep its records ({exc.strerror or exc})") from exc
 
 
 def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered):

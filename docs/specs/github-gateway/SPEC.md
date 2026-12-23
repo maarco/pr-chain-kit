@@ -120,6 +120,7 @@ address of what it made, it is not sent again. After `gh_wait_max_seconds` the c
 | Event | What happens |
 |---|---|
 | The files of the line or the guard cannot be read or written | The call fails at once with a clear error. It never goes out uncounted |
+| A comment was not sent for that reason | Nothing stays pending, so nobody looks for it on GitHub and the pull request is not held up |
 | Several programs start where there is no line yet, or one is killed while it makes the file | One makes it, the others wait `gh_lock_seconds` at most. A file that was left half made is finished |
 | A call was sent, and its end or its count cannot be saved | The caller gets GitHub's answer. The failure is printed. The slot is free again when the longest run time of the call is over |
 | GitHub refuses a call, and the pause cannot be saved | The call fails with a clear error, unless the command already printed what it made; then the caller gets that |
