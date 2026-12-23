@@ -658,6 +658,23 @@ class RealProgramRecovery(unittest.TestCase):
         self.assertEqual(result(second), "MERGED", tail(second))
         self.assertEqual(sb.merges(), [PR])
 
+    def test_recovery_retry_in_an_old_saved_workflow_is_taken_by_the_next_pass(self) -> None:
+        """#748: a run started by number always goes on; only `resume` shows whether the loop takes the PR up again."""
+        sb = self.sb
+        workflow = sb.config_dir / "workflow.json"
+        data = json.loads(workflow.read_text(encoding="utf-8"))
+        data["end_states"]["RECOVERY-RETRY"] = {
+            "group": "waiting", "exit_by": "automatic retry after connectivity or safe reconciliation"}
+        workflow.write_text(json.dumps(data), encoding="utf-8")
+        sb.gh_update(checks="SUCCESS")
+        sb.wt.chmod(0o500)  # the machine cannot make a worktree, so the review step raises
+        first = sb.run_host()
+        sb.wt.chmod(0o755)
+        self.assertEqual(result(first), "RECOVERY-RETRY", tail(first))
+        second = sb.run_host(RESUME_ARGS, hours_later=1)
+        self.assertEqual(result(second), "MERGED", tail(second))
+        self.assertEqual(sb.merges(), [PR])
+
     def test_finalization_heartbeat_then_removed_label_restarts_next_lap(self) -> None:
         sb = self.sb
         sb.gh_update(checks="SUCCESS")
