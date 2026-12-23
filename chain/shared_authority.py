@@ -1155,19 +1155,24 @@ class SharedAuthority:
         op_id = operation_id or _new_id()
         if current.record.operation_id == op_id:
             return current
-        record = replace(
-            current.record,
-            lifecycle=ClaimLifecycle.WAITING,
-            stage=stage if stage is not None else current.record.stage,
-            park_reason=reason,
-            wake_condition=wake_condition,
-            wake_updated_at_utc_ms=wake_updated_at_utc_ms,
-            operation_id=op_id,
-        )
-        if not self._commit_one(current, record):
-            raise ClaimConflict("claim changed while parking")
-        self._clear_observation(resource)
-        return self._snapshot_for(record)
+        for _ in range(self._max_state_retries):
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.WAITING,
+                stage=stage if stage is not None else current.record.stage,
+                park_reason=reason,
+                wake_condition=wake_condition,
+                wake_updated_at_utc_ms=wake_updated_at_utc_ms,
+                operation_id=op_id,
+            )
+            if self._commit_one(current, record):
+                self._clear_observation(resource)
+                return self._snapshot_for(record)
+            latest = self.read(resource)
+            if latest is None or not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while parking")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while parking")
 
     @_serialize_resources("resource")
     def release(
@@ -1184,19 +1189,24 @@ class SharedAuthority:
         op_id = operation_id or _new_id()
         if current.record.operation_id == op_id:
             return current
-        record = replace(
-            current.record,
-            lifecycle=ClaimLifecycle.RELEASED,
-            stage=stage if stage is not None else current.record.stage,
-            wake_condition=None,
-            wake_updated_at_utc_ms=None,
-            park_reason=None,
-            operation_id=op_id,
-        )
-        if not self._commit_one(current, record):
-            raise ClaimConflict("claim changed while releasing")
-        self._clear_observation(resource)
-        return self._snapshot_for(record)
+        for _ in range(self._max_state_retries):
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.RELEASED,
+                stage=stage if stage is not None else current.record.stage,
+                wake_condition=None,
+                wake_updated_at_utc_ms=None,
+                park_reason=None,
+                operation_id=op_id,
+            )
+            if self._commit_one(current, record):
+                self._clear_observation(resource)
+                return self._snapshot_for(record)
+            latest = self.read(resource)
+            if latest is None or not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while releasing")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while releasing")
 
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
