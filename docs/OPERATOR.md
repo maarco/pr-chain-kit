@@ -760,8 +760,8 @@ busiest callers.
   GitHub nothing. What it finds is decided on fresh lists, so new work is taken up at most that much later.
 - **Status comments:** a run keeps one status comment on its pull request or issue and edits it, because GitHub allows 500
   new comments an hour for the whole account. When a run waits for a person, it posts a new comment: an edit notifies nobody.
-- **Not covered yet:** hand-typed `gh` commands, your own scripts and scheduled jobs. They do not wait in the line, so
-  leave room for them.
+- **Your own `gh` commands,** scripts and scheduled jobs wait in the line too, once the stand-in is on PATH (see The `gh`
+  stand-in). Without it, leave room for them.
 - **If the line's files cannot be used,** a call fails at once with an error that names the file. It never goes out
   uncounted. When a call has been sent and only its record cannot be saved, the caller still gets GitHub's answer; the
   failure is printed, and the call's slot is free again when its longest run time is over.
@@ -810,13 +810,33 @@ gh_wait_max_seconds = 3600
 | `gh_block_first_seconds` | 60 | 0.1 to 3600 | seconds | first pause when GitHub names no time; it doubles |
 | `gh_block_max_seconds` | 900 | 0.1 to 86400 | seconds | longest such pause |
 
+## The `gh` stand-in
+
+`pr-chain gateway install` puts a small `gh` into `bin` in the state folder (`~/.local/state/pr-chain`) and prints the line that
+puts it first on PATH (#743). Add that line to your shell's start file and to scheduled jobs; the kit never edits them. A `gh` you
+or a script start then waits its turn and becomes the real `gh`: same input, output and exit code. It counts as `gh pr view` and
+the like in `pr-chain status`.
+
+- **It never stands in the way.** When the kit is broken or gone, when the line cannot be used, or after
+  `gh_board_wait_max_seconds`, the real `gh` starts anyway and says on stderr that the call is not counted.
+- **No turn is needed** for `gh auth`, `gh config`, `gh help`, `gh --version`, `gh api rate_limit` and the like.
+- **After a refusal** by GitHub a typed call is not sent again, and the line does not hear of it.
+- **To take it away:** `pr-chain gateway uninstall`, then remove the line from PATH. A `gh` in that folder that is not the
+  kit's is never replaced or removed.
+
+`pr-chain status` reports what went `around the line`: how many REST requests GitHub counted that the line did not, and the typed
+calls that got no turn by name. The rest is `unknown`: a program that starts the real `gh` directly, another computer on the same
+account, or the further pages of one call. GraphQL calls are not compared, because `gh` shows no counter for them.
+
+The updater's web requests carry no token, so GitHub counts them for your address. They show under the account `anonymous`.
+
 ## GitHub for agents
 
 `pr-chain gateway` lets agents use GitHub without a token (#744). One service per computer holds the token. An MCP server
 hands each call of an agent to it. Every call waits in the line above and shows in `pr-chain status` under the agent's name.
 
 ```bash
-pr-chain gateway install      # once: makes the MCP server's own environment and prints the lines an agent needs
+pr-chain gateway install      # once: makes the MCP server's own environment and the gh stand-in, and prints the lines to add
 pr-chain gateway start        # starts the service with this shell's settings and gh login; needed again after a restart
 pr-chain gateway status       # whether it runs, its repositories, and the labels agents may set
 pr-chain gateway stop         # calls that are out get their answer, calls in line are dropped

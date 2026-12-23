@@ -20,7 +20,7 @@ USAGE = """usage: pr-chain <command> [args]
   board [port]         the read-only board (default http://127.0.0.1:8790)
   loop                 run continuously
   janitor              remove worktrees of finished PRs
-  gateway              install | start | status | stop | uninstall: GitHub for agents, through an MCP server
+  gateway              install | start | status | stop | uninstall: GitHub for agents, and a gh that waits its turn
   updates              status | check | upgrade | cancel | enable | disable | install <directory>
   permissions          check GitHub credential permissions for the configured repository
   path                 print where the kit's files live

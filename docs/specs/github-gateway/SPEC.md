@@ -1,6 +1,6 @@
 # One GitHub gateway: every call measured, paced and never lost
 
-Status, 2026-12-23: steps 1, 2 and 4 are built, the rest is planned. Builds on `docs/specs/353-github-client.md` (the guard) and answers #353 and #729.
+Status, 2026-12-23: steps 1 to 4 are built, the rest is planned. Builds on `docs/specs/353-github-client.md` (the guard) and answers #353 and #729.
 
 ## The cause
 
@@ -128,7 +128,7 @@ address of what it made, it is not sent again. After `gh_wait_max_seconds` the c
 
 | Event | What happens |
 |---|---|
-| The files of the line or the guard cannot be read or written | The call fails at once with a clear error. It never goes out uncounted |
+| The files of the line or the guard cannot be read or written | A call of the kit fails at once with a clear error. It never goes out uncounted |
 | A comment was not sent for that reason | Nothing stays pending, so nobody looks for it on GitHub and the pull request is not held up |
 | Several programs start where there is no line yet, or one is killed while it makes the file | One makes it, the others wait `gh_lock_seconds` at most. A file that was left half made is finished |
 | A call was sent, and its end or its count cannot be saved | The caller gets GitHub's answer. The failure is printed. The slot is free again when the longest run time of the call is over |
@@ -140,7 +140,8 @@ address of what it made, it is not sent again. After `gh_wait_max_seconds` the c
 | A process dies during a call | The call is closed and still counted |
 | Restart of host or loop | The file is still there, and so are the counts |
 | A call waits longer than a claim lives (45 minutes) | The claim is renewed through git in its own thread, which does not wait in line. The note that thread posts gives up after `gh_heartbeat_wait_max_seconds` |
-| The service is down (steps 3 and 4) | Agents get an error that says so. The kit's own calls go on through the line |
+| A typed `gh` gets no turn: the kit is broken or gone, the line cannot be opened, or the wait is too long | The real `gh` starts all the same and says that the call is not counted |
+| The service is down (step 4) | Agents get an error that says so. The kit's own calls go on through the line |
 | An agent gives up while its call is in line | A comment or label is not sent when its turn comes |
 | A write went out and its answer is lost | The agent is told that it may have been carried out, and to look before it sends it again |
 | The packages of the MCP server are missing or do not install | `install` says why and leaves nothing half made. The kit never imports them |
@@ -179,10 +180,18 @@ and labels, and to its own pull request when its MCP configuration names one (`-
 | Kit CI and releases | `github.token`, only to publish a release: its own limit, so it does not matter | Nothing |
 | Starter kit merge workflow | A person's token (`PR_GATES_MERGE_TOKEN`), on GitHub's machines | Step 6: an app token |
 
-**Finding a caller that goes around.** GitHub counts every charged request of the account. The line knows how many it
-sent. Each minute the loop compares the two; a gap above `gh_bypass_alarm` is reported in `pr-chain status` and on the
-board with its size and time. On each host the same check lists running `gh` commands that hold no turn, with the program
-that started them. The existing test already fails on any new `gh` start outside `chain/github.py`.
+**Finding a caller that goes around.** An answer to `gh api -i` shows how many REST requests GitHub has counted for the account
+in the present hour. The line keeps that number with the call. `pr-chain status` takes the first and the last one of the hour and
+subtracts the calls the line had out in between; 304 answers are free. What is left went around the line. No request is made for
+it, no process is scanned and there is no alarm level.
+
+- A typed `gh` that got no turn is named, when the line could note it. Everything else is "unknown".
+- A call that sends several requests (`--paginate`, `gh run watch`) is one call in the line, so the rest shows as a gap. So
+  does another computer on the same account.
+- Calls that overlap the first look count as the line's, so the gap can be too small.
+- GraphQL is not compared: `gh` shows no counter for it.
+
+The existing test already fails on any new `gh` start outside `chain/github.py`.
 
 ## Fewer calls
 
@@ -230,8 +239,11 @@ Each is one pull request that works alone.
 2. **Fewer calls.** One shared list read per project, one `ls-remote` per pass, one edited comment per run. A decision never
    rests on a shared list: what a look finds is chosen again on fresh answers. Test: requests per idle pass and per state
    change, counted by a fake GitHub.
-3. **The `gh` stand-in** with `pr-chain gateway install`, the bypass check, and the updater behind the line. Test: a
-   hand-typed `gh` waits its turn; a call around the line is reported.
+3. **The `gh` stand-in** (#743): `bin/gh-stand-in`, put on PATH by `pr-chain gateway install`; the bypass check; the updater
+   behind the line. The stand-in takes a turn and becomes the real `gh`, so its output is never read: a refusal of a typed call is
+   not noted, and the call is not sent again. After `gh_board_wait_max_seconds` it goes out uncounted and says so. The updater
+   has no token, so its requests are in a line of their own (`anonymous`). Test: a hand-typed `gh` waits its turn; a call around
+   the line is reported. Open: the board watchdog and the loop monitor on the chain host are not checked yet.
 4. **The gateway service and MCP server** with the list of allowed calls (#744): `pr-chain gateway`. Only the MCP server has an
    environment of its own. Test: an official MCP client reads and comments; a merge is refused; the token appears in no answer,
    error or log. Open: the agents the kit starts do not get the MCP server yet; their sandbox has to let the socket through.
