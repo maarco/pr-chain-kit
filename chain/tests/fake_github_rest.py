@@ -12,7 +12,7 @@ import tempfile
 import threading
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "chain" / "tests"))
+sys.path[:0] = [str(ROOT / "chain"), str(ROOT / "chain" / "tests")]
 import fixture_config
 
 REPO, SHA, TOKEN = "example-org/example-repo", "a" * 40, "ghp_" + "S" * 36
