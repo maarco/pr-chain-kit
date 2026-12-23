@@ -241,13 +241,6 @@ def main(argv):
                         print(json.dumps(comment))
                         return 0
     target = next((a for a in argv if a.startswith("repos/")), "")
-    if argv[:1] == ["api"] and "PATCH" in argv and "/issues/comments/" in target:  # a run edits its one status comment (#731)
-        body = json.loads(sys.stdin.read() or "{}")
-        comment = next(c for rows in data.get("issue_comments", {}).values() for c in rows if str(c["id"]) == target.rsplit("/", 1)[1])
-        comment["body"] = body["body"]
-        save(data)
-        print(json.dumps(comment))
-        return 0
     if argv[:1] == ["api"] and "POST" in argv and re.search(r"/(statuses/[0-9a-f]{40}|pulls/\d+/reviews)$", target):
         fields = dict(a.split("=", 1) for flag, a in zip(argv, argv[1:]) if flag in ("-f", "-F", "--raw-field", "--field"))
         if "/statuses/" in target:

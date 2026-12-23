@@ -96,11 +96,6 @@ def fake_gh(args, state):
         return {**ISSUE, "state": state.get("issue_state", "OPEN")}
     if path.startswith("labels/"):
         return {"name": unquote(path.removeprefix("labels/"))}
-    if path.startswith("issues/comments/") and method == "PATCH":  # a run edits its one status comment (#731)
-        row = next(row for key, rows in state.items() if key.endswith("/comments")
-                   for row in rows if str(row["id"]) == path.rsplit("/", 1)[1])
-        row["body"] = payload["body"]
-        return row
     if path.startswith("issues/"):
         _, number, kind = path.split("/", 2)
         key = number + "/" + kind.split("/")[0]
