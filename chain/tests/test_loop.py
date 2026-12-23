@@ -84,4 +84,51 @@ finally:
     manual.kill()
     manual.wait()
 
+
+def test_due_interval_does_not_launch_another_live_steward():
+    class Live:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    with _tf.TemporaryDirectory() as folder:
+        old_work, old_stop = loop.WORK, loop.STOP
+        old_interval = loop.CONF.steward["interval_hours"]
+        loop.WORK = _pl.Path(folder)
+        loop.STOP = loop.WORK / "STOP"
+        loop.CONF.steward["interval_hours"] = 1e-10
+        launched, naps = [], []
+
+        def spawn(_log, *args, **_kwargs):
+            launched.append(args)
+            return Live(), 0
+
+        def nap(_seconds):
+            naps.append(None)
+            if len(naps) == 2:
+                loop.STOP.touch()
+
+        try:
+            with patch.object(loop, "threads", return_value=4), \
+                    patch.object(loop, "poll_budget"), \
+                    patch.object(loop, "resume_slot", return_value=None), \
+                    patch.object(loop, "auto_slot", return_value=None), \
+                    patch.object(loop, "chains_out", side_effect=lambda: len(launched)), \
+                    patch.object(loop, "start_pause", return_value=0), \
+                    patch.object(loop, "_reexec_if_selected"), \
+                    patch.object(loop, "spawn_logged_current", side_effect=spawn), \
+                    patch.object(loop, "nap", side_effect=nap), \
+                    patch.object(loop.steward, "is_due", return_value=True):
+                loop.main()
+            assert len(launched) == 1, (
+                f"launched {len(launched)} steward processes while the first was still live"
+            )
+        finally:
+            loop.WORK, loop.STOP = old_work, old_stop
+            loop.CONF.steward["interval_hours"] = old_interval
+
+
+test_due_interval_does_not_launch_another_live_steward()
+
 print("all loop checks passed")
