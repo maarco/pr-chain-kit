@@ -1,7 +1,6 @@
 """A repository's gate may check for drafts: the land step marks a pull request ready, so it is no finding before the review (#754)."""
 import fixture_config  # noqa: F401,I001  (first: it points the kit at a throwaway configuration)
 
-import sys
 import tempfile
 from pathlib import Path
 
@@ -44,14 +43,9 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
     probe(CHECK.format(items=[f"- {DRAFT}", f"- {ISSUE}"], later=False))
 
 
-if __name__ == "__main__":
-    failed = 0
-    for name, test in list(globals().items()):
-        if name.startswith("test_") and callable(test):
-            try:
-                test()
-                print("ok  ", name)
-            except AssertionError as exc:
-                failed += 1
-                print("FAIL", name, str(exc).strip()[-300:])
-    sys.exit(1 if failed else 0)
+if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
+    test_a_draft_alone_is_no_finding_before_the_review()
+    test_another_failure_beside_the_draft_is_still_a_finding()
+    test_a_red_check_with_only_the_draft_waits_for_the_land_step()
+    test_a_red_check_with_more_than_the_draft_does_not_wait()
+    print("draft gate: PASS")
