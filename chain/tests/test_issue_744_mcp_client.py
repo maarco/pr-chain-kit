@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import re
 import sys
+import time
 import unittest
 
 from fake_github_rest import ROOT, FakeGitHub, Host
@@ -23,7 +24,7 @@ except importlib.metadata.PackageNotFoundError:
 class McpClient(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()
-        self.host = Host(self.github)
+        self.host = Host(self.github, tuning={"gh_wait_max_seconds": 60})
         self.addCleanup(self.host.close)
         self.assertEqual(self.host.gateway("start").returncode, 0)
         (self.host.sock.parent / "venv").symlink_to(sys.prefix)  # what `install` makes: an environment that has mcp
@@ -59,6 +60,25 @@ class McpClient(unittest.TestCase):
             async with Client(StdioServerParameters(**lines, env=self.host.agent_env)) as client:
                 return await client.call_tool("read_issue", {"number": 7})
         self.assertFalse(asyncio.run(asyncio.wait_for(go(), 60)).is_error)
+
+    def test_a_client_that_gives_up_on_a_comment_in_line_can_trust_that_it_is_not_sent(self):
+        folder = self.host.home / "s" / "gh-limit"
+        folder.mkdir(parents=True, exist_ok=True)
+
+        async def work(client):
+            (folder / "chainbot.core.json").write_text(json.dumps({"blocked_until": time.time() + 3, "kind": "secondary"}))
+            with self.assertRaises(Exception) as gave_up:
+                await client.call_tool("add_comment", {"number": 7, "body": "too late"}, read_timeout_seconds=0.5)
+            self.assertIn("imed out", str(gave_up.exception))
+            await asyncio.sleep(4)  # the pause is over; the client is still there
+            return await client.call_tool("read_comments", {"number": 7})
+        self.assertEqual(json.loads(self.talk(work).content[0].text)["total"], 1)
+
+    def test_the_client_knows_which_tools_only_read(self):
+        async def work(client):
+            return await client.list_tools()
+        only_read = {tool.name: tool.annotations and tool.annotations.read_only_hint for tool in self.talk(work).tools}
+        self.assertEqual({name for name, reads in only_read.items() if not reads}, {"add_comment", "add_label"})
 
     def test_a_merge_and_another_repository_are_refused(self):
         async def work(client):

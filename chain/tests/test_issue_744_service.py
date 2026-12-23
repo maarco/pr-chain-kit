@@ -64,6 +64,15 @@ class ServiceLife(unittest.TestCase):
             self.assertEqual(self.host.gateway("stop").returncode, 0)
             self.assertIn("result", json.loads(s.makefile("rb").readline()))
 
+    def test_a_read_nobody_waits_for_any_more_is_not_sent(self):
+        self.started()
+        self.github.work = 0.5
+        crowd = [self.host.connect({"agent": "a", "tool": "read_issue", "args": {"number": 7}}) for _ in range(80)]
+        for s in crowd:
+            s.close()
+        self.assertEqual(self.host.gateway("stop").returncode, 0)
+        self.assertLessEqual(len(self.github.calls), 32, "only what was at work when the agents hung up")
+
     def test_the_kit_s_own_calls_go_on_without_the_service(self):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import config, github; config.configure_standalone(); "
                 "print(github.run(['api', sys.argv[2]], check=True).stdout)")

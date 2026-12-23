@@ -84,8 +84,12 @@ class Writes(unittest.TestCase):
         self.assertEqual([body["body"] for _, body in self.written()], [NOTE + "I wait"])
 
     def test_a_write_with_an_unknown_end_says_look_first(self):
-        self.github.answer_next = [{"rc": 1, "out": "", "err": "error connecting to api.github.com\n"}]
-        self.assertIn("before you send it again", self.host.ask("add_comment", number=7, body="x")["error"])
+        for unknown in ({"rc": 1, "out": "", "err": "error connecting to api.github.com\n"}, {"rc": 0, "out": "<html>", "err": ""},
+                        {"rc": 1, "out": "", "err": "gh: Bad Gateway (HTTP 502)\n"}):
+            self.github.answer_next = [unknown]
+            self.assertIn("before you send it again", self.host.ask("add_comment", number=7, body="x")["error"], unknown)
+        self.github.answer_next = [{"rc": 1, "out": "", "err": "gh: Bad Gateway (HTTP 502)\n"}]
+        self.assertNotIn("before you send it again", self.host.ask("read_issue", number=7)["error"])
         self.github.answer_next = [{"rc": 1, "out": "", "err": "gh: Validation Failed (HTTP 422)\n"}]
         answer = self.host.ask("add_comment", number=7, body="x")["error"]
         self.assertIn("Validation Failed", answer)
