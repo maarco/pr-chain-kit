@@ -1483,7 +1483,8 @@ def remote_resume_candidates(ctx):
             continue
         if (pr.get("baseRefName") or ctx.pc.CFG.branch) != ctx.pc.CFG.branch:
             continue
-        if ctx.pc.exclusion(number, pr.get("headRefName") or ""):
+        if why := ctx.pc.exclusion(number, pr.get("headRefName") or ""):
+            place_log.note(ctx.pc, "pr", number, place_log.NOT_TRIED, why, echo=False)
             continue
         resource = _resource(ctx, "pr", number)
         snapshot = authority.read(resource)
