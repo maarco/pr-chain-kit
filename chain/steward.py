@@ -404,35 +404,38 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                 status = "skip_shared_claim"
 
             if status is None and mode == "act" and not dry_run:
-                fields = "number,title,labels,author,comments" + (",headRefName" if kind == "pr" else "")
+                fields = "number,state,title,labels,author,comments" + (",headRefName" if kind == "pr" else "")
                 current = _json_result(
                     gh("view", [kind, "view", str(number), *repo_arg, "--json", fields]),
                     f"{kind} #{number}",
                 )
                 if not isinstance(current, dict) or current.get("number") != number:
                     raise RuntimeError(f"GitHub returned an invalid {kind} #{number} view")
-                prefix, label = _prefix_for(current.get("title"), label_map)
-                if prefix is None:
-                    status = "skip_title_changed"
+                if str(current.get("state", "")).upper() != "OPEN":
+                    status = "skip_not_open"
                 else:
-                    item.update(prefix=prefix, label=label)
-                    labels = _item_labels(current)
-                    if exclusion_reader is not None and exclusion_reader(kind, current):
-                        status = "skip_excluded"
-                    elif labels & type_labels:
-                        status = "skip_type_label"
-                    elif hold_label in labels:
-                        status = "skip_hold_label"
-                    elif labels & blocked_labels:
-                        status = "skip_blocked_label"
-                    elif _author(current).casefold() not in authors:
-                        status = "skip_author"
-                    elif local_claim_reader is not None and local_claim_reader(kind, number):
-                        status = "skip_local_claim"
-                    elif use_claim_snapshot and claim_reader(kind, number):
-                        status = "skip_shared_claim"
-                    elif str(label).casefold() not in available_labels:
-                        status = "skip_missing_label"
+                    prefix, label = _prefix_for(current.get("title"), label_map)
+                    if prefix is None:
+                        status = "skip_title_changed"
+                    else:
+                        item.update(prefix=prefix, label=label)
+                        labels = _item_labels(current)
+                        if exclusion_reader is not None and exclusion_reader(kind, current):
+                            status = "skip_excluded"
+                        elif labels & type_labels:
+                            status = "skip_type_label"
+                        elif hold_label in labels:
+                            status = "skip_hold_label"
+                        elif labels & blocked_labels:
+                            status = "skip_blocked_label"
+                        elif _author(current).casefold() not in authors:
+                            status = "skip_author"
+                        elif local_claim_reader is not None and local_claim_reader(kind, number):
+                            status = "skip_local_claim"
+                        elif use_claim_snapshot and claim_reader(kind, number):
+                            status = "skip_shared_claim"
+                        elif str(label).casefold() not in available_labels:
+                            status = "skip_missing_label"
 
             if status is None:
                 if dry_run:

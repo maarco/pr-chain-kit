@@ -72,6 +72,7 @@ class SharedStateTest(unittest.TestCase):
         authority.acquire(ResourceIdentity("sample/repo", ResourceKind.ISSUE, 1), "seed", "seed-run")
         row = {
             "number": 1,
+            "state": "OPEN",
             "title": "fix: shared issue",
             "labels": [],
             "author": {"login": "chain-bot"},
@@ -98,7 +99,13 @@ class SharedStateTest(unittest.TestCase):
     def test_report_does_not_persist_shared_claim_cache_refs(self):
         authority = SharedAuthority(GitPushRefStore(self.clones[0]))
         authority.acquire(ResourceIdentity("sample/repo", ResourceKind.ISSUE, 4), "seed", "seed-run")
-        row = {"number": 4, "title": "fix: report issue", "labels": [], "author": {"login": "chain-bot"}}
+        row = {
+            "number": 4,
+            "state": "OPEN",
+            "title": "fix: report issue",
+            "labels": [],
+            "author": {"login": "chain-bot"},
+        }
 
         def runner(args, **_kwargs):
             if args[:2] == ["label", "list"]:
@@ -121,6 +128,7 @@ class SharedStateTest(unittest.TestCase):
     def test_act_passes_from_distinct_workdirs_coordinate_through_shared_claims(self):
         row = {
             "number": 2,
+            "state": "OPEN",
             "title": "fix: concurrent stewards",
             "labels": [],
             "author": {"login": "chain-bot"},
@@ -203,6 +211,7 @@ class SharedStateTest(unittest.TestCase):
         time.sleep(0.15)
         row = {
             "number": 3,
+            "state": "OPEN",
             "title": "fix: recover an interrupted act",
             "labels": [],
             "author": {"login": "chain-bot"},
