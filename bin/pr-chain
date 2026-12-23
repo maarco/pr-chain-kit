@@ -7331,7 +7331,9 @@ def main():
         s.add_argument("--no-post", action="store_true")
         s.add_argument("--dry-run", action="store_true")
         if name in ("auto", "resume"):
-            s.add_argument("--count", type=int, default=1, help="how many PRs to take, one after another")
+            # the loop starts resume without --count: a limit there would leave every parked PR but the lowest waiting (#719)
+            s.add_argument("--count", type=int, default=1 if name == "auto" else None,
+                           help="how many PRs to take (default: auto 1, resume every parked PR)")
     sub.add_parser("status")
     adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")
     adopt.add_argument("kind", choices=("issue", "pr"))
