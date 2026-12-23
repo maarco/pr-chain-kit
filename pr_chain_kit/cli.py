@@ -189,7 +189,8 @@ def detect(opts):
         branch = head.removeprefix("refs/remotes/origin/")
     author = opts.author or (text_of(gh_run("api", "user", "--jq", ".login", env=api_env)) if api_env else "")
     status = text_of(gh_run("auth", "status", "--no-refresh"))
-    others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
+    others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status))
+              if a.casefold() != author.casefold()]
     required, seen = [], []
     if slug and branch and api_env:
         encoded_branch = quote(branch, safe="")
