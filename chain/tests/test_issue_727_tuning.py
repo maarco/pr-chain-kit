@@ -76,6 +76,9 @@ DEFAULTS = dict(
     agent_start_timeout_seconds=10, service_query_timeout_seconds=5, worker_scan_timeout_seconds=5,
     container_command_timeout_seconds=15, container_cleanup_timeout_seconds=8, container_logs_timeout_seconds=10,
     container_worker_timeout_seconds=3600, worker_stop_timeout_seconds=25, checkpoint_stop_timeout_seconds=5.0,
+    ui_screenshot_desktop_width_pixels=1440, ui_screenshot_desktop_height_pixels=900,
+    ui_screenshot_tablet_width_pixels=820, ui_screenshot_tablet_height_pixels=1180,
+    ui_screenshot_phone_width_pixels=390, ui_screenshot_phone_height_pixels=844,
 )
 
 SCANNED = ("chain/*.py", "bin/pr-chain", "bin/pr-chain-loop", "bin/pr-chain-board", "bin/worktree-janitor")
@@ -306,6 +309,18 @@ class ChangedValuesReachTheCode(unittest.TestCase):
         with patch.dict(config.CFG.tuning, {"command_timeout_seconds": 11}), patch.object(pc, "_spawn") as spawn:
             pc.sh("true")
         self.assertEqual(spawn.call_args.kwargs["timeout"], 11)
+
+    def test_changed_ui_viewport_settings_reach_the_prompt(self):
+        sizes = {
+            "ui_screenshot_desktop_width_pixels": 1000,
+            "ui_screenshot_desktop_height_pixels": 700,
+            "ui_screenshot_tablet_width_pixels": 900,
+            "ui_screenshot_tablet_height_pixels": 1100,
+            "ui_screenshot_phone_width_pixels": 360,
+            "ui_screenshot_phone_height_pixels": 780,
+        }
+        with patch.dict(config.CFG.tuning, sizes):
+            self.assertEqual(pc.ui_viewports(), "desktop=1000x700,tablet=900x1100,phone=360x780")
 
 
 class Loading(unittest.TestCase):
