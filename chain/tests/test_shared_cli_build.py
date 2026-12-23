@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import re
@@ -171,6 +172,16 @@ def transport(args):
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "requires Linux Bubblewrap")
 class SharedBuildCLI(unittest.TestCase):
+    def test_fixture_updates_a_published_status_comment(self):
+        state = {"34/comments": [{"id": 1, "body": "before", "user": {"login": "fixture"}}]}
+        previous = sys.stdin
+        try:
+            sys.stdin = io.StringIO('{"body":"after"}')
+            row = fake_gh(["api", f"repos/{SLUG}/issues/comments/1", "--method", "PATCH", "--input", "-"], state)
+        finally:
+            sys.stdin = previous
+        self.assertEqual((row["body"], state["34/comments"][0]["body"]), ("after", "after"))
+
     def test_preflight_closes_resolved_issue_before_starting_builder(self):
         self._preflight_end_to_end(review_fails=False)
 
