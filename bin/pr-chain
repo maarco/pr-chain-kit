@@ -4482,7 +4482,6 @@ def issue_retry_policy(st, at=None, *, issue=None):
     at = time.time() if at is None else at
     why = str(st.get("why", "")).casefold()
     unreproduced = why.startswith("builder said: blocked cannot reproduce")
-    incomplete_ci = why.startswith("main ci incomplete:")
     count = st.get("reconsiderations", 0)
     retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
     policy = {"auto_retry": False, "on_issue_edit": False, "edit_scope": None, "on_main_change": False,
@@ -4500,8 +4499,7 @@ def issue_retry_policy(st, at=None, *, issue=None):
             policy["retries_left"] = None
             policy["cooldown_seconds"] = max(0, int(retry_at - at + 0.999))
             return policy
-    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
-            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+    if (st.get("status") != "BUILD-FAILED"
             or type(count) is not int or not 0 <= count < ISSUE_RECONSIDER_CAP):
         return policy
     try:
@@ -4511,10 +4509,9 @@ def issue_retry_policy(st, at=None, *, issue=None):
     has_fingerprint = bool(st.get("issue_fingerprint"))
     age = at - ended
     recent = has_fingerprint or 0 <= age <= LEGACY_RECONSIDER_WINDOW
-    # Unreproduced builds without a saved fingerprint still wake on a later GitHub issue update (issue_updated_at).
-    policy["on_issue_edit"] = has_fingerprint or unreproduced
-    if policy["on_issue_edit"]:  # "text": title/body changed (needs the saved fingerprint); "any_update": any GitHub issue update
-        policy["edit_scope"] = "text" if has_fingerprint else "any_update"
+    # Legacy failures without a saved fingerprint still wake on a later GitHub issue update.
+    policy["on_issue_edit"] = True
+    policy["edit_scope"] = "text" if has_fingerprint else "any_update"
     policy["on_main_change"] = unreproduced and recent
     if policy["on_main_change"] and not has_fingerprint:
         policy["main_change_hours"] = 24
@@ -4523,12 +4520,11 @@ def issue_retry_policy(st, at=None, *, issue=None):
 
 
 def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue_updated_at=None):
-    """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
+    """Wake failed builds after an issue update, or generated main-red reports on verified base changes."""
     why = str(st.get("why", "")).casefold()
     unreproduced = why.startswith("builder said: blocked cannot reproduce")
-    incomplete_ci = why.startswith("main ci incomplete:")
-    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
-            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+    stored_base = str(st.get("base") or "")
+    if (st.get("status") != "BUILD-FAILED"
             or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))
             or type(st.get("reconsiderations", 0)) is not int
             or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
@@ -4538,24 +4534,23 @@ def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue
     except (KeyError, TypeError, ValueError, OverflowError):
         return False
     text_changed = bool(fingerprint and st.get("issue_fingerprint") and fingerprint != st["issue_fingerprint"])
-    legacy_text_changed = False
-    if unreproduced and not st.get("issue_fingerprint") and isinstance(issue_updated_at, str):
+    legacy_issue_updated = False
+    if not st.get("issue_fingerprint") and isinstance(issue_updated_at, str):
         try:
             issue_updated = calendar.timegm(time.strptime(issue_updated_at, "%Y-%m-%dT%H:%M:%SZ"))
-            legacy_text_changed = issue_updated > ended
+            legacy_issue_updated = issue_updated > ended
         except (ValueError, OverflowError):
             pass
     recent = bool(st.get("issue_fingerprint")) or 0 <= at - ended <= LEGACY_RECONSIDER_WINDOW
-    changed = ((unreproduced and base != st["base"] and base_relevant and recent)
-               or text_changed or legacy_text_changed)
+    base_changed = re.fullmatch(r"[0-9a-f]{40}", stored_base) and base != stored_base
+    changed = ((unreproduced and base_changed and base_relevant and recent)
+               or text_changed or legacy_issue_updated)
     return changed and at >= ended + BUILD_ERROR_COOLDOWN
 
 
 def issue_retry_evidence(n, st, issue_updated_at=None):
-    """Read current provider evidence only for the narrow class eligible for reconsideration."""
+    """Read current provider evidence for a failed build that remains under its retry cap."""
     if (st.get("status") != "BUILD-FAILED"
-            or not str(st.get("why", "")).casefold().startswith(
-                ("builder said: blocked cannot reproduce", "main ci incomplete:"))
             or type(st.get("reconsiderations", 0)) is not int
             or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
         return False
@@ -4565,10 +4560,7 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
             return False
         base_candidate = issue_retry_allowed(st, ref[0], None, time.time(), base_relevant=True)
         fingerprint, base_relevant = None, False
-        legacy_unreproduced = (
-            str(st.get("why", "")).casefold().startswith("builder said: blocked cannot reproduce")
-            and not st.get("issue_fingerprint")
-        )
+        legacy_unfingerprinted = not st.get("issue_fingerprint")
         if st.get("issue_fingerprint") or base_candidate:
             issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body,updatedAt")
             fingerprint = issue_fingerprint(issue)
@@ -4576,7 +4568,7 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
                 base_relevant = bool(main_red_infra_reason(issue.get("body"), ref[0]))
             if isinstance(issue, dict):
                 issue_updated_at = issue.get("updatedAt")
-        elif legacy_unreproduced and not isinstance(issue_updated_at, str):
+        elif legacy_unfingerprinted and not isinstance(issue_updated_at, str):
             issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "updatedAt")
             if isinstance(issue, dict):
                 issue_updated_at = issue.get("updatedAt")
@@ -4867,6 +4859,8 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         issue_updated_at=info.get("updatedAt"),
     ):
         retries += 1
+        # Store the evidence that started this attempt before any early failure can return.
+        issue_set(n, base=main, issue_fingerprint=fingerprint, reconsiderations=retries)
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
     branch = f"fix/issue-{n}-{slug}"
     bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
