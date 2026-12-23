@@ -346,6 +346,20 @@ class StageBreakTest(unittest.TestCase):
         pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
         self.assertEqual(pc.agent_run_count(731), 1)
 
+    def test_machine_failed_ui_stage_does_not_count_but_earlier_review_does(self):
+        rows = [
+            {"stage": "agent", "pr": 732, "run_id": "ui-run", "role": "review"},
+            {"stage": "agent", "pr": 732, "run_id": "ui-run", "role": "ui"},
+            {
+                "stage": "machine-failure",
+                "pr": 732,
+                "run_id": "ui-run",
+                "machine_stage": "ui_review",
+            },
+        ]
+        pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertEqual(pc.agent_run_count(732), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
