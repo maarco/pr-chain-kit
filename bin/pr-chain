@@ -5756,22 +5756,6 @@ def shared_resume_all(a, workers=None):
     count = getattr(a, "count", None)
     if count is not None:
         count = max(0, int(count))
-        if count == 0:
-            owned = tuple(status for status in RESUME_OWNED
-                          if status != "BATCH-READY" or CFG.land_mode != "batch")
-            try:
-                state_files = pr_state_files()
-            except Exception:  # noqa: BLE001 -- a skip log must not change an empty pass
-                return []
-            for state_file in state_files:
-                try:
-                    state = json.loads(state_file.read_text())
-                    number = int(state_file.parent.name)
-                except (OSError, ValueError):
-                    continue
-                if isinstance(state, dict) and state.get("status") in owned:
-                    note_not_tried(number, "this retry pass takes only 0, lowest numbers first")
-            return []
     owned = tuple(status for status in RESUME_OWNED
                   if status != "BATCH-READY" or CFG.land_mode != "batch")
     by_number = {}
@@ -5912,6 +5896,8 @@ def shared_resume_all(a, workers=None):
         for number, _state in candidates[count:]:
             note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
         candidates = candidates[:count]
+        if count == 0:
+            return []
     if DRY:
         candidates = candidates[:1]
     batch = CFG.land_mode == "batch"
