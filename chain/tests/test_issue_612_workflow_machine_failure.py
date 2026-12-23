@@ -19,6 +19,19 @@ INTENDED_TEMPLATE_OUTCOME_OMISSIONS = frozenset()
 
 
 class MachineFailureWorkflowTest(unittest.TestCase):
+    def test_split_template_routes_review_thread_landing_outcomes(self):
+        template = json.loads((TEMPLATE_DIR / "workflow.json").read_text(encoding="utf-8"))
+        expected = {
+            "threads_changed": "round",
+            "threads_needs_person": "NEEDS-PERSON",
+            "threads_failed": "RECOVERY-RETRY",
+        }
+
+        self.assertEqual(
+            {outcome: template["nodes"]["land"]["next"].get(outcome) for outcome in expected},
+            expected,
+        )
+
     def test_split_template_preserves_every_chain_outcome(self):
         base = json.loads((ROOT / "chain/flow.json").read_text(encoding="utf-8"))
         template = json.loads((TEMPLATE_DIR / "workflow.json").read_text(encoding="utf-8"))
