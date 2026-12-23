@@ -20,8 +20,8 @@ import subprocess
 import tempfile
 import time
 import uuid
-from copy import copy, deepcopy
 from contextlib import contextmanager, nullcontext
+from copy import copy, deepcopy
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,7 +205,7 @@ def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False)
     if isinstance(environments, dict):
         environments.pop("records", None)
     settings = data.setdefault("settings", {})
-    pop_sections = ("paths", "board", "notify", "updates", "compute")
+    pop_sections = ("paths", "board", "notify", "updates", "compute", "tuning")
     if not with_runner:
         pop_sections = (*pop_sections, "runner")
     for section in pop_sections:
