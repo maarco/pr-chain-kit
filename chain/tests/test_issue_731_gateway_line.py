@@ -591,6 +591,25 @@ class Records(unittest.TestCase):
             [t.join(10) for t in readers]
         self.assertEqual((got, len(gh.sent)), ([{"n": 1}] * 4, 1))
 
+    def test_graphql_reads_that_wait_on_a_block_share_the_answer(self):
+        import github
+        answer = json.dumps({"data": {"repository": {"issues": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [{"number": 1, "issueDependenciesSummary": {"blockedBy": 0}}],
+        }}}})
+        gh = Gh(answer=(0, answer, ""))
+        with gateway(gh, gh_line_stale_seconds=1, gh_same_read_wait_seconds=0.1, gh_poll_seconds=0.05) as state:
+            guard, got = github.guard_for(), []
+            guard.trip("graphql", "secondary", time.time() + 600)
+            readers = [threading.Thread(target=lambda: got.append(
+                github.Client("o/r", state.parent / "work").issue_dependency_counts(max_age=0)), daemon=True)
+                for _ in range(4)]
+            [t.start() for t in readers]
+            time.sleep(1)
+            guard._update("graphql", lambda d, now: d.update(blocked_until=0))
+            [t.join(10) for t in readers]
+        self.assertEqual((got, len(gh.sent)), ([{1: 0}] * 4, 1))
+
 
 class Heartbeat(unittest.TestCase):
     def test_a_heartbeat_note_never_holds_up_the_next_renewal(self):
