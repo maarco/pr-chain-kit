@@ -2827,7 +2827,7 @@ def fold_timeout():
     """Outer timeout for fold.py: never cut short configured [[merge_checks]] timeouts plus git overhead."""
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
-        return 900
+        return config.tune("fold_timeout_floor_seconds")
     return max(config.tune("fold_timeout_floor_seconds"), sum(max(0, int(c.get("timeout", config.tune("merge_check_timeout_seconds")))) * (2 if c.get("name") == "python-suite" else 1)
                         for c in checks) + 120)
 
