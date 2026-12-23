@@ -5682,8 +5682,9 @@ def doctor():
 
 def resume_all(a):
     """Look at every PR waiting on a person: approved -> finish it; commented -> the fixer takes the comments; else leave it.
-    A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub."""
-    return shared_resume_all(a)
+    A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub.
+    The loop accounts for each resume process as one thread, so one process resumes one PR at a time."""
+    return shared_resume_all(a, workers=1)
 
 
 def resume_worker_limit():
@@ -5740,8 +5741,19 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
-def shared_resume_all(a):
-    """Resume local saves and remote-only parked PRs through the shared graph."""
+def drop_shared_owner():
+    """Forget this thread's claim owner after an error, and stop its supervisor: else it keeps heartbeating the claim."""
+    owner = current_shared_owner()
+    if owner is not None:  # no owner: skip, the None path resets process-wide worker state
+        owner.stopped = True
+        if getattr(owner, "supervisor", None) is not None:
+            owner.supervisor.release()
+        set_shared_owner(None)
+
+
+def shared_resume_all(a, workers=None):
+    """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
+    limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
     count = getattr(a, "count", None)
     if count is not None:
         count = max(0, int(count))
@@ -5876,14 +5888,7 @@ def shared_resume_all(a):
         finally:
             if slot is not None:
                 slot.close()
-            owner = current_shared_owner()
-            if owner is not None:  # no owner: skip, the None path resets process-wide worker state
-                # An exception that escapes the engine skips _deactivate. Stop this owner's supervisor here, as
-                # _deactivate does, or it keeps heartbeating the claim and worker_alive sees no pid after the clear.
-                owner.stopped = True
-                if getattr(owner, "supervisor", None) is not None:
-                    owner.supervisor.release()
-                set_shared_owner(None)
+            drop_shared_owner()  # an exception that escapes the engine skips _deactivate
             clear_shared_operation_scope()
         return number, result
 
@@ -5892,10 +5897,18 @@ def shared_resume_all(a):
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
-    if candidates:
-        with ThreadPoolExecutor(max_workers=min(worker_limit, len(candidates))) as workers:
-            results.extend(result for result in workers.map(resume_candidate, candidates) if result is not None)
-    if CFG.land_mode == "batch" and not STOPFILE.exists():
+    batch = CFG.land_mode == "batch"
+    step, batch_at = workers or len(candidates) or 1, time.monotonic()
+    with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
+        for at in range(0, len(candidates), step):
+            if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
+                try:
+                    results.extend(batch_step(a))  # approved PRs land between long resumes, not only after the last one (#719)
+                except Exception as exc:  # noqa: BLE001 -- the rest of the pass still gets its turn; the last step reports it
+                    log(f"the batch step stopped safely: {str(exc)[:160]}")
+                batch_at = time.monotonic()
+            results.extend(result for result in pool.map(resume_candidate, candidates[at:at + step]) if result is not None)
+    if batch and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results
 
@@ -7077,6 +7090,8 @@ def _batch_step_body(a):
                          else run_chain(n, a, entry="resume", context=resume_context)))
         except RuntimeError as e:
             rows.append((n, die(n, "ERROR", str(e)[:200])))
+        finally:
+            drop_shared_owner()  # an error that escapes the engine leaves its owner, and the resume pass goes on after this step
     return rows
 
 
@@ -7353,7 +7368,9 @@ def main():
         s.add_argument("--no-post", action="store_true")
         s.add_argument("--dry-run", action="store_true")
         if name in ("auto", "resume"):
-            s.add_argument("--count", type=int, default=1, help="how many PRs to take, one after another")
+            # the loop starts resume without --count: a limit there would leave every parked PR but the lowest waiting (#719)
+            s.add_argument("--count", type=int, default=1 if name == "auto" else None,
+                           help="how many PRs to take (default: auto 1, resume every parked PR)")
     sub.add_parser("status")
     adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")
     adopt.add_argument("kind", choices=("issue", "pr"))
