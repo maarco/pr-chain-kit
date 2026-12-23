@@ -154,7 +154,7 @@ class Passes(unittest.TestCase):
             return {"answer": True}
 
         self.assertEqual(client._query("graphql:pending", 0, read), {"answer": True})
-        self.assertEqual(peak, 1)
+        self.assertEqual((peak, active), (2, 0))  # the read's own place and one try at a time, however often it tries
 
 
 class Claims(unittest.TestCase):

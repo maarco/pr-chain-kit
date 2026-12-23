@@ -691,6 +691,16 @@ class Client:
                      most if mine is None else min(most, mine), needed=False) as acquired:
             yield acquired
 
+    def _may_send(self, key, kept):
+        """Ask when a turn has come: True, and `kept` holds the right to send this read until the read ends; False while
+        another process that also has a turn sends it. It never waits, because a turn that waits is one nobody else can use,
+        and one that only stands in line holds nobody up: whoever gets a turn first sends (#742)."""
+        with wait_at_most(0), ExitStack() as attempt:
+            if attempt.enter_context(self._key_lock(key + "#sending")):
+                kept.push(attempt.pop_all())
+                return True
+        return False
+
     # -- reads --
 
     def get(self, path, max_age=15, project=None, stale=None):
@@ -701,7 +711,7 @@ class Client:
 
     def _get(self, path, max_age, project, stale):
         key = path + "#" + _shape_id(project)  # one key per shape: a changed projection never serves an old shape
-        asked, sent, theirs = time.time(), 0.0, None
+        asked, sending, sent, theirs = time.time(), False, 0.0, None
 
         def usable(entry, since):
             return bool(entry and "body" in entry and since and not (stale and stale(entry["body"])))
@@ -709,33 +719,19 @@ class Client:
         entry = self._load(key)
         if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
             return self._hand_out(entry)
-        with ExitStack() as key_locks:
-            def acquire_key_lock():
-                with ExitStack() as attempt:
-                    acquired = attempt.enter_context(self._key_lock(key))
-                    if acquired:
-                        key_locks.enter_context(attempt.pop_all())
-                    return acquired
-
-            locked = acquire_key_lock()
+        with self._key_lock(key), ExitStack() as kept:
             entry = self._load(key)
             if usable(entry, entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked)):
                 return self._hand_out(entry)
 
             def answered():
-                """This read's turn has come. Recheck under its lock before sending a duplicate (#731)."""
-                nonlocal locked, sent, theirs
-                if not locked:
-                    sent, theirs = time.time(), self._load(key)
-                    if usable(theirs, theirs and theirs.get("sent", 0) > asked):
-                        return True
-                    locked = acquire_key_lock()
-                    if not locked:
-                        sent, theirs = time.time(), self._load(key)
-                        return True if usable(theirs, theirs and theirs.get("sent", 0) > asked) else None
+                """This read's turn has come. Another process may have sent the same one since it was asked for (#731)."""
+                nonlocal sending, sent, theirs
+                sending = sending or self._may_send(key, kept)
                 sent, theirs = time.time(), self._load(key)
-                return usable(theirs, theirs and theirs.get("sent", 0) > asked)
-
+                if usable(theirs, theirs and theirs.get("sent", 0) > asked):
+                    return True
+                return False if sending else None
             args = ["api", "-i", path]
             if entry and entry.get("etag") and "body" in entry:
                 args[2:2] = ["-H", f"If-None-Match: {entry['etag']}"]
@@ -763,37 +759,23 @@ class Client:
     def _query(self, key, max_age, read):
         """The answer of a GraphQL read, made once for all processes that want it at the same time, as _get does (#731).
         read(answered) returns the body, or None when answered() told it that another process has the answer."""
-        asked, sent, theirs = time.time(), 0.0, None
+        asked, sending, sent, theirs = time.time(), False, 0.0, None
 
         entry = self._load(key)
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
             return self._hand_out(entry)["body"]
-        with ExitStack() as key_locks:
-            def acquire_key_lock():
-                with ExitStack() as attempt:
-                    acquired = attempt.enter_context(self._key_lock(key))
-                    if acquired:
-                        key_locks.enter_context(attempt.pop_all())
-                    return acquired
-
-            locked = acquire_key_lock()
+        with self._key_lock(key), ExitStack() as kept:
             entry = self._load(key)
             if entry and "body" in entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked):
                 return self._hand_out(entry)["body"]
 
             def answered():
-                nonlocal locked, sent, theirs
-                if not locked:
-                    sent, theirs = time.time(), self._load(key)
-                    if theirs and "body" in theirs and theirs.get("sent", 0) > asked:
-                        return True
-                    locked = acquire_key_lock()
-                    if not locked:
-                        sent, theirs = time.time(), self._load(key)
-                        return True if theirs and "body" in theirs and theirs.get("sent", 0) > asked else None
+                nonlocal sending, sent, theirs
+                sending = sending or self._may_send(key, kept)
                 sent, theirs = time.time(), self._load(key)
-                return bool(theirs and "body" in theirs and theirs.get("sent", 0) > asked)
-
+                if theirs and "body" in theirs and theirs.get("sent", 0) > asked:
+                    return True
+                return False if sending else None
             body = read(answered)
             if body is None:
                 return theirs["body"]
