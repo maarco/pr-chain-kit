@@ -49,6 +49,16 @@ class McpClient(unittest.TestCase):
         self.assertEqual(json.loads(issue.content[0].text)["title"], "Title 7")
         self.assertIn("agent reviewer: last hour read_issue 1", self.host.run("pr-chain", "status").stdout)
 
+    def test_a_merge_and_another_repository_are_refused(self):
+        async def work(client):
+            return (await client.call_tool("merge_pull_request", {"number": 8}),
+                    await client.call_tool("read_issue", {"number": 7, "repo": "someone/else"}))
+        merge, other = self.talk(work)
+        self.assertTrue(merge.is_error and other.is_error)
+        self.assertIn("merges", merge.content[0].text)
+        self.assertIn("someone/else", other.content[0].text)
+        self.assertEqual(self.github.calls, [])
+
     def test_a_service_that_is_down_is_named_with_the_command_that_starts_it(self):
         self.assertEqual(self.host.gateway("stop").returncode, 0)
 
