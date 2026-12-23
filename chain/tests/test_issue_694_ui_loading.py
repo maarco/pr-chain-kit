@@ -37,6 +37,10 @@ class Page:
             return True
         if self.mode == "timeout":
             raise PlaywrightTimeoutError("loading indicator did not disappear")
+        if self.mode == "localized":
+            assert "cargando" in predicate.lower(), "localized loading text must be detected"
+            self.loading = False
+            return True
         assert not self.loading, "page without a loading indicator must be ready"
         return True
 
@@ -150,4 +154,11 @@ browser, _result, failure = run_shooter("ready")
 assert failure is None, failure
 assert all(page.delays == [1500, 300] for page in browser.pages), browser.pages
 assert all(page.waits == [60_000] for page in browser.pages), browser.pages
+
+browser, result, failure = run_shooter("localized")
+assert failure is None, failure
+assert not any(loading for page in browser.pages for loading, _shot in page.shots), (
+    "localized loading page was screenshotted before content appeared"
+)
+assert '"loading": []' in result, result
 print("Issue #694 loading screenshot checks: PASS")
