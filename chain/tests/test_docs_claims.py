@@ -327,10 +327,25 @@ tests = re.search(r"^## Tests\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILI
 check("found the README Tests section", tests is not None, True)
 if tests:
     test_section = tests.group(1)
+    readme_test_block = re.search(r"(?ms)^```bash\n(.*?)\n```", test_section)
+    expected_readme_test_commands = [
+        'for t in chain/tests/test_*.py; do python3 -B "$t"; done',
+        "python3 -m pytest -q $(python3 -B chain/check_test_discovery.py)   # the modules that only run under pytest",
+    ]
+    readme_test_commands = readme_test_block.group(1).splitlines() if readme_test_block else []
+    readme_ci_claim = (
+        "CI runs the same files in parallel, then the pytest-only modules "
+        "(`python -B chain/check_test_discovery.py` lists them) and `starter-pack/tests`."
+    )
+    test_prose = re.sub(r"(?ms)^```.*?^```\s*", "", test_section)
+    test_prose = " ".join(test_prose.split())
     ci = (root / ".github/workflows/ci.yml").read_text()
     tests_script = workflow_run_script(ci, "Tests")
     pytest_script = workflow_run_script(ci, "Pytest tests")
     check("found CI test scripts", tests_script is not None and pytest_script is not None, True)
+    check("README test command block matches the supported test commands",
+          readme_test_commands == expected_readme_test_commands, True)
+    check("README CI test target statement is affirmative", readme_ci_claim in test_prose, True)
     test_steps_enforced = workflow_test_steps_are_enforced(ci)
     check("CI test steps are unconditionally enforced", test_steps_enforced, True)
     expected_tests_script = (
@@ -358,7 +373,11 @@ if tests:
         "starter-pack/tests": test_steps_enforced and pytest_script == expected_pytest_script
         and (root / "starter-pack/tests").is_dir(),
     }
-    documented_targets = {target for target in configured_targets if target in test_section}
+    documented_targets = set()
+    if readme_test_commands == expected_readme_test_commands:
+        documented_targets.update({"chain/tests/test_*.py", "chain/check_test_discovery.py"})
+    if readme_ci_claim in test_prose:
+        documented_targets.add("starter-pack/tests")
     ci_targets = {target for target, configured in configured_targets.items() if configured}
     check("README test targets match CI workflow", sorted(ci_targets ^ documented_targets), [])
 
