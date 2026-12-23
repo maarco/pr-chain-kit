@@ -4470,7 +4470,6 @@ def issue_retry_policy(st, at=None, *, issue=None):
     at = time.time() if at is None else at
     why = str(st.get("why", "")).casefold()
     unreproduced = why.startswith("builder said: blocked cannot reproduce")
-    incomplete_ci = why.startswith("main ci incomplete:")
     count = st.get("reconsiderations", 0)
     retries_left = ISSUE_RECONSIDER_CAP - count if type(count) is int and 0 <= count <= ISSUE_RECONSIDER_CAP else 0
     policy = {"auto_retry": False, "on_issue_edit": False, "edit_scope": None, "on_main_change": False,
@@ -4488,8 +4487,7 @@ def issue_retry_policy(st, at=None, *, issue=None):
             policy["retries_left"] = None
             policy["cooldown_seconds"] = max(0, int(retry_at - at + 0.999))
             return policy
-    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
-            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+    if (st.get("status") != "BUILD-FAILED"
             or type(count) is not int or not 0 <= count < ISSUE_RECONSIDER_CAP):
         return policy
     try:
@@ -4499,10 +4497,9 @@ def issue_retry_policy(st, at=None, *, issue=None):
     has_fingerprint = bool(st.get("issue_fingerprint"))
     age = at - ended
     recent = has_fingerprint or 0 <= age <= LEGACY_RECONSIDER_WINDOW
-    # Unreproduced builds without a saved fingerprint still wake on a later GitHub issue update (issue_updated_at).
-    policy["on_issue_edit"] = has_fingerprint or unreproduced
-    if policy["on_issue_edit"]:  # "text": title/body changed (needs the saved fingerprint); "any_update": any GitHub issue update
-        policy["edit_scope"] = "text" if has_fingerprint else "any_update"
+    # Legacy failures without a saved fingerprint still wake on a later GitHub issue update.
+    policy["on_issue_edit"] = True
+    policy["edit_scope"] = "text" if has_fingerprint else "any_update"
     policy["on_main_change"] = unreproduced and recent
     if policy["on_main_change"] and not has_fingerprint:
         policy["main_change_hours"] = 24
@@ -4511,12 +4508,11 @@ def issue_retry_policy(st, at=None, *, issue=None):
 
 
 def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue_updated_at=None):
-    """Wake unreproduced builds on changed evidence, or CI reports on changed issue text."""
+    """Wake failed builds after an issue update, or generated main-red reports on verified base changes."""
     why = str(st.get("why", "")).casefold()
     unreproduced = why.startswith("builder said: blocked cannot reproduce")
-    incomplete_ci = why.startswith("main ci incomplete:")
-    if (st.get("status") != "BUILD-FAILED" or not (unreproduced or incomplete_ci)
-            or not re.fullmatch(r"[0-9a-f]{40}", str(st.get("base") or ""))
+    stored_base = str(st.get("base") or "")
+    if (st.get("status") != "BUILD-FAILED"
             or not re.fullmatch(r"[0-9a-f]{40}", str(base or ""))
             or type(st.get("reconsiderations", 0)) is not int
             or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
@@ -4526,24 +4522,23 @@ def issue_retry_allowed(st, base, fingerprint, at, *, base_relevant=False, issue
     except (KeyError, TypeError, ValueError, OverflowError):
         return False
     text_changed = bool(fingerprint and st.get("issue_fingerprint") and fingerprint != st["issue_fingerprint"])
-    legacy_text_changed = False
-    if unreproduced and not st.get("issue_fingerprint") and isinstance(issue_updated_at, str):
+    legacy_issue_updated = False
+    if not st.get("issue_fingerprint") and isinstance(issue_updated_at, str):
         try:
             issue_updated = calendar.timegm(time.strptime(issue_updated_at, "%Y-%m-%dT%H:%M:%SZ"))
-            legacy_text_changed = issue_updated > ended
+            legacy_issue_updated = issue_updated > ended
         except (ValueError, OverflowError):
             pass
     recent = bool(st.get("issue_fingerprint")) or 0 <= at - ended <= LEGACY_RECONSIDER_WINDOW
-    changed = ((unreproduced and base != st["base"] and base_relevant and recent)
-               or text_changed or legacy_text_changed)
+    base_changed = re.fullmatch(r"[0-9a-f]{40}", stored_base) and base != stored_base
+    changed = ((unreproduced and base_changed and base_relevant and recent)
+               or text_changed or legacy_issue_updated)
     return changed and at >= ended + BUILD_ERROR_COOLDOWN
 
 
 def issue_retry_evidence(n, st, issue_updated_at=None):
-    """Read current provider evidence only for the narrow class eligible for reconsideration."""
+    """Read current provider evidence for a failed build that remains under its retry cap."""
     if (st.get("status") != "BUILD-FAILED"
-            or not str(st.get("why", "")).casefold().startswith(
-                ("builder said: blocked cannot reproduce", "main ci incomplete:"))
             or type(st.get("reconsiderations", 0)) is not int
             or not 0 <= st.get("reconsiderations", 0) < ISSUE_RECONSIDER_CAP):
         return False
@@ -4553,10 +4548,7 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
             return False
         base_candidate = issue_retry_allowed(st, ref[0], None, time.time(), base_relevant=True)
         fingerprint, base_relevant = None, False
-        legacy_unreproduced = (
-            str(st.get("why", "")).casefold().startswith("builder said: blocked cannot reproduce")
-            and not st.get("issue_fingerprint")
-        )
+        legacy_unfingerprinted = not st.get("issue_fingerprint")
         if st.get("issue_fingerprint") or base_candidate:
             issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "title,body,updatedAt")
             fingerprint = issue_fingerprint(issue)
@@ -4564,7 +4556,7 @@ def issue_retry_evidence(n, st, issue_updated_at=None):
                 base_relevant = bool(main_red_infra_reason(issue.get("body"), ref[0]))
             if isinstance(issue, dict):
                 issue_updated_at = issue.get("updatedAt")
-        elif legacy_unreproduced and not isinstance(issue_updated_at, str):
+        elif legacy_unfingerprinted and not isinstance(issue_updated_at, str):
             issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "updatedAt")
             if isinstance(issue, dict):
                 issue_updated_at = issue.get("updatedAt")
@@ -4855,6 +4847,8 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         issue_updated_at=info.get("updatedAt"),
     ):
         retries += 1
+        # Store the evidence that started this attempt before any early failure can return.
+        issue_set(n, base=main, issue_fingerprint=fingerprint, reconsiderations=retries)
     slug = re.sub(r"[^a-z0-9]+", "-", info["title"].lower()).strip("-")[:40].strip("-") or "fix"
     branch = f"fix/issue-{n}-{slug}"
     bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
@@ -5876,8 +5870,9 @@ def doctor():
 
 def resume_all(a):
     """Look at every PR waiting on a person: approved -> finish it; commented -> the fixer takes the comments; else leave it.
-    A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub."""
-    return shared_resume_all(a)
+    A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub.
+    The loop accounts for each resume process as one thread, so one process resumes one PR at a time."""
+    return shared_resume_all(a, workers=1)
 
 
 def resume_worker_limit():
@@ -5934,8 +5929,19 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
-def shared_resume_all(a):
-    """Resume local saves and remote-only parked PRs through the shared graph."""
+def drop_shared_owner():
+    """Forget this thread's claim owner after an error, and stop its supervisor: else it keeps heartbeating the claim."""
+    owner = current_shared_owner()
+    if owner is not None:  # no owner: skip, the None path resets process-wide worker state
+        owner.stopped = True
+        if getattr(owner, "supervisor", None) is not None:
+            owner.supervisor.release()
+        set_shared_owner(None)
+
+
+def shared_resume_all(a, workers=None):
+    """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
+    limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
     count = getattr(a, "count", None)
     if count is not None:
         count = max(0, int(count))
@@ -6072,14 +6078,7 @@ def shared_resume_all(a):
         finally:
             if slot is not None:
                 slot.close()
-            owner = current_shared_owner()
-            if owner is not None:  # no owner: skip, the None path resets process-wide worker state
-                # An exception that escapes the engine skips _deactivate. Stop this owner's supervisor here, as
-                # _deactivate does, or it keeps heartbeating the claim and worker_alive sees no pid after the clear.
-                owner.stopped = True
-                if getattr(owner, "supervisor", None) is not None:
-                    owner.supervisor.release()
-                set_shared_owner(None)
+            drop_shared_owner()  # an exception that escapes the engine skips _deactivate
             clear_shared_operation_scope()
         return number, result
 
@@ -6088,10 +6087,18 @@ def shared_resume_all(a):
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
-    if candidates:
-        with ThreadPoolExecutor(max_workers=min(worker_limit, len(candidates))) as workers:
-            results.extend(result for result in workers.map(resume_candidate, candidates) if result is not None)
-    if CFG.land_mode == "batch" and not STOPFILE.exists():
+    batch = CFG.land_mode == "batch"
+    step, batch_at = workers or len(candidates) or 1, time.monotonic()
+    with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
+        for at in range(0, len(candidates), step):
+            if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
+                try:
+                    results.extend(batch_step(a))  # approved PRs land between long resumes, not only after the last one (#719)
+                except Exception as exc:  # noqa: BLE001 -- the rest of the pass still gets its turn; the last step reports it
+                    log(f"the batch step stopped safely: {str(exc)[:160]}")
+                batch_at = time.monotonic()
+            results.extend(result for result in pool.map(resume_candidate, candidates[at:at + step]) if result is not None)
+    if batch and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results
 
@@ -7273,6 +7280,8 @@ def _batch_step_body(a):
                          else run_chain(n, a, entry="resume", context=resume_context)))
         except RuntimeError as e:
             rows.append((n, die(n, "ERROR", str(e)[:200])))
+        finally:
+            drop_shared_owner()  # an error that escapes the engine leaves its owner, and the resume pass goes on after this step
     return rows
 
 
@@ -7529,7 +7538,9 @@ def main():
         s.add_argument("--no-post", action="store_true")
         s.add_argument("--dry-run", action="store_true")
         if name in ("auto", "resume"):
-            s.add_argument("--count", type=int, default=1, help="how many PRs to take, one after another")
+            # the loop starts resume without --count: a limit there would leave every parked PR but the lowest waiting (#719)
+            s.add_argument("--count", type=int, default=1 if name == "auto" else None,
+                           help="how many PRs to take (default: auto 1, resume every parked PR)")
     sub.add_parser("status")
     retry_stage = sub.add_parser("retry-stage", help="retry one item at a shared broken stage immediately")
     retry_stage.add_argument("key", help="16-character key printed by pr-chain status")
