@@ -4,9 +4,12 @@ A fake GitHub listens on localhost and enforces GitHub's documented limits. A mi
 same code and the same numbers run in a short time. A fake `gh` passes each command on to it. HOME, the state folder and
 the configuration are throwaway folders; the real GitHub is never called."""
 import contextlib
+import heapq
+import itertools
 import json
 import os
 import pathlib
+import random
 import shutil
 import socketserver
 import sqlite3
@@ -231,6 +234,136 @@ class Storm(unittest.TestCase):
             self.assertEqual(len(github.refused), 8)
             first_ok = min(r["at"] for r in github.rows)
             self.assertGreaterEqual(first_ok - github.refused_at[0], 0.9)  # nobody went out during the block
+
+
+def api(method, path):
+    return ["api", "--method", method, f"repos/o/r/{path}", *(["-f", "x=y"] if method == "POST" else [])]
+
+
+# One minute of a busy host that runs four loops, measured from outside: (gh arguments, calls, seconds each program ran).
+# The read that caused #731 is taken out. The tool shows a write only by its path; where a path is read and written, half
+# are taken as writes.
+MEASURED = (
+    (api("GET", "pulls/1"), 29, 1.17), (["api", "graphql", "-f", "query=query{links}"], 8, 2.45),
+    (["api", "graphql", "-f", "query=query{dependencies}"], 3, 1.12), (["pr", "view", "1", "--json", "reviewDecision"], 4, 1.04),
+    (api("GET", "commits/x/check-runs"), 3, 1.35), (api("GET", "commits/x/status"), 3, 1.0), (api("GET", "git/ref/heads/x"), 5, 0.8),
+    (api("GET", "issues/1"), 5, 0.98), (api("GET", "issues/1/comments"), 6, 1.4), (api("GET", "pulls?state=open"), 3, 1.4),
+    (api("GET", "issues/1/events"), 2, 1.75), (api("GET", "pulls/1/reviews"), 4, 0.96), (["api", "user"], 4, 0.84),
+    (api("GET", "issues/1/labels"), 4, 1.26), (api("GET", "other"), 20, 1.1), (api("POST", "issues/1/labels"), 4, 1.26),
+    (api("DELETE", "issues/1/labels/x"), 3, 1.35), (api("POST", "labels"), 3, 0.63), (api("POST", "issues/1/comments"), 3, 1.41),
+    (["pr", "edit", "1", "--add-label", "x"], 1, 1.99))
+
+
+def replay(line, clock, minutes, start=1.0, workers=9):
+    """The measured minute, over and over, by workers that make one call after another, as the loops' processes do. Returns
+    the speed against the same workers without a line, and the longest wait. `start`: what a call takes that costs GitHub
+    nothing; the loops measure it once a minute."""
+    import gh_line
+    import github
+    calls = [(args, seconds) for args, n, seconds in MEASURED for _ in range(n)]
+    random.Random(7).shuffle(calls)
+    think = (workers * 60 - sum(seconds for _, seconds in calls)) / len(calls)
+    source, turn, begin, served, longest = itertools.cycle(calls), itertools.count(), clock[0], 0, 0.0
+    events = [(begin + w / 2, next(turn), "call", None) for w in range(workers)] + [(begin, next(turn), "free", None)]
+    while events[0][0] < begin + minutes * 60:
+        clock[0], _, kind, x = heapq.heappop(events)
+        after = None
+        if kind == "free":
+            line.free(start)
+            after = (15, "free", None)
+        elif kind == "end":
+            line.done(x)
+            served += 1
+            after = (think, "call", None)
+        else:
+            if kind == "call":
+                args, seconds = next(source)
+                x = [gh_line.describe(args, github.resource_of(args), "pr-chain", "resume"), None, seconds, clock[0]]
+            x[1], ticket, wait = line.ask(x[0], x[1])
+            longest = max(longest, clock[0] - x[3])
+            after = (max(0.005, min(wait, 10)), "ask", x) if ticket is None else (x[2], "end", ticket)
+        heapq.heappush(events, (clock[0] + after[0], next(turn), *after[1:]))
+    return served / minutes / len(calls), longest
+
+
+class Pace(unittest.TestCase):
+    """As fast as GitHub's limits allow, and no faster."""
+
+    def setUp(self):
+        import gh_line
+        self.gh_line, self.clock = gh_line, [1_000_000.0]
+        self.line = gh_line.Line("chainbot", tempfile.mkdtemp(prefix="gh731-pace-"), clock=lambda: self.clock[0])
+        stock = dict(gh_line.SETTINGS)
+        self.addCleanup(lambda: (gh_line.SETTINGS.clear(), gh_line.SETTINGS.update(stock)))
+
+    def set(self, **values):
+        for name, value in values.items():
+            self.gh_line.SETTINGS[name] = (value, *self.gh_line.SETTINGS[name][1:])
+
+    def fill(self, args, seconds, minutes, resource="graphql", program="land_pr.py"):
+        """Calls one after another, each as soon as the line lets it go: [(start, end)]."""
+        call, me, begin, out = self.gh_line.describe(args, resource, program), None, self.clock[0], []
+        while self.clock[0] < begin + minutes * 60:
+            me, ticket, wait = self.line.ask(call, me)
+            if ticket is None:
+                self.clock[0] += max(0.01, wait)
+                continue
+            began, me = self.clock[0], None
+            self.clock[0] += seconds
+            self.line.done(ticket)
+            out.append((began, self.clock[0]))
+        return out
+
+    def test_a_busy_host_keeps_its_speed(self):
+        self.set(gh_host_share=0.7)
+        speed, longest = replay(self.line, self.clock, minutes=20)
+        self.assertGreater(speed, 0.95, f"longest wait {longest:.0f} s")
+        self.assertLess(longest, 30)
+
+    def test_the_limit_on_run_time_is_kept(self):
+        self.set(gh_host_share=0.5)
+        calls = self.fill(["api", "graphql", "-f", "query=query{x}"], seconds=3, minutes=10)
+        most = max(sum(e - s for s, e in calls if at < e <= at + 60) for at, _ in calls)
+        self.assertGreater(most, 20)
+        self.assertLessEqual(most, 60 * 0.5 + 3)
+
+    def test_the_start_of_the_program_and_the_connection_are_not_githubs_time(self):
+        """GitHub limits the time it works. A call that costs it nothing shows how long the rest takes on this host."""
+        self.set(gh_host_share=0.5)
+        read = ["api", "graphql", "-f", "query=query{x}"]
+        before = len(self.fill(read, seconds=1.0, minutes=5))
+        self.clock[0] += 3600
+        for _ in range(5):
+            self.line.free(1.0)
+        self.assertGreater(len(self.fill(read, seconds=1.0, minutes=5)), 1.5 * before)
+
+    def test_only_what_github_marks_as_content_counts_as_content(self):
+        """GitHub's API description marks the requests that notify people. Labels and edits are not among them."""
+        def content(args, resource="core"):
+            return self.gh_line.describe(args, resource, "pr-chain", "run").content
+        for args in (api("POST", "issues/1/comments"), api("POST", "issues"), api("POST", "pulls"), api("POST", "pulls/1/reviews"),
+                     api("PUT", "pulls/1/merge"), api("PUT", "issues/1/issue-field-values"), ["issue", "create", "--title", "x"],
+                     ["pr", "create", "--title", "x"], ["pr", "comment", "1", "--body", "x"], ["pr", "merge", "1"],
+                     ["pr", "edit", "1", "--add-reviewer", "x"], ["issue", "close", "1", "--comment", "x"],
+                     ["api", "graphql", "-f", "query=mutation{x}"], api("POST", "something/new")):
+            self.assertEqual(content(args), 1, args)
+        for args in (api("POST", "issues/1/labels"), api("DELETE", "issues/1/labels/x"), api("POST", "labels"),
+                     api("PATCH", "issues/comments/1"), api("PATCH", "pulls/1"), api("DELETE", "git/refs/heads/x"),
+                     ["issue", "edit", "1", "--add-label", "x"], ["pr", "edit", "1", "--body", "x"], ["label", "create", "x"],
+                     ["issue", "close", "1"], api("GET", "issues/1/comments"), ["pr", "view", "1"]):
+            self.assertEqual(content(args), 0, args)
+
+    def test_writes_of_every_kind_keep_a_second_apart(self):
+        starts = [s for s, _ in self.fill(api("POST", "issues/1/labels"), seconds=0.1, minutes=1, resource="core")]
+        self.assertGreater(len(starts), 10)
+        self.assertGreaterEqual(min(b - a for a, b in itertools.pairwise(starts)), 0.99)
+
+    def test_the_graphql_quota_of_an_hour_is_counted_here(self):
+        """GitHub's own report of what is left has been wrong for GraphQL, whose answers through gh carry no counters."""
+        self.set(gh_host_share=0.5, gh_limit_graphql_hour=200)
+        calls = self.fill(["pr", "view", "1", "--json", "labels"], seconds=0.1, minutes=90)
+        self.assertGreater(len(calls), 100)
+        self.assertLessEqual(max(sum(1 for s, _ in calls if at <= s < at + 3600) for at, _ in calls), 100)
 
 
 class Line(unittest.TestCase):
