@@ -3,10 +3,13 @@
 A fake GitHub listens on localhost and enforces GitHub's documented limits. A minute lasts MINUTE seconds here, so the
 same code and the same numbers run in a short time. A fake `gh` passes each command on to it. HOME, the state folder and
 the configuration are throwaway folders; the real GitHub is never called."""
+import contextlib
 import json
 import os
 import pathlib
+import shutil
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -131,6 +134,84 @@ def run_loops(env, loops, prs):
     return codes
 
 
+COMMENT, LABELS = ["issue", "comment", "1", "--body", "x"], ["pr", "view", "1", "--json", "labels"]
+REST_COMMENT = ["api", "-X", "POST", "repos/o/r/issues/1/comments", "-f", "body=x"]
+REFUSED = "HTTP 403: You have exceeded a secondary rate limit. Please wait."
+
+
+class Gh:
+    """Stands for the gh program in this process. `during` runs while a call is out."""
+
+    def __init__(self, during=None, answer=(0, "", "")):
+        self.sent, self.during, self.answer = [], during, answer
+
+    def __call__(self, argv, **_kw):
+        if argv[1:3] == ["api", "user"]:
+            return subprocess.CompletedProcess(argv, 0, "chainbot", "")
+        if argv[1:3] == ["api", "rate_limit"]:
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        self.sent.append(argv[1:])
+        if self.during:
+            self.during()
+        return subprocess.CompletedProcess(argv, *self.answer)
+
+
+@contextlib.contextmanager
+def gateway(gh, **values):
+    """The gateway in this process: its own state folder, `gh` as the gh program, and these [tuning] values."""
+    import gh_line
+    import github
+    folder, stock = os.environ["PR_CHAIN_STATE_DIR"], dict(gh_line.SETTINGS)
+    state = pathlib.Path(tempfile.mkdtemp(prefix="gh731-state-")) / "state"
+    os.environ["PR_CHAIN_STATE_DIR"] = str(state)
+    gh_line.SETTINGS.update({name: (value, *stock.get(name, (0, 0, 0, "", ""))[1:]) for name, value in values.items()})
+    github._LOGIN_MEMO.clear()
+    github.set_spawn(gh)
+    try:
+        yield state
+    finally:
+        os.environ["PR_CHAIN_STATE_DIR"] = folder
+        gh_line.SETTINGS.clear()
+        gh_line.SETTINGS.update(stock)
+        github.set_spawn(None)
+
+
+def within(seconds, work):
+    """What work() returns or raises; a failure when it still waits after `seconds`."""
+    ended = []
+
+    def go():
+        try:
+            ended.append((work(), None))
+        except BaseException as exc:  # noqa: BLE001 - github.Limited is one
+            ended.append((None, exc))
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not ended:
+        raise AssertionError(f"still waiting after {seconds} s")
+    if ended[0][1] is not None:
+        raise ended[0][1]
+    return ended[0][0]
+
+
+def sql(state, statement):
+    db = sqlite3.connect(state / "gh-limit" / "chainbot.line.db")
+    db.execute(statement)
+    db.commit()
+    db.close()
+
+
+FULL = "CREATE TRIGGER full BEFORE UPDATE ON calls BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"
+
+
+def unusable(path):
+    """A folder where a file belongs: it can be neither read, written nor replaced, on every system and for every user."""
+    if path.is_file():
+        path.unlink()
+    (path / "x").mkdir(parents=True)
+
+
 class Storm(unittest.TestCase):
     def test_five_loops_starting_20_pull_requests_at_once_reach_no_limit(self):
         with FakeGitHub() as github:
@@ -212,12 +293,144 @@ class Line(unittest.TestCase):
         old = os.environ["PR_CHAIN_STATE_DIR"]
         os.environ["PR_CHAIN_STATE_DIR"] = str(self.root / "state")
         try:
-            with self.assertRaises((github.GitHubError, OSError)):
+            with self.assertRaises(github.GitHubError):
                 github.run(["issue", "comment", "1", "--body", "x"])
         finally:
             os.environ["PR_CHAIN_STATE_DIR"] = old
             github.set_spawn(None)
         self.assertFalse([a for a in started if "comment" in a])
+
+
+    def test_records_from_a_clock_that_ran_ahead_hold_nobody_up(self):
+        """A computer that starts with a wrong clock and then sets it back: the line must not wait until that time comes."""
+        line = self.line()
+        self.now += 7200
+        line.done(line.ask(self.call("issue", "comment", "1"), None)[1])
+        self.assertIsNone(line.ask(self.call("issue", "comment", "2"), None)[1])  # still in line when the clock changes
+        self.now -= 7200
+        self.assertLess(line.ask(self.call("issue", "comment", "3"), None)[2], 60)
+
+
+class Records(unittest.TestCase):
+    """A gateway that cannot keep its records fails at once and says so. It never hangs, never loses the answer of a call
+    GitHub carried out, and never keeps a slot longer than the call may take."""
+
+    def test_a_folder_that_cannot_be_used_stops_the_call_at_once(self):
+        import github
+        gh = Gh()
+        with gateway(gh) as state:
+            github.run(LABELS)  # from here on the account is known
+            shutil.rmtree(state)
+            state.write_text("a file where the folder should be")
+            with self.assertRaisesRegex(github.GitHubError, "cannot keep its records"):
+                within(5, lambda: github.run(COMMENT))
+            self.assertEqual(github.paused_until(), 0)  # GitHub did not say stop, so nobody waits for GitHub
+        self.assertEqual(gh.sent, [LABELS])
+
+    def test_a_guard_file_that_cannot_be_read_or_replaced_stops_the_call_at_once(self):
+        import github
+        gh = Gh()
+        with gateway(gh) as state:
+            unusable(state / "gh-limit" / "chainbot.graphql.json")
+            with self.assertRaisesRegex(github.GitHubError, "cannot keep its records"):
+                within(5, lambda: github.run(LABELS))
+        self.assertEqual(gh.sent, [])
+
+    def test_the_answer_is_kept_when_the_end_of_the_call_cannot_be_saved(self):
+        import github
+        url = "https://example.invalid/o/r/issues/1#issuecomment-9"
+        with gateway(None) as state:
+            gh = Gh(during=lambda: sql(state, FULL), answer=(0, url, ""))
+            github.set_spawn(gh)
+            done = within(5, lambda: github.run(COMMENT, check=True))
+            self.assertEqual((done.returncode, done.stdout, gh.sent), (0, url, [COMMENT]))
+            with self.assertRaisesRegex(github.GitHubError, "cannot keep its records"):  # the next call is not sent uncounted
+                sql(state, "CREATE TRIGGER fuller BEFORE INSERT ON calls BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+                within(5, lambda: github.run(LABELS))
+            self.assertEqual(gh.sent, [COMMENT])
+
+    def test_the_error_of_a_call_is_kept_when_its_end_cannot_be_saved(self):
+        import github
+        with gateway(None) as state:
+            def time_out():
+                sql(state, FULL)
+                raise RuntimeError("gh: timed out after 300 s")
+            github.set_spawn(Gh(during=time_out))
+            with self.assertRaisesRegex(RuntimeError, "timed out after 300 s"):
+                within(5, lambda: github.run(COMMENT))
+
+    def test_the_answer_is_kept_when_the_guard_cannot_count_the_call(self):
+        import github
+        with gateway(None) as state:
+            gh = Gh(during=lambda: unusable(state / "gh-limit" / ".lock"), answer=(0, "done", ""))
+            github.set_spawn(gh)
+            done = within(5, lambda: github.run(REST_COMMENT, check=True))
+        self.assertEqual((done.stdout, gh.sent), ("done", [REST_COMMENT]))
+
+    def test_a_refusal_that_cannot_be_saved_stops_the_call_and_keeps_what_it_made(self):
+        import github
+        url = "https://example.invalid/o/r/pull/5"
+        for printed, wants in (("", None), (url, url)):
+            with self.subTest(printed=printed), gateway(None) as state:
+                gh = Gh(during=lambda state=state: unusable(state / "gh-limit" / ".lock"), answer=(1, printed, REFUSED))
+                github.set_spawn(gh)
+                if wants is None:  # the others would not hear of the block, so this call does not wait it out in silence
+                    with self.assertRaisesRegex(github.GitHubError, "cannot keep its records"):
+                        within(5, lambda: github.run(COMMENT))
+                else:
+                    done = within(5, lambda: github.run(COMMENT))
+                    self.assertEqual((done.returncode, done.stdout), (github.EX_LIMITED, wants))
+                self.assertEqual(gh.sent, [COMMENT])
+
+    def test_a_slot_is_free_again_when_the_time_of_its_call_is_up(self):
+        """The end of a call was not saved, and its process lives on, as a loop or a board does."""
+        import github
+        with gateway(None, gh_parallel=1, gh_poll_seconds=0.05) as state:
+            gh = Gh(during=lambda: sql(state, FULL))
+            github.set_spawn(gh)
+            began = time.monotonic()
+            with contextlib.suppress(sqlite3.Error):
+                github.run(COMMENT, timeout=2)
+            sql(state, "DROP TRIGGER full")
+            gh.during = None
+            self.assertEqual(within(8, lambda: github.run(LABELS)).returncode, 0)
+            self.assertGreater(time.monotonic() - began, 1.5)  # not before: the call could still have been running
+        self.assertEqual(gh.sent, [COMMENT, LABELS])
+
+    def test_a_read_that_waits_in_line_does_not_hold_up_a_caller_with_less_patience(self):
+        """Processes that want the same read wait for the one that makes it. That one may wait an hour; a board may not."""
+        import github
+        gh = Gh(answer=(0, "HTTP/2.0 200 OK\r\n\r\n{}", ""))
+        with gateway(gh, gh_line_stale_seconds=1) as state:
+            guard = github.guard_for()
+            guard.trip("core", "secondary", time.time() + 600)
+
+            def read(patience):
+                with github.wait_at_most(patience):
+                    return github.Client("o/r", state.parent / "work").get("repos/o/r/pulls/1")
+            patient = threading.Thread(target=read, args=(3600,), daemon=True)
+            patient.start()
+            time.sleep(0.5)  # it holds the read now
+            with self.assertRaises(github.Limited):
+                within(5, lambda: read(0.2))
+            guard._update("core", lambda d, now: d.update(blocked_until=0))
+            patient.join(10)
+            self.assertFalse(patient.is_alive())
+
+
+    def test_processes_that_want_the_same_read_send_it_once_also_after_a_block(self):
+        import github
+        gh = Gh(answer=(0, "HTTP/2.0 200 OK\r\n\r\n{\"n\": 1}", ""))
+        with gateway(gh, gh_line_stale_seconds=1, gh_same_read_wait_seconds=0.1, gh_poll_seconds=0.05) as state:
+            guard, got = github.guard_for(), []
+            guard.trip("core", "secondary", time.time() + 600)
+            readers = [threading.Thread(target=lambda: got.append(
+                github.Client("o/r", state.parent / "work").get("repos/o/r/pulls", max_age=0)), daemon=True) for _ in range(4)]
+            [t.start() for t in readers]
+            time.sleep(1)  # all four wait out the block now
+            guard._update("core", lambda d, now: d.update(blocked_until=0))
+            [t.join(10) for t in readers]
+        self.assertEqual((got, len(gh.sent)), ([{"n": 1}] * 4, 1))
 
 
 class Heartbeat(unittest.TestCase):
