@@ -93,8 +93,9 @@ with tempfile.TemporaryDirectory() as tmp:
     runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     shots = json.loads((Path(tmp) / "overflow.json").read_text())
     assert len(shots) == 6, f"expected six viewport/theme screenshots, got {len(shots)}"
-    assert fake_browser.viewports == [{"width": 640, "height": 480}, {"width": 700, "height": 900},
-                                      {"width": 320, "height": 640}], fake_browser.viewports
+    expected_viewports = [{"width": 640, "height": 480}, {"width": 700, "height": 900},
+                          {"width": 320, "height": 640}]
+    assert fake_browser.viewports == [viewport for viewport in expected_viewports for _ in range(2)], fake_browser.viewports
     captured = [shot for page in fake_browser.pages for shot in page.shots]
     assert len(captured) == 12, f"expected one re-shoot per viewport/theme, got {len(captured)}"
     assert all(page.reloads == 1 for page in fake_browser.pages), "blank shots must reload once before re-shooting"
