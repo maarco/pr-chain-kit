@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 from contextlib import suppress
+from itertools import pairwise
 
 MARK = b"# pr-chain gh stand-in"  # the second line of every stand-in; chain/config.py looks for it too
 LOCAL = {"version", "--version", "help", "--help", "-h", "auth", "config", "completion", "alias"}
@@ -29,7 +30,7 @@ def real_gh():
 
 def costs_nothing(args):
     """Whether gh answers this without GitHub, or GitHub does not count it."""
-    asks_help = any(a in ("--help", "-h") and not before.startswith("-") for before, a in zip(args, args[1:], strict=False))
+    asks_help = any(a in ("--help", "-h") and not before.startswith("-") for before, a in pairwise(args))
     return not args or args[0] in LOCAL or asks_help or args[:2] == ["api", "rate_limit"]
 
 

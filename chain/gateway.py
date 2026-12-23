@@ -14,6 +14,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -489,8 +490,54 @@ tool_timeout_sec = {int(gh_line.setting("gh_wait_max_seconds")) + 60}
 Then start the service with: {START}"""
 
 
+# What `install` puts on PATH. It is a shell script, so that gh also works when the kit or its Python is gone.
+STARTER = """#!/bin/sh
+# pr-chain gh stand-in: `pr-chain gateway uninstall` takes it away
+kit={kit}
+python={python}
+[ -f "$kit" ] && [ -x "$python" ] && exec "$python" -ISB "$kit" "$@"
+set -f
+IFS=:
+for folder in $PATH; do
+  gh=${{folder:-.}}/gh
+  [ -f "$gh" ] && [ -x "$gh" ] || continue
+  {{ read -r second; read -r second; }} <"$gh" 2>/dev/null
+  case $second in "# pr-chain gh stand-in"*) continue ;; esac
+  echo "gh: pr-chain does not count this call: the kit or its Python has moved; run: pr-chain gateway install" >&2
+  exec "$gh" "$@"
+done
+echo "gh: command not found (there is only the stand-in of pr-chain on PATH)" >&2
+exit 127
+"""
+
+
+def _stand_in(folder):
+    """Where the `gh` stand-in lies: a folder with nothing else in it, because it goes on PATH."""
+    return folder.parent / "bin" / "gh"
+
+
+def _put_stand_in(gh):
+    kit = ROOT
+    if ROOT.parent.name == "releases" and (current := ROOT.parents[1] / "current").resolve() == ROOT:
+        kit = current  # a managed installation: this path still fits after an update
+    github.private_dir(gh.parent)
+    new = gh.with_name(".gh.new")
+    new.write_text(STARTER.format(kit=shlex.quote(str(kit / "bin" / "gh-stand-in")), python=shlex.quote(sys.executable)))
+    new.chmod(0o755)
+    os.replace(new, gh)
+    print(f"""
+For the gh commands that people, scripts and skills start: put this line at the end of your shell's start file, and into scheduled
+jobs. A gh then waits its turn in the same line as the kit's calls.
+
+export PATH={shlex.quote(str(gh.parent))}:"$PATH\"""")
+
+
 def install(folder):
-    """Make the MCP server's own environment, once per set of packages, and print what an agent needs."""
+    """Make the MCP server's own environment, once per set of packages, print what an agent needs, and put the `gh` stand-in
+    in its place (#743)."""
+    gh = _stand_in(folder)
+    if os.path.lexists(gh) and not config.is_stand_in(gh):
+        raise SystemExit(f"pr-chain gateway: {gh} is not the kit's, so nothing was changed; move it away first")
     _make_private(folder)
     env, python = folder / "venv", str(folder / "venv" / "bin" / "python")
     if not _installed(folder):
@@ -509,6 +556,7 @@ def install(folder):
                                  + github.scrub(p.stderr or p.stdout)[-1500:])
         (folder / "installed").write_text(REQUIREMENTS.read_text())
     print(_agent_lines(folder))
+    _put_stand_in(gh)
     return 0
 
 
@@ -516,7 +564,12 @@ def uninstall(folder):
     stop(folder)
     if folder.exists():
         shutil.rmtree(folder)
-    print("the gateway is removed; take its lines out of your agents' MCP configuration too")
+    gh = _stand_in(folder)
+    if config.is_stand_in(gh):
+        gh.unlink()
+        with suppress(OSError):  # something else lies there too
+            gh.parent.rmdir()
+    print("the gateway is removed; take its lines out of your agents' MCP configuration too, and its folder out of PATH")
     return 0
 
 
@@ -534,7 +587,7 @@ def main(argv):
                                                                       "and an MCP server that hands an agent's calls to it")
     sub = ap.add_subparsers(dest="cmd", required=True)
     commands = {"install": install, "start": start, "status": status, "stop": stop, "uninstall": uninstall, "run": run}
-    for name, about in (("install", "make the MCP server's environment and print the lines an agent's configuration needs"),
+    for name, about in (("install", "make the MCP server's environment and the gh stand-in, and print the lines to add"),
                         ("start", "start the service"), ("status", "say whether it runs and what it serves"),
                         ("stop", "stop the service"), ("uninstall", "stop the service and remove all it made"),
                         ("run", "run the service in this terminal")):
