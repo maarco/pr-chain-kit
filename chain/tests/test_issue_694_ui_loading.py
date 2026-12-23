@@ -126,11 +126,13 @@ assert '"loading": []' in result, result
 
 browser, result, failure = run_shooter("timeout")
 assert failure is not None, "a page that never finishes loading must stop the shooter"
+assert "loading screenshots after 60 seconds" in str(failure), failure
 loading = json.loads(result.splitlines()[-1])["loading"]
-assert len(loading) == 6, loading
+assert len(loading) == 1, loading
 assert all(name in result for name in loading), loading
 assert all(page.shots and page.shots[0][0] for page in browser.pages), browser.pages
 assert all(page.waits == [60_000] for page in browser.pages), browser.pages
+assert len(browser.pages) == 1, "the shooter waited on more screenshots after the first timeout"
 
 browser, _result, failure = run_shooter("ready")
 assert failure is None, failure
