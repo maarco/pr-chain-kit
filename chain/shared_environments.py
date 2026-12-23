@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 from atomic import write_json_atomic
-import config
+from config import tune
 from shared_config import read_object, validate_environments
 
 
@@ -92,8 +92,8 @@ def _register(store, repository, environment_id, path, *, now_ms, refresh_second
 def register(store, repository, environment_id, path, *, now_ms=None, refresh_seconds=None, stale_after_seconds=None,
              policy_sha256=None):
     """Refresh discovery and mark cached visibility unknown if GitHub cannot confirm it."""
-    refresh_seconds = config.tune("environment_refresh_seconds") if refresh_seconds is None else refresh_seconds
-    stale_after_seconds = config.tune("environment_stale_seconds") if stale_after_seconds is None else stale_after_seconds
+    refresh_seconds = tune("environment_refresh_seconds") if refresh_seconds is None else refresh_seconds
+    stale_after_seconds = tune("environment_stale_seconds") if stale_after_seconds is None else stale_after_seconds
     from shared_authority import RefStoreError
     try:
         return _register(store, repository, environment_id, path, now_ms=now_ms,
