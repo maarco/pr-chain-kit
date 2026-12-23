@@ -269,6 +269,27 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual([write[0] for write in gh.writes].count("comment"), 0)
         self.assertEqual([write[0] for write in gh.writes].count("label"), 1)
 
+    def test_comment_reconciliation_uses_configured_app_publisher(self):
+        marker = "<!-- pr-chain-steward:type_labels:issue:25 -->"
+        item = issue(25, "fix: retry with the app publisher", author="issue-owner")
+        item["comments"] = [{"author": {"login": "chain[bot]"}, "body": marker}]
+        gh = FakeGitHub(issues=[item])
+        cfg = self.config("act")
+        cfg.authors = ["issue-owner"]
+
+        with patch.object(config, "SHARED_CONFIG", {"github": {"publisher_app_slug": "chain"}}):
+            with patch.object(steward_module().github, "login_for", return_value="other-account"):
+                result = steward_module().run(
+                    cfg,
+                    self.work,
+                    runner=gh.run,
+                    claim_reader=lambda _kind, _number: False,
+                )
+
+        self.assertEqual(result["items"][0]["status"], "labeled")
+        self.assertEqual([write[0] for write in gh.writes].count("comment"), 0)
+        self.assertEqual([write[0] for write in gh.writes].count("label"), 1)
+
     def test_report_mode_records_preview_without_mutating_github(self):
         gh = FakeGitHub(issues=[issue(10, "docs: report only")])
         before = json.dumps(gh.issues, sort_keys=True)
