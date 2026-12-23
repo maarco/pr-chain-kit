@@ -33,7 +33,8 @@ LOADING_GONE = r"""() => {
     while (text.nextNode()) {
         if (/\bloading\b/i.test(text.currentNode.nodeValue || "") && visible(text.currentNode.parentElement)) return false;
     }
-    const selectors = '[aria-busy="true"],[role="progressbar"],[data-loading="true"],[data-skeleton],' +
+    const selectors = '[aria-busy="true"],[role="progressbar"],[aria-label*="loading" i],' +
+        '[aria-label*="spinner" i],[data-loading="true"],[data-skeleton],' +
         '[class*="loading" i],[class*="loader" i],[class*="spin" i],' +
         '[class*="skeleton" i],[class*="shimmer" i],' +
         '[class*="animate-pulse"],[class*="animate-spin"]';
