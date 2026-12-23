@@ -3711,7 +3711,7 @@ def _resting_state_fields(ctx):
         rest_total = 0
     limits = getattr(ctx.pc, "LIM", {})
     max_hours = limits.get("rest_hours_max", 8) if isinstance(limits, dict) else 8
-    if not isinstance(max_hours, (int, float)) or max_hours < 1:
+    if "build_rest_max_hours" in getattr(config.CFG, "tuning", {}) or not isinstance(max_hours, (int, float)) or max_hours < 1:
         max_hours = config.tune("build_rest_max_hours")
     fields = {
         "head": head,
