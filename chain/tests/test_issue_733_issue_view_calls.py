@@ -67,11 +67,11 @@ class IssueViewCalls(unittest.TestCase):
         self.assertEqual(self.choose(), ([], []))
 
     def test_old_failures_ask_for_the_base_branch_once_together(self):
-        """#731: every one of them compares its base with the branch; the answer is the same for the whole pass."""
-        pc._BASE_HEAD[:] = [0.0, ""]
-        with patch.object(pc.gh_line, "setting", side_effect=lambda name: 60 if name == "gh_shared_read_seconds" else 1):
+        """#731: every one of them compares its base with the branch; the answer is the same for the whole pass. The next
+        pass asks again, for the branch may have moved."""
+        for _pass in range(2):
             self.assertEqual(self.choose(), ([], []))
-        self.assertEqual(len([args for args in self.git_calls if "ls-remote" in args]), 1)
+            self.assertEqual(len([args for args in self.git_calls if "ls-remote" in args]), 1)
 
     def test_an_issue_edited_after_its_failure_is_chosen_again(self):
         self.assertEqual(self.choose(edited=(3,)), ([3], []))

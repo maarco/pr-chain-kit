@@ -131,8 +131,8 @@ def run_loops(env, loops, prs):
     codes = []
     for p in started:
         out, err = p.communicate(timeout=100)
-        if p.returncode:
-            raise AssertionError(err[-600:])
+        if p.returncode or "Traceback" in err:  # a thread that fails does not end its loop
+            raise AssertionError(err[-2000:])
         codes += json.loads(out.splitlines()[-1])
     return codes
 
@@ -459,6 +459,32 @@ class Records(unittest.TestCase):
                 within(5, lambda: github.run(COMMENT))
             self.assertEqual(github.paused_until(), 0)  # GitHub did not say stop, so nobody waits for GitHub
         self.assertEqual(gh.sent, [LABELS])
+
+    def test_the_first_calls_of_a_host_wait_for_the_one_that_makes_the_file(self):
+        """Loops that start together where there is no line yet: SQLite does not wait by itself for another program that
+        is changing the file at that moment, and nothing is wrong with the records."""
+        import github
+        gh = Gh()
+        with gateway(gh) as state:
+            (state / "gh-limit").mkdir(parents=True)
+            other = sqlite3.connect(state / "gh-limit" / "chainbot.line.db", isolation_level=None, check_same_thread=False)
+            other.execute("BEGIN IMMEDIATE")
+            ready = threading.Timer(0.5, other.close)
+            ready.start()
+            self.assertEqual(within(20, lambda: github.run(COMMENT)).returncode, 0)
+            ready.join()
+        self.assertEqual(gh.sent, [COMMENT])
+
+    def test_a_file_that_was_left_half_made_is_finished(self):
+        """A program that is killed while it makes the tables must not stop every later call of the host."""
+        import github
+        gh = Gh()
+        with gateway(gh, gh_write_gap_seconds=0) as state:
+            github.run(COMMENT)
+            sql(state, "DROP TABLE free")
+            sql(state, "PRAGMA user_version = 0")
+            self.assertEqual(github.run(COMMENT).returncode, 0)
+        self.assertEqual(gh.sent, [COMMENT] * 2)
 
     def test_a_guard_file_that_cannot_be_read_or_replaced_stops_the_call_at_once(self):
         import github

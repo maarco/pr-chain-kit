@@ -28,11 +28,13 @@ class StatusComments(unittest.TestCase):
         self.authority = shared_authority.SharedAuthority(shared_authority.GitPushRefStore(root / "checkout"), verify_delay_seconds=0)
         self.pr = shared_authority.ResourceIdentity("o/r", shared_authority.ResourceKind.PR, 7)
         self.claim = self.authority.acquire(self.pr, "machine-a", "run-a")
-        self.comments, self.labels, self.sent, self.lose_reply = [], {"bug"}, [], False
+        self.comments, self.labels, self.sent, self.lose_reply, self.not_sent = [], {"bug"}, [], False, False
 
     def request(self, method, path, body=None, **_kw):
         """GitHub: the comments and labels of pull request 7."""
         path = path.removeprefix("repos/o/r/")
+        if self.not_sent and method != "GET":
+            raise github.NotCarriedOut("the call was not sent")
         self.sent.append(f"{method} {path}")
         if path == "user":
             return {"login": "chainbot"}
@@ -104,6 +106,17 @@ class StatusComments(unittest.TestCase):
         with patch.object(self.visibility, "COMMENT_ROOM", 100):
             self.event("event-3", "worker heartbeat 2 on pr #7")
         self.assertEqual(len(self.comments), 2)
+
+    def test_a_comment_that_was_not_sent_leaves_nothing_pending(self):
+        """The gateway could not keep its records, so it sent nothing: nobody has to look for that comment on GitHub."""
+        self.event("event-1", "starting review at abc123")
+        self.not_sent = True
+        with self.assertRaises(github.NotCarriedOut):
+            self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.not_sent = False
+        self.assertIsNone(self.authority.read(self.pr).record.pending_effect)
+        self.event("event-3", "worker heartbeat 2 on pr #7")
+        self.assertIn("heartbeat 2", self.comments[-1]["body"])
 
     def test_another_run_has_a_comment_of_its_own(self):
         self.event("event-1", "starting review at abc123")
