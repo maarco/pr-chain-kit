@@ -10,6 +10,9 @@ Read first, in this order (read each once):
 ## Verdict to fix (from the reviewer, pinned head {{HEAD}})
 {{VERDICT}}
 
+{{CI_EVIDENCE}}
+Required CI gate policy: Flag any change that makes a required check accept more results than before, or removes or skips a required test job, as P1 unless the linked issue explicitly asks for that exact change. Cancelled, skipped, or missing required test jobs are not successful results.
+
 Evidence that came with this verdict (screenshots in `shots/`, the reviewer's probes in `probes/`, CI lines): {{VERDICT_DIR}}
 A finding that names a `.png` is a UI finding: open that file with your image reader and look at it before you touch code.
 
