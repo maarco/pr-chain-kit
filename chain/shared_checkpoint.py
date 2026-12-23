@@ -1074,83 +1074,68 @@ def _load_artifact(
         )
     except (ValueError, UnicodeDecodeError) as exc:
         raise CheckpointIntegrityError("checkpoint manifest is invalid JSON") from exc
-    required_fields = {
-        "schema_version",
-        "repository",
-        "resource",
-        "generation",
-        "run_id",
-        "operation_id",
-        "base_oid",
-        "staged_tree_oid",
-        "working_tree_oid",
-        "stage",
-        "config_version",
-        "workflow_state",
-        "file_count",
-        "total_bytes",
-        "symlink_count",
-        "digest",
-    }
-    if not isinstance(manifest, dict) or set(manifest) != required_fields:
+    if not isinstance(manifest, dict):
         raise CheckpointIntegrityError("checkpoint manifest has an unexpected shape")
-    given_digest = manifest.pop("digest")
+    given_digest = manifest.pop("digest", None)
     actual_digest = hashlib.sha256(_canonical_json(manifest)).hexdigest()
     manifest["digest"] = given_digest
     if given_digest != actual_digest:
         raise CheckpointIntegrityError("checkpoint manifest digest does not match")
     if (
-        manifest["schema_version"] != SCHEMA_VERSION
-        or manifest["base_oid"] != commit_base
-        or manifest["working_tree_oid"] != working[2]
-        or manifest["staged_tree_oid"] != staged[2]
+        manifest.get("schema_version") != SCHEMA_VERSION
+        or manifest.get("base_oid") != commit_base
+        or manifest.get("working_tree_oid") != working[2]
+        or manifest.get("staged_tree_oid") != staged[2]
     ):
         raise CheckpointIntegrityError(
             "checkpoint manifest does not match artifact commit"
         )
-    if repository is not None and manifest["repository"] != repository:
+    manifest_repository = manifest.get("repository")
+    if not isinstance(manifest_repository, str) or not manifest_repository:
+        raise CheckpointIntegrityError("checkpoint has invalid repository identity")
+    if repository is not None and manifest_repository != repository:
         raise CheckpointIntegrityError("checkpoint belongs to a different repository")
     if (
-        not isinstance(manifest["resource"], dict)
-        or manifest["resource"].get("repository") != manifest["repository"]
+        not isinstance(manifest.get("resource"), dict)
+        or manifest["resource"].get("repository") != manifest_repository
     ):
         raise CheckpointIntegrityError("checkpoint has invalid resource identity")
     if resource is not None and manifest["resource"] != dict(resource):
         raise CheckpointIntegrityError("checkpoint belongs to a different issue or PR")
-    if generation is not None and manifest["generation"] != generation:
+    if generation is not None and manifest.get("generation") != generation:
         raise CheckpointIntegrityError(
             "checkpoint generation does not match the confirmed record"
         )
-    if run_id is not None and manifest["run_id"] != run_id:
+    if run_id is not None and manifest.get("run_id") != run_id:
         raise CheckpointIntegrityError(
             "checkpoint run ID does not match the confirmed record"
         )
     accepted = (config_version,) if isinstance(config_version, str) else config_version
-    if accepted is not None and manifest["config_version"] not in accepted:
+    if accepted is not None and manifest.get("config_version") not in accepted:
         raise CheckpointConfigurationMismatch(
             "checkpoint configuration version does not match"
         )
     if (
-        type(manifest["schema_version"]) is not int
-        or manifest["schema_version"] != SCHEMA_VERSION
-        or not isinstance(manifest["generation"], str)
+        type(manifest.get("schema_version")) is not int
+        or manifest.get("schema_version") != SCHEMA_VERSION
+        or not isinstance(manifest.get("generation"), str)
         or not manifest["generation"]
-        or not isinstance(manifest["run_id"], str)
+        or not isinstance(manifest.get("run_id"), str)
         or not manifest["run_id"]
-        or not isinstance(manifest["operation_id"], str)
+        or not isinstance(manifest.get("operation_id"), str)
         or not manifest["operation_id"]
-        or not isinstance(manifest["stage"], str)
+        or not isinstance(manifest.get("stage"), str)
         or not manifest["stage"]
-        or not isinstance(manifest["config_version"], str)
+        or not isinstance(manifest.get("config_version"), str)
         or not manifest["config_version"]
-        or type(manifest["file_count"]) is not int
-        or type(manifest["total_bytes"]) is not int
-        or type(manifest["symlink_count"]) is not int
-        or not isinstance(manifest["digest"], str)
+        or type(manifest.get("file_count")) is not int
+        or type(manifest.get("total_bytes")) is not int
+        or type(manifest.get("symlink_count")) is not int
+        or not isinstance(manifest.get("digest"), str)
         or not re.fullmatch(r"[0-9a-f]{64}", manifest["digest"])
     ):
         raise CheckpointIntegrityError("checkpoint manifest contains invalid fields")
-    if not isinstance(manifest["workflow_state"], dict):
+    if not isinstance(manifest.get("workflow_state"), dict):
         raise CheckpointIntegrityError("checkpoint workflow state is not an object")
     _json_state(manifest["workflow_state"])
     file_count, total_bytes, symlink_count = _tree_inventory(

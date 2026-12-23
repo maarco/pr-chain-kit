@@ -436,6 +436,41 @@ class SharedCheckpointTest(unittest.TestCase):
         )
         self.assertNotIn("ignored.data", status)
 
+    def test_restore_accepts_additive_manifest_field(self):
+        repo = make_repo(self.tmp / "repo")
+        (repo / "plain.txt").write_text("saved work\n", encoding="utf-8")
+        canonical_json = shared_checkpoint._canonical_json
+
+        def serialize_with_new_field(value):
+            if isinstance(value, dict) and "schema_version" in value:
+                value = dict(value)
+                value["new_optional_field"] = "manifest extension"
+            return canonical_json(value)
+
+        with patch.object(
+            shared_checkpoint, "_canonical_json", side_effect=serialize_with_new_field
+        ):
+            checkpoint = capture(
+                repo, self.resource, workflow_state={"saved": True}
+            )
+
+        restored = restore_checkpoint(
+            repo,
+            checkpoint.commit_oid,
+            self.tmp / "restored-with-additive-manifest-field",
+            repository="example/project",
+            resource=self.resource,
+            generation="generation-1",
+            run_id="run-1",
+        )
+        self.assertEqual(
+            (restored.worktree / "plain.txt").read_text(encoding="utf-8"),
+            "saved work\n",
+        )
+        self.assertEqual(
+            restored.manifest["new_optional_field"], "manifest extension"
+        )
+
     def test_staged_private_path_is_removed_from_checkpoint_tree(self):
         repo = make_repo(self.tmp / "repo")
         (repo / ".env").write_text(
