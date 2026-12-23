@@ -112,6 +112,59 @@ CALLS = {
 }
 
 
+# Why something an agent may well try is not on the list: the first pattern that fits the call's name decides.
+WHY_NOT = tuple((re.compile(pattern), why) for pattern, why in (
+    ("merge", "The chain merges a pull request itself, after its review, checks and approval."),
+    ("approv|review|dismiss", "An approval has to come from the chain's own review or from a person."),
+    ("close|open", "When to close or reopen something is decided by a person or the chain."),
+    ("delete|remove", "Nothing can be deleted or taken away through the gateway."),
+    ("push|commit|branch|file|fork", "Code goes through git: commit it in your worktree; the chain or a person pushes it."),
+    ("secret|variable", "Only a person sets secrets, on GitHub."),
+    ("workflow|action|job|run", "Only a person starts or changes workflows, on GitHub."),
+    ("release|tag", "Only a person or the release job makes releases."),
+    ("setting|collaborator|permission|protection|ruleset|hook|key|member|team", "Only a person changes a repository's settings, on GitHub."),
+))
+WAY_ON = "If it is needed, say so and why in a comment (add_comment)."
+
+
+def why_not(name):
+    """The refusal of a call that is not on the list."""
+    known = isinstance(name, str) and next((why for pattern, why in WHY_NOT if pattern.search(name.lower()[:200])), None)
+    return f"Refused. {known} {WAY_ON}" if known else \
+        f"Refused: {str(name)[:40]!r} is not on the list of what an agent can do here: {', '.join(CALLS)}. {WAY_ON}"
+
+
+def _fits(value, rule):
+    if rule["type"] == "integer":
+        return type(value) is int and rule["minimum"] <= value <= rule["maximum"]
+    return isinstance(value, str) and (value in rule["enum"] if "enum" in rule else bool(value.strip()) and len(value) <= rule["maxLength"])
+
+
+def _in_words(rule):
+    if rule["type"] == "integer":
+        return f"a whole number from {rule['minimum']} to {rule['maximum']}"
+    return f"one of {', '.join(rule['enum'])}" if "enum" in rule else f"a text of 1 to {rule['maxLength']} characters"
+
+
+def checked(name, call, given, repos):
+    """(repository, arguments) of a call, each one held against its rule: an agent may send anything. null is left out."""
+    if not isinstance(given, dict):
+        raise Refused(f"{name}: the arguments must be an object.")
+    given, args = {arg: value for arg, value in given.items() if value is not None}, {}
+    if unknown := [arg for arg in given if arg not in call.args and arg != "repo"]:
+        raise Refused(f"{name} has no argument {unknown[0][:40]!r}. It takes: {', '.join([*call.args, 'repo'])}.")
+    asked = given.get("repo", repos[0])
+    repo = next((r for r in repos if isinstance(asked, str) and r.lower() == asked.lower()), None)
+    if repo is None:
+        raise Refused(f"Refused: {str(asked)[:140]!r} is not a repository of this gateway. It serves {', '.join(repos)}. "
+                      "A person adds one with `repos` under [gateway] in the settings.")
+    for arg, rule in call.args.items():
+        args[arg] = given.get(arg, rule.get("default"))
+        if not _fits(args[arg], rule):
+            raise Refused(f"{name}: {arg} must be {_in_words(rule)}.")
+    return repo, args
+
+
 def schema(call):
     """The arguments of a call as the JSON schema an MCP client reads."""
     args = {**call.args, "repo": REPO}
@@ -126,13 +179,10 @@ def carry_out(request, repos):
         raise Refused("An agent's name has 1 to 40 letters, digits, dots, dashes or underscores. Set it in the MCP configuration.")
     call = CALLS.get(name) if isinstance(name, str) else None
     if call is None:
-        raise Refused(f"This is not on the gateway's list. An agent can call: {', '.join(CALLS)}.")
-    given = request.get("args")
-    if not isinstance(given, dict):
-        raise Refused(f"{name}: the arguments must be an object.")
-    args = {arg: rule["default"] for arg, rule in call.args.items() if "default" in rule} | given
+        raise Refused(why_not(name))
+    repo, args = checked(name, call, request.get("args"), repos)
     with github.on_behalf_of(agent, name):
-        return call.run(github.Client(args.get("repo") or repos[0], config.CFG.work), args)
+        return call.run(github.Client(repo, config.CFG.work), args)
 
 
 # ---------- the service ----------

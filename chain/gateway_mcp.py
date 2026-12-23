@@ -44,7 +44,9 @@ async def serve(agent, sock):
 
     server = Server("pr-chain-github", on_list_tools=list_tools, on_call_tool=call_tool,
                     instructions="GitHub for this project. Calls wait in line, so GitHub's limits are never reached; a call can "
-                                 "take minutes. Do not use gh or the GitHub API beside it.")
+                                 "take minutes. Do not use gh or the GitHub API beside it. What is not a tool here, such as merging, "
+                                 "approving, closing, deleting, pushing, settings, secrets, workflows and releases, is refused: "
+                                 "say in a comment what is needed, and a person or the chain decides.")
     async with stdio_server() as (read, write):
         await server.run(read, write, server.create_initialization_options())
 
