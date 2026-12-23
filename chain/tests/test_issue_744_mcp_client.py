@@ -49,6 +49,17 @@ class McpClient(unittest.TestCase):
         self.assertEqual(json.loads(issue.content[0].text)["title"], "Title 7")
         self.assertIn("agent reviewer: last hour read_issue 1", self.host.run("pr-chain", "status").stdout)
 
+    def test_the_lines_install_prints_start_a_server_that_works(self):
+        (self.host.sock.parent / "installed").write_text((ROOT / "chain" / "gateway-requirements.txt").read_text())
+        printed = self.host.gateway("install").stdout
+        lines = json.JSONDecoder().raw_decode(printed[printed.index("{"):])[0]["mcpServers"]["pr-chain-github"]
+        from mcp import Client, StdioServerParameters
+
+        async def go():
+            async with Client(StdioServerParameters(**lines, env=self.host.agent_env)) as client:
+                return await client.call_tool("read_issue", {"number": 7})
+        self.assertFalse(asyncio.run(asyncio.wait_for(go(), 60)).is_error)
+
     def test_a_merge_and_another_repository_are_refused(self):
         async def work(client):
             return (await client.call_tool("merge_pull_request", {"number": 8}),
