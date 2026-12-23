@@ -208,15 +208,16 @@ class StewardLabelsTest(unittest.TestCase):
                 original = gh.run
                 fail_once = [True]
 
-                def runner(args, **kwargs):
+                def runner(args, *, _gh=gh, _original=original, _fail_once=fail_once,
+                           _accepted_before_error=accepted_before_error, **kwargs):
                     if args[1:2] == ["comment"]:
                         body = args[args.index("--body") + 1]
-                        if fail_once and fail_once.pop():
-                            if accepted_before_error:
-                                gh.issues[0]["comments"].append({"body": body})
+                        if _fail_once and _fail_once.pop():
+                            if _accepted_before_error:
+                                _gh.issues[0]["comments"].append({"body": body})
                             raise RuntimeError("ambiguous comment response")
-                        gh.issues[0]["comments"].append({"body": body})
-                    return original(args, **kwargs)
+                        _gh.issues[0]["comments"].append({"body": body})
+                    return _original(args, **kwargs)
 
                 gh.run = runner
                 with self.assertRaisesRegex(RuntimeError, "ambiguous comment response"):
