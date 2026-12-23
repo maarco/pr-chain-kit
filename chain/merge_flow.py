@@ -140,11 +140,12 @@ def _reject_duplicate_prs(numbers: list[int]) -> None:
         raise ValueError("duplicate PR numbers: " + ", ".join(f"#{n}" for n in dups))
 
 
-def plan(repo: Path, base: str, heads: list[Head], agents: int = config.tune("fix_agents_estimate")) -> dict[str, Any]:
+def plan(repo: Path, base: str, heads: list[Head], agents: int | None = None) -> dict[str, Any]:
     """Plan one window: what clashes, what needs a fix and in which order, what lands now.
 
     ``heads`` are in ready order; of two clashing PRs the later one takes the fix.
     """
+    agents = config.tune("fix_agents_estimate") if agents is None else agents
     _reject_duplicate_prs([h.number for h in heads])
     already = [h.number for h in heads if git(repo, "merge-base", "--is-ancestor", h.sha, base, ok=(0, 1))[0] == 0]
     prs = [h.number for h in heads]
