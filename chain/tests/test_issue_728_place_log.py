@@ -313,6 +313,21 @@ class RetryPassTests(Case):
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("PR #12 | not tried by the retry pass", lines[0])
 
+    def test_f_zero_count_does_not_query_github_or_remote_git(self):
+        pc = load_pc_module()
+        shared = pc.chain_engine.shared_steps
+        path = self.work / "prs" / "12" / "STATE.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"status": "WAITING-CI"}')
+        with patch.object(pc, "WORK", self.work), patch.object(pc.CFG, "land_mode", "pr"), \
+                patch.object(pc, "exclusion", return_value=None), \
+                patch.object(shared, "_authority", return_value=NS()), \
+                patch.object(shared, "_open_prs", return_value=[]) as open_prs, \
+                patch.object(pc, "pr_info", return_value={"state": "OPEN"}) as pr_info:
+            self.assertEqual(pc.shared_resume_all(types.SimpleNamespace(count=0, land=False)), [])
+        self.assertFalse(pr_info.called)
+        self.assertFalse(open_prs.called)
+
 
 if __name__ == "__main__":
     unittest.main()
