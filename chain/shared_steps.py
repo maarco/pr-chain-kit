@@ -203,7 +203,7 @@ def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False)
     if isinstance(environments, dict):
         environments.pop("records", None)
     settings = data.setdefault("settings", {})
-    pop_sections = ("paths", "board", "notify", "updates", "compute")
+    pop_sections = ("paths", "board", "notify", "updates", "compute", "tuning")
     if not with_runner:
         pop_sections = (*pop_sections, "runner")
     for section in pop_sections:
@@ -3706,7 +3706,7 @@ def _resting_state_fields(ctx):
     limits = getattr(ctx.pc, "LIM", {})
     max_hours = limits.get("rest_hours_max", 8) if isinstance(limits, dict) else 8
     if not isinstance(max_hours, (int, float)) or max_hours < 1:
-        max_hours = 8
+        max_hours = config.tune("build_rest_max_hours")
     fields = {
         "head": head,
         "rests": {head: rest_count},

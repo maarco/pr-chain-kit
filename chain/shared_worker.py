@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Self
 from urllib.parse import urlsplit
 
+import config
 
 class WorkerIsolationError(RuntimeError):
     """The worker could not be started inside the required isolation boundary."""
@@ -367,7 +368,7 @@ def _legacy_worker_active(folder: Path) -> bool:
         try:
             result = subprocess.run(
                 [lsof, "-n", "-F0n", "-a", "-u", str(os.getuid()), "-d", "cwd"],
-                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=5,
+                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=config.tune("worker_scan_timeout_seconds"),
             )
         except (OSError, subprocess.TimeoutExpired):
             return True
@@ -397,14 +398,14 @@ def _sweep_dead_workers(parent: Path) -> None:
             except FileNotFoundError:
                 latest_change = info.st_mtime
                 pending = [old]
-                while pending and time.time() - latest_change > 24 * 60 * 60:
+                while pending and time.time() - latest_change > config.tune("stale_work_hours") * 3600:
                     directory = pending.pop()
                     for entry in directory.iterdir():
                         entry_info = entry.lstat()
                         latest_change = max(latest_change, entry_info.st_mtime)
                         if stat.S_ISDIR(entry_info.st_mode):
                             pending.append(entry)
-                if (time.time() - latest_change > 24 * 60 * 60
+                if (time.time() - latest_change > config.tune("stale_work_hours") * 3600
                         and not _legacy_worker_active(old)):
                     shutil.rmtree(old, ignore_errors=True)
                 continue
@@ -1467,9 +1468,11 @@ def _container_run_args(sandbox: IsolatedCommand, *, runtime: str, image: str, s
 
 
 def start_container_worker(sandbox: IsolatedCommand, *, runtime: str, image: str, size: str = "default",
-                           tools: Iterable[str] = (), network: str = "bridge", timeout: float | None = 3600,
+                           tools: Iterable[str] = (), network: str = "bridge", timeout: float | None = ...,
                            stdout=None, stderr=None, egress_allowlist=None) -> ContainerWorkerProcess:
     """Run the private workspace in a local container with controller-death cleanup."""
+    if timeout is ...:
+        timeout = config.tune("container_worker_timeout_seconds")
     if __package__:
         from .container_egress import DockerEgressNetwork
     else:
@@ -1560,7 +1563,9 @@ class ContainerWorkerProcess:
             self.egress_closed = True
         return result
 
-    def stop(self, *, timeout: float = 25) -> None:
+    def stop(self, *, timeout: float | None = ...) -> None:
+        if timeout is ...:
+            timeout = config.tune("worker_stop_timeout_seconds")
         if self.process.poll() is not None:
             return
         self.process.send_signal(signal.SIGTERM)
@@ -1576,7 +1581,7 @@ def _docker_stop(runtime: str, name: str, env: Mapping[str, str]) -> None:
     # and it does not change the exit code the supervisor already decided.
     try:
         subprocess.run([runtime, "stop", "--time", "1", name], env=dict(env), stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=config.tune("container_cleanup_timeout_seconds"), check=False)
     except subprocess.TimeoutExpired:
         pass
 
@@ -1585,7 +1590,7 @@ def _docker_remove(runtime: str, name: str, env: Mapping[str, str]) -> bool:
     try:
         result = subprocess.run(
             [runtime, "rm", "-f", name], env=dict(env), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=config.tune("container_cleanup_timeout_seconds"), check=False, text=True,
         )
     except subprocess.TimeoutExpired:
         return False
@@ -1604,7 +1609,7 @@ def _cleanup_egress_proxy(spec) -> None:
     try:
         result = subprocess.run([runtime, "logs", proxy], env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=10, check=False, text=True)
+                                timeout=config.tune("container_logs_timeout_seconds"), check=False, text=True)
         if result.stdout:
             sys.stderr.write(result.stdout)
             sys.stderr.flush()
@@ -1621,7 +1626,7 @@ def _cleanup_egress_proxy(spec) -> None:
     if network:
         try:
             subprocess.run([runtime, "network", "rm", network], env=env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=config.tune("container_cleanup_timeout_seconds"), check=False)
         except (OSError, subprocess.TimeoutExpired):
             pass
 

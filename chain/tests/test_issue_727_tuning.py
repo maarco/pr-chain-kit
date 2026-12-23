@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import fixture_config
@@ -50,7 +51,9 @@ DEFAULTS = dict(
     gh_call_timeout_seconds=300, gh_quick_timeout_seconds=30, gh_auth_timeout_seconds=20,
     gh_api_timeout_seconds=60, gh_diff_timeout_seconds=90, gh_log_timeout_seconds=120,
     gh_slow_timeout_seconds=180, npm_install_timeout_seconds=900, node_check_timeout_seconds=30,
-    fold_timeout_floor_seconds=900, land_timeout_seconds=1500, term_shots_timeout_seconds=1800,
+    quick_build_failure_seconds=60, process_term_grace_seconds=30, branch_update_wait_seconds=60,
+    github_budget_poll_seconds=60, container_start_wait_seconds=8,
+    fold_timeout_floor_seconds=900, merge_check_timeout_seconds=900, land_timeout_seconds=1500, term_shots_timeout_seconds=1800,
     ui_stack_timeout_seconds=1200, janitor_timeout_seconds=120, process_scan_timeout_seconds=60,
     report_timeout_seconds=120, board_pick_timeout_seconds=120, http_timeout_seconds=60,
     agent_probe_timeout_seconds=8, signing_timeout_seconds=10, remote_cleanup_timeout_seconds=30,
@@ -135,6 +138,73 @@ def fixed(path, reason, *entries):
     FIXED.update({(path, entry): reason for entry in entries})
 
 
+THREADS = "the 1-8 thread range the loop and both board pages share (#9)"
+PAGES = "the fewest pages read; a higher scan limit setting raises it"
+SENTINEL = "-1 is the no-limit marker"
+TICK = "a short gap between looks, so STOP and new work are seen"
+fixed("chain/agent_mailbox.py", RULE, "compare=4000")
+fixed("chain/agent_scope.py", POLL, "sleep=0.05")
+fixed("chain/config.py", "the [updates] interval has its own setting", "updates_check_interval_hours=6", "max=60")
+fixed("chain/config.py", SENTINEL, "compare=-1")
+fixed("chain/container_egress.py", STOP, "timeout=2")
+fixed("chain/container_egress.py", POLL, "sleep=0.1")
+fixed("chain/controlled_agent.py", POLL, "run(interval)=0.1", "run_registered(interval)=0.1")
+fixed("chain/dependencies.py", FORMAT, "_MAX_VERSION_COMPONENT_DIGITS=4300", "maxsplit=1")
+fixed("chain/dependencies.py", "how many package names a message shows", "compare=3")
+fixed("chain/egress_proxy.py", PROXY, "TLS_RECORD_LIMIT=16384", "CLIENT_HELLO_TIMEOUT=10", "default=3128",
+      "compare=1000", "settimeout=10", "settimeout=30", "blocked_log_count=1001")
+fixed("chain/github.py", FORMAT, "EX_LIMITED=75", "max_pages=30")
+fixed("chain/github.py", ALL_PAGES, "issue_dependency_counts(max_pages)=1000", "compare=1000")
+fixed("chain/github.py", PAGES, "prs(max_pages)=10", "issues(max_pages)=10")
+fixed("chain/merge_flow.py", PAGES, "max=10", "max_pages=10")
+fixed("chain/procs.py", STOP, "timeout=2")
+fixed("chain/recovery.py", POLL, "sleep=0.1", "min=0.1")
+fixed("chain/recovery.py", FORMAT, "maxsplit=1")
+fixed("chain/runners.py", STORED, "__init__(per_host_limit)=1")
+fixed("chain/screenshot_quality.py", RULE, "screenshot_color_count(limit)=5", "compare=5")
+fixed("chain/shared_authority.py", FORMAT, "GITHUB_RESET_SECONDS=3600", "GIT_TIMEOUT_RC=124")
+fixed("chain/shared_authority.py", STORED, "__init__(heartbeat_interval_seconds)=900.0",
+      "__init__(verify_delay_seconds)=10.0", "__init__(max_state_retries)=8")
+fixed("chain/shared_authority.py", CAS, "range=3")
+fixed("chain/shared_batch.py", CAS, "range=8")
+fixed("chain/shared_capacity.py", CAS, "range=12")
+fixed("chain/shared_checkpoint.py", STORED, "DEFAULT_MAX_FILE_BYTES=8 * 1024 * 1024", "DEFAULT_MAX_TOTAL_BYTES=64 * 1024 * 1024",
+      "__init__(heartbeat_interval)=15 * 60", "__init__(checkpoint_interval)=15 * 60")
+fixed("chain/shared_checkpoint.py", POLL, "__init__(poll_interval)=0.25")
+fixed("chain/shared_checkpoint.py", CAS, "range=3")
+fixed("chain/shared_checkpoint.py", FORMAT, "maxsplit=1")
+fixed("chain/shared_config.py", FORMAT, "range=4")
+fixed("chain/shared_environments.py", CAS, "range=12")
+fixed("chain/shared_steps.py", ALL_PAGES, "max_pages=1000")
+fixed("chain/shared_steps.py", FORMAT, "range=4")
+fixed("chain/shared_worker.py", STORED, "_private_git_copy(max_file_bytes)=8 * 1024 * 1024",
+      "_private_git_copy(max_total_bytes)=64 * 1024 * 1024", "isolated_command(max_file_bytes)=8 * 1024 * 1024",
+      "isolated_command(max_total_bytes)=64 * 1024 * 1024", "__init__(max_file_bytes)=8 * 1024 * 1024",
+      "__init__(max_total_bytes)=64 * 1024 * 1024")
+fixed("chain/shared_worker.py", STOP, "timeout=3")
+fixed("chain/shared_worker.py", POLL, "max=0.1", "timeout=0.1")
+fixed("chain/spend_simulate.py", RULE, "MIN_SAMPLES=3", "compare=20")
+fixed("chain/ui_shoot.py", "blank screenshot rule; the script runs alone under uv", "compare=5")
+fixed("bin/pr-chain", ALL_PAGES, "max_pages=1000")
+fixed("bin/pr-chain", PAGES, "max=10", "max=30")
+fixed("bin/pr-chain", RULE, "worker_cap=1")
+fixed("bin/pr-chain", CLI, "default=1", "default=2", "default=5.0")
+fixed("bin/pr-chain", POLL, "sleep=0.1")
+fixed("bin/pr-chain", TICK, "sleep=1", "sleep=5")
+fixed("bin/pr-chain", FORMAT, "maxsplit=2", "compare=100")
+fixed("bin/pr-chain", SENTINEL, "compare=-1")
+fixed("bin/pr-chain", STOP, "timeout=2")
+fixed("bin/pr-chain", THREADS, "min=8", "range=8")
+fixed("bin/pr-chain-loop", TICK, "sleep=5", "sleep=2", "nap=5", "min=60")
+fixed("bin/pr-chain-loop", THREADS, "min=8", "range=9")
+fixed("bin/pr-chain-board", POLL, "sleep=0.8", "sleep=0.25")
+fixed("bin/pr-chain-board", PAGES, "max_pages=10")
+fixed("bin/pr-chain-board", TICK, "sleep=5")
+fixed("bin/pr-chain-board", FORMAT, "compare=120", "min=23", "range=24")
+fixed("bin/pr-chain-board", STOP, "timeout=3")
+fixed("bin/pr-chain-board", THREADS, "min=8")
+
+
 class EveryNumberIsASetting(unittest.TestCase):
     def test_source_holds_no_hidden_number(self):
         found, used = [], set()
@@ -175,19 +245,21 @@ class ChangedValuesReachTheCode(unittest.TestCase):
                 state.write_text(json.dumps({"status": "WAITING-CI"}))
             started = []
 
-            def run_chain(_globals, number, _args, **_kwargs):
+            def run(_globals, number, _args, **_kwargs):
                 started.append(number)
                 return "IDLE"
 
+            shared = pc.chain_engine.shared_steps
             with (patch.object(sys, "argv", ["pr-chain", *args]), patch.object(pc, "WORK", work),
                   patch.object(pc, "STOPFILE", work / "STOP"), patch.object(pc, "DRY", False),
                   patch.object(pc.CFG, "land_mode", "pr"), patch.object(pc, "backup_config"),
                   patch.object(pc, "with_lock", side_effect=lambda go, key: go()),
                   patch.object(pc, "exclusion", return_value=None),
                   patch.object(pc, "pr_info", return_value={"state": "OPEN"}),
-                  patch.object(pc, "parked_pr_resume_candidates", return_value=[], create=True),
-                  patch.object(pc.chain_engine.shared_steps, "parked_pr_resume_candidates", return_value=[]),
-                  patch.object(pc, "run_chain", run_chain.__get__({})), patch("builtins.print")):
+                  patch.object(pc, "resume_worker_limit", return_value=2),
+                  patch.object(pc, "acquire_resume_worker_slot", side_effect=lambda _limit: SimpleNamespace(close=lambda: None)),
+                  patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]),
+                  patch.object(pc.chain_engine, "run", side_effect=run), patch("builtins.print")):
                 pc.main()
             return sorted(started)
 

@@ -17,6 +17,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+import config
+
 if __package__:
     from .container_egress import DockerEgressNetwork
 else:
@@ -230,7 +232,7 @@ class SSHTransport:
                             shutil.move(str(path), str(destination))
                 return result.returncode
             finally:
-                subprocess.run(["ssh", host, f"rm -rf -- {shlex.quote(remote)}"], check=False, timeout=30,
+                subprocess.run(["ssh", host, f"rm -rf -- {shlex.quote(remote)}"], check=False, timeout=config.tune("remote_cleanup_timeout_seconds"),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 if local_brief and not local_brief.is_relative_to(workspace):
                     (workspace / brief_name).unlink(missing_ok=True)

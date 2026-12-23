@@ -34,6 +34,7 @@ from inspect import signature
 from pathlib import Path
 from typing import Any, Protocol
 
+import config
 SCHEMA_VERSION = 1
 ZERO_OID = "0" * 40
 CLAIM_REF_PREFIX = "refs/heads/pr-chain-state"
@@ -43,7 +44,6 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
 GIT_TIMEOUT_RC = 124  # returncode a timed-out _git(check=False) call reports
-GIT_TIMEOUT_SECONDS = 60  # ponytail: one wall-clock ceiling for every git call; a healthy transfer slower than this gets cut, add per-call timeouts then
 
 
 class SharedAuthorityError(RuntimeError):
@@ -322,10 +322,10 @@ def run_git(command: list[str], *, input_text: str | None = None, text: bool = T
         start_new_session=True,
     )
     try:
-        stdout, stderr = proc.communicate(input_text, timeout=GIT_TIMEOUT_SECONDS)
+        stdout, stderr = proc.communicate(input_text, timeout=config.tune("git_timeout_seconds"))
     except subprocess.TimeoutExpired:
         _kill_and_reap(proc)
-        message = f"git {' '.join(command[3:6])} timed out after {GIT_TIMEOUT_SECONDS}s"
+        message = f"git {' '.join(command[3:6])} timed out after {config.tune("git_timeout_seconds")}s"
         return subprocess.CompletedProcess(command, GIT_TIMEOUT_RC, "" if text else b"",
                                            message if text else message.encode())
     except BaseException:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+import config
 import uuid
 from pathlib import Path
 from typing import TextIO
@@ -30,7 +31,9 @@ class DockerEgressNetwork:
     def proxy_url(self):
         return "http://pr-chain-egress-proxy:3128"
 
-    def _run(self, args, *, timeout=15):
+    def _run(self, args, *, timeout=None):
+        if timeout is None:
+            timeout = config.tune("container_command_timeout_seconds")
         result = subprocess.run(
             list(map(str, args)), env=self.env, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=timeout, check=False,
@@ -80,7 +83,7 @@ class DockerEgressNetwork:
     def _wait_ready(self):
         probe = [self.runtime, "exec", self.proxy, "python3", "-c",
                  "import socket; s=socket.create_connection(('127.0.0.1', 3128), timeout=1); s.close()"]
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + config.tune("container_start_wait_seconds")
         while time.monotonic() < deadline:
             try:
                 self._run(probe, timeout=2)
@@ -101,7 +104,7 @@ class DockerEgressNetwork:
             try:
                 subprocess.run(command, env=self.env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=8, check=False)
+                               timeout=config.tune("container_cleanup_timeout_seconds"), check=False)
             except (OSError, subprocess.TimeoutExpired):
                 pass
 
@@ -109,7 +112,7 @@ class DockerEgressNetwork:
         if self.proxy_created:
             if read_logs:
                 try:
-                    logs = self._run([self.runtime, "logs", self.proxy], timeout=10).stdout
+                    logs = self._run([self.runtime, "logs", self.proxy], timeout=config.tune("container_logs_timeout_seconds")).stdout
                 except (OSError, RuntimeError, subprocess.TimeoutExpired):
                     logs = ""
                 if logs and stderr is not None:
@@ -122,7 +125,7 @@ class DockerEgressNetwork:
                 try:
                     subprocess.run(command, env=self.env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   timeout=8, check=False)
+                                   timeout=config.tune("container_cleanup_timeout_seconds"), check=False)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
             self.proxy_created = False
@@ -130,7 +133,7 @@ class DockerEgressNetwork:
             try:
                 subprocess.run([self.runtime, "network", "rm", self.network], env=self.env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=8, check=False)
+                               stderr=subprocess.DEVNULL, timeout=config.tune("container_cleanup_timeout_seconds"), check=False)
             except (OSError, subprocess.TimeoutExpired):
                 pass
             self.network_created = False

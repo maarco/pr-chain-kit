@@ -331,7 +331,7 @@ gl = pathlib.Path(STATE) / "gh-limit" / "chainbot.core.json"
 gl.parent.mkdir(parents=True, exist_ok=True)
 gl.write_text("{not json")
 lim = expect_limited(lambda: github.Guard("chainbot").check("core"))
-assert lim.until - time.time() <= github.CORRUPT_BLOCK + 1
+assert lim.until - time.time() <= github.config.tune("github_corrupt_block_seconds") + 1
 
 # 13. Classification of gh commands by the budget they spend.
 assert github.resource_of(["api", "-i", "-H", "If-None-Match: x", "repos/o/r/pulls"]) == "core"

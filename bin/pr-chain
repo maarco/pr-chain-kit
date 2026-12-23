@@ -382,9 +382,11 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def _spawn(cmd, env=None, cwd=None, timeout=300, input=None):
+def _spawn(cmd, env=None, cwd=None, timeout=None, input=None):
     """Start one process in its own session. A timeout kills its whole process group, so a timed-out fold cannot leave its
     checks running. A missing tool (gh, git, uv) is return code 127, not a crash. github.run starts gh through this too."""
+    if timeout is None:
+        timeout = config.tune("command_timeout_seconds")
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE if input is not None else None, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
@@ -418,7 +420,9 @@ def _spawn(cmd, env=None, cwd=None, timeout=300, input=None):
 github.set_spawn(_spawn)
 
 
-def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
+def sh(*cmd, cwd=None, check=False, env=None, timeout=None):
+    if timeout is None:
+        timeout = config.tune("command_timeout_seconds")
     env = stage_tmp_env(cwd, env)
     argv = list(map(str, cmd))
     if argv and argv[0] == "gh" and _shared_gh_write(argv[1:]):
@@ -532,7 +536,7 @@ def shared_validate_repository():
     urls = []
     for options in (("--all",), ("--push", "--all")):
         args = ["git", "-C", str(CHECKOUT), "remote", "get-url", *options, "origin"]
-        result = _spawn(args, timeout=30)
+        result = _spawn(args, timeout=config.tune("gh_quick_timeout_seconds"))
         if result.returncode == 0:
             urls.extend(line.strip() for line in result.stdout.splitlines() if line.strip())
     if not urls:
@@ -672,7 +676,9 @@ def _shared_gh_target(args):
     return None
 
 
-def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
+def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=None):
+    if timeout is None:
+        timeout = config.tune("gh_call_timeout_seconds")
     import subprocess as _subprocess
     failed = lambda why: _subprocess.CompletedProcess(argv, 75, "", why)
     owner = _shared_owner_context()
@@ -725,7 +731,9 @@ def _git_push(argv):
     )
 
 
-def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
+def _shared_git_push(argv, *, env=None, cwd=None, timeout=None):
+    if timeout is None:
+        timeout = config.tune("git_push_timeout_seconds")
     import subprocess as _subprocess
     owner = _shared_owner_context()
     failed = lambda why: _subprocess.CompletedProcess(argv, 1, "", why)
@@ -790,7 +798,7 @@ def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
         return failed(f"guarded branch update failed: {str(exc)[:180]}")
 
 
-GH_RETRY_WAIT = (10, 30)  # seconds before the 2nd and 3rd try
+GH_RETRY_WAIT = (config.tune("gh_retry_first_wait_seconds"), config.tune("gh_retry_second_wait_seconds"))  # seconds before the 2nd and 3rd try
 GH_TRANSIENT = re.compile(r"Something went wrong|HTTP 50[0234]|timed out|connection reset|EOF|i/o timeout|try again", re.I)
 
 
@@ -816,7 +824,7 @@ def gh_client():
         _CLIENT.append(github.Client(REPO, WORK))
     _CLIENT[0].dry = DRY  # a dry run writes no cache
     return _CLIENT[0]
-GH_LIST_TTL = 60  # ponytail: one fixed window; per-call windows if a list ever needs to be fresher
+GH_LIST_TTL = config.tune("gh_list_cache_seconds")  # ponytail: one window; per-call windows if a list ever needs to be fresher
 
 
 def gh_cached(key, ttl, *args):
@@ -1158,8 +1166,8 @@ LAND_TRIES = LIM["land_tries"]  # `resume` lands a LAND-STOPPED PR again when th
 TRANSIENT_WHY = re.compile(r"GitHub rate limit: paused|\bgh\b.*?(?:API rate limit|secondary rate limit|HTTP 5\d\d)|fold\.py.*?(?:subprocess\.TimeoutExpired|timed out after \d+ (?:s|seconds))|npm ci: timed out after \d+ s", re.IGNORECASE)
 LIMIT_WHY = re.compile(r"GitHub rate limit: paused|\bgh\b.*?(?:API rate limit|secondary rate limit)", re.IGNORECASE)  # the rate-limit part of TRANSIENT_WHY
 TRANSIENT_STATES = ("ERROR", "FETCH-FAILED")  # the host's own call failed; CI-RED and the rest come from the PR
-TRANSIENT_CAP = 10
-LIMIT_CAP = 50
+TRANSIENT_CAP = config.tune("transient_retry_cap")
+LIMIT_CAP = config.tune("rate_limit_retry_cap")
 
 
 def die(pr, status, why):
@@ -1510,7 +1518,7 @@ def owner_reason(p, ps_text):
             return f"lane worktree {wt.name} has uncommitted work"
     for status in (CFG.lane_status_dir.glob(f"*{n}*/STATUS.md") if CFG.lane_status_dir else ()):  # other writers' lane notes
         last = [ln for ln in status.read_text().splitlines() if ln.strip()][-1:] or [""]
-        fresh = time.time() - status.stat().st_mtime < 3 * 3600
+        fresh = time.time() - status.stat().st_mtime < config.tune("lane_status_fresh_hours") * 3600
         if fresh and not re.search(r"LANE (DONE|BLOCKED)", last[0]):
             return f"lane {status.parent.name} STATUS does not say DONE/BLOCKED"
     try:
@@ -1527,12 +1535,12 @@ def owner_reason(p, ps_text):
 def list_prs():
     """Open PRs with what pick and rank read. The list and each head's files are conditional REST reads (free while nothing
     changed; files read once per head); closing issues and merge state come from one GraphQL query every 10 min (#353)."""
-    return gh_client().prs(state="open", max_pages=1, limit=100, files=True, links=True, max_age=GH_LIST_TTL)
+    return gh_client().prs(state="open", max_pages=math.ceil(config.tune("pick_pr_scan_limit") / 100), limit=config.tune("pick_pr_scan_limit"), files=True, links=True, max_age=GH_LIST_TTL)
 
 
 def open_issues():
     """Open issues with what issue_prios and pick_issue need, read once per window for every process (#329)."""
-    return gh_client().issues(state="open", max_pages=10, limit=500, max_age=GH_LIST_TTL)
+    return gh_client().issues(state="open", max_pages=max(10, math.ceil(config.tune("pick_issue_scan_limit") / 100)), limit=config.tune("pick_issue_scan_limit"), max_age=GH_LIST_TTL)
 
 
 def linked_issues(p, *, require_repository=False):
@@ -2488,7 +2496,7 @@ def pr_info(pr, *, fresh=False):
     c = gh_client()
     info = c.pr(pr, max_age=0) if fresh else c.pr(pr)
     info["files"] = c.files(pr, info["headRefOid"])
-    links = c.pr_links(max_age=15, allow_stale=False).get(pr) if info.get("state") == "OPEN" else None
+    links = c.pr_links(max_age=config.tune("gh_read_cache_seconds"), allow_stale=False).get(pr) if info.get("state") == "OPEN" else None
     if links is None:
         links = gh_json("pr", "view", str(pr), "-R", REPO, "--json", "closingIssuesReferences,reviewDecision")
     info.update(closingIssuesReferences=links["closingIssuesReferences"], reviewDecision=links["reviewDecision"])
@@ -2540,7 +2548,7 @@ def make_wt(path, ref, branch=None):
     stage_lock = fe / "package-lock.json"
     source_lock = source / "package-lock.json"
     if not stage_lock.is_file() or not source_lock.is_file() or stage_lock.read_bytes() != source_lock.read_bytes():
-        sh("npm", "ci", "--no-audit", "--no-fund", cwd=fe, timeout=900, check=True)
+        sh("npm", "ci", "--no-audit", "--no-fund", cwd=fe, timeout=config.tune("npm_install_timeout_seconds"), check=True)
         return
 
     # Never mutate a directory already linked into a running stage. Serialize installs
@@ -2554,7 +2562,7 @@ def make_wt(path, ref, branch=None):
         modules = generation / "checkout" / CFG.ui_frontend_dir / "node_modules"
         usable = (modules / ".package-lock.json").is_file()
         if usable:
-            resolved = sh("node", "-e", "require.resolve('vite')", cwd=modules.parent, timeout=30, check=False)
+            resolved = sh("node", "-e", "require.resolve('vite')", cwd=modules.parent, timeout=config.tune("node_check_timeout_seconds"), check=False)
             usable = resolved.returncode == 0
         if not usable:  # emptied or left incomplete after it was marked complete (#292)
             (generation / ".complete").unlink(missing_ok=True)
@@ -2565,7 +2573,7 @@ def make_wt(path, ref, branch=None):
                 snapshot = generation / "checkout"
                 shutil.copytree(path, snapshot, ignore=shutil.ignore_patterns("node_modules", ".git"))
                 install_dir = snapshot / CFG.ui_frontend_dir
-                sh("npm", "ci", "--no-audit", "--no-fund", cwd=install_dir, timeout=900, check=True)
+                sh("npm", "ci", "--no-audit", "--no-fund", cwd=install_dir, timeout=config.tune("npm_install_timeout_seconds"), check=True)
                 (generation / ".complete").touch()
             except BaseException:
                 shutil.rmtree(generation, ignore_errors=True)
@@ -2596,7 +2604,7 @@ def stop_procs_in(path):
                 pass
         if not live or sig == signal.SIGKILL:
             break
-        for _ in range(30):
+        for _ in range(config.tune("process_term_grace_seconds")):
             time.sleep(1)
             if not any(_alive(q) for q in live):
                 return pids
@@ -2779,8 +2787,9 @@ class FoldResource(FoldRed):
     """A merge check failed because the host filesystem ran out of space or quota."""
 
 
-def fold_error_tail(output, limit=3000):
+def fold_error_tail(output, limit=None):
     """Keep the fold log tail and any per-test result events truncated out of it."""
+    limit = config.tune("error_tail_chars") if limit is None else limit
     tail = output[-limit:]
     tail_lines = set(tail.splitlines())
     events = []
@@ -2809,7 +2818,7 @@ def fold_timeout():
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
-    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+    return max(config.tune("fold_timeout_floor_seconds"), sum(max(0, int(c.get("timeout", config.tune("merge_check_timeout_seconds")))) * (2 if c.get("name") == "python-suite" else 1)
                         for c in checks) + 120)
 
 
@@ -2863,7 +2872,7 @@ def fold(pr, info):
             return old
         if p.returncode:
             raise RuntimeError("fork PR is behind main and update-branch was refused: " + (p.stderr or p.stdout)[-160:])
-        for _ in range(12):
+        for _ in range(math.ceil(config.tune("branch_update_wait_seconds") / 5)):
             time.sleep(5)
             new = pr_info(pr)["headRefOid"]
             if new != old:
@@ -2998,7 +3007,7 @@ def write_open_issues(d):
     """open-issues.txt in a reviewer's folder: reviewers have no GitHub access, so the script hands them the open issue
     titles to check a Follow-up against before it becomes a new issue."""
     try:
-        rows = gh_client().issues(state="open", max_pages=30, limit=400)
+        rows = gh_client().issues(state="open", max_pages=max(30, math.ceil(config.tune("open_issue_scan_limit") / 100)), limit=config.tune("open_issue_scan_limit"))
         text = "".join(f"#{i['number']} {i['title']}\n" for i in rows) or "(no open issues)\n"
     except Exception as e:  # noqa: BLE001 -- the review still runs; the agent is told the list is missing
         text = f"(open issues could not be read: {str(e)[:120]})\n"
@@ -3444,7 +3453,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         flagged = redfirst_flags(wt, head, new)
         if branch_head(pr_info(pr)) != head:
             return None, "branch moved while the fixer worked"
-        p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
+        p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=config.tune("git_push_timeout_seconds"))
         if p.returncode:
             return None, "push refused: " + p.stderr[-200:]
         ledger(pr=pr, stage="push", round=rnd, head=new, redfirst_flags=flagged)
@@ -3641,7 +3650,7 @@ def foreign_ci_hold(pr, head, bad, foreign):
             return True
         try:
             result = sh("gh", "run", "view", match.group(1), "-R", REPO, "--job", match.group(2),
-                        "--log-failed", timeout=120)
+                        "--log-failed", timeout=config.tune("gh_log_timeout_seconds"))
         except (RuntimeError, OSError):
             return True
         if result.returncode or not extract_failed_test_ids(result.stdout) or "Traceback (most recent call last)" not in result.stdout:
@@ -3663,7 +3672,7 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     if not ok:
         return False
     log(f"#{pr} {why}; reran failed jobs of run(s) {', '.join(ok)}; waiting")
-    time.sleep(90)  # let GitHub flip the rerun jobs to pending before they are read again
+    time.sleep(config.tune("ci_rerun_wait_seconds"))  # let GitHub flip the rerun jobs to pending before they are read again
     log(f"#{pr} CI after rerun: {wait_ci(pr, head)}")
     return True
 
@@ -3693,7 +3702,7 @@ def failed_test_ids(bad):
         if not m:
             return None
         found = extract_failed_test_ids(
-            sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
+            sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=config.tune("gh_log_timeout_seconds")).stdout
         )
         if not found:
             return None
@@ -3707,7 +3716,7 @@ def main_failed_tests(n=6):
     for r in gh_json("run", "list", "-R", REPO, "--branch", CFG.branch, "--workflow", "ci.yml", "--limit", str(n), "--json", "databaseId,conclusion"):
         if r.get("conclusion") == "failure":
             out |= extract_failed_test_ids(
-                sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout
+                sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=config.tune("gh_slow_timeout_seconds")).stdout
             )
     return out
 
@@ -3734,9 +3743,9 @@ def ci_findings(pr, rnd, head, bad, foreign=None):
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
         if m:
-            result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--log-failed", timeout=180)
+            result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--log-failed", timeout=config.tune("gh_slow_timeout_seconds"))
             if result.returncode or not result.stdout:
-                result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120)
+                result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=config.tune("gh_log_timeout_seconds"))
             entries = []
             for ln in result.stdout.splitlines():
                 msg = re.sub(r"^.*?Z ", "", ln)
@@ -3784,7 +3793,7 @@ def check_summary(url):
         return []
     try:
         p = sh("gh", "api", f"repos/{REPO}/check-runs/{m.group(1)}", "--jq",
-               '[.output.title, .output.summary] | map(select(. != null)) | join("\\n")', timeout=60)
+               '[.output.title, .output.summary] | map(select(. != null)) | join("\\n")', timeout=config.tune("gh_api_timeout_seconds"))
     except RuntimeError:
         return []
     return [ln[:300] for ln in p.stdout.splitlines() if ln.strip()][:20]
@@ -3798,7 +3807,7 @@ def codeql_alerts(pr):
           '\\(.most_recent_instance.message.text | split("\\n")[0])"')
     try:
         p = sh("gh", "api", f"repos/{REPO}/code-scanning/alerts?ref=refs/pull/{pr}/head&state=open&per_page=50",
-               "--jq", jq, timeout=60)
+               "--jq", jq, timeout=config.tune("gh_api_timeout_seconds"))
     except RuntimeError:
         return []
     return [ln[:300] for ln in p.stdout.splitlines() if ln.strip()][:25]
@@ -3824,7 +3833,7 @@ def gate_findings(pr):
     for src, dst in (("scripts/pr_gates_dod.py", "pr_gates_dod.py"), (".github/pr-gates.toml", "pr-gates.toml")):
         (d / dst).write_text(sh("git", "-C", str(CHECKOUT), "show", f"{base_remote_ref()}:{src}").stdout)
     p = sh(sys.executable, "-I", str(d / "pr_gates_dod.py"), "--config", str(d / "pr-gates.toml"), "--repo", REPO, "--pr", str(pr),
-           timeout=300)
+           timeout=config.tune("command_timeout_seconds"))
     if p.returncode not in (0, 1):
         return []
     items = []
@@ -3873,13 +3882,13 @@ def rerun_cancelled(pr, head, rollup):
     return bool(ok)
 
 
-def wait_ci(pr, head, minutes=45):
-    end = time.time() + minutes * 60
+def wait_ci(pr, head, minutes=None):
+    end = time.time() + (config.tune("ci_wait_minutes") if minutes is None else minutes) * 60
     while time.time() < end and not DRY:
         try:
             info = pr_checks(pr)
         except Exception:  # noqa: BLE001 - unreadable status is not evidence that CI is green
-            time.sleep(60)
+            time.sleep(config.tune("ci_poll_seconds"))
             continue
         if info["headRefOid"] != head:
             return "HEAD-MOVED"
@@ -3889,7 +3898,7 @@ def wait_ci(pr, head, minutes=45):
             return "GREEN"
         if any(v in kit.RED_RESULTS for v in need.values()):
             return "RED " + ",".join(k for k, v in need.items() if v in kit.RED_RESULTS)
-        time.sleep(60)
+        time.sleep(config.tune("ci_poll_seconds"))
     return "GREEN" if DRY else "TIMEOUT"
 
 
@@ -3905,7 +3914,7 @@ def land(pr, head, reviewer, approve_only=False):
     from shared_landing import CONTEXT, worker_context
     helper_options["env"] = {**os.environ, CONTEXT: worker_context(current_shared_owner(), SHARED_BATCH_PUBLISHER, REPO, pr, head)}
     p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "land_pr.py"), str(pr), head, approver, head, reviewer,
-           *(["--approve-only"] if approve_only else []), *(["--batch"] if batch_pr_reason(pr) else []), timeout=1500, **helper_options)
+           *(["--approve-only"] if approve_only else []), *(["--batch"] if batch_pr_reason(pr) else []), timeout=config.tune("land_timeout_seconds"), **helper_options)
     ledger(pr=pr, stage="approve" if approve_only else "land", rc=p.returncode, tail=(p.stdout + p.stderr)[-400:])
     limited = re.search(r"^RESULT: LIMITED until=(\d+)$", p.stdout, re.MULTILINE)
     if p.returncode == github.EX_LIMITED and limited:  # GitHub paused us: end LIMITED and land after the block (#513)
@@ -4060,8 +4069,9 @@ REDESIGN_MODEL = MODEL_ROLES["redesign"]  # run_chain sets it from the redesign 
 REST_STOP = LIM["rest_stop"]  # rests across all heads before a PR stops as STUCK (whack-a-mole: #1036 found a new hole 7 cycles running)
 
 
-def finding_history(pr, limit=15):
+def finding_history(pr, limit=None):
     """Every distinct finding line from this PR's earlier FAIL verdicts, oldest first."""
+    limit = config.tune("finding_history_limit") if limit is None else limit
     seen, out = set(), []
     for v in sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"), key=lambda f: f.stat().st_mtime):
         t = v.read_text()
@@ -4075,8 +4085,9 @@ def finding_history(pr, limit=15):
     return out[-limit:]
 
 
-def repeated_findings(pr, limit=5):
+def repeated_findings(pr, limit=None):
     """Distinct finding lines that recur across separate FAIL verdicts for this PR."""
+    limit = config.tune("repeated_findings_limit") if limit is None else limit
     counts, display = {}, {}
     for verdict in sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"), key=lambda f: f.stat().st_mtime):
         text = verdict.read_text()
@@ -4275,9 +4286,9 @@ def excluded_issues():
 
 
 # A launch failure is temporary; leave enough time for an operator to repair the agent setup.
-BUILD_ERROR_COOLDOWN = 15 * 60
-ISSUE_RECONSIDER_CAP = 2
-LEGACY_RECONSIDER_WINDOW = 24 * 3600
+BUILD_ERROR_COOLDOWN = config.tune("build_error_cooldown_seconds")
+ISSUE_RECONSIDER_CAP = config.tune("issue_reconsider_cap")
+LEGACY_RECONSIDER_WINDOW = config.tune("legacy_reconsider_window_seconds")
 
 
 def issue_fingerprint(issue):
@@ -4441,7 +4452,7 @@ def legacy_no_report_retry_at(n, st, history):
     except OSError:
         return None
     if (end.get("status") != "BUILD-FAILED" or end.get("why") != st["why"]
-            or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < 60
+            or not isinstance(agent.get("secs"), (int, float)) or not 0 <= agent["secs"] < config.tune("quick_build_failure_seconds")
             or has_report):
         return None
     try:
@@ -4825,7 +4836,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         if existing:
             return {"pr": existing["number"], "branch": existing["headRefName"],
                     "head": existing["headRefOid"], "joined_existing": True}
-        p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{branch}", timeout=300)
+        p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{branch}", timeout=config.tune("git_push_timeout_seconds"))
         if p.returncode:
             return issue_end(n, "BUILD-FAILED", "push refused: " + p.stderr[-160:])
         title = sh("git", "-C", str(wt), "log", "-1", "--format=%s", head).stdout.strip()
@@ -5046,7 +5057,7 @@ def scout(a):
     try:  # from here on any failure still drops the worktree (#435)
         # ponytail: pull requests share these pages and are dropped after the read, so 400 issues can take far more
         # than 4 pages; 30 pages (3000 numbers) covers a repo where 6 of every 7 numbers are PRs. Raise it if outgrown.
-        allissues = gh_client().issues(state="all", max_pages=30, limit=400)
+        allissues = gh_client().issues(state="all", max_pages=max(30, math.ceil(config.tune("open_issue_scan_limit") / 100)), limit=config.tune("open_issue_scan_limit"))
         (d / "existing-titles.txt").write_text("\n".join(f"#{i['number']} [{i['state']}] {i['title']}" for i in allissues) + "\n")
         brief = d / "brief.md"
         brief.write_text(render("scout.md", MAXISSUES=max_issues, MAIN=main, WT=wt, DIR=d, CALLS=CAPS["scout"],
@@ -5167,7 +5178,7 @@ def term_shots(pr, d, wt, main, head, shots):
     """Terminal screenshots of the tmux specs the PR adds or changes, taken before the UI agent starts. Returns the brief line."""
     try:
         r = sh(UV, "run", "-q", "--no-project", "--with", "playwright==1.62.0", "python", "-I", str(TERM_SHOTS), "--wt", str(wt),
-               "--main", main, "--head", head, "--out", str(shots), "--work", str(d / "term"), "--python", str(PY), timeout=1800)
+               "--main", main, "--head", head, "--out", str(shots), "--work", str(d / "term"), "--python", str(PY), timeout=config.tune("term_shots_timeout_seconds"))
     except RuntimeError as e:
         ledger(pr=pr, stage="term-shots", rc="timeout", tail=str(e)[-200:])
         return f"the terminal screenshot tool timed out ({str(e)[-120:]}); run it yourself on one spec (step 2d)."
@@ -5245,7 +5256,7 @@ def ui_review(pr, rnd, head, a):
         if not UI_STACK:  # UI review is on but nothing can start the app: hold the PR, never merge it unreviewed
             (d / "ui-verdict.md").write_text("STACK-DOWN\nno [ui] stack_script is configured, so the app cannot start for screenshots\n")
             return "STACK-DOWN", vp, head
-        up = sh(sys.executable, str(UI_STACK), "up", "--wt", str(wt), "--dir", str(stack), "--python", str(PY), timeout=1200)
+        up = sh(sys.executable, str(UI_STACK), "up", "--wt", str(wt), "--dir", str(stack), "--python", str(PY), timeout=config.tune("ui_stack_timeout_seconds"))
         ledger(pr=pr, stage="ui-stack", rc=up.returncode, tail=(up.stdout + up.stderr)[-200:])
         if up.returncode:
             (d / "ui-verdict.md").write_text("STACK-DOWN\n" + (up.stdout + up.stderr)[-600:])
@@ -5527,7 +5538,7 @@ def run_janitor():
     stamp = WORK / "janitor.last"
     if WORK.resolve() != CFG.work_configured.resolve() or not JANITOR.exists():
         return
-    if stamp.exists() and time.time() - stamp.stat().st_mtime < 3600:
+    if stamp.exists() and time.time() - stamp.stat().st_mtime < config.tune("janitor_interval_seconds"):
         return
     stamp.write_text(now())
     log_dir = WORK / "logs"
@@ -5577,7 +5588,7 @@ def doctor():
     rows += [dict(kind="github-paused", what=line, action="none: the loop starts nothing until the pause ends")
              for line in github_lines() if "paused" in line]
     try:
-        open_prs = {p["number"]: p for p in gh_client().prs(state="open", max_pages=2, limit=200)}
+        open_prs = {p["number"]: p for p in gh_client().prs(state="open", max_pages=math.ceil(config.tune("ready_pr_scan_limit") / 100), limit=config.tune("ready_pr_scan_limit"))}
     except Exception as e:  # noqa: BLE001 - GitHub down must not stop the lap
         open_prs = None
         rows.append(dict(kind="github-unreadable", what=str(e)[:120], action="none"))
@@ -5601,7 +5612,7 @@ def doctor():
             rows.append(dict(pr=n, kind="dead-chain", what="state said running but no chain process holds it", action=f"set to {back or 'STOPPED'}"))
         elif s == "running":
             age = time.time() - max([f.stat().st_mtime for f in sp.parent.glob("r*")] or [sp.stat().st_mtime])
-            if age > 45 * 60:
+            if age > config.tune("quiet_stage_minutes") * 60:
                 rows.append(dict(pr=n, kind="quiet-stage", what=f"no stage change for {int(age // 60)} min", action="watching"))
         elif s in TRANSIENT_STATES and LIMIT_WHY.search(st.get("why") or "") \
                 and (st.get("retries") or {}).get(st.get("head") or "", 0) >= RETRY_CAP:
@@ -5650,7 +5661,7 @@ def doctor():
             migrate_build_failure(int(sp.parent.name), json.loads(sp.read_text()), history)
     recent = history[-3:]
     broken = len(recent) == 3 and all(
-        isinstance(agent.get("secs"), (int, float)) and 0 <= agent["secs"] < 60
+        isinstance(agent.get("secs"), (int, float)) and 0 <= agent["secs"] < config.tune("quick_build_failure_seconds")
         and end.get("why") == "builder said: NO-REPORT" for _, agent, end in recent)
     build_paged = old.get("paged_build_broken")
     if broken:
@@ -5907,9 +5918,9 @@ def shared_resume_all(a, worker_cap=None):
 BATCH = WORK / "batch.json"  # the open batch PR, the queue of split halves and the held PRs; the board reads it
 BATCH_RED = kit.RED_RESULTS
 BATCH_PASS = kit.PASSING_RESULTS  # a required check that ended so passes, as on GitHub
-BATCH_LAND_TRIES = 2  # failed lands of one batch commit before the batch closes
-BATCH_REDS = 2  # red batches of one for the same head before the PR rests instead of getting another fixer
-BATCH_STRIKES = 2  # closes that would repeat (see batch_strikes) at the same head before the PR rests
+BATCH_LAND_TRIES = config.tune("batch_land_tries")  # failed lands of one batch commit before the batch closes
+BATCH_REDS = config.tune("batch_red_cap")  # red batches of one for the same head before the PR rests instead of getting another fixer
+BATCH_STRIKES = config.tune("batch_strike_cap")  # closes that would repeat (see batch_strikes) at the same head before the PR rests
 merge_flow._gh = lambda *args: sh("gh", *args, check=True).stdout  # the kit's gh ([tools] gh); a failure is a RuntimeError
 
 
@@ -5980,7 +5991,7 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
 def _shared_batch_discover_open(authority):
     """Reconstruct a batch PR from its durable body marker when this host lacks batch.json."""
     prefix = CFG.batch_branch_prefix + "-"
-    rows = gh_client().prs(state="open", max_pages=10, max_age=0, limit=500)
+    rows = gh_client().prs(state="open", max_pages=max(10, math.ceil(config.tune("batch_pr_scan_limit") / 100)), max_age=0, limit=config.tune("batch_pr_scan_limit"))
     windows = []
     for row in rows:
         branch = row.get("headRefName") or ""
@@ -6013,7 +6024,7 @@ def _shared_batch_open_members(authority, batch):
     SHARED_BATCH_VERIFIED = set()
     local_ready = batch_ready()
     # Open PRs only: every row costs a remote claim read, and stored batch members are read below either way (#526).
-    open_rows = gh_client().prs(state="open", max_pages=10, max_age=0, limit=500)
+    open_rows = gh_client().prs(state="open", max_pages=max(10, math.ceil(config.tune("batch_pr_scan_limit") / 100)), max_age=0, limit=config.tune("batch_pr_scan_limit"))
     rows = {int(row["number"]): row for row in open_rows if type(row.get("number")) is int}
     numbers = set(local_ready) | {int(n) for n in (batch.get("heads") or {})}
     # Remote claim state is the cross-host candidate list; batch.json and STATE.json
@@ -6651,7 +6662,7 @@ def batch_retry_runner(b, diagnosis, rows):
                  "requested_at": time.time(), "reason": detail, "status": "requesting"}
         b = dict(b, runner_retry=retry)
         batch_save(b)
-        result = sh("gh", "run", "rerun", str(diagnosis["run_id"]), "-R", REPO, "--failed", timeout=120)
+        result = sh("gh", "run", "rerun", str(diagnosis["run_id"]), "-R", REPO, "--failed", timeout=config.tune("gh_log_timeout_seconds"))
         if result.returncode:
             return batch_rest_runner_failure(b, f"{detail}; the one rerun request failed (exit code {result.returncode})", rows)
         retry["status"] = "requested"
@@ -7335,7 +7346,7 @@ def main():
         s.add_argument("--dry-run", action="store_true")
         if name in ("auto", "resume"):
             # the loop starts resume without --count: a limit there would leave every parked PR but the lowest waiting (#719)
-            s.add_argument("--count", type=int, default=1 if name == "auto" else None,
+            s.add_argument("--count", type=int, default=None,
                            help="how many PRs to take (default: auto 1, resume every parked PR)")
     sub.add_parser("status")
     adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")
@@ -7369,6 +7380,9 @@ def main():
     cp.add_argument("--command", action="append", required=True, help="command name from commands.json; repeat at least twice")
     cp.add_argument("--spend-limit", type=float, default=5.0, help="maximum provider spend in USD for each run")
     a = ap.parse_args()
+    if a.cmd in ("auto", "resume") and a.count is None:  # no --count: the setting; -1 leaves resume without a limit
+        count = config.tune("auto_prs_per_pass") if a.cmd == "auto" else config.tune("resume_prs_per_pass")
+        a.count = None if count == -1 else count
     DRY = getattr(a, "dry_run", False)
     if a.cmd in ("pick", "status", "report"):
         if not WORK.is_dir():
