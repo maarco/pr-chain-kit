@@ -324,13 +324,27 @@ class StageBreakTest(unittest.TestCase):
 
     def test_agent_run_count_ignores_agent_work_in_machine_failed_runs(self):
         rows = [
-            {"stage": "agent", "pr": 731, "run_id": "machine-run"},
-            {"stage": "agent", "pr": 731, "run_id": "healthy-run"},
+            {"stage": "agent", "pr": 731, "run_id": "machine-run", "role": "review"},
+            {"stage": "agent", "pr": 731, "run_id": "healthy-run", "role": "review"},
             {"stage": "agent", "pr": 731},
-            {"stage": "machine-failure", "pr": 731, "run_id": "machine-run"},
+            {"stage": "machine-failure", "pr": 731, "run_id": "machine-run", "machine_stage": "review"},
         ]
         pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
         self.assertEqual(pc.agent_run_count(731), 2)
+
+    def test_successful_agent_stage_still_counts_when_later_stage_fails(self):
+        rows = [
+            {"stage": "agent", "pr": 731, "run_id": "chain-42", "role": "review"},
+            {"stage": "agent", "pr": 731, "run_id": "chain-42", "role": "fix"},
+            {
+                "stage": "machine-failure",
+                "pr": 731,
+                "run_id": "chain-42",
+                "machine_stage": "fix",
+            },
+        ]
+        pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertEqual(pc.agent_run_count(731), 1)
 
 
 if __name__ == "__main__":
