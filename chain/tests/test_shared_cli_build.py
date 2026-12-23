@@ -82,6 +82,14 @@ def fake_gh(args, state):
                  "base": {"repo": repo, "ref": "main"}, "html_url": f"https://github.com/{SLUG}/pull/101"}
                 for p in state["pulls"]]
         return rows if path == "pulls" else rows[0]
+    if path.startswith("issues/comments/") and method == "PATCH":
+        comment_id = int(path.rsplit("/", 1)[1])
+        for key, rows in state.items():
+            if key.endswith("/comments") and isinstance(rows, list):
+                for row in rows:
+                    if row.get("id") == comment_id:
+                        row["body"] = payload["body"]
+                        return row
     if path == "issues":
         return []
     if path == f"issues/{ISSUE['number']}" and method == "GET":
