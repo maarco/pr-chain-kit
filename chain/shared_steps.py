@@ -494,7 +494,7 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
     if heartbeat:
         cadence = float(github.get("progress_update_interval_seconds", 900))
         now = time.monotonic()
-        if now - getattr(owner, "last_progress_comment", 0) < cadence:
+        if now - getattr(owner, "last_progress_comment", float("-inf")) < cadence:  # the clock starts with the computer (#742)
             if not any(key.endswith("_field_id") and value is not None for key, value in github.items()):
                 return False
             message = None
