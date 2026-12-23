@@ -132,11 +132,11 @@ def text_of(p):
     return out.strip() if getattr(p, "returncode", 1) == 0 and isinstance(out, str) else ""
 
 
-def gh_run(*argv):
+def gh_run(*argv, env=None):
     """One gh call through the kit's runner (the rate-limit guard); None when it cannot start."""
     import github  # chain/ is on sys.path by the time init calls this
     try:
-        return github.run(argv, timeout=20, rate_guard=False)
+        return github.run(argv, env=env, timeout=20, rate_guard=False)
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError, subprocess.SubprocessError, github.Limited):  # detection is best effort: a failed read is an empty value, never a crash
         return None
 
@@ -171,31 +171,40 @@ def detect(opts):
     found = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", remote)
     slug = opts.repo or (found[1] if found else "")
     head = output(*git, "symbolic-ref", "refs/remotes/origin/HEAD") if git else ""
+    # gh api can refresh expiring credentials; use a no-refresh token override for these reads.
+    api_env = dict(os.environ)
+    if not api_env.get("GH_TOKEN"):
+        token = text_of(gh_run("auth", "token", "--no-refresh"))
+        if token:
+            api_env["GH_TOKEN"] = token
+        else:
+            api_env = None
     branch = opts.default_branch or ""
-    if not branch and slug:
-        branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch"))
+    if not branch and slug and api_env:
+        branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch", env=api_env))
     if not branch:
         branch = head.removeprefix("refs/remotes/origin/")
-    author = opts.author or text_of(gh_run("api", "user", "--jq", ".login"))
+    author = opts.author or (text_of(gh_run("api", "user", "--jq", ".login", env=api_env)) if api_env else "")
     status = text_of(gh_run("auth", "status", "--no-refresh"))
     others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
     required, seen = [], []
-    if slug and branch:
+    if slug and branch and api_env:
         try:
-            rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{branch}")) or "[]")
+            rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{branch}", env=api_env)) or "[]")
             required = [c["context"] for rule in rules if rule.get("type") == "required_status_checks"
                         for c in rule["parameters"]["required_status_checks"]]
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
         try:
             protection = json.loads(text_of(gh_run(
-                "api", f"repos/{slug}/branches/{branch}/protection/required_status_checks")) or "{}")
+                "api", f"repos/{slug}/branches/{branch}/protection/required_status_checks", env=api_env)) or "{}")
             required += protection.get("contexts", [])
             required += [check["context"] for check in protection.get("checks", [])]
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
         if not required:
-            names = text_of(gh_run("api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name"))
+            names = text_of(gh_run("api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name",
+                                   env=api_env))
             seen = sorted(set(names.splitlines()))
     return {"repo": slug, "checkout": checkout, "default_branch": branch, "author": author,
             "other_accounts": others, "checks": list(dict.fromkeys(required)), "seen_checks": seen}
@@ -298,7 +307,8 @@ def init(args):
         missing.append("GitHub login (run gh auth login)")
     else:
         missing += [f"GitHub login for {account} (run gh auth login)" for account in (author, merger)
-                    if subprocess.run([gh, "auth", "token", "--user", account], check=False, capture_output=True).returncode]
+                    if subprocess.run([gh, "auth", "token", "--no-refresh", "--user", account], check=False,
+                                      capture_output=True).returncode]
     if not (shutil.which("claude") or shutil.which("codex")):
         missing.append("claude or codex CLI (install an agent CLI)")
     if not Path(checkout).expanduser().is_dir():
