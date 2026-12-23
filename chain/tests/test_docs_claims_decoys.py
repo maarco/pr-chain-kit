@@ -31,6 +31,19 @@ def _gate_after_source_edit(edit):
         )
 
 
+def _negated_readme_claim_is_rejected(old, new, check_name):
+    def edit(root):
+        readme_path = root / "README.md"
+        readme = readme_path.read_text()
+        assert old in readme
+        readme_path.write_text(readme.replace(old, new, 1))
+
+    result = _gate_after_source_edit(edit)
+    assert result.returncode != 0 and check_name in result.stdout, (
+        f"README claim was negated but the docs gate accepted it:\n{result.stdout}"
+    )
+
+
 def test_commented_sandbox_backend_does_not_count_as_active():
     def edit(root):
         cli_path = root / "bin/pr-chain"
@@ -97,8 +110,44 @@ def test_unconditional_sandbox_fallback_return_does_not_count_as_enforced():
     )
 
 
+def test_negated_sandbox_fallback_claim_is_rejected():
+    _negated_readme_claim_is_rejected(
+        "When\n  neither is installed",
+        "This claim is false: When\n  neither is installed",
+        "README sandbox fallback claim matches source",
+    )
+
+
+def test_negated_model_claim_is_rejected():
+    _negated_readme_claim_is_rejected(
+        "The shipped `models.json`",
+        "This claim is false: The shipped `models.json`",
+        "found the README model command claim",
+    )
+
+
+def test_negated_ci_test_claim_is_rejected():
+    _negated_readme_claim_is_rejected(
+        "CI runs the same files",
+        "This claim is false: CI runs the same files",
+        "README CI test target statement is affirmative",
+    )
+
+
+def test_negated_issue_command_claim_is_rejected():
+    _negated_readme_claim_is_rejected(
+        "Use `pr-chain issue <n>`",
+        "Do not use `pr-chain issue <n>`",
+        "README issue commands match CLI",
+    )
+
+
 if __name__ == "__main__":
     test_commented_sandbox_backend_does_not_count_as_active()
     test_dead_cli_parser_registration_does_not_count_as_supported()
     test_hidden_model_command_does_not_count_as_readme_documentation()
     test_unconditional_sandbox_fallback_return_does_not_count_as_enforced()
+    test_negated_sandbox_fallback_claim_is_rejected()
+    test_negated_model_claim_is_rejected()
+    test_negated_ci_test_claim_is_rejected()
+    test_negated_issue_command_claim_is_rejected()
