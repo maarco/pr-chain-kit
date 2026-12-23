@@ -88,7 +88,12 @@ class Issue748StatusMismatch(unittest.TestCase):
 
     def test_start_by_number_does_not_take_mismatched_claim(self):
         ctx = SimpleNamespace(
-            pc=SimpleNamespace(STOPFILE=self.root / "STOP", DRY=False),
+            pc=SimpleNamespace(
+                STOPFILE=self.root / "STOP",
+                DRY=False,
+                FLOW=pc.FLOW,
+                state_path=lambda _number: self.state_file,
+            ),
             external_entry="run",
             external_context={"requested_pr": PR},
             shared=SimpleNamespace(),
