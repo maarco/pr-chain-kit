@@ -24,7 +24,7 @@ _loader.exec_module(loop)
 
 
 class SharedLoopPolicyTests(unittest.TestCase):
-    def _run_loop(self, threads: int, *, shared: bool, stop_command: str):
+    def _run_loop(self, threads: int, *, shared: bool, stop_command: str, external_chains: int = 0):
         with tempfile.TemporaryDirectory(prefix="loop-policy-") as directory:
             root = Path(directory)
             work = root / "work"
@@ -54,7 +54,7 @@ class SharedLoopPolicyTests(unittest.TestCase):
             loop._reexec_if_selected = lambda **_kwargs: None
             loop.poll_budget = lambda: None
             loop.start_pause = lambda: 0
-            loop.chains_out = lambda: 0
+            loop.chains_out = lambda: external_chains
             loop_deadline = time.monotonic() + 8
             children = []
             spawn = loop.spawn_logged_current
@@ -68,6 +68,9 @@ class SharedLoopPolicyTests(unittest.TestCase):
             loop.spawn_logged_current = tracked_spawn
 
             def nap(_seconds):
+                if external_chains:
+                    stop.touch()
+                    return
                 deadline = min(loop_deadline, time.monotonic() + 0.05)
                 while not stop.exists() and time.monotonic() < deadline:
                     time.sleep(0.01)
@@ -85,6 +88,8 @@ class SharedLoopPolicyTests(unittest.TestCase):
             for child in children:
                 child.wait(timeout=3)
             loop.spawn_logged_current = spawn
+            if not calls.exists():
+                return []
             return [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
 
     def test_shared_loop_uses_normal_auto_entry_for_first_slot_at_any_thread_count(self):
@@ -113,6 +118,10 @@ class SharedLoopPolicyTests(unittest.TestCase):
             health = loop.slot_health()["auto1"]
             self.assertEqual(health["no_result_streak"], 2)
             self.assertGreaterEqual(health["next_start"], before + 30)
+
+    def test_loop_does_not_start_resume_when_the_thread_limit_is_full(self):
+        calls = self._run_loop(2, shared=True, stop_command="never", external_chains=2)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
