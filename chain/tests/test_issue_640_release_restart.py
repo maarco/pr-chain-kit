@@ -171,6 +171,20 @@ class ReleaseRestartTest(unittest.TestCase):
                 mock.patch.object(shared, "_handoff_retry_candidates", return_value=[]):
             return shared._choose(ctx)
 
+    def pick_waiting_claim(self, status, reason, head):
+        """Run the normal picker, including its shared-claim wake gate."""
+        ctx = self.ctx_for("auto")
+        row = self.gh.row(head=head)
+        claim = snapshot(f"status:{status}", reason)
+        with mock.patch.object(shared, "_open_prs", return_value=[row]), \
+                mock.patch.object(shared, "_open_issues", return_value=[]), \
+                mock.patch.object(shared, "_rank_open_prs"), \
+                mock.patch.object(shared, "_eligible_issues", return_value=[]), \
+                mock.patch.object(shared, "_handoff_retry_candidates", return_value=[]), \
+                mock.patch.object(shared, "_read_candidate_claim", return_value=("ready", claim, None)), \
+                mock.patch.object(pc, "pr_info", return_value=row):
+            return shared._choose(ctx)
+
     def test_scheduled_lap_claims_and_starts_a_released_park(self):
         save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
         self.gh.applied(PARKED - 600)
@@ -386,6 +400,18 @@ class ReleaseRestartTest(unittest.TestCase):
         selected = self.pick_pr(NEW_HEAD)
         self.assertIsNotNone(selected, "the picker releases the new head")
         self.assertEqual(selected["number"], 7, "the picker takes the new head")
+
+    def test_waiting_policy_and_stuck_claims_release_after_a_new_push(self):
+        for status, reason in (("POLICY-HOLD", POLICY_WHY), ("STUCK", "same area failed")):
+            with self.subTest(status=status):
+                save_state(status=status, why=reason, head=HEAD, stuck_head=HEAD)
+                self.assertIsNone(
+                    self.pick_waiting_claim(status, reason, HEAD),
+                    "the shared claim keeps the saved head parked",
+                )
+                selected = self.pick_waiting_claim(status, reason, NEW_HEAD)
+                self.assertIsNotNone(selected, "the normal picker releases the new head")
+                self.assertEqual(selected["number"], 7)
 
     def test_allow_more_runs_does_not_promise_the_next_lap(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
