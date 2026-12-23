@@ -210,4 +210,64 @@ finally:
     board.config.CFG.tuning.clear()
     board.config.CFG.tuning.update(old_tuning)
 print("ok f: non-list API reads use gh_api_timeout_seconds")
+
+detail = {"number": 7, "title": "x", "url": "u", "state": "OPEN", "isDraft": False, "author": {},
+          "headRefName": "branch", "baseRefName": "main", "headRefOid": SHA, "createdAt": "", "updatedAt": "",
+          "mergedAt": None, "closedAt": None, "mergeable": "", "mergeStateStatus": "", "reviewDecision": "",
+          "labels": [], "closingIssuesReferences": [], "comments": [], "reviews": [], "files": [], "commits": [],
+          "statusCheckRollup": None, "body": "", "additions": 0, "deletions": 0, "changedFiles": 0}
+old_detail = {name: getattr(board, name) for name in
+              ("gh_json", "ledger_rows", "tok_maps", "usd_maps", "checks", "chain_state", "retry_capped", "capped",
+               "lock_info", "control_view", "screens_of", "dependencies", "gh_cache")}
+old_run = board.subprocess.run
+old_tuning = dict(board.config.CFG.tuning)
+git_timeouts = []
+
+def detail_json(key, *_args, **_kwargs):
+    return detail if key == "pr:7" else []
+
+def record_git_run(args, **kwargs):
+    git_timeouts.append(kwargs.get("timeout"))
+    return subprocess.CompletedProcess(args, 0)
+
+def empty_list(*_args):
+    return []
+
+def empty_maps():
+    return ({}, {})
+
+def empty_dict(*_args):
+    return {}
+
+def false_value(*_args):
+    return False
+
+def no_value(*_args):
+    return None
+
+try:
+    board.config.CFG.tuning.update(gh_api_timeout_seconds=7, git_timeout_seconds=60)
+    board.gh_json = detail_json
+    board.ledger_rows = empty_list
+    board.tok_maps = empty_maps
+    board.usd_maps = empty_maps
+    board.checks = empty_list
+    board.chain_state = empty_dict
+    board.retry_capped = false_value
+    board.capped = false_value
+    board.lock_info = no_value
+    board.control_view = no_value
+    board.screens_of = no_value
+    board.dependencies = None
+    board.gh_cache = {"pr:7": (time.time(), {})}
+    board.subprocess.run = record_git_run
+    board.pr_detail(7)
+    assert git_timeouts == [60], f"local git show must use git_timeout_seconds=60, got {git_timeouts}"
+finally:
+    for name, value in old_detail.items():
+        setattr(board, name, value)
+    board.subprocess.run = old_run
+    board.config.CFG.tuning.clear()
+    board.config.CFG.tuning.update(old_tuning)
+print("ok g: PR detail's git read uses git_timeout_seconds")
 print("all 353 board limit checks passed")
