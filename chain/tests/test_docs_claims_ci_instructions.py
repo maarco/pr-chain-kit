@@ -225,6 +225,37 @@ def test_docs_gate_rejects_inactive_duplicate_test_step_outside_tests_job():
         )
 
 
+def test_docs_gate_rejects_negated_readme_ci_target():
+    source = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp) / "repo"
+        root.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+            bundle.extractall(root, filter="data")
+
+        readme_path = root / "README.md"
+        readme = readme_path.read_text()
+        target_claim = "and `starter-pack/tests`. The suite"
+        assert target_claim in readme
+        readme_path.write_text(
+            readme.replace(target_claim, "The CI job does not run `starter-pack/tests`. The suite", 1)
+        )
+
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        result = subprocess.run(
+            [sys.executable, "-B", "chain/tests/test_docs_claims.py"],
+            cwd=root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode != 0 and "README test targets match CI workflow" in result.stdout, (
+            "README says CI does not run starter-pack/tests, but the docs gate passed:\n" + result.stdout
+        )
+
+
 if __name__ == "__main__":
     test_docs_gates_reject_missing_readme_test_targets()
     test_docs_gate_rejects_removed_ci_test_targets()
@@ -232,3 +263,4 @@ if __name__ == "__main__":
     test_docs_gate_rejects_disabled_ci_test_steps()
     test_docs_gate_rejects_conditional_or_ignored_ci_test_steps()
     test_docs_gate_rejects_inactive_duplicate_test_step_outside_tests_job()
+    test_docs_gate_rejects_negated_readme_ci_target()
