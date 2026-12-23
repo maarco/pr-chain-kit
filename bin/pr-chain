@@ -5683,8 +5683,9 @@ def doctor():
 
 def resume_all(a):
     """Look at every PR waiting on a person: approved -> finish it; commented -> the fixer takes the comments; else leave it.
-    A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub."""
-    return shared_resume_all(a)
+    A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub.
+    The loop accounts for each resume process as one thread, so one process resumes one PR at a time."""
+    return shared_resume_all(a, workers=1)
 
 
 def resume_worker_limit():
@@ -5745,8 +5746,9 @@ def note_not_tried(number, why, echo=True):
     place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why, echo=echo)
 
 
-def shared_resume_all(a):
-    """Resume local saves and remote-only parked PRs through the shared graph."""
+def shared_resume_all(a, workers=None):
+    """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
+    limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
     count = getattr(a, "count", None)
     if count is not None:
         count = max(0, int(count))
@@ -5902,8 +5904,8 @@ def shared_resume_all(a):
     if DRY:
         candidates = candidates[:1]
     if candidates:
-        with ThreadPoolExecutor(max_workers=min(worker_limit, len(candidates))) as workers:
-            results.extend(result for result in workers.map(resume_candidate, candidates) if result is not None)
+        with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates))) as pool:
+            results.extend(result for result in pool.map(resume_candidate, candidates) if result is not None)
     if CFG.land_mode == "batch" and not STOPFILE.exists():
         results.extend(batch_step(a))
     return results
@@ -7340,7 +7342,9 @@ def main():
         s.add_argument("--no-post", action="store_true")
         s.add_argument("--dry-run", action="store_true")
         if name in ("auto", "resume"):
-            s.add_argument("--count", type=int, default=1, help="how many PRs to take, one after another")
+            # the loop starts resume without --count: a limit there would leave every parked PR but the lowest waiting (#719)
+            s.add_argument("--count", type=int, default=1 if name == "auto" else None,
+                           help="how many PRs to take (default: auto 1, resume every parked PR)")
     sub.add_parser("status")
     adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")
     adopt.add_argument("kind", choices=("issue", "pr"))
