@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WIKI = (ROOT / "chain" / "board" / "wiki.html").read_text(encoding="utf-8")
 STEPS = WIKI[WIKI.index("const STEPS={"):WIKI.index("const LANES=")]
-CARDS = {m[1]: m[2] for m in re.finditer(r"^ (\w+):\{(.*?)(?=^ \w+:\{|^\};)", STEPS, re.M | re.S)}
+CARDS = {m[1]: m[2] for m in re.finditer(r"^ (\w+):\{(.*?)(?=^ \w+:\{|^\};)", STEPS, re.MULTILINE | re.DOTALL)}
 LANE_IDS = re.findall(r"'([^']+)'", " ".join(re.findall(r"\['\w+','[^']+',\[([^\]]*)\]\]", WIKI)))
 
 
@@ -37,8 +37,16 @@ def test_every_card_is_in_one_lane():
     assert sorted(LANE_IDS) == sorted(CARDS), sorted(set(LANE_IDS) ^ set(CARDS))
 
 
+def test_card_steps_link_to_their_chain_program_rows():
+    assert "const own=(s.n||[]).filter(n=>F&&F.nodes[n]);" in WIKI
+    assert "${own.map(link).join(', ')}" in WIKI
+    assert 'const link=t=>`<a href="#${F.nodes[t]?\'n\':\'e\'}-${esc(t)}">${esc(t)}</a>`;' in WIKI
+    assert 'return `<tr id="n-${esc(n)}">' in WIKI
+
+
 if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
     test_every_card_is_in_one_lane()
+    test_card_steps_link_to_their_chain_program_rows()
     print("the Wiki diagram covers the program")
