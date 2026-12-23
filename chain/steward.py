@@ -525,9 +525,9 @@ def run(cfg, work, *, ledger=None, dry_run=False, runner=None, claim_reader=None
             return result
 
 
-def can_schedule(*, interval_elapsed, slot_free, chain_waiting, rate_paused):
-    """Return true only when the interval is due and the loop has an unclaimed slot."""
-    return bool(interval_elapsed and slot_free and not chain_waiting and not rate_paused)
+def can_schedule(*, interval_elapsed, slot_free, chain_waiting, rate_paused, pass_running=False):
+    """Return true only when the interval is due and no steward pass is already running."""
+    return bool(interval_elapsed and slot_free and not chain_waiting and not rate_paused and not pass_running)
 
 
 def is_due(work, interval_hours, *, now=None):

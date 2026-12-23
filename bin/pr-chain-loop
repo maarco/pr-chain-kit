@@ -446,7 +446,8 @@ def main():
             active_now = max(len(running), chains_out())
             waiting = time.time() >= next_auto and auto_slot(running) is not None
             if steward.can_schedule(interval_elapsed=due, slot_free=active_now < limit,
-                                    chain_waiting=waiting, rate_paused=bool(start_pause())):
+                                    chain_waiting=waiting, rate_paused=bool(start_pause()),
+                                    pass_running="steward" in running):
                 log = WORK / "logs" / "steward.log"
                 say(f"steward slot ({active_now + 1}/{limit}; output: {log})")
                 launched = spawn_logged_current(log, "steward", allow_exec=not running)
