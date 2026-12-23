@@ -3768,7 +3768,7 @@ def ci_findings(pr, rnd, head, bad, foreign=None):
     return vp
 
 
-GATE_LATER = ("threads_resolved", "base_current")  # the land step owns these: folds and review threads come later
+GATE_LATER = ("threads_resolved", "base_current", "draft_state")  # the land step owns these: folds, review threads, marking it ready
 REVIEW_LATER = (
     "regression_test: independent current-head approval required for finding id(s):",
     "WARNING regression_test: red-first execution is not verified by this gate for finding id(s):",
