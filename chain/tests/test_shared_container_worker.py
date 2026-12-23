@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chain.shared_authority import ResourceIdentity, ResourceKind, _kill_and_reap
+from chain.shared_authority import ResourceIdentity, ResourceKind, _kill_and_reap  # noqa: E402
 from chain.shared_checkpoint import capture_checkpoint
 from chain.shared_worker import (
     WorkerIsolationError,
