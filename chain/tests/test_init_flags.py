@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 GH = """#!/bin/sh
 case "$*" in
-  "auth status") printf 'Logged in to github.com account alice (keyring)\\nLogged in to github.com account review-bot (keyring)\\n' ;;
+  "auth status"|"auth status --no-refresh") printf 'Logged in to github.com account alice (keyring)\\nLogged in to github.com account review-bot (keyring)\\n' ;;
   "auth token --user alice"|"auth token --user review-bot") echo token ;;
   "auth token"*) exit 1 ;;
   "api user --jq .login") echo alice ;;
