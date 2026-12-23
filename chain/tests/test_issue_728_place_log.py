@@ -71,6 +71,13 @@ class LineTests(Case):
         place_log.note(self.pc(WORK=blocked), "pr", 7, "took", "x")
         place_log.note(NS(), "pr", 7, "took", "x")
 
+    def test_a_takeover_keeps_the_place_count(self):
+        import place_log
+        self.note("pr", 7, place_log.TOOK, "a run started work on it",
+                  report={"limit": 2, "holders": [("pr", 7, "being worked on")]})
+        self.note("pr", 7, place_log.TAKEN_OVER, "the earlier run stopped sending signs of life")
+        self.assertIn("places 1 of 2", self.lines()[-1])
+
 
 class Store:
     def __init__(self, slots):
@@ -129,6 +136,11 @@ class VerifyTests(Case):
         (line,) = self.lines()
         self.assertIn("PR #9 | took a place", line)
         self.assertIn("places 2 of 3", line)
+
+    def test_unlimited_capacity_reports_the_effective_limit_and_count(self):
+        self.assertIs(self.verify([], -1), True)
+        (line,) = self.lines()
+        self.assertIn("places 1 of no limit", line)
 
     def test_e_a_full_house_names_the_holders(self):
         others = [claim(1), claim(2)]
