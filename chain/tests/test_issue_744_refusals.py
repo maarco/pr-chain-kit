@@ -3,7 +3,6 @@ sentence that says why and what to do instead. What an agent sends is never trus
 import json
 import unittest
 
-import gh_line
 from fake_github_rest import REPO, FakeGitHub, Host
 
 
@@ -64,6 +63,7 @@ class Refusals(unittest.TestCase):
         self.assertIn("result", self.host.ask("list_issues", state=None, limit=None, repo=None))
 
     def test_an_agent_s_name_is_checked_and_never_goes_first(self):
+        import gh_line
         for agent in ("", "a b", "a\nb", "../a", "x" * 41, None, 7):
             self.refused("read_issue", "name", agent=agent, number=7)
         self.assertIn("result", self.host.ask("read_issue", agent="land_pr.py", number=7))

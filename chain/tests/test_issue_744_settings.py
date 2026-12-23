@@ -1,12 +1,11 @@
 """#744: the [gateway] settings. They say who may ask for what, which says nothing about a checkpoint."""
 import unittest
 
-import config
 import fake_github_rest  # noqa: F401 - puts chain/ on the path
-from shared_steps import checkpoint_config_version
 
 
 def loaded(**settings):
+    import config
     cfg = config.Cfg()
     cfg.load(settings, env={}, near=config.UNSET, fallback=config.UNSET, folder=config.UNSET)
     return cfg
@@ -14,6 +13,7 @@ def loaded(**settings):
 
 class GatewaySettings(unittest.TestCase):
     def test_they_leave_saved_work_usable(self):
+        from shared_steps import checkpoint_config_version
         manifest = {"settings": {"repo": {"slug": "a/b"}}, "workflow": {}}
         served = {"settings": {**manifest["settings"], "gateway": {"repos": ["a/c"], "labels": ["bug"]}}, "workflow": {}}
         self.assertEqual(checkpoint_config_version(manifest), checkpoint_config_version(served))
