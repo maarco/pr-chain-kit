@@ -1,18 +1,21 @@
 """#424: the scout's all-state issue read must reach its limit when pull requests fill most of each page."""
 import ast
+import math
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
+import config  # noqa: E402
 import github  # noqa: E402
 
 TREE = ast.parse((ROOT / "bin" / "pr-chain").read_text())
 SCOUT = next(node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "scout")
 CALL = next(node for node in ast.walk(SCOUT) if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute) and node.func.attr == "issues")
-ARGS = {kw.arg: ast.literal_eval(kw.value) for kw in CALL.keywords}
+# the limits are [tuning] settings (#727): evaluate the call's arguments at their defaults
+ARGS = {kw.arg: eval(compile(ast.Expression(kw.value), "scout", "eval"), {"config": config, "math": math}) for kw in CALL.keywords}
 
 # GitHub's issues endpoint mixes pull requests in: here 3 of every 5 numbers are pull requests, 2000 numbers in all.
 ROWS = [{"number": n, **({"pull_request": {}} if n % 5 < 3 else {})} for n in range(2000, 0, -1)]
