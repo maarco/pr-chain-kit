@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -321,6 +322,31 @@ class ChangedValuesReachTheCode(unittest.TestCase):
         }
         with patch.dict(config.CFG.tuning, sizes):
             self.assertEqual(pc.ui_viewports(), "desktop=1000x700,tablet=900x1100,phone=360x780")
+
+    def test_build_rest_max_hours_caps_both_rest_state_paths(self):
+        head = "a" * 40
+        limits = dict(pc.LIM, rest_hours_max=8)
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "STATE.json"
+            state_path.write_text(json.dumps({"head": head, "rests": {head: 2}}))
+            local = {}
+            state_pc = SimpleNamespace(
+                LIM=limits,
+                state_path=lambda _pr: state_path,
+                pr_info=lambda *_args, **_kwargs: {},
+                branch_head=lambda _info: None,
+                log=lambda _message: None,
+            )
+            ctx = SimpleNamespace(pr=1, head=head, prev=None, shared=SimpleNamespace(restored_state={}), pc=state_pc)
+            with (patch.dict(config.CFG.tuning, {"build_rest_max_hours": 2}),
+                  patch.object(pc, "LIM", limits), patch.object(pc, "state_path", lambda _pr: state_path),
+                  patch.object(pc, "live_head", return_value=head), patch.object(pc, "set_state", side_effect=lambda _pr, **row: local.update(row)),
+                  patch.object(pc, "chain_label"), patch.object(pc, "ledger"), patch.object(pc, "release"),
+                  patch.object(pc, "cleanup_pr"), patch.object(pc, "DRY", True)):
+                shared = pc.chain_engine.shared_steps._resting_state_fields(ctx)
+                pc.die(1, "RESTING", "repeated failure")
+        self.assertLess(shared["rest_until"] - time.time(), 3 * 3600)
+        self.assertLess(local["rest_until"] - time.time(), 3 * 3600)
 
 
 class Loading(unittest.TestCase):
