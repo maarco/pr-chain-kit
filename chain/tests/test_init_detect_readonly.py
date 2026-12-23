@@ -10,8 +10,11 @@ GH = """#!/bin/sh
 case "$*" in
   "auth status") mkdir -p "${REFRESH_FILE%/*}"; echo refreshed > "$REFRESH_FILE"; printf 'Logged in to github.com account alice (keyring)\\nLogged in to github.com account review-bot (keyring)\\n' ;;
   "auth status --no-refresh") printf 'Logged in to github.com account alice (keyring)\\nLogged in to github.com account review-bot (keyring)\\n' ;;
-  "auth token --user alice"|"auth token --user review-bot") echo token ;;
-  *) exec /bin/sh -c 'case "$*" in *rules/branches*) cat "$RULES" ;; *required_status_checks*) cat "$PROTECTION" ;; *"api user"*) echo alice ;; esac' sh "$@" ;;
+  "auth token --no-refresh"|"auth token --no-refresh --user alice"|"auth token --no-refresh --user review-bot") echo token ;;
+  "auth token --user alice"|"auth token --user review-bot") mkdir -p "${REFRESH_FILE%/*}"; echo refreshed > "$REFRESH_FILE"; echo token ;;
+  "api "*)
+    if [ -z "$GH_TOKEN" ]; then mkdir -p "${REFRESH_FILE%/*}"; echo refreshed > "$REFRESH_FILE"; fi
+    exec /bin/sh -c 'case "$*" in *rules/branches*) cat "$RULES" ;; *required_status_checks*) cat "$PROTECTION" ;; *"api user"*) echo alice ;; esac' sh "$@" ;;
 esac
 """
 
