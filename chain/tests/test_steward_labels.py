@@ -279,14 +279,17 @@ class StewardLabelsTest(unittest.TestCase):
         cfg = self.config("act")
         cfg.authors = ["issue-owner"]
 
-        with patch.object(config, "SHARED_CONFIG", {"github": {"publisher_app_slug": "chain"}}):
-            with patch.object(steward_module().github, "login_for", return_value="other-account"):
-                result = steward_module().run(
-                    cfg,
-                    self.work,
-                    runner=gh.run,
-                    claim_reader=lambda _kind, _number: False,
-                )
+        module = steward_module()
+        with (
+            patch.object(config, "SHARED_CONFIG", {"github": {"publisher_app_slug": "chain"}}),
+            patch.object(module.github, "login_for", return_value="other-account"),
+        ):
+            result = module.run(
+                cfg,
+                self.work,
+                runner=gh.run,
+                claim_reader=lambda _kind, _number: False,
+            )
 
         self.assertEqual(result["items"][0]["status"], "labeled")
         self.assertEqual([write[0] for write in gh.writes].count("comment"), 0)
