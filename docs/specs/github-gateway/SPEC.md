@@ -157,6 +157,10 @@ that started them. The existing test already fails on any new `gh` start outside
 
 "After" is worked out from the sample and the code. Each step measures it again on the chain host.
 
+**Step 1 alone may slow the loops.** Without the repeated read, the sample still holds about 117 s of run time a minute
+(223 less 106). At a share of 0.7 the line lets 63 s through, so calls wait. Nothing is lost, but passes take longer until
+step 2 removes reads. Release both together, or watch the longest wait in `pr-chain status` after step 1.
+
 ## Steps
 
 Each is one pull request that works alone.

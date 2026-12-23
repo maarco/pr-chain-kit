@@ -47,6 +47,7 @@ def prompt_file(name): return Path('/tmp') / name
         "chain/recovery.py": (ROOT / "chain" / "recovery.py").read_text(encoding="utf-8"),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(encoding="utf-8"),
         "chain/github.py": (ROOT / "chain" / "github.py").read_text(encoding="utf-8"),  # the board imports it (#353)
+        "chain/gh_line.py": (ROOT / "chain" / "gh_line.py").read_text(encoding="utf-8"),  # github.py needs it (#731)
         **{f"chain/{name}": (ROOT / "chain" / name).read_text(encoding="utf-8") for name in (*updates.CONTROL_MODULES, "atomic.py")},
     }
     if manifest is not None:

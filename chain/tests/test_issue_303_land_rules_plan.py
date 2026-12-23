@@ -8,6 +8,10 @@ import sys
 import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
+no_wait = """import runpy, sys
+sys.path.insert(0, sys.argv[1]); import fixture_config; fixture_config.no_line()  # a limit is answered at once (#731)
+sys.argv = sys.argv[2:]; sys.path.insert(0, __import__("os").path.dirname(sys.argv[0])); runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 head = "a" * 40
 plan_message = "Upgrade to GitHub Pro or make this repository public to enable this feature."
 plan_error = "gh: " + plan_message + " (HTTP 403)"
@@ -70,7 +74,7 @@ def land(*, rules_error=None, classic_error=None, rules=None, classic=None, roll
         env.update(PATH=str(tmp) + os.pathsep + os.environ["PATH"], FAKE_GH=str(tmp), KIT_REPO="owner/repo",
                    KIT_WORK=str(tmp / "work"), KIT_MERGER="bot", KIT_CHECKS=configured,
                    XDG_STATE_HOME=str(tmp / "state"))  # isolated rate-limit guard (#353), never the host's
-        args = [sys.executable, "-B", str(root / "agent-kit/land/land_pr.py"),
+        args = [sys.executable, "-B", "-c", no_wait, str(root / "chain/tests"), str(root / "agent-kit/land/land_pr.py"),
                 "1", head, "reviewer", head, "review"]
         if approve_only:
             args.append("--approve-only")
