@@ -210,6 +210,17 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(result["items"][0]["status"], "labeled")
         self.assertEqual(result["items"][1]["status"], "skip_write_cap")
 
+    def test_existing_steward_comment_allows_one_remaining_write(self):
+        marker = "<!-- pr-chain-steward:type_labels:issue:26 -->"
+        item = issue(26, "fix: restore the missing label")
+        item["comments"] = [{"author": {"login": "chain-bot"}, "body": marker}]
+        gh = FakeGitHub(issues=[item])
+
+        result, _rows = self.run_pass(gh, mode="act", write_cap=1)
+
+        self.assertEqual(result["items"][0]["status"], "labeled")
+        self.assertEqual(gh.writes, [("label", "issue", 26, "bug")])
+
     def test_comment_failure_is_reconciled_before_label_is_applied(self):
         for accepted_before_error in (False, True):
             with self.subTest(accepted_before_error=accepted_before_error):
