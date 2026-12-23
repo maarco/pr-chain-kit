@@ -175,7 +175,7 @@ def detect(opts):
     if not branch and slug:
         branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch"))
     author = opts.author or text_of(gh_run("api", "user", "--jq", ".login"))
-    status = text_of(gh_run("auth", "status"))
+    status = text_of(gh_run("auth", "status", "--no-refresh"))
     others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
     required, seen = [], []
     if slug and branch:
@@ -292,7 +292,7 @@ def init(args):
     gh = shutil.which("gh")
     if not gh:
         missing.append("GitHub CLI (install gh)")
-    elif subprocess.run([gh, "auth", "status"], check=False, capture_output=True).returncode:
+    elif subprocess.run([gh, "auth", "status", "--no-refresh"], check=False, capture_output=True).returncode:
         missing.append("GitHub login (run gh auth login)")
     else:
         missing += [f"GitHub login for {account} (run gh auth login)" for account in (author, merger)
