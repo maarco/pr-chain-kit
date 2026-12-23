@@ -2,7 +2,6 @@
 import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
-import os
 import sys
 import tempfile
 import types
@@ -13,15 +12,20 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
-loader = importlib.machinery.SourceFileLoader("issue728_chain", str(ROOT / "bin/pr-chain"))
-pc_module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-loader.exec_module(pc_module)
 
-import shared_steps
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
+import shared_steps  # noqa: E402
+from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind  # noqa: E402
 
 NS = types.SimpleNamespace
+
+
+def load_pc_module():
+    """Load the CLI only when the resume tests run, after other tests configure their own work folder."""
+    with patch.dict("os.environ", {"PR_CHAIN_CONFIG": fixture_config.path()}):
+        loader = importlib.machinery.SourceFileLoader("issue728_chain", str(ROOT / "bin/pr-chain"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        return module
 
 
 class Case(unittest.TestCase):
@@ -228,7 +232,7 @@ class TakeoverTests(Case):
 
 class RetryPassTests(Case):
     def resume(self, *, count=1, slot=True, stop=False):
-        pc = pc_module
+        pc = load_pc_module()
         for number in (12, 13, 14):
             path = self.work / "prs" / str(number) / "STATE.json"
             path.parent.mkdir(parents=True, exist_ok=True)
