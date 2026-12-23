@@ -5839,7 +5839,10 @@ def shared_resume_all(a, workers=None):
                             log(f"#{number} malformed local resume cache could not be restored: {str(exc)[:160]}")
             by_number[number] = {**by_number.get(number, {}), **state}
     except Exception as exc:
-        raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
+        if count == 0:
+            log(f"remote shared resume scan failed safely: {str(exc)[:160]}")
+        else:
+            raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     a.land = True
     worker_limit = resume_worker_limit()
 
