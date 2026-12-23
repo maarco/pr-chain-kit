@@ -220,6 +220,8 @@ class World:
             return ok_proc("[]")
         if a[:2] == ("issue", "view"):  # review() writes the linked issue's text (issues_text reads these fields)
             return ok_proc(json.dumps(dict(number=int(a[2]), state="OPEN", title=f"issue {a[2]}", body="")))
+        if a[:1] == ("api",) and a[1].startswith(f"repos/{REPO}/rules/branches/"):
+            return ok_proc("[]")
         if a[:2] == ("api", "graphql"):
             query = next((arg[6:] for arg in a if arg.startswith("query=")), "")
             if "branchProtectionRules" in query:
