@@ -19,6 +19,7 @@ class Page:
         self.mode = mode
         self.loading = mode != "ready"
         self.waits = []
+        self.predicates = []
         self.delays = []
         self.shots = []
 
@@ -28,8 +29,9 @@ class Page:
     def wait_for_timeout(self, delay):
         self.delays.append(delay)
 
-    def wait_for_function(self, _predicate, *, timeout):
+    def wait_for_function(self, predicate, *, timeout):
         self.waits.append(timeout)
+        self.predicates.append(predicate)
         if self.mode == "settles":
             self.loading = False
             return True
@@ -122,6 +124,11 @@ assert not any(loading for page in browser.pages for loading, _shot in page.shot
     "loading page was screenshotted before content appeared"
 )
 assert all(page.waits == [60_000] for page in browser.pages), browser.pages
+assert all(
+    "getComputedStyle(element).visibility" in page.predicates[0]
+    and "style.visibility ===" not in page.predicates[0]
+    for page in browser.pages
+), "a visible loading child must not be hidden by an ancestor visibility rule"
 assert '"loading": []' in result, result
 
 browser, result, failure = run_shooter("timeout")
