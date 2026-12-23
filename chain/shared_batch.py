@@ -110,8 +110,11 @@ class _BatchAuthority:
                 started_at = [self.claims._pending_effect_started_at(member, effect)
                               for member, effect in zip(members, pending, strict=True)]
                 now = self.claims._utc_ms_clock()
-                if (any(value is None for value in started_at) or now < min(started_at)
-                        or now - min(started_at) < max_age_ms):
+                if any(value is None for value in started_at):
+                    return False
+                # Legacy batch effects derive age from each member's claim commit.
+                latest_started_at = max(value for value in started_at if value is not None)
+                if now < latest_started_at or now - latest_started_at < max_age_ms:
                     return False
                 retried = {**pending[0], "started_at_utc_ms": now, "retry_id": str(uuid.uuid4())}
                 records = [replace(member.record, pending_effect=retried) for member in members]
