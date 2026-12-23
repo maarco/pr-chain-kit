@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -246,6 +247,26 @@ class StewardLabelsTest(unittest.TestCase):
 
         self.assertEqual(result["items"][0]["status"], "labeled")
         self.assertEqual([write[0] for write in gh.writes].count("comment"), 1)
+        self.assertEqual([write[0] for write in gh.writes].count("label"), 1)
+
+    def test_comment_reconciliation_uses_publisher_identity_not_item_authors(self):
+        marker = "<!-- pr-chain-steward:type_labels:issue:24 -->"
+        item = issue(24, "fix: retry with the publishing account", author="issue-owner")
+        item["comments"] = [{"author": {"login": "chain-bot"}, "body": marker}]
+        gh = FakeGitHub(issues=[item])
+        cfg = self.config("act")
+        cfg.authors = ["issue-owner"]
+
+        with patch.object(steward_module().github, "login_for", return_value="chain-bot"):
+            result = steward_module().run(
+                cfg,
+                self.work,
+                runner=gh.run,
+                claim_reader=lambda _kind, _number: False,
+            )
+
+        self.assertEqual(result["items"][0]["status"], "labeled")
+        self.assertEqual([write[0] for write in gh.writes].count("comment"), 0)
         self.assertEqual([write[0] for write in gh.writes].count("label"), 1)
 
     def test_report_mode_records_preview_without_mutating_github(self):
