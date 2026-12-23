@@ -1,0 +1,60 @@
+"""#744: the official MCP client works through the gateway's MCP server, the real service and a GitHub on localhost.
+
+The client and the server need the `mcp` package, which the kit itself never has. Without it these tests are skipped. To run
+them, use a Python that has what chain/gateway-requirements.txt names (docs/OPERATOR.md, "GitHub for agents")."""
+import asyncio
+import importlib.util
+import json
+import sys
+import unittest
+
+from fake_github_rest import ROOT, FakeGitHub, Host
+
+HAS_MCP = importlib.util.find_spec("mcp") is not None
+
+
+@unittest.skipUnless(HAS_MCP, "the mcp package is missing here: run this file with a Python that has chain/gateway-requirements.txt")
+class McpClient(unittest.TestCase):
+    def setUp(self):
+        self.github = FakeGitHub()
+        self.host = Host(self.github)
+        self.addCleanup(self.host.close)
+        self.assertEqual(self.host.gateway("start").returncode, 0)
+        (self.host.sock.parent / "venv").symlink_to(sys.prefix)  # what `install` makes: an environment that has mcp
+
+    def talk(self, work, *more, agent="reviewer"):
+        """work(client) with the official client, started the way an agent's MCP configuration starts it: without a token."""
+        from mcp import Client, StdioServerParameters
+        server = StdioServerParameters(command=sys.executable, env=self.host.agent_env, args=[
+            "-B", str(ROOT / "bin" / "pr-chain-gateway"), "mcp", "--agent", agent, "--socket", str(self.host.sock), *more])
+
+        async def go():
+            async with Client(server) as client:
+                return await work(client)
+        return asyncio.run(asyncio.wait_for(go(), 60))
+
+    def test_it_lists_the_tools_and_reads_an_issue(self):
+        async def work(client):
+            return await client.list_tools(), await client.call_tool("read_issue", {"number": 7})
+        tools, issue = self.talk(work)
+        self.assertLessEqual({"read_issue", "read_pull_request", "read_checks", "read_changed_files", "read_comments"},
+                             {tool.name for tool in tools.tools})
+        self.assertFalse(issue.is_error)
+        self.assertEqual(json.loads(issue.content[0].text)["title"], "Title 7")
+        self.assertIn("agent reviewer: last hour read_issue 1", self.host.run("pr-chain", "status").stdout)
+
+    def test_a_service_that_is_down_is_named_with_the_command_that_starts_it(self):
+        self.assertEqual(self.host.gateway("stop").returncode, 0)
+
+        async def work(client):
+            return await client.list_tools(), await client.call_tool("read_issue", {"number": 7})
+        tools, answer = self.talk(work)
+        self.assertTrue(tools.tools)
+        self.assertTrue(answer.is_error)
+        self.assertIn("not running", answer.content[0].text)
+        self.assertIn("pr-chain gateway start", answer.content[0].text)
+        self.assertEqual(self.github.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
