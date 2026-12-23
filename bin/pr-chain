@@ -3898,7 +3898,7 @@ def wait_ci(pr, head, minutes=None):
         try:
             info = pr_checks(pr)
         except Exception:  # noqa: BLE001 - unreadable status is not evidence that CI is green
-            time.sleep(config.tune("ci_poll_seconds"))
+            time.sleep(min(config.tune("ci_poll_seconds"), max(0, end - time.time())))
             continue
         if info["headRefOid"] != head:
             return "HEAD-MOVED"
@@ -3908,7 +3908,7 @@ def wait_ci(pr, head, minutes=None):
             return "GREEN"
         if any(v in kit.RED_RESULTS for v in need.values()):
             return "RED " + ",".join(k for k, v in need.items() if v in kit.RED_RESULTS)
-        time.sleep(config.tune("ci_poll_seconds"))
+        time.sleep(min(config.tune("ci_poll_seconds"), max(0, end - time.time())))
     return "GREEN" if DRY else "TIMEOUT"
 
 
