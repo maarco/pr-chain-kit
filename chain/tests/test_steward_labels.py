@@ -28,6 +28,7 @@ def steward_module():
 def issue(number, title, labels=None, author="chain-bot"):
     return {
         "number": number,
+        "state": "OPEN",
         "title": title,
         "labels": [{"name": name} for name in labels or []],
         "author": {"login": author},
@@ -285,6 +286,20 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(result["items"][0]["status"], "skip_title_changed")
         self.assertEqual(gh.writes, [])
         self.assertEqual(rows[-1]["status"], "skip_title_changed")
+
+    def test_act_skips_when_issue_closes_before_fresh_view(self):
+        class ClosingIssueGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                result = super().run(args, **kwargs)
+                if args[:2] == ["issue", "list"]:
+                    self.issues[0]["state"] = "CLOSED"
+                return result
+
+        gh = ClosingIssueGitHub(issues=[issue(22, "fix: closed after listing")])
+        result, rows = self.run_pass(gh, mode="act")
+        self.assertEqual(result["items"][0]["status"], "skip_not_open")
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(rows[-1]["status"], "skip_not_open")
 
     def test_two_concurrent_passes_do_not_duplicate_an_act(self):
         barrier = threading.Barrier(2)
