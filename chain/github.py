@@ -18,6 +18,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -416,6 +417,20 @@ def trip_from_answer(resource, status, headers, text, env=None):
     return out
 
 
+_WAIT = threading.local()
+
+
+@contextmanager
+def wait_at_most(seconds):
+    """In this thread, a call hears of a limit after this long: for work that must not be held up (#731)."""
+    old = getattr(_WAIT, "most", None)
+    _WAIT.most = seconds
+    try:
+        yield
+    finally:
+        _WAIT.most = old
+
+
 _MADE = re.compile(r"https://\S+/(?:pull|issues)/\d+")  # a refused command that printed this did its main work already
 
 
@@ -478,7 +493,9 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
     guard = guard_for(env)
     program = os.path.basename(sys.argv[0] or "python")
     call = gh_line.describe(args, resource, program, next((a for a in sys.argv[1:2] if a.isalpha()), ""))
-    line, deadline = gh_line.Line(guard.login, guard.root), time.time() + gh_line.patience(program)
+    patience, most = gh_line.patience(program), getattr(_WAIT, "most", None)
+    line = gh_line.Line(guard.login, guard.root)
+    deadline = time.time() + (patience if most is None else min(patience, most))
     try:
         p, status, headers, lim = _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input)
     finally:

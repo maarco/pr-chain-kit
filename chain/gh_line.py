@@ -40,6 +40,7 @@ SETTINGS = {
     "gh_line_stale_seconds": (30.0, 1, 3600, "seconds", "a place in line not renewed for this long is dropped"),
     "gh_wait_max_seconds": (3600, 0, 86400, "seconds", "longest wait for a turn or for a GitHub block to end"),
     "gh_board_wait_max_seconds": (20, 0, 3600, "seconds", "the same for the board, where a person waits"),
+    "gh_heartbeat_wait_max_seconds": (30, 0, 3600, "seconds", "the same for the note a claim's heartbeat posts; it must not delay the next renewal"),
     "gh_block_min_seconds": (60, 0.1, 3600, "seconds", "shortest pause after GitHub says stop"),
     "gh_block_first_seconds": (60, 0.1, 3600, "seconds", "first pause when GitHub names no time; it doubles"),
     "gh_block_max_seconds": (900, 0.1, 86400, "seconds", "longest such pause"),

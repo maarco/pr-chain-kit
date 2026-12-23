@@ -113,6 +113,7 @@ address of what it made, it is not sent again. After `gh_wait_max_seconds` the c
 | A process dies while in line | Its place is dropped after `gh_line_stale_seconds` |
 | A process dies during a call | The call is closed and still counted |
 | Restart of host or loop | The file is still there, and so are the counts |
+| A call waits longer than a claim lives (45 minutes) | The claim is renewed through git in its own thread, which does not wait in line. The note that thread posts gives up after `gh_heartbeat_wait_max_seconds` |
 | The service is down (steps 3 and 4) | Agents get an error that says so. The kit's own calls go on through the line |
 
 **Security.** The socket is local and readable by its owner only. The token stays in the service; an agent gets answers,

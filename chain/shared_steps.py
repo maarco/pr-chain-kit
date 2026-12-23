@@ -20,12 +20,13 @@ import tempfile
 import time
 import uuid
 from copy import copy, deepcopy
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import config
-from github import Limited
+from github import Limited, wait_at_most
 
 
 class SharedStepError(RuntimeError):
@@ -498,8 +499,10 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
                 return False
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
+    import gh_line
     try:
-        visibility.event(event_id, stage=stage, message=message, fields=fields)
+        with wait_at_most(gh_line.setting("gh_heartbeat_wait_max_seconds")) if heartbeat else nullcontext():
+            visibility.event(event_id, stage=stage, message=message, fields=fields)
     except Limited as exc:
         # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
         # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
