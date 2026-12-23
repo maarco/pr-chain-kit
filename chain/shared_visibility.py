@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from contextlib import nullcontext
 from urllib.parse import quote
@@ -22,6 +23,28 @@ from shared_publisher import (
 # How long a claim must be without a heartbeat before another controller sends its lost label again, or drops its lost
 # comment or batch request.
 LABEL_RETRY_SECONDS = 3600
+PERSON_STAGES = {"needs_person", "human_gate"}  # the run waits for a person, who hears of a new comment but not of an edit
+COMMENT_ROOM = 60000  # characters; GitHub takes 65,536 in one comment
+
+# The routine events of a run. They share one comment that is edited, and wrote() tells them from a person's feedback.
+ROUTINE = (r"(?:confirmed checkpoint for (?:issue|pr) #\d+|"
+           r"verified shared ownership for (?:issue|pr) #\d+|"
+           r"worker heartbeat \d+ on (?:issue|pr) #\d+|"
+           r"starting .+ at \S+|"
+           r"shared run ended with [A-Z0-9-]+: .+)")
+_DETAILS = (r"Environment `[^`\n]+` · run `[^`\n]+`(?: · checkpoint `[^`\n]+`)?(?: · \d{4}-\d\d-\d\d \d\d:\d\d UTC)?")
+_MARKER = re.compile(r"<!-- pr-chain-event:[0-9a-f]{64} -->(?:\n\n|\Z)")
+
+# What this process knows of GitHub and need not ask again (#731). Keyed by the function that asks.
+_LOGIN: dict = {}  # the account's name
+_DEFINED: set = set()  # labels the repository has
+_STATUS: dict = {}  # (function, path, generation, run) -> [id, text] of that run's status comment
+
+
+def wrote(body):
+    """Whether `body` is nothing but routine events of this module."""
+    *events, rest = _MARKER.split(body)
+    return bool(events) and not rest and all(re.fullmatch(ROUTINE + r"\n\n" + _DETAILS + r"\n\n", e, re.DOTALL) for e in events)
 
 
 def worker_gone(record):
@@ -135,6 +158,7 @@ class Visibility:
                     values.append({"field_id": field_id, "value": value})
             if values:
                 self._fields(f"repos/{resource.repository}/issues/{number}", f"{event_key}/{number}", values)
+        alone = stage in PERSON_STAGES or bool(message) and not re.fullmatch(ROUTINE, message, re.DOTALL)
         if stage not in self.config["stage_labels"]:
             stage = self.config.get("stage_aliases", {}).get(stage, stage)
         if stage in self.config["stage_labels"] or stage == "complete":
@@ -144,8 +168,9 @@ class Visibility:
             details = f"Environment `{record.environment_id}` · run `{record.run_id}`"
             if record.checkpoint_oid:
                 details += f" · checkpoint `{record.checkpoint_oid}`"
+            details += time.strftime(" · %Y-%m-%d %H:%M UTC", time.gmtime())  # an edited comment shows no time per event
             for number in sorted(links):
-                self._comment(f"repos/{resource.repository}/issues/{number}", event_key, message + "\n\n" + details)
+                self._comment(f"repos/{resource.repository}/issues/{number}", event_key, message + "\n\n" + details, alone=alone)
 
     def _fields(self, base, event_key, values):
         path = base + "/issue-field-values"
@@ -192,10 +217,15 @@ class Visibility:
 
     def _ensure_label(self, event_key, name):
         path = f"repos/{self.record.resource.repository}/labels"
+        known = (self.request, path, name.casefold())
+        if known in _DEFINED:
+            return
+
         def observe(_):
             return _label_definition(self.request, path, name)
 
         if isinstance(observe(None), Confirmed):
+            _DEFINED.add(known)
             return
 
         def create():
@@ -207,6 +237,7 @@ class Visibility:
         key = hashlib.sha256(name.casefold().encode()).hexdigest()
         self.pub.perform(f"{event_key}/define/{key}", "label-definition",
                          {"path": path, "label": name}, create, observe)
+        _DEFINED.add(known)
 
     def _label(self, path, event_key, name, adding, present):
         action = "add" if adding else "remove"
@@ -228,7 +259,9 @@ class Visibility:
         label_id = hashlib.sha256(name.encode()).hexdigest()
         self.pub.perform(f"{event_key}/{number}/{action}/{label_id}", "stage-label", details, update, observe)
 
-    def _comment(self, base, event_key, message):
+    def _comment(self, base, event_key, message, *, alone=False):
+        """Add the event to this run's status comment. The run posts that comment once and then edits it: GitHub limits new
+        comments most, and an edit notifies nobody (#731). `alone`: a person has to see this one, so it is posted anew."""
         path = base + "/comments"
         digest = hashlib.sha256(f"{base}/{event_key}".encode()).hexdigest()
         marker = f"<!-- pr-chain-event:{digest} -->"
@@ -239,13 +272,28 @@ class Visibility:
         if app := self.config.get("publisher_app_slug"):
             details["app_slug"] = app
         else:
-            details["login"] = self.request("GET", "user")["login"]
+            if self.request not in _LOGIN:
+                _LOGIN[self.request] = self.request("GET", "user")["login"]
+            details["login"] = _LOGIN[self.request]
+        run = (self.request, path, self.record.generation, self.record.run_id)
 
         def observe(intent):
             return _observe_comment(self.request, path, marker, intent)
 
         def post():
-            return self.request("POST", path, {"body": text})["id"]
+            known = None if alone else _STATUS.pop(run, None)  # kept only when the outcome is known: a lost edit is not written over
+            if known and len(known[1]) + len(text) < COMMENT_ROOM:
+                known[1] += "\n\n" + text
+                try:
+                    self.request("PATCH", f"repos/{self.record.resource.repository}/issues/comments/{known[0]}", {"body": known[1]})
+                    _STATUS[run] = known
+                    return known[0]
+                except github.NotFound:
+                    pass  # someone deleted it
+            number = self.request("POST", path, {"body": text})["id"]
+            if not alone:
+                _STATUS[run] = [number, text]
+            return number
 
         self.pub.perform(operation_id, "stage-comment", details, post, observe)
 

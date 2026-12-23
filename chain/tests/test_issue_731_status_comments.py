@@ -1,0 +1,126 @@
+"""#731, step 2: a run keeps one status comment on its pull request and edits it, and asks GitHub only for what can have
+changed. A real claim store on this computer; GitHub is a function in this file."""
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-status-home-"))
+os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"))
+import github
+import shared_authority
+import shared_visibility
+
+
+class StatusComments(unittest.TestCase):
+    """GitHub limits new comments more than anything else, so a run keeps one status comment and edits it."""
+
+    def setUp(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="gh731-status-", dir=HOME))
+        subprocess.run(["git", "init", "-q", "--bare", str(root / "remote.git")], check=True)
+        subprocess.run(["git", "clone", "-q", str(root / "remote.git"), str(root / "checkout")], check=True, capture_output=True)
+        self.visibility = shared_visibility
+        self.authority = shared_authority.SharedAuthority(shared_authority.GitPushRefStore(root / "checkout"), verify_delay_seconds=0)
+        self.pr = shared_authority.ResourceIdentity("o/r", shared_authority.ResourceKind.PR, 7)
+        self.claim = self.authority.acquire(self.pr, "machine-a", "run-a")
+        self.comments, self.labels, self.sent, self.lose_reply = [], {"bug"}, [], False
+
+    def request(self, method, path, body=None, **_kw):
+        """GitHub: the comments and labels of pull request 7."""
+        path = path.removeprefix("repos/o/r/")
+        self.sent.append(f"{method} {path}")
+        if path == "user":
+            return {"login": "chainbot"}
+        if path == "issues/7/comments":
+            if method == "POST":
+                self.comments.append({"id": len(self.sent), "user": {"login": "chainbot"}, "body": body["body"]})
+            return self.comments[-1] if method == "POST" else self.comments
+        if method == "PATCH":
+            row = next((c for c in self.comments if path == f"issues/comments/{c['id']}"), None)
+            if row is None:
+                raise github.NotFound("gone", 404)
+            row["body"] = body["body"]
+            if self.lose_reply:
+                raise ConnectionError("the reply was lost")
+            return row
+        if method == "DELETE":
+            self.labels.discard(path.rsplit("/", 1)[1].replace("%2F", "/"))
+        elif method == "POST":
+            self.labels |= set(body["labels"])
+        elif path.startswith("labels/"):
+            return {"name": path.removeprefix("labels/").replace("%2F", "/")}
+        return [{"name": name} for name in sorted(self.labels)]
+
+    def event(self, event_id, message, stage=None):
+        config = {"stage_labels": {"claim": "chain/claim", "review": "chain/review", "needs_person": "chain/needs-person"}}
+        self.visibility.Visibility(self.authority, self.claim, config, request=self.request).event(event_id, stage=stage, message=message)
+
+    def count(self, start):
+        return sum(1 for row in self.sent if row.startswith(start))
+
+    def test_a_run_posts_one_status_comment_and_edits_it(self):
+        messages = ["verified shared ownership for pr #7", "starting review at abc123", "worker heartbeat 1 on pr #7",
+                    "shared run ended with READY: done"]
+        for n, message in enumerate(messages):
+            self.event(f"event-{n}", message)
+        self.event("event-3", messages[3])  # the same event again changes nothing
+        self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 3))
+        body = self.comments[0]["body"]
+        self.assertEqual(sorted(messages, key=body.index), messages)
+        self.assertEqual(body.count("<!-- pr-chain-event:"), 4)
+        self.assertRegex(body, r"\d{4}-\d\d-\d\d \d\d:\d\d UTC")  # an edit shows no time of its own
+        self.assertTrue(self.visibility.wrote(body))
+        self.assertFalse(self.visibility.wrote(body + "\n\nPlease look at this"))
+        self.assertFalse(self.visibility.wrote("Please look at this:\n\n" + body))
+
+    def test_what_a_person_has_to_see_is_a_comment_of_its_own(self):
+        """An edit notifies nobody."""
+        self.event("event-1", "starting review at abc123", stage="review")
+        self.event("event-2", "shared run ended with STUCK: no way forward", stage="needs_person")
+        self.event("event-3", "shared run ended with AWAIT-HUMAN: screenshots posted", stage="human_gate")
+        self.event("event-4", "Screenshot approval for head abc: UNCERTAIN.")
+        self.assertEqual((len(self.comments), self.count("PATCH")), (4, 0))
+
+    def test_an_edit_whose_reply_was_lost_is_neither_repeated_nor_written_over(self):
+        self.event("event-1", "starting review at abc123")
+        self.lose_reply = True
+        self.event("event-2", "worker heartbeat 1 on pr #7")  # it is found on GitHub, so it counts as done
+        self.lose_reply = False
+        self.event("event-3", "worker heartbeat 2 on pr #7")
+        text = "".join(c["body"] for c in self.comments)
+        for part in ("starting review", "heartbeat 1", "heartbeat 2"):
+            self.assertEqual(text.count(part), 1, part)
+
+    def test_a_status_comment_that_was_deleted_or_is_full_is_followed_by_a_new_one(self):
+        self.event("event-1", "starting review at abc123")
+        self.comments.clear()
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.assertEqual(len(self.comments), 1)
+        with patch.object(self.visibility, "COMMENT_ROOM", 100):
+            self.event("event-3", "worker heartbeat 2 on pr #7")
+        self.assertEqual(len(self.comments), 2)
+
+    def test_another_run_has_a_comment_of_its_own(self):
+        self.event("event-1", "starting review at abc123")
+        released = self.authority.release(self.pr, self.claim.record.generation, "run-a")
+        self.claim = self.authority.acquire(self.pr, "machine-a", "run-b", expected_oid=released.oid, allow_released=True)
+        self.event("event-1", "starting review at abc123")
+        self.assertEqual((len(self.comments), self.count("PATCH")), (2, 0))
+
+    def test_a_state_change_asks_only_for_what_can_have_changed(self):
+        self.event("event-1", "verified shared ownership for pr #7", stage="claim")
+        self.event("event-2", "starting review at abc123", stage="review")
+        self.event("event-3", "starting claim at abc123", stage="claim")
+        self.sent.clear()
+        self.event("event-4", "starting review at abc456", stage="review")
+        self.assertEqual([row.split("/")[0] for row in self.sent], ["GET issues", "POST issues", "DELETE issues", "PATCH issues"])
+        self.assertEqual(self.labels, {"bug", "chain/review"})
+
+
+if __name__ == "__main__":
+    unittest.main()

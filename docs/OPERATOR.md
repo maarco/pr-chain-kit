@@ -753,6 +753,10 @@ busiest callers.
 - **Two computers on one account:** set `gh_host_share` on each so that the sum stays under 1, for example 0.7 on the
   host that runs the loops and 0.2 on the other. The stock value is safe for two, but a host with four busy loops runs at
   about two thirds of its speed with it.
+- **Fewer calls:** a pass that looks for work uses lists up to `gh_shared_read_seconds` old. When they hold no work, it asks
+  GitHub nothing. What it finds is decided on fresh lists, so new work is taken up at most that much later.
+- **Status comments:** a run keeps one status comment on its pull request or issue and edits it, because GitHub allows 500
+  new comments an hour for the whole account. When a run waits for a person, it posts a new comment: an edit notifies nobody.
 - **Not covered yet:** hand-typed `gh` commands, your own scripts and scheduled jobs. They do not wait in the line, so
   leave room for them.
 - **If the line's files cannot be used,** a call fails at once with an error that names the file. It never goes out

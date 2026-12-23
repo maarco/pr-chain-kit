@@ -32,6 +32,16 @@ class StatusComments(unittest.TestCase):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(self.signal(STATUS, endpoint), (None, None))
 
+    def test_a_status_comment_with_several_events_is_no_feedback_but_a_person_s_words_in_it_are(self):
+        """#731: a run edits one comment, so it holds one event after another."""
+        later = ("starting review at abc123\n\nEnvironment `env` · run `run` · 2026-12-23 12:34 UTC\n\n<!-- pr-chain-event:"
+                 + "1" * 64 + " -->")
+        for endpoint in ENDPOINTS:
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self.signal(f"{later}\n\n{STATUS}", endpoint), (None, None))
+                for body in (f"{later}\n\nPlease move the button.\n\n{STATUS}", f"{later}\n\n{STATUS}\n\nPlease move the button."):
+                    self.assertEqual(self.signal(body, endpoint)[0], "feedback", body)
+
     def test_a_person_s_comment_is_still_feedback(self):
         for endpoint in ENDPOINTS:
             with self.subTest(endpoint=endpoint):

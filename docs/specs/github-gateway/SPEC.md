@@ -1,6 +1,6 @@
 # One GitHub gateway: every call measured, paced and never lost
 
-Status: plan, 2026-12-23. Builds on `docs/specs/353-github-client.md` (the guard) and answers #353 and #729.
+Status, 2026-12-23: steps 1 and 2 are built, the rest is planned. Builds on `docs/specs/353-github-client.md` (the guard) and answers #353 and #729.
 
 ## The cause
 
@@ -166,10 +166,12 @@ that started them. The existing test already fails on any new `gh` start outside
 |---|---|---|---|
 | The `updatedAt` read | 214 a minute | 0 | 1 |
 | GraphQL, 30 s sample | 228 a minute, 135 s running | about 14 a minute, about 30 s running | 1 |
-| A pass that finds nothing | at least 3 list reads | 0 when another process read them within a minute | 2 |
+| A pass that finds nothing | at least 3 list reads | 0 when any process of the host read them within a minute | 2 |
 | Project C: 4,066 passes in 24 h, 4,060 found nothing | about 12,200 reads a day | at most 4,320, mostly free 304s | 2 |
-| `ls-remote` per old failure | 131 per pass in project A | 1 per pass | 2 |
-| Labels and comments of one restart | about 20 requests (reported) | at most 8 (goal) | 2 |
+| `ls-remote` for the base branch | 1 per old failure, 131 per pass in project A | 1 per pass | 2 |
+| `ls-remote` for claims while a pass looks for work | 1 per candidate | 1 per look | 2 |
+| Requests of one state change | 6 | 4 | 2 |
+| New comments of one run | 1 per event | 1, and 1 more when a person is needed | 2 |
 
 "After" is worked out from the sample and the code. Each step measures it again on the chain host.
 
@@ -187,8 +189,11 @@ GitHub's time, so the 117 calls of a measured minute need about 33 s. Replayed f
 at 99% of their speed and wait at most 1 s. At the stock share of 0.45 they run at 66%. The first version of the line ran them
 at 33%, because it counted labels and edits as content.
 
-**What comes next is content.** One project alone posted 1,759 comments in a day, up to 156 in an hour. GitHub allows 500 an
-hour for the whole account.
+**What comes next is content.** One project alone posted 1,759 status comments in a day, up to 156 in an hour, for about 110
+claims. GitHub allows 500 new comments an hour for the whole account. Step 2 edits one comment per run instead.
+
+**Labels stay one request each.** They are not content, so they hold nothing up. One request that replaces the whole list
+could drop a label a person adds in between.
 
 ## Steps
 
@@ -197,8 +202,9 @@ Each is one pull request that works alone.
 1. **The line, and the read that caused this.** `chain/gh_line.py`; `github.run()` takes a turn, waits out a block and
    sends a refused call again; the issue list hands over its date; `pr-chain status` shows the counts. Test: 5 loops start
    20 pull requests at once against a fake GitHub that enforces every documented limit. No refusal, no lost call.
-2. **Fewer calls.** One shared list read per project, one `ls-remote` per pass, one label request and one edited comment
-   per state change. Test: requests per idle pass and per run, counted by the fake GitHub.
+2. **Fewer calls.** One shared list read per project, one `ls-remote` per pass, one edited comment per run. A decision never
+   rests on a shared list: what a look finds is chosen again on fresh answers. Test: requests per idle pass and per state
+   change, counted by a fake GitHub.
 3. **The `gh` stand-in** with `pr-chain gateway install`, the bypass check, and the updater behind the line. Test: a
    hand-typed `gh` waits its turn; a call around the line is reported.
 4. **The gateway service and MCP server**, in their own environment, with the list of allowed calls. Test: an official
