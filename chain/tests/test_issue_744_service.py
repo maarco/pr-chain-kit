@@ -59,14 +59,16 @@ class ServiceLife(unittest.TestCase):
         self.started()
         self.github.work = 1.0
         with self.host.connect({"agent": "a", "tool": "add_comment", "args": {"number": 7, "body": "x"}}) as s:
-            while not self.github.calls:
+            end = time.monotonic() + 30
+            while not self.github.calls and time.monotonic() < end:
                 time.sleep(0.01)
+            self.assertTrue(self.github.calls, "the call never reached GitHub")
             self.assertEqual(self.host.gateway("stop").returncode, 0)
             self.assertIn("result", json.loads(s.makefile("rb").readline()))
 
     def test_a_read_nobody_waits_for_any_more_is_not_sent(self):
         self.started()
-        self.github.work = 0.5
+        self.github.work = 2.0  # longer than it takes 80 agents to come and go, also on a busy computer
         crowd = [self.host.connect({"agent": "a", "tool": "read_issue", "args": {"number": 100 + i}}) for i in range(80)]
         for s in crowd:
             s.close()

@@ -77,12 +77,12 @@ class Writes(unittest.TestCase):
         stays = self.host.connect({"agent": "b", "tool": "add_comment", "args": {"number": 7, "body": "I wait"}})
         self.assertIn("result", json.loads(stays.makefile("rb").readline()))
         stays.close()
-        end = time.monotonic() + 20
-        while time.monotonic() < end:
-            with self.host.connect({"service": "status"}) as s:
-                if not json.loads(s.makefile("rb").readline())["busy"]:
-                    break
+        busy, end = 1, time.monotonic() + 30
+        while busy and time.monotonic() < end:
             time.sleep(0.05)
+            with self.host.connect({"service": "status"}) as s:
+                busy = json.loads(s.makefile("rb").readline())["busy"]
+        self.assertEqual(busy, 0)
         self.assertEqual([body["body"] for _, body in self.written()], [NOTE + "I wait"])
 
     def test_a_write_with_an_unknown_end_says_look_first(self):

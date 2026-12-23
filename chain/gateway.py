@@ -286,7 +286,7 @@ class _Handler(socketserver.StreamRequestHandler):
         except github.NotFound:
             return {"error": "GitHub has no such issue or pull request in this repository."}, "not found"
         except github.GitHubError as exc:
-            text = str(exc).replace(github.gh_bin(), "gh")
+            text = re.sub(r"\S*/gh(?=[: ])", "gh", str(exc))  # where the program lies is nothing for an agent
             known = isinstance(exc, github.NotCarriedOut) or re.search(r"\(HTTP 4\d\d\)", text)  # GitHub refused it, or never got it
             return {"error": text if known else text + look}, "GitHub error"
         except Exception as exc:  # noqa: BLE001 - one call that fails must not take the others down
@@ -436,15 +436,15 @@ def status(folder):
 
 
 def stop(folder):
-    while (pid := running(folder)) == 0:  # just starting: it says who it is in a moment
+    end, told = time.monotonic() + SECONDS_TO_END + 5, None
+    while (pid := running(folder)) is not None:
+        if pid and pid != told:  # 0: it is just starting and says who it is in a moment
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGTERM)
+            told = pid
+        if time.monotonic() > end:
+            raise SystemExit(f"pr-chain gateway: process {pid} does not stop")
         time.sleep(0.05)
-    if pid:
-        os.kill(pid, signal.SIGTERM)
-        end = time.monotonic() + SECONDS_TO_END + 5
-        while running(folder) is not None:
-            if time.monotonic() > end:
-                raise SystemExit(f"pr-chain gateway: process {pid} does not stop")
-            time.sleep(0.05)
     print("the gateway is stopped")
     return 0
 
