@@ -213,13 +213,30 @@ class StewardLabelsTest(unittest.TestCase):
     def test_existing_steward_comment_allows_one_remaining_write(self):
         marker = "<!-- pr-chain-steward:type_labels:issue:26 -->"
         item = issue(26, "fix: restore the missing label")
-        item["comments"] = [{"author": {"login": "chain-bot"}, "body": marker}]
+        item["comments"] = [{
+            "author": {"login": "chain-bot"},
+            "body": f"Steward identified `bug` from the `fix:` title prefix. {marker}",
+        }]
         gh = FakeGitHub(issues=[item])
 
         result, _rows = self.run_pass(gh, mode="act", write_cap=1)
 
         self.assertEqual(result["items"][0]["status"], "labeled")
         self.assertEqual(gh.writes, [("label", "issue", 26, "bug")])
+
+    def test_unrelated_publisher_comment_marker_does_not_suppress_steward_comment(self):
+        marker = "<!-- pr-chain-steward:type_labels:issue:27 -->"
+        item = issue(27, "fix: retry after an unrelated comment")
+        item["comments"] = [{
+            "author": {"login": "chain-bot"},
+            "body": f"Copied from the issue: {marker}",
+        }]
+        gh = FakeGitHub(issues=[item])
+
+        result, _rows = self.run_pass(gh, mode="act")
+
+        self.assertEqual(result["items"][0]["status"], "labeled")
+        self.assertEqual([write[0] for write in gh.writes], ["comment", "label"])
 
     def test_comment_failure_is_reconciled_before_label_is_applied(self):
         for accepted_before_error in (False, True):
@@ -265,7 +282,10 @@ class StewardLabelsTest(unittest.TestCase):
     def test_comment_reconciliation_uses_publisher_identity_not_item_authors(self):
         marker = "<!-- pr-chain-steward:type_labels:issue:24 -->"
         item = issue(24, "fix: retry with the publishing account", author="issue-owner")
-        item["comments"] = [{"author": {"login": "chain-bot"}, "body": marker}]
+        item["comments"] = [{
+            "author": {"login": "chain-bot"},
+            "body": f"Steward identified `bug` from the `fix:` title prefix. {marker}",
+        }]
         gh = FakeGitHub(issues=[item])
         cfg = self.config("act")
         cfg.authors = ["issue-owner"]
@@ -285,7 +305,10 @@ class StewardLabelsTest(unittest.TestCase):
     def test_comment_reconciliation_uses_configured_app_publisher(self):
         marker = "<!-- pr-chain-steward:type_labels:issue:25 -->"
         item = issue(25, "fix: retry with the app publisher", author="issue-owner")
-        item["comments"] = [{"author": {"login": "chain[bot]"}, "body": marker}]
+        item["comments"] = [{
+            "author": {"login": "chain[bot]"},
+            "body": f"Steward identified `bug` from the `fix:` title prefix. {marker}",
+        }]
         gh = FakeGitHub(issues=[item])
         cfg = self.config("act")
         cfg.authors = ["issue-owner"]
