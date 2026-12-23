@@ -114,16 +114,18 @@ class StewardLabelsTest(unittest.TestCase):
     def run_pass(self, gh, *, mode="report", write_cap=10, claimed=(), dry_run=False, work=None,
                  local_claimed=(), excluded=()):
         rows = []
-        result = steward_module().run(
-            self.config(mode, write_cap),
-            work or self.work,
-            ledger=lambda **row: rows.append(row),
-            dry_run=dry_run,
-            runner=gh.run,
-            claim_reader=lambda kind, number: (kind, number) in claimed,
-            local_claim_reader=lambda kind, number: (kind, number) in local_claimed,
-            exclusion_reader=lambda _kind, item: item["number"] in excluded,
-        )
+        module = steward_module()
+        with patch.object(module.github, "login_for", return_value="chain-bot"):
+            result = module.run(
+                self.config(mode, write_cap),
+                work or self.work,
+                ledger=lambda **row: rows.append(row),
+                dry_run=dry_run,
+                runner=gh.run,
+                claim_reader=lambda kind, number: (kind, number) in claimed,
+                local_claim_reader=lambda kind, number: (kind, number) in local_claimed,
+                exclusion_reader=lambda _kind, item: item["number"] in excluded,
+            )
         return result, rows
 
     def test_cli_registers_the_steward_pass_and_dry_run_flag(self):
