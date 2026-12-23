@@ -159,6 +159,8 @@ def parse_init(args):
     ap.add_argument("--ui", choices=("on", "off"), help="screenshot review of UI changes")
     ap.add_argument("--shared", action="store_true", help=argparse.SUPPRESS)  # old spelling of DIR
     opts = ap.parse_args(args)
+    if opts.default_branch is not None and output("git", "check-ref-format", "--branch", opts.default_branch) != opts.default_branch:
+        ap.error("--default-branch must be a valid Git branch name")
     if opts.shared and not opts.directory:
         ap.error("--shared needs a folder")
     return opts
