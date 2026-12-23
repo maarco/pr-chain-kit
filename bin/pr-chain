@@ -884,15 +884,22 @@ def agent_run_count(pr):
         if not isinstance(row, dict):
             raise SystemExit("agent-run cap cannot read ledger: malformed row")
         rows.append(row)
-    machine_failed_runs = {
-        str(row["run_id"])
+    machine_failed_stages = {
+        (str(row["pr"]), str(row["run_id"]), str(row["machine_stage"]))
         for row in rows
-        if row.get("stage") == "machine-failure" and row.get("run_id") is not None
+        if row.get("stage") == "machine-failure"
+        and row.get("pr") is not None
+        and row.get("run_id") is not None
+        and row.get("machine_stage") is not None
     }
     return sum(
         row.get("stage") == "agent"
         and str(row.get("pr")) == str(pr)
-        and (row.get("run_id") is None or str(row["run_id"]) not in machine_failed_runs)
+        and (
+            row.get("run_id") is None
+            or (str(row.get("pr")), str(row.get("run_id")), str(row.get("role")))
+            not in machine_failed_stages
+        )
         for row in rows
     )
 
