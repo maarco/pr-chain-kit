@@ -2,7 +2,7 @@
 
 A call asks for a turn, gets it when every limit GitHub documents has room, and reports how long it ran. The line is one
 SQLite file per account next to the guard's files, so all processes share it, a crash loses nothing, and there is no
-service that could be down. chain/github.py run() is the only caller.
+service that could be down. chain/github.py is the only caller; bin/gh-stand-in goes through it (#743).
 """
 from __future__ import annotations
 
@@ -46,14 +46,14 @@ SETTINGS = {
     "gh_same_read_wait_seconds": (5.0, 0, 3600, "seconds", "how long a read waits for a process that makes the same one; then it gets in line itself"),
     "gh_shared_read_seconds": (60.0, 0, 3600, "seconds", "how old lists and claims may be while a pass looks for work; what it finds is decided on fresh ones"),
     "gh_wait_max_seconds": (3600, 0, 86400, "seconds", "longest wait for a turn or for a GitHub block to end"),
-    "gh_board_wait_max_seconds": (20, 0, 3600, "seconds", "the same for the board, where a person waits"),
+    "gh_board_wait_max_seconds": (20, 0, 3600, "seconds", "the same for the board and for a typed gh, where a person waits"),
     "gh_heartbeat_wait_max_seconds": (30, 0, 3600, "seconds", "the same for the note a claim's heartbeat posts; it must not delay the next renewal"),
     "gh_block_min_seconds": (60, 0.1, 3600, "seconds", "shortest pause after GitHub says stop"),
     "gh_block_first_seconds": (60, 0.1, 3600, "seconds", "first pause when GitHub names no time; it doubles"),
     "gh_block_max_seconds": (900, 0.1, 86400, "seconds", "longest such pause"),
 }
 FIRST, NORMAL, BACKGROUND = 0, 1, 2  # who goes first: landing and people, the chain's work, background reads
-READS = {"list", "view", "status", "diff", "checks", "download", "watch"}
+READS = {"list", "view", "status", "diff", "checks", "download", "watch", "clone", "checkout"}
 FIELDS = {"-f", "-F", "--field", "--raw-field", "--input"}  # gh api sends a POST when one of these is given
 # Writes that GitHub's API description does not mark as notifying people, so they are not content: labels, edits, branches.
 QUIET = {"edit", "close", "reopen", "ready", "lock", "unlock", "pin", "unpin", "delete", "rerun", "cancel", "update-branch"}
@@ -85,7 +85,7 @@ class Call:
 def is_write(args) -> bool:
     a = [str(x) for x in args]
     if a[:1] != ["api"]:
-        return len(a) > 1 and a[1] not in READS and a[0] != "auth"
+        return len(a) > 1 and a[1] not in READS and a[0] not in ("auth", "search", "browse")
     if "graphql" in a:
         return any(re.match(r"(?:query=)?\s*mutation\b", x) for x in a)
     return _method(a) not in ("GET", "HEAD")
@@ -131,7 +131,7 @@ def describe(args, resource, program, command="", seconds=300) -> Call:
 
 
 def patience(program) -> float:
-    return setting("gh_board_wait_max_seconds" if program == "pr-chain-board" else "gh_wait_max_seconds")
+    return setting("gh_board_wait_max_seconds" if program in ("pr-chain-board", "gh") else "gh_wait_max_seconds")
 
 
 def _until(rows, new, limit, window, now) -> float:
@@ -177,9 +177,10 @@ _TABLES = (
 class Line:
     """The line of one account on this host."""
 
-    def __init__(self, login, root, clock=_system_clock, sleep=time.sleep):
+    def __init__(self, login, root, clock=_system_clock, sleep=time.sleep, lock_seconds=None):
         self.path = Path(root) / (re.sub(r"[^A-Za-z0-9_.-]", "_", str(login))[:120] + ".line.db")
         self.clock, self.sleep, self._db = clock, sleep, None
+        self.lock_seconds = setting("gh_lock_seconds") if lock_seconds is None else lock_seconds
 
     def close(self):
         if self._db is not None:
@@ -192,7 +193,7 @@ class Line:
             return self._db
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Only SQLite opens this file: closing any other descriptor of it drops the locks of every line in this program (#742).
-        db = sqlite3.connect(self.path, timeout=setting("gh_lock_seconds"), isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=self.lock_seconds, isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=NORMAL")
             if not db.execute("PRAGMA user_version").fetchone()[0]:
@@ -206,7 +207,7 @@ class Line:
     def _make(self, db):
         """The tables, made by whoever comes first while the others wait. All in one step: nobody ever meets half of them."""
         os.chmod(self.path, 0o600)  # private, and SQLite gives its side files the same mode
-        last = time.monotonic() + setting("gh_lock_seconds")
+        last = time.monotonic() + self.lock_seconds
         while True:
             try:
                 db.execute("PRAGMA journal_mode=WAL")
@@ -365,3 +366,16 @@ class Line:
             return self._do(read)
         finally:
             self.close()
+
+
+def note_the_end(path, ticket, pid):
+    """Wait until the process that started this one is gone, and close its call (github.turn_for_typed, #743)."""
+    while os.getppid() == pid:
+        time.sleep(0.05)
+    path = Path(path)
+    Line(path.name.removesuffix(".line.db"), path.parent, lock_seconds=SETTINGS["gh_lock_seconds"][0]).done(ticket)
+
+
+if __name__ == "__main__":
+    import sys
+    note_the_end(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))

@@ -1,7 +1,7 @@
 """#743: a `gh` that people, scripts and skills start takes a turn in the host's line and then becomes the real `gh`. It never
 stands in the way: without a turn the real `gh` starts all the same, and one line on stderr says that it is not counted."""
+import json
 import os
-import pathlib
 import pty
 import shutil
 import signal
@@ -11,6 +11,7 @@ import sys
 import time
 import unittest
 
+import fixture_config
 from fake_github_rest import ROOT, FakeGitHub, Host
 
 STAND_IN = ROOT / "bin" / "gh-stand-in"
@@ -23,7 +24,6 @@ if a[:2] == ["api", "user"]: print("chainbot"); sys.exit()
 if "slow" in a:
     signal.signal(signal.SIGTERM, lambda *_: (print("told to stop", flush=True), sys.exit(7)))
     print(os.getpid(), flush=True); time.sleep(30)
-if "pipe" in a: print(signal.getsignal(signal.SIGPIPE) == signal.SIG_IGN, "SigIgn"); sys.exit()
 print("args", a, "tty", sys.stdin.isatty(), sys.stdout.isatty())
 if not sys.stdin.isatty(): print("stdin", sys.stdin.read())
 print("problem", file=sys.stderr); sys.exit(3)
@@ -33,7 +33,7 @@ print("problem", file=sys.stderr); sys.exit(3)
 class StandIn(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()
-        self.host = Host(self.github, tuning={"gh_board_wait_max_seconds": 20, "gh_poll_seconds": 0.05})
+        self.host = Host(self.github, tuning={"gh_board_wait_max_seconds": 20, "gh_poll_seconds": 0.05, "gh_parallel": 10})
         self.addCleanup(self.host.close)
         self.real = self.host.home / "bin" / "gh"
         first = self.host.home / "first"
@@ -78,15 +78,16 @@ class StandIn(unittest.TestCase):
         done = self.gh("pr", "view", "1 2", "--json", "é")
         self.assertEqual((done.returncode, done.stderr), (3, "problem\n"))
         self.assertEqual(done.stdout, "args ['pr', 'view', '1 2', '--json', 'é'] tty False False\nstdin typed\n")
-        self.assertEqual(self.gh("pr", "view", "pipe").stdout, "False SigIgn\n")  # Python's own signal settings do not stay
+        self.real.write_text("#!/bin/sh\nkill -PIPE $$\necho 'Python made it deaf to this signal'\n")
+        self.assertEqual(self.gh("pr", "view").returncode, -signal.SIGPIPE)
 
     def test_a_terminal_stays_a_terminal(self):
         self.other_gh()
         master, slave = pty.openpty()
         p = subprocess.Popen([sys.executable, "-B", str(STAND_IN), "pr", "view"], env=self.env, stdin=slave, stdout=slave, stderr=slave)
-        os.close(slave)
         self.assertEqual(p.wait(30), 3)
         self.assertIn(b"tty True True", os.read(master, 4096))
+        os.close(slave)
         os.close(master)
 
     def test_the_process_becomes_the_real_gh_so_signals_reach_it(self):
@@ -138,10 +139,8 @@ class StandIn(unittest.TestCase):
                        "VALUES (?, 'core', 'x', 0, 0, 0, 0, ?, ?)", [(os.getpid(), now, now + 60)] * 10)
         db.commit()
         db.close()
-        import fixture_config
-        import json
         settings = json.loads((ROOT / "chain/tests/test-settings.json").read_text())
-        settings["tuning"].update(gh_board_wait_max_seconds=1, gh_poll_seconds=0.05)
+        settings["tuning"].update(gh_board_wait_max_seconds=1, gh_poll_seconds=0.05, gh_parallel=10)
         done = self.gh(*READ, PR_CHAIN_CONFIG=fixture_config.make(settings))
         self.assertEqual(done.returncode, 0)
         self.assertIn("Title 7", done.stdout)

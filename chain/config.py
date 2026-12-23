@@ -691,9 +691,23 @@ def kit_env_defaults():
 GH_FALLBACKS = ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
 
 
+def is_stand_in(path) -> bool:
+    """Whether this gh is the kit's own stand-in (bin/gh-stand-in): the second line of every one says so (#743)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.readline(500)
+            return fh.readline(500).startswith(b"# pr-chain gh stand-in")
+    except OSError:
+        return False
+
+
 def gh_bin() -> str:
-    """The gh to run: [tools] gh when set, else the first gh on PATH, else a known install path, else plain "gh"."""
-    return CFG.gh or shutil.which("gh") or next((g for g in GH_FALLBACKS if os.path.exists(g)), "gh")
+    """The gh to run: [tools] gh when set, else the first gh on PATH, else a known install path, else plain "gh". Never the
+    stand-in: a call of the kit already has its turn in the line (#743)."""
+    if CFG.gh and not is_stand_in(CFG.gh):
+        return CFG.gh
+    on_path = (shutil.which("gh", path=folder or ".") for folder in os.environ.get("PATH", os.defpath).split(os.pathsep))
+    return next((g for g in on_path if g and not is_stand_in(g)), None) or next((g for g in GH_FALLBACKS if os.path.exists(g)), "gh")
 
 
 def child_env(environ=None) -> dict:

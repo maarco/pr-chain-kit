@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+# pr-chain gh stand-in: `pr-chain gateway uninstall` takes it away
+"""A `gh` that takes a turn in the host's line for GitHub calls and then becomes the real `gh` (#743).
+
+`pr-chain gateway install` puts a small starter for it on PATH. It never stands in the way: without a turn the real `gh` starts
+all the same, and one line on stderr says that the call is not counted. It uses nothing of the kit before that is safe.
+"""
+import os
+import signal
+import sys
+from contextlib import suppress
+
+MARK = b"# pr-chain gh stand-in"  # the second line of every stand-in; chain/config.py looks for it too
+LOCAL = {"version", "--version", "help", "--help", "-h", "auth", "config", "completion", "alias"}
+
+
+def real_gh():
+    """The first gh on PATH that is not a stand-in."""
+    for folder in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        path = os.path.join(folder or ".", "gh")
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            with suppress(OSError), open(path, "rb") as fh:
+                fh.readline(500)
+                if fh.readline(500).startswith(MARK):
+                    continue
+            return path
+    return None
+
+
+def costs_nothing(args):
+    """Whether gh answers this without GitHub, or GitHub does not count it."""
+    asks_help = any(a in ("--help", "-h") and not before.startswith("-") for before, a in zip(args, args[1:], strict=False))
+    return not args or args[0] in LOCAL or asks_help or args[:2] == ["api", "rate_limit"]
+
+
+def why_not_counted(args):
+    """Take a turn: "" when this process has one, else the reason why not."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "chain"))
+        import github
+        return github.turn_for_typed(args)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - whatever is wrong with the kit, gh has to work
+        return " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
+
+
+def main(args):
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C while it waits ends it, without a traceback
+    gh = real_gh()
+    if gh is None:
+        print("gh: command not found (there is only the stand-in of pr-chain on PATH)", file=sys.stderr)
+        return 127
+    if not costs_nothing(args) and (why := why_not_counted(args)):
+        with suppress(OSError, ValueError, AttributeError):
+            print(f"gh: pr-chain does not count this call: {why}", file=sys.stderr, flush=True)
+    for sign in (signal.SIGPIPE, signal.SIGXFSZ):  # Python ignores these, and a program it becomes would inherit that
+        signal.signal(sign, signal.SIG_DFL)
+    os.execv(gh, [gh, *args])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

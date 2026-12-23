@@ -1,6 +1,6 @@
 """How every pr-chain process talks to GitHub (#353, spec docs/specs/353-github-client.md).
 
-`run()` is the only place a `gh` process starts. It checks a rate-limit guard first and trips it when GitHub answers
+`run()` is the only place the kit starts a `gh` process. It checks a rate-limit guard first and trips it when GitHub answers
 with a limit, so one block stops every process on the host that uses the same account. `Client` reads through
 conditional REST requests: a 304 answer costs no rate limit, so polling an unchanged repo is free.
 
@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 
 import gh_line
@@ -623,6 +624,39 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
         msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
         raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)
     return p
+
+
+def turn_for_typed(args) -> str:
+    """A turn for a gh command that a person, a script or a skill started: the process that asks becomes gh itself
+    (bin/gh-stand-in, #743). "" when it has its turn, else why it goes out uncounted."""
+    guard = guard_for()
+    if guard.login == "anonymous":
+        return ""  # without a login gh asks GitHub nothing
+    resource, most = resource_of(args), gh_line.patience("gh")
+    call = gh_line.describe(args, resource, "gh", seconds=gh_line.setting("gh_wait_max_seconds"))
+    if sys.stdin and sys.stdin.isatty():
+        call = replace(call, rank=gh_line.FIRST)  # a person waits
+    line, deadline = gh_line.Line(guard.login, guard.root, lock_seconds=most), time.time() + most
+    try:
+        while True:
+            ticket, lim = _turn(guard, resource, call, line, deadline)
+            if lim is None:
+                break
+            if lim.until > deadline:
+                return f"{lim}" + (f", {lim.reason}" if lim.reason else "")
+            time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
+    finally:
+        line.close()
+    _note_the_end(line, ticket)
+    return ""
+
+
+def _note_the_end(line, ticket):
+    """Start a program that reports the end of this process, which becomes gh. A new program and not a fork: SQLite can crash
+    in a fork on macOS. It has no part in the terminal or in gh's output, so nobody waits for it."""
+    with suppress(OSError):  # without it the call is counted all the same: the line closes it when the process is gone
+        subprocess.Popen([sys.executable, "-ISB", gh_line.__file__, str(line.path), str(ticket), str(os.getpid())],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def low_water(resource="graphql", env=None) -> bool:
