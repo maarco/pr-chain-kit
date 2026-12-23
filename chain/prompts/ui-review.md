@@ -61,8 +61,12 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
-   blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
+   A visible loading message, spinner or skeleton means the page is not ready. Wait for the expected content by name, up to
+   60 seconds, before taking a screenshot or saying that data is missing. The shooter waits up to 60 seconds per page for
+   visible loading indicators to disappear. If its result line still lists a shot under `loading`, stop and write
+   `STACK-BROKEN`; never use that screenshot as a finding against the PR. It also checks every PNG and reloads and re-shoots
+   a blank image once. If it still reports blank screenshots, stop without opening those PNGs or continuing the review; write
+   `NO-VERDICT`. It writes dark and light
    at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
    every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
@@ -85,7 +89,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 |---|---|
 | `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens (#790 passed on an error screen that never showed the change). |
 | `FAIL` | a shot you took shows a P0, P1 or P2 that this PR's diff causes. |
-| `STACK-BROKEN` | The tools broke, not the PR: the terminal screenshot tool exited 2, or (Kind A) only after this: you waited 60 seconds and reloaded once, the stack still shows a version-mismatch banner, a session that never starts, or a blank or error page, AND you cannot tie that to a line in this PR's diff. Paste the last relevant line of engine.log and web.log. A broken stack is never a FAIL finding. For Kind B use the proof (2b) instead; a broken stack does not stop it. |
+| `STACK-BROKEN` | The tools broke, not the PR: the terminal screenshot tool exited 2, or (Kind A) the shooter reports a screenshot still loading after its 60-second wait, or only after this: you waited 60 seconds and reloaded once, the stack still shows a version-mismatch banner, a session that never starts, or a blank or error page, AND you cannot tie that to a line in this PR's diff. Paste the last relevant line of engine.log and web.log. A broken stack is never a FAIL finding. For Kind B use the proof (2b) instead; a broken stack does not stop it. |
 
    There is no answer for "could not show it", and a person is never asked. No THE shot after every way in step 2 that
    fits this kind is a FAIL with exactly this finding (with the others you have):
