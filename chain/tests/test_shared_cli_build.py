@@ -190,6 +190,52 @@ class SharedBuildCLI(unittest.TestCase):
             sys.stdin = previous
         self.assertEqual((row["body"], state["34/comments"][0]["body"]), ("after", "after"))
 
+    def test_checkpoint_barrier_accepts_a_later_checkpoint_in_an_edited_comment(self):
+        with tempfile.TemporaryDirectory(prefix="checkpoint-barrier-") as directory:
+            root = Path(directory)
+            bare, checkout = root / "origin.git", root / "checkout"
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                       GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], env=env, check=True,
+                           capture_output=True, text=True)
+            subprocess.run(["git", "init", "-b", "main", str(checkout)], env=env, check=True,
+                           capture_output=True, text=True)
+            (checkout / "working").mkdir()
+            (checkout / "working" / "pending.txt").write_text("scratch\n")
+            subprocess.run(["git", "-C", str(checkout), "add", "working/pending.txt"], env=env, check=True,
+                           capture_output=True, text=True)
+            subprocess.run(["git", "-C", str(checkout), "-c", "user.name=fixture", "-c",
+                            "user.email=fixture@example.invalid", "commit", "-m", "checkpoint"], env=env,
+                           check=True, capture_output=True, text=True)
+            subprocess.run(["git", "-C", str(checkout), "push", str(bare), "HEAD:refs/heads/main"], env=env,
+                           check=True, capture_output=True, text=True)
+            checkpoint = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], env=env,
+                                                 text=True).strip()
+            body = ("confirmed checkpoint for issue #34: `" + "f" * 40 + "`\n"
+                    f"confirmed checkpoint for issue #34: `{checkpoint}`")
+            state_path, gate = root / "github.json", root / "continue"
+            state_path.write_text(json.dumps({"34/comments": [
+                {"id": 1, "body": "starting build", "user": {"login": "fixture"}},
+            ]}))
+            gate.with_suffix(".disconnect").touch()
+            keys = ("FIXTURE_GITHUB", "FIXTURE_BARE", "FIXTURE_BARRIER")
+            previous = {key: os.environ.get(key) for key in keys}
+            stdin, stdout = sys.stdin, sys.stdout
+            try:
+                os.environ.update(FIXTURE_GITHUB=str(state_path), FIXTURE_BARE=str(bare), FIXTURE_BARRIER=str(gate))
+                sys.stdin = io.StringIO(json.dumps({"body": body}))
+                sys.stdout = io.StringIO()
+                transport(["gh", "api", f"repos/{SLUG}/issues/comments/1", "--method", "PATCH", "--input", "-"])
+            finally:
+                sys.stdin, sys.stdout = stdin, stdout
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+            self.assertEqual(gate.with_suffix(".checkpoint-accepted").read_text(), checkpoint)
+
     def test_preflight_closes_resolved_issue_before_starting_builder(self):
         self._preflight_end_to_end(review_fails=False)
 
