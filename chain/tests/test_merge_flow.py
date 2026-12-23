@@ -1088,5 +1088,18 @@ def test_main_rejects_malformed_prs_option(value, tmp_path: Path, monkeypatch: p
     assert "Traceback" not in error
 
 
+def test_fix_agents_estimate_setting_is_read_when_planning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(cli.config.CFG, "tuning", {"fix_agents_estimate": 2})
+    monkeypatch.setattr(cli, "git", lambda *_args, **_kwargs: (1, ""))
+    monkeypatch.setattr(cli, "clash", lambda *_args: ["shared.py"])
+    monkeypatch.setattr(cli, "share_path", lambda *_args: False)
+    monkeypatch.setattr(cli, "_build_tree", lambda *_args: ([], []))
+    heads = [Head(number, f"{number:040x}") for number in range(1, 6)]
+
+    result = plan(tmp_path, "base", heads)
+
+    assert result["fix_rounds"] == 3
+
+
 if __name__ == "__main__":  # CI runs every test file as a script
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
