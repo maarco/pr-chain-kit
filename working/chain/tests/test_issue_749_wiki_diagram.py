@@ -1,0 +1,44 @@
+"""Issue #749: the Wiki's hand-written diagram names every step and every model role the program has, each once."""
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WIKI = (ROOT / "chain" / "board" / "wiki.html").read_text(encoding="utf-8")
+STEPS = WIKI[WIKI.index("const STEPS={"):WIKI.index("const LANES=")]
+CARDS = {m[1]: m[2] for m in re.finditer(r"^ (\w+):\{(.*?)(?=^ \w+:\{|^\};)", STEPS, re.M | re.S)}
+LANE_IDS = re.findall(r"'([^']+)'", " ".join(re.findall(r"\['\w+','[^']+',\[([^\]]*)\]\]", WIKI)))
+
+
+def names(card):
+    listed = re.search(r"\bn:\[([^\]]*)\]", CARDS[card])
+    return re.findall(r"'([^']+)'", listed[1]) if listed else []
+
+
+def test_every_step_of_the_program_is_on_exactly_one_card():
+    stock = json.loads((ROOT / "chain" / "flow.json").read_text(encoding="utf-8"))["nodes"]
+    shipped = json.loads((ROOT / "docs/specs/github-coordination/proposed/workflow.json").read_text(encoding="utf-8"))
+    program = set(stock) | set(shipped.get("flow", shipped)["nodes"])
+    drawn = [step for card in CARDS for step in names(card)]
+    assert not program - set(drawn), f"steps of the program that no Wiki card names: {sorted(program - set(drawn))}"
+    assert not set(drawn) - program, f"Wiki cards name steps the program does not have: {sorted(set(drawn) - program)}"
+    twice = sorted({step for step in drawn if drawn.count(step) > 1})
+    assert not twice, f"steps on more than one Wiki card: {twice}"
+
+
+def test_every_model_role_is_on_a_card():
+    models = json.loads((ROOT / "chain" / "models.json").read_text(encoding="utf-8"))
+    roles = set(models.get("role_models", models))
+    shown = set(re.findall(r"\brole:'(\w+)'", STEPS)) | {r for m in re.findall(r"\balso:\[([^\]]*)\]", STEPS) for r in re.findall(r"'(\w+)'", m)}
+    assert not roles - shown, f"model roles that no Wiki card names: {sorted(roles - shown)}"
+
+
+def test_every_card_is_in_one_lane():
+    assert sorted(LANE_IDS) == sorted(CARDS), sorted(set(LANE_IDS) ^ set(CARDS))
+
+
+if __name__ == "__main__":
+    test_every_step_of_the_program_is_on_exactly_one_card()
+    test_every_model_role_is_on_a_card()
+    test_every_card_is_in_one_lane()
+    print("the Wiki diagram covers the program")
