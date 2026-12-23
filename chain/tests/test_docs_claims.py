@@ -263,14 +263,25 @@ if policy is not None:
                            and statement.test.operand.attr == "require_sandbox"
                            and isinstance(statement.test.operand.value, ast.Name)
                            and statement.test.operand.value.id == "CFG"), None) if outer_fallback else None
-    returns_command = (inner_fallback is not None and any(
-        isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name)
-        and statement.value.id == "cmd" for statement in inner_fallback.body))
-    raises_runtime_error = (outer_fallback is not None and any(
-        isinstance(statement, ast.Raise) and isinstance(statement.exc, ast.Call)
-        and isinstance(statement.exc.func, ast.Name) and statement.exc.func.id == "RuntimeError"
-        for statement in outer_fallback.body))
-    requires_sandbox_without_backend = (returns_command and raises_runtime_error and sandbox_default is True)
+    guarded_return = (
+        inner_fallback is not None
+        and len(inner_fallback.body) == 1
+        and isinstance(inner_fallback.body[0], ast.Return)
+        and isinstance(inner_fallback.body[0].value, ast.Name)
+        and inner_fallback.body[0].value.id == "cmd"
+        and not inner_fallback.orelse
+    )
+    raises_runtime_error = (
+        outer_fallback is not None
+        and len(outer_fallback.body) == 2
+        and outer_fallback.body[0] is inner_fallback
+        and not outer_fallback.orelse
+        and isinstance(outer_fallback.body[1], ast.Raise)
+        and isinstance(outer_fallback.body[1].exc, ast.Call)
+        and isinstance(outer_fallback.body[1].exc.func, ast.Name)
+        and outer_fallback.body[1].exc.func.id == "RuntimeError"
+    )
+    requires_sandbox_without_backend = guarded_return and raises_runtime_error and sandbox_default is True
     check("found source require_sandbox fallback behavior", requires_sandbox_without_backend, True)
     table_claim = "Set this to `false` only when neither is installed" in flat_readme
     paragraph_claim = "When neither is installed they refuse to start unless `[agent] require_sandbox = false`" \
