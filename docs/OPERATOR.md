@@ -240,7 +240,7 @@ pr-chain issue 54             # build issue 54 into a DRAFT PR with one fresh bu
 pr-chain accept 54            # add status/accepted to open issue 54 so the background loop builds it in its normal order
 pr-chain scout                # one scout reads the code and files up to --scout-max well-evidenced issues; removes its worktree, also when the issue-list read fails
 pr-chain resume               # PRs waiting on a person
-pr-chain status               # one line per PR the chain has touched
+pr-chain status               # PR statuses; flags mismatched parked claim wake states
 pr-chain models               # effective model per stage and its source
 pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]   # read-only effectiveness report from the ledger; DAYS must be zero or greater
 pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix-model sonnet --gate-model opus \

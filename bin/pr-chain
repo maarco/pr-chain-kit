@@ -7259,8 +7259,37 @@ def cmd_adopt_checkpoint(a):
     print(f"adoption recorded for {a.kind} #{a.number}; resume to verify and restore the checkpoint")
 
 
+def claim_status_mismatch_lines():
+    """Report a parked remote claim whose wake status differs from its saved PR status."""
+    if not config.SHARED_CONFIG:
+        return []
+    try:
+        from shared_authority import ResourceIdentity, ResourceKind
+
+        authority = _shared_batch_authority()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable claim is not the same as no claim
+        return [f"shared claim wake check unavailable: {str(exc)[:140]}"]
+    lines = []
+    for path in pr_state_files():
+        number = int(path.parent.name)
+        try:
+            saved_state = json.loads(path.read_text())
+            snapshot = authority.read(ResourceIdentity(REPO, ResourceKind.PR, number))
+        except Exception as exc:  # noqa: BLE001 -- keep a transport error visible in status
+            lines.append(f"PR #{number} claim wake check unavailable: {str(exc)[:140]}")
+            continue
+        if snapshot is None:
+            continue
+        mismatch = chain_engine.shared_steps.claim_status_mismatch(
+            snapshot, saved_state, number, FLOW.get("end_states", {})
+        )
+        if mismatch:
+            lines.append(mismatch)
+    return lines
+
+
 def cmd_status(_a):
-    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
+    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines() + claim_status_mismatch_lines():
         print(line)
     for p in pr_state_files():
         s = json.loads(p.read_text())

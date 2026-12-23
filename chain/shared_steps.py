@@ -1987,6 +1987,35 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     return False
 
 
+def claim_status_mismatch(snapshot, saved_state, number, end_states=None):
+    """A parked status claim is safe to wake only while its saved PR status still matches."""
+    if _claim_lifecycle(snapshot) != "waiting":
+        return None
+    condition = _record_value(snapshot, "wake_condition") or ""
+    if not condition.startswith("status:"):
+        return None
+    expected = condition.removeprefix("status:")
+    status = saved_state.get("status") if isinstance(saved_state, dict) else None
+    if end_states is None:
+        shared = getattr(config, "SHARED_CONFIG", None)
+        workflow = shared.get("workflow", {}) if isinstance(shared, dict) else {}
+        end_states = workflow.get("end_states", {}) if isinstance(workflow, dict) else {}
+        if not end_states:
+            try:
+                import chain_engine
+
+                end_states = chain_engine.release_end_states()
+            except (ImportError, OSError, ValueError, KeyError):
+                end_states = {}
+    elif isinstance(end_states, dict) and "end_states" in end_states:
+        end_states = end_states.get("end_states")
+    if not isinstance(end_states, dict) or status not in end_states:
+        return None
+    if status == expected:
+        return None
+    return f"PR #{number} claim waits for {condition} but saved status is {status or 'free'}"
+
+
 def _wake_satisfied(ctx, selected, snapshot):
     if snapshot is None:
         return False, False
@@ -2100,14 +2129,19 @@ def _wake_satisfied(ctx, selected, snapshot):
                     writer(resource.number, why=ctx.why)
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
-    if callable(checker):
-        return True, bool(checker(condition, selected))
     if state is None:
         try:
             state_path = ctx.pc.state_path(selected["number"])
             state = json.loads(state_path.read_text()) if state_path.exists() else {}
         except (OSError, ValueError):
             return True, False
+    if mismatch := claim_status_mismatch(
+        snapshot, state, selected["number"], getattr(ctx.pc, "FLOW", None)
+    ):
+        ctx.why = mismatch
+        return True, False
+    if callable(checker):
+        return True, bool(checker(condition, selected))
     status = state.get("status")
     if snapshot.record.resource.kind.value == "pr":
         wakes = _machine_park_wakes(ctx, selected, snapshot, state)
@@ -2370,6 +2404,19 @@ def shared_select(ctx, args):
     if status == "stale":
         return "stale"
     skip_candidate = status == "unavailable"
+    if snapshot is not None and _claim_lifecycle(snapshot) == "waiting":
+        try:
+            saved_path = ctx.pc.state_path(number)
+            saved_state = json.loads(saved_path.read_text()) if saved_path.exists() else {}
+        except (AttributeError, OSError, ValueError):
+            saved_state = {}
+        if mismatch := claim_status_mismatch(
+            snapshot, saved_state, number, getattr(ctx.pc, "FLOW", None)
+        ):
+            ctx.why = mismatch
+            if selected.get("requested") or ctx.external_entry == "resume":
+                return "build_disabled"
+            skip_candidate = True
     if (
         status == "ready"
         and snapshot is not None
