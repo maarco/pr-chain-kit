@@ -82,6 +82,14 @@ class LineTests(Case):
         self.note("pr", 7, place_log.TAKEN_OVER, "the earlier run stopped sending signs of life")
         self.assertIn("places 1 of 2", self.lines()[-1])
 
+    def test_no_limit_survives_a_release(self):
+        import place_log
+        self.note("pr", 7, place_log.TOOK, "a run started work on it",
+                  report={"limit": float("inf"), "holders": [("pr", 7, "being worked on")]})
+        self.note("pr", 7, place_log.GAVE_BACK, "the run finished")
+        self.assertIn("places 1 of no limit", self.lines()[0])
+        self.assertIn("places 0 of no limit", self.lines()[1])
+
 
 class Store:
     def __init__(self, slots):
