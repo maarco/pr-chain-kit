@@ -19,4 +19,7 @@ with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
                          SCRATCH_HOME="/scratch", PY="python3", SRC="/wt")
     assert "{{RUFF_GATE}}" not in rendered
     assert "chain/ruff_gate.py" in rendered
+    stack_broken = next(line for line in rendered.splitlines() if line.startswith("| `STACK-BROKEN`"))
+    assert "The shooter reports a screenshot still loading after its 60-second wait for every PR kind" in stack_broken
+    assert "For Kind B use the proof (2b) instead; other broken-stack cases do not stop it." in stack_broken
 print("UI prompt field guide: PASS")
