@@ -291,7 +291,7 @@ docs = "documentation"
 
 The ledger records `stage=steward` and `role=steward`; issue entries appear in the issue timeline even before an issue build.
 
-For `resume`, `--count N` limits the number of eligible PRs resumed per pass. `--count 0` skips resume work.
+`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
