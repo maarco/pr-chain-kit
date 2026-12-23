@@ -282,6 +282,11 @@ class ChangedValuesReachTheCode(unittest.TestCase):
                 pc.main()
             return sorted(started)
 
+    def test_fold_timeout_floor_without_custom_merge_checks(self):
+        with (patch.dict(config.CFG.tuning, {"fold_timeout_floor_seconds": 1200}),
+              patch.object(pc.CFG, "merge_checks", [])):
+            self.assertEqual(pc.fold_timeout(), 1200)
+
     def test_resume_count(self):
         with patch.dict(config.CFG.tuning, {"resume_prs_per_pass": 2}):
             self.assertEqual(self.resumed("resume"), [12, 13])
