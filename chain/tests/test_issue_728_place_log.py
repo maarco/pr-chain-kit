@@ -18,8 +18,8 @@ loader = importlib.machinery.SourceFileLoader("issue728_chain", str(ROOT / "bin/
 pc_module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc_module)
 
-import shared_steps  # noqa: E402
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind  # noqa: E402
+import shared_steps
+from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 NS = types.SimpleNamespace
 
@@ -32,9 +32,9 @@ class Case(unittest.TestCase):
         self.logs = []
 
     def pc(self, **extra):
-        values = dict(WORK=self.work, DRY=False, LIM={"prs_at_once": 2}, log=self.logs.append,
-                      set_shared_owner=lambda owner: None, set_state=lambda *a, **k: None,
-                      issue_set=lambda *a, **k: None, ledger=lambda **k: None, RETRYABLE=())
+        values = {"WORK": self.work, "DRY": False, "LIM": {"prs_at_once": 2}, "log": self.logs.append,
+                  "set_shared_owner": lambda owner: None, "set_state": lambda *a, **k: None,
+                  "issue_set": lambda *a, **k: None, "ledger": lambda **k: None, "RETRYABLE": ()}
         values.update(extra)
         return NS(**values)
 
