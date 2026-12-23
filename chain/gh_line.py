@@ -162,6 +162,18 @@ def _alive(pid) -> bool:
     return True
 
 
+_TABLES = (
+    ("CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY, pid INT, resource TEXT, caller TEXT, points INT, quota INT, "
+     "wrote INT, content INT, started REAL, until REAL, ended REAL, waited REAL, refused INT DEFAULT 0)"),
+    "CREATE INDEX IF NOT EXISTS calls_started ON calls(started)",
+    "CREATE INDEX IF NOT EXISTS calls_running ON calls(pid) WHERE ended IS NULL",
+    ("CREATE TABLE IF NOT EXISTS waiting(id INTEGER PRIMARY KEY AUTOINCREMENT, call_rank INT, wrote INT, content INT, "
+     "since REAL, seen REAL, ready_at REAL)"),
+    "CREATE TABLE IF NOT EXISTS free(at REAL, seconds REAL)",
+    "PRAGMA user_version = 1",  # the last one: a file that says 1 has them all
+)
+
+
 class Line:
     """The line of one account on this host."""
 
@@ -183,19 +195,30 @@ class Line:
         db = sqlite3.connect(self.path, timeout=setting("gh_lock_seconds"), isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=NORMAL")
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'waiting'").fetchone():
-                db.execute("PRAGMA journal_mode=WAL")
-                db.execute("CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY, pid INT, resource TEXT, caller TEXT, "
-                           "points INT, quota INT, wrote INT, content INT, started REAL, until REAL, ended REAL, waited REAL, refused INT DEFAULT 0)")
-                db.execute("CREATE INDEX IF NOT EXISTS calls_started ON calls(started)")
-                db.execute("CREATE TABLE IF NOT EXISTS waiting(id INTEGER PRIMARY KEY AUTOINCREMENT, call_rank INT, "
-                           "wrote INT, content INT, since REAL, seen REAL, ready_at REAL)")
-                db.execute("CREATE TABLE IF NOT EXISTS free(at REAL, seconds REAL)")
+            if not db.execute("PRAGMA user_version").fetchone()[0]:
+                self._make(db)
         except BaseException:
             db.close()
             raise
         self._db = db
         return db
+
+    @staticmethod
+    def _make(db):
+        """The tables, made by whoever comes first while the others wait. All in one step: nobody ever meets half of them."""
+        last = time.monotonic() + setting("gh_lock_seconds")
+        while True:
+            try:
+                db.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:  # SQLite does not wait when two programs change this at the same moment
+                if exc.sqlite_errorcode & 255 != sqlite3.SQLITE_BUSY or time.monotonic() > last:
+                    raise
+                time.sleep(setting("gh_poll_seconds"))
+        db.execute("BEGIN IMMEDIATE")
+        for statement in _TABLES:
+            db.execute(statement)
+        db.execute("COMMIT")
 
     def _do(self, work):
         """work(db) inside one write transaction."""
