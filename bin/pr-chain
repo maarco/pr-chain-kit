@@ -7268,8 +7268,9 @@ def _batch_step_body(a):
         if seed:
             batch_forget_fix(n)
         try:
-            rows.append((n, run_chain(n, a, seed=seed, entry="resume") if seed
-                         else run_chain(n, a, entry="resume")))
+            resume_context = {"resume_candidates": [(n, ready[n])]}
+            rows.append((n, run_chain(n, a, seed=seed, entry="resume", context=resume_context) if seed
+                         else run_chain(n, a, entry="resume", context=resume_context)))
         except RuntimeError as e:
             rows.append((n, die(n, "ERROR", str(e)[:200])))
     return rows
