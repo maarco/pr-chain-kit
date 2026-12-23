@@ -759,6 +759,20 @@ with section("issue 734: merge refusal identifies an unresolved thread"):
     check("issue 734: refusal names the PR, path, line, and author",
           all(value in refusal for value in ("PR #1", "f1.py:1", "@scanner[bot]")), True)
 
+with section("issue 734: only an active matching branch rule enables thread handling"):
+    w = World()
+    saved_sh = pc.sh
+
+    def branch_rules(*args, **kwargs):
+        active = [{"type": "pull_request", "parameters": {"required_review_thread_resolution": True}}]
+        return ok_proc(json.dumps(active if args[2].endswith("/branches/main") else []))
+
+    pc.sh = branch_rules
+    check("issue 734: required conversation resolution is read from active branch rules",
+          (pc.conversation_resolution_required("main"), pc.conversation_resolution_required("release/next")),
+          (True, False))
+    pc.sh = saved_sh
+
 with section("withdrawn approval, dry run"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
     pc.batch_step(ARGS)
