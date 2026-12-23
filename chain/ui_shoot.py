@@ -19,10 +19,11 @@ SIZES = {"desktop": (1440, 900), "tablet": (820, 1180), "phone": (390, 844)}
 LOADING_GONE = r"""() => {
     const visible = (element) => {
         if (!element) return false;
+        const visibility = getComputedStyle(element).visibility;
+        if (visibility === "hidden" || visibility === "collapse") return false;
         for (let node = element; node; node = node.parentElement) {
             const style = getComputedStyle(node);
-            if (style.display === "none" || style.visibility === "hidden" ||
-                style.visibility === "collapse" || Number(style.opacity) === 0) return false;
+            if (style.display === "none" || Number(style.opacity) === 0) return false;
         }
         const rect = element.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
