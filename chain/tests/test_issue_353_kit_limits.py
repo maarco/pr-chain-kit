@@ -28,8 +28,6 @@ SHA = "a" * 40
 os.environ.update(PR_CHAIN_STATE_DIR=STATE, GH_TOKEN=TOKEN, PR_CHAIN_CONFIG=fixture_config.path())  # no [tools] gh in the test settings: every child resolves gh from the PATH set below
 sys.path.insert(0, str(ROOT / "chain"))
 import github
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import fixture_config
 fixture_config.no_line()  # a block is answered at once here, not waited out (#731)
 import merge_flow
 import permissions
