@@ -1436,6 +1436,20 @@ class SharedAuthority:
                                     started=False, result=safe_result)
         raise ClaimConflict("claim changed repeatedly while finishing effect")
 
+    @_serialize_resources("snapshot")
+    def drop_effect(self, snapshot: ClaimSnapshot, operation_id: str, *, unchanged: bool = False) -> bool:
+        """Forget a write the provider does not have. ``unchanged``: only while the claim is still exactly ``snapshot``."""
+        for _ in range(self._max_state_retries):
+            current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+            pending = current.record.pending_effect
+            if (pending is None or pending.get("operation_id") != operation_id
+                    or (unchanged and current.oid != snapshot.oid)):
+                return False
+            if self._commit_one(current, replace(current.record, pending_effect=None,
+                                                 operation_id=f"{operation_id}:dropped")):
+                return True
+        raise ClaimConflict("claim changed repeatedly while dropping effect")
+
     @_serialize_resources("resource")
     def guarded_update_refs(
         self,

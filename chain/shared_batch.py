@@ -98,6 +98,16 @@ class _BatchAuthority:
                 return
         raise ClaimConflict("batch members changed repeatedly while recording completion")
 
+    def drop_effect(self, snapshot, operation_id):
+        """Forget a write the provider does not have, while every member is still exactly as given."""
+        with self.serialize_operation(snapshot):
+            members = self._read_members()
+            if any(now.oid != given.oid or (now.record.pending_effect or {}).get("operation_id") != operation_id
+                   for now, given in zip(members, self.members, strict=True)):
+                return False
+            return self._update(members, [replace(m.record, pending_effect=None, operation_id=operation_id + ":dropped")
+                                          for m in members])
+
     def update_branch(self, ref, expected_oid, new_oid, *, operation_id):
         with self.serialize_operation():
             return self._update_branch_locked(ref, expected_oid, new_oid, operation_id=operation_id)
