@@ -10,6 +10,8 @@ Read first, in this order (read each once):
 ## Verdict to fix (from the reviewer, pinned head {{HEAD}})
 {{VERDICT}}
 
+{{CI_EVIDENCE}}
+
 Evidence that came with this verdict (screenshots in `shots/`, the reviewer's probes in `probes/`, CI lines): {{VERDICT_DIR}}
 A finding that names a `.png` is a UI finding: open that file with your image reader and look at it before you touch code.
 

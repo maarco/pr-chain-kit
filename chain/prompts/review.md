@@ -8,6 +8,7 @@ tells you to, and only after the verdict is written.
 Pinned head: {{HEAD}}
 Current base branch {{BASE_BRANCH}}: {{MAIN}}
 Worktree, detached at the head: {{WT}}
+{{CI_EVIDENCE}}
 PR text: {{DIR}}/pr.md    Linked issues: {{DIR}}/issues.md
 Your scratch folder for probes and notes: {{DIR}}/probes (create it; never put a probe inside the worktree)
 {{EXTRA}}

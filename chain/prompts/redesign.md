@@ -23,6 +23,8 @@ Read first, in this order (read each once):
 ## Verdict to fix (from the reviewer, pinned head {{HEAD}})
 {{VERDICT}}
 
+{{CI_EVIDENCE}}
+
 ## Merge state of your worktree
 {{MERGE_STATE}}
 
