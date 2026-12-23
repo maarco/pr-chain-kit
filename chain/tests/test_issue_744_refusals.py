@@ -3,9 +3,8 @@ sentence that says why and what to do instead. What an agent sends is never trus
 import json
 import unittest
 
-from fake_github_rest import REPO, FakeGitHub, Host
-
 import gh_line
+from fake_github_rest import REPO, FakeGitHub, Host
 
 
 class Refusals(unittest.TestCase):

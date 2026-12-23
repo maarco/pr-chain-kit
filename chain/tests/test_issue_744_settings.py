@@ -1,9 +1,8 @@
 """#744: the [gateway] settings. They say who may ask for what, which says nothing about a checkpoint."""
 import unittest
 
-import fake_github_rest  # noqa: F401 - puts chain/ on the path
-
 import config
+import fake_github_rest  # noqa: F401 - puts chain/ on the path
 from shared_steps import checkpoint_config_version
 
 

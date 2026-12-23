@@ -252,6 +252,7 @@ pr-chain permissions          # check the GitHub credential's permissions on the
 pr-chain clean 970            # remove leftover worktrees (never --force)
 pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
 pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
+pr-chain gateway status       # GitHub for agents; also install, start, stop and uninstall (see GitHub for agents)
 pr-chain path                 # where the kit's own files live
 ```
 
@@ -446,6 +447,8 @@ is missing from this page or the README.
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
+| `[gateway]` | `repos` | `[]` | repositories agents may reach through `pr-chain gateway`, as `owner/name`, besides `[repo]` `slug` (see GitHub for agents) |
+| `[gateway]` | `labels` | `[]` | labels agents may set, besides the ones in `[labels]` `blocked`, which only hold work back. The `human_approved` label is refused |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
@@ -806,3 +809,45 @@ gh_wait_max_seconds = 3600
 | `gh_block_min_seconds` | 60 | 0.1 to 3600 | seconds | shortest pause after GitHub says stop |
 | `gh_block_first_seconds` | 60 | 0.1 to 3600 | seconds | first pause when GitHub names no time; it doubles |
 | `gh_block_max_seconds` | 900 | 0.1 to 86400 | seconds | longest such pause |
+
+## GitHub for agents
+
+`pr-chain gateway` lets agents use GitHub without a token (#744). One service per computer holds the token. An MCP server
+hands each call of an agent to it. Every call waits in the line above and shows in `pr-chain status` under the agent's name.
+
+```bash
+pr-chain gateway install      # once: makes the MCP server's own environment and prints the lines an agent needs
+pr-chain gateway start        # starts the service with this shell's settings and gh login; needed again after a restart
+pr-chain gateway status       # whether it runs, its repositories, and the labels agents may set
+pr-chain gateway stop         # calls that are out get their answer, calls in line are dropped
+pr-chain gateway uninstall    # stops the service and removes all it made
+```
+
+**Set up an agent:** put the printed lines in its MCP configuration (Claude Code or Codex) and replace `NAME` with a name of
+its own. For an agent that works on one pull request, add `"--only", "747"` to the arguments: it can then write nowhere else.
+
+| An agent can | Tool |
+|---|---|
+| Read issues, pull requests, comments, checks and changed files | `list_issues`, `read_issue`, `read_comments`, `list_pull_requests`, `read_pull_request`, `read_review_comments`, `read_checks`, `read_changed_files` |
+| Write a comment. It is marked as an agent's, so the chain never takes it for a person's word | `add_comment` |
+| Set a label from `[labels]` `blocked` or `[gateway]` `labels` | `add_label` |
+
+Everything else is refused with the reason and what to do instead: merging, approving, closing, deleting, pushing, settings,
+secrets, workflows, releases, and every repository that is not configured.
+
+```toml
+[gateway]
+repos = ["owner/second-repo"]
+labels = ["bug"]
+```
+
+- **Choose labels with care:** a workflow in your repository may merge or deploy when a label is set.
+- **After a change of the settings or an update of the kit:** `stop`, then `start`. `status` says when `install` is needed again.
+- **When the service is down,** an agent gets an error that names the start command. The kit's own calls do not use the
+  service, so they go on.
+- **Waiting:** a call waits its turn like every other one, up to `gh_wait_max_seconds`. If the agent's client gives up first, a
+  comment or label that is still in line is not sent. Codex gives up after a minute, so the printed lines set a longer time.
+- **What it protects:** only you can open the socket, and the token is in no answer, error or log. An agent that runs as you
+  without a sandbox can still read your `gh` login, and its name and `--only` are what its configuration says, not a proof.
+- **The log,** `gateway/log` in the state folder (`~/.local/state/pr-chain`), has one line per call: who, what, how it ended,
+  how long it took. It never has the contents.

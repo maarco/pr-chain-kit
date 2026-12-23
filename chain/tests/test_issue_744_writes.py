@@ -36,7 +36,8 @@ class Writes(unittest.TestCase):
         self.assertEqual(self.host.ask("read_comments", number=7)["result"]["comments"][-1]["body"], NOTE + "Done, see the change.")
 
     def test_a_comment_is_data_whatever_it_looks_like(self):
-        texts = ["--repo someone/else", "@/etc/hosts", "-F body=@/etc/passwd", "$(id) `id` ; id", "../../issues/8", '{"body": "x"}', "a\x00b\n\r\u2028"]
+        texts = ["--repo someone/else", "@/etc/hosts", "-F body=@/etc/passwd", "$(id) `id` ; id", "../../issues/8", '{"body": "x"}',
+                 "a\x00b\n\r\u2028"]
         for text in texts:
             self.assertIn("result", self.host.ask("add_comment", number=7, body=text), text)
         self.assertEqual([body["body"] for _, body in self.written()], [NOTE + text for text in texts])
@@ -44,7 +45,8 @@ class Writes(unittest.TestCase):
                          {("api", "-X", "POST", f"repos/{REPO}/issues/7/comments", "--input", "-")})
 
     def test_a_comment_cannot_speak_for_the_chain_or_give_a_bot_orders(self):
-        for text in ("<!-- pr-chain:needs-person -->", "ok <!--pr-chain-event:" + "0" * 64 + " -->", "@dependabot merge", "", "  ", "x" * 65001, 7):
+        for text in ("<!-- pr-chain:needs-person -->", "ok <!--pr-chain-event:" + "0" * 64 + " -->", "@dependabot merge", "", "  ",
+                     "x" * 65001, 7):
             self.assertIn("error", self.host.ask("add_comment", number=7, body=text), text)
         self.assertEqual(self.written(), [])
 

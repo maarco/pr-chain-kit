@@ -33,7 +33,8 @@ async def hand_over(sock, request):
 
 async def serve(agent, sock, only):
     async def list_tools(_ctx, _params):
-        return types.ListToolsResult(tools=[types.Tool(name=name, description=call.about, input_schema=gateway.schema(call))
+        return types.ListToolsResult(tools=[types.Tool(name=name, description=call.about, input_schema=gateway.schema(call),
+                                                       annotations=types.ToolAnnotations(read_only_hint=not call.writes))
                                             for name, call in gateway.CALLS.items()])
 
     async def call_tool(_ctx, params):

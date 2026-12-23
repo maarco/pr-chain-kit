@@ -205,9 +205,9 @@ def checked(name, call, given, served):
         args[arg] = given.get(arg, rule.get("default"))
         if not _fits(args[arg], rule):
             raise Refused(f"{name}: {arg} must be {_in_words(rule)}.")
-    if args.get("label", None) not in (None, *served.labels):
-        raise Refused(f"Refused: an agent may not set the label {args['label']!r} here. It may set: {', '.join(served.labels) or 'none'}. "
-                      "A person allows one with `labels` under [gateway] in the settings.")
+    if "label" in args and args["label"] not in served.labels:
+        raise Refused(f"Refused: an agent may not set the label {args['label']!r} here. It may set: "
+                      f"{', '.join(served.labels) or 'none'}. A person allows one with `labels` under [gateway] in the settings.")
     return repo, args
 
 
@@ -248,18 +248,16 @@ class _Handler(socketserver.StreamRequestHandler):
         line = self.rfile.readline(MOST_BYTES + 1)
         if not line:
             return
-        began, request = time.monotonic(), {}
-        try:
+        began, request = time.monotonic(), None
+        with suppress(ValueError, RecursionError):
             request = json.loads(line)
-            if not isinstance(request, dict):
-                raise ValueError("not an object")
-        except (ValueError, RecursionError):
+        if not isinstance(request, dict):
             request, answer, end = {}, {"error": "The request is not one JSON object on one line of at most 1 MB."}, "not a request"
+        elif request.get("service") == "status":
+            return self.reply(self.server.about())
         else:
-            if request.get("service") == "status":
-                return self.reply(self.server.about())
             with self.server.at_work():
-                answer, end = self.answer(request)
+                answer, end = ({}, "the agent hung up") if self.gone() else self.answer(request)
         log(f"agent {str(request.get('agent'))[:40]!r} {str(request.get('tool'))[:40]!r}: {end}, {time.monotonic() - began:.1f} s")
         self.reply(answer)
 
@@ -276,6 +274,8 @@ class _Handler(socketserver.StreamRequestHandler):
 
     def answer(self, request):
         """(what the agent gets, what the log says)."""
+        look = " It may have been carried out all the same: read the issue before you send it again." \
+            if request.get("tool") in ("add_comment", "add_label") else ""
         try:
             return {"result": carry_out(request, self.server.served, self.gone)}, "done"
         except Refused as no:
@@ -287,11 +287,10 @@ class _Handler(socketserver.StreamRequestHandler):
             return {"error": "GitHub has no such issue or pull request in this repository."}, "not found"
         except github.GitHubError as exc:
             text = str(exc).replace(github.gh_bin(), "gh")
-            unknown = CALLS[request["tool"]].writes and not isinstance(exc, github.NotCarriedOut) and "(HTTP " not in text
-            return {"error": text + (" It may have been carried out all the same: read the issue before you send it again."
-                                     if unknown else "")}, "GitHub error"
+            known = isinstance(exc, github.NotCarriedOut) or re.search(r"\(HTTP 4\d\d\)", text)  # GitHub refused it, or never got it
+            return {"error": text if known else text + look}, "GitHub error"
         except Exception as exc:  # noqa: BLE001 - one call that fails must not take the others down
-            return {"error": "The gateway failed on this call. A person finds the reason in its log."}, f"failed: {exc!r}"
+            return {"error": "The gateway failed on this call. A person finds the reason in its log." + look}, f"failed: {exc!r}"
 
 
 class Service(socketserver.ThreadingUnixStreamServer):
@@ -437,7 +436,8 @@ def status(folder):
 
 
 def stop(folder):
-    pid = running(folder)
+    while (pid := running(folder)) == 0:  # just starting: it says who it is in a moment
+        time.sleep(0.05)
     if pid:
         os.kill(pid, signal.SIGTERM)
         end = time.monotonic() + SECONDS_TO_END + 5

@@ -51,7 +51,7 @@ class Install(unittest.TestCase):
         self.assertEqual(claude["args"][-4:], ["--agent", "NAME", "--socket", str(self.host.sock)])
         self.assertNotIn("ghp_", done.stdout)
 
-        again = self.host.gateway("install", PIP_NO_INDEX="1", PIP_FIND_LINKS="/nowhere")  # nothing to fetch: only the lines
+        again = self.host.gateway("install", PIP_NO_INDEX="1", PIP_FIND_LINKS="/nowhere")  # nothing to fetch any more
         self.assertEqual((again.returncode, claude["command"] in again.stdout), (0, True), again.stderr)
         self.assertEqual(self.host.gateway("start").returncode, 0)
         self.assertNotIn("gateway install", self.host.gateway("status").stdout)

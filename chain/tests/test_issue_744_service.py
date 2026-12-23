@@ -36,7 +36,7 @@ class ServiceLife(unittest.TestCase):
         self.assertEqual(self.pid(), first)
         up = self.host.gateway("status")
         self.assertEqual(up.returncode, 0)
-        for text in (f"pid {first}", REPO, "status/blocked", str(self.host.sock), "pr-chain gateway install"):  # no environment for agents yet
+        for text in (f"pid {first}", REPO, "status/blocked", str(self.host.sock), "pr-chain gateway install"):  # not installed yet
             self.assertIn(text, up.stdout)
         self.assertEqual(stat.S_IMODE((self.host.sock.parent / "log").stat().st_mode), 0o600)
         self.assertEqual(self.host.gateway("stop").returncode, 0)
@@ -67,7 +67,7 @@ class ServiceLife(unittest.TestCase):
     def test_a_read_nobody_waits_for_any_more_is_not_sent(self):
         self.started()
         self.github.work = 0.5
-        crowd = [self.host.connect({"agent": "a", "tool": "read_issue", "args": {"number": 7}}) for _ in range(80)]
+        crowd = [self.host.connect({"agent": "a", "tool": "read_issue", "args": {"number": 100 + i}}) for i in range(80)]
         for s in crowd:
             s.close()
         self.assertEqual(self.host.gateway("stop").returncode, 0)

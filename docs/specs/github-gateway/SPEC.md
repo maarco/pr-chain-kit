@@ -1,6 +1,6 @@
 # One GitHub gateway: every call measured, paced and never lost
 
-Status, 2026-12-23: steps 1 and 2 are built, the rest is planned. Builds on `docs/specs/353-github-client.md` (the guard) and answers #353 and #729.
+Status, 2026-12-23: steps 1, 2 and 4 are built, the rest is planned. Builds on `docs/specs/353-github-client.md` (the guard) and answers #353 and #729.
 
 ## The cause
 
@@ -79,9 +79,13 @@ GitHub has no official Python SDK; its official ones are JavaScript, Ruby, .NET 
 Nothing ready-made paces one account across processes. The proxies found cache answers or spread calls over several
 tokens. So the line itself is our code; the client and the MCP server are not.
 
-Decision: githubkit with our line plugged in as its throttler, and the official MCP SDK. Both go only into the gateway
-service's own environment. The kit's updater unpacks an archive and never runs pip, so a dependency in `pyproject.toml`
-would be missing on the chain host. Steps 1 and 2 need none.
+Decision: the official MCP SDK, in an environment of its own. The kit's updater unpacks an archive and never runs pip, so a
+dependency in `pyproject.toml` would be missing on the chain host.
+
+githubkit was planned as the service's client and is not used (decided in step 4). `github.run()` and `Client` already cover
+all the service needs: the turn in the line, the pause and the second try after a refusal, the shared ETag cache, and the
+name of the caller. githubkit would be a second path to GitHub with its own idea of a limit, and the service would depend on
+packages. Without it the service runs on the kit's own Python, and only the MCP server needs the environment.
 
 ## Design
 
@@ -94,6 +98,11 @@ are on disk and not in a service's memory, a crash loses nothing and there is no
 1. `github.run()` for the kit's own code (step 1);
 2. a `gh` stand-in, first on PATH, for people, scripts, scheduled jobs and skills (step 3);
 3. the gateway service on a Unix socket, for callers that must not hold a token: the MCP server for agents (step 4).
+
+**The service and the MCP server** (step 4) are two programs. The service (`chain/gateway.py`) holds the token, knows the list
+of allowed calls and checks everything. The MCP server (`chain/gateway_mcp.py`) is started by the agent, has no token and
+decides nothing, because an agent can also talk to the socket itself. The service tells `github.run()` for whom it calls, so
+the line and `pr-chain status` count the call under that agent.
 
 Rejected:
 - *A service that holds queue and budget in memory.* When it is down, every call stops or goes around it.
@@ -132,11 +141,24 @@ address of what it made, it is not sent again. After `gh_wait_max_seconds` the c
 | Restart of host or loop | The file is still there, and so are the counts |
 | A call waits longer than a claim lives (45 minutes) | The claim is renewed through git in its own thread, which does not wait in line. The note that thread posts gives up after `gh_heartbeat_wait_max_seconds` |
 | The service is down (steps 3 and 4) | Agents get an error that says so. The kit's own calls go on through the line |
+| An agent gives up while its call is in line | A comment or label is not sent when its turn comes |
+| A write went out and its answer is lost | The agent is told that it may have been carried out, and to look before it sends it again |
+| The packages of the MCP server are missing or do not install | `install` says why and leaves nothing half made. The kit never imports them |
 
 **Security.** The socket is local and readable by its owner only. The token stays in the service; an agent gets answers,
 never the token. Through it an agent cannot merge, approve, close, delete, change settings, secrets, workflows or
-releases, or reach a repository that is not configured. Its writes are limited to comments and labels on its own pull
-request.
+releases, or reach a repository that is not configured. The list of calls is default deny. Its writes are limited to comments
+and labels, and to its own pull request when its MCP configuration names one (`--only`).
+
+- A label can start a merge or a deployment, so the allowed labels are a list too: the ones that hold work back, and what the
+  settings add. The label for a person's approval can never be on it.
+- A comment goes out under the operator's account. It carries the mark of an agent's note, so the chain never takes it for a
+  person's word, and it cannot hold the chain's own marks.
+- What an agent sends reaches `gh` on its standard input, or as a number and a configured name in a path. It can never become
+  a flag, a path or the name of a file.
+- Limit: an agent's name and `--only` come from its configuration, which it may be able to change. An agent that runs as the
+  operator without a sandbox can also read the operator's own `gh` login. The gateway is the only way in for an agent that has
+  no token, not a wall around one that has.
 
 ## Who calls GitHub, and how each gets behind the gateway
 
@@ -210,8 +232,9 @@ Each is one pull request that works alone.
    change, counted by a fake GitHub.
 3. **The `gh` stand-in** with `pr-chain gateway install`, the bypass check, and the updater behind the line. Test: a
    hand-typed `gh` waits its turn; a call around the line is reported.
-4. **The gateway service and MCP server**, in their own environment, with the list of allowed calls. Test: an official
-   MCP client reads and comments; a merge is refused; the token appears in no answer.
+4. **The gateway service and MCP server** with the list of allowed calls (#744): `pr-chain gateway`. Only the MCP server has an
+   environment of its own. Test: an official MCP client reads and comments; a merge is refused; the token appears in no answer,
+   error or log. Open: the agents the kit starts do not get the MCP server yet; their sandbox has to let the socket through.
 5. **One line for both computers.** The second host sends its calls through the first over SSH and falls back to its fixed
    share. Test: two hosts, one account, no refusal; the link breaks and calls go on.
 6. **A GitHub App for background reads**, with its own quota. The owner has to create it. Test: reads use the app's
