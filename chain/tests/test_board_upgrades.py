@@ -43,6 +43,7 @@ def make_archive(version="0.2.0", *, manifest=None, config_py: str | None = None
         "bin/pr-chain-loop": "#!/bin/sh\n",
         "chain/budgets.py": (ROOT / "chain" / "budgets.py").read_text(encoding="utf-8"),
         "chain/github.py": (ROOT / "chain" / "github.py").read_text(encoding="utf-8"),  # the board reads GitHub through it
+        "chain/gh_line.py": (ROOT / "chain" / "gh_line.py").read_text(encoding="utf-8"),  # github.py needs it
         "chain/atomic.py": (ROOT / "chain" / "atomic.py").read_text(encoding="utf-8"),
         "chain/board/config.html": "board fixture\n",
         "chain/board/wiki.html": "wiki fixture\n",

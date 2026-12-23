@@ -73,6 +73,7 @@ ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
 from screenshot_quality import describe_problems, screenshot_problems  # noqa: E402
 import config  # noqa: E402
+import gh_line  # noqa: E402  the host's line for GitHub calls (#731)
 import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
 import budgets  # noqa: E402
@@ -7188,6 +7189,10 @@ def github_lines():
                 parts.append(f"{r} {d.get('remaining')} of {d['limit']} left")
         if parts:
             out.append(f"GitHub {login}: " + ", ".join(parts))
+        if d := gh_line.Line(login, github.state_dir() / "gh-limit").report():  # who called, how often, how long they waited (#731)
+            out.append(f"GitHub {login} line: {d['running']} running, {d['waiting']} waiting; last hour {d['calls']} calls, "
+                       f"{d['content']} of them writes, longest wait {d['waited']:.0f} s; most: "
+                       + ", ".join(f"{who} {n}" for who, n in d["top"]))
     return out
 
 

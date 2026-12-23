@@ -15,18 +15,17 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import gh_line
 from atomic import write_json_atomic
 
 EX_LIMITED = 75  # EX_TEMPFAIL: GitHub said stop; try again after the block
-SECONDARY_FIRST = 60  # seconds: GitHub asks for at least a minute when it gives no Retry-After
-SECONDARY_MAX = 900
-MIN_BLOCK = 60  # a block never ends sooner than this from when it was set: an early retry extends GitHub's block
 CORRUPT_BLOCK = 60
 LOW_WATER = 0.10
 RESOURCES = ("core", "graphql")
@@ -278,13 +277,15 @@ class Guard:
         self._update(resource, f)
 
     def trip(self, resource, kind, until=None, reason=""):
-        """Start or extend a block. Never shortens one, and never ends sooner than MIN_BLOCK from now."""
+        """Start or extend a block. Never shortens one, and never ends sooner than gh_block_min_seconds from now."""
         out = {}
 
         def f(d, now):
-            strikes = d.get("strikes", 0) + (1 if kind == "secondary" else 0)
-            end = until if until is not None else now + min(SECONDARY_FIRST * 2 ** max(strikes - 1, 0), SECONDARY_MAX)
-            end = max(end, now + MIN_BLOCK, d.get("blocked_until", 0))
+            fresh = d.get("blocked_until", 0) <= now  # calls refused together are one refusal, not one strike each (#731)
+            strikes = d.get("strikes", 0) + (1 if kind == "secondary" and (fresh or not d.get("strikes")) else 0)
+            end = until if until is not None else now + min(
+                gh_line.setting("gh_block_first_seconds") * 2 ** max(strikes - 1, 0), gh_line.setting("gh_block_max_seconds"))
+            end = max(end, now + gh_line.setting("gh_block_min_seconds"), d.get("blocked_until", 0))
             d.update(blocked_until=end, kind=kind, reason=scrub(reason)[-200:], strikes=strikes, tripped=now,
                      limited=d.get("limited", 0) + 1)
             out["until"] = end
@@ -415,27 +416,77 @@ def trip_from_answer(resource, status, headers, text, env=None):
     return out
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
-    """Run `gh <args>`. While the account's budget for this command is blocked, gh is not started: check=True raises
-    Limited, check=False returns a CompletedProcess with return code 75. A limit answer trips the guard and is
-    reported the same way. Other failures: check=True raises GitHubError with a scrubbed message."""
-    argv = [gh_bin(), *map(str, args)]
-    resource = resource_of(args)
-    guard = guard_for(env)
+_MADE = re.compile(r"https://\S+/(?:pull|issues)/\d+")  # a refused command that printed this did its main work already
+
+
+def _pause(guard, resource, call, deadline):
+    """The Limited this call has to wait out, or None. Only a call that may wait also leaves the last part of the hourly
+    quota to callers that go before it."""
     try:
         guard.check(resource)
     except Limited as lim:
-        if check:
-            raise
-        return subprocess.CompletedProcess(argv, EX_LIMITED, "", str(lim))
-    p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
-    status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
-    text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
-    if p.returncode and status != 304 and _limit_answer(status, headers, text):
-        lim = trip_from_answer(resource, status, headers, text, env)
+        return lim
+    now = time.time()
+    if call.rank != gh_line.FIRST and deadline > now:
+        floor = gh_line.setting("gh_normal_quota_floor" if call.rank == gh_line.NORMAL else "gh_background_quota_floor")
+        for r in (resource,) if resource else RESOURCES:
+            d = guard._read(r)
+            if d.get("limit") and d.get("remaining") is not None and d.get("reset", 0) > now \
+                    and d["remaining"] < floor * d["limit"]:
+                return Limited(r, d["reset"], "primary", "hourly quota nearly used")
+    return None
+
+
+def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input):
+    """Wait for a turn, start gh, and do both again after a refusal: (process, status, headers, None) for an answer,
+    (process or None, None, {}, Limited) when the deadline passes first."""
+    while True:
+        p, lim, ticket = None, _pause(guard, resource, call, deadline), None
+        if lim is None:
+            try:
+                ticket = line.take(call, line.clock() + deadline - time.time())
+            except sqlite3.Error as exc:  # never send a call that cannot be counted
+                raise GitHubError(f"the line for GitHub calls cannot be used ({line.path.name}): {exc}") from exc
+            if ticket is None:
+                lim = Limited(resource or "graphql", time.time() + gh_line.setting("gh_minute_seconds"), reason="no room in line")
+            elif _pause(guard, resource, call, deadline):  # GitHub said stop while this call was in line
+                line.give_back(ticket)
+                continue
+        if lim is None:
+            try:
+                p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
+                status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
+                text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
+                if not (p.returncode and status != 304 and _limit_answer(status, headers, text)):
+                    return p, status, headers, None
+                lim = trip_from_answer(resource, status, headers, text, env)
+            finally:  # a refused call keeps its turn until the block is noted, so nobody starts in between
+                line.done(ticket, refused=lim is not None)
+        if lim.until <= deadline and not (p and _MADE.search(p.stdout or "")):
+            time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
+            continue
+        return p, None, {}, lim
+
+
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
+    """Run `gh <args>` when its turn comes (#731). The call waits in the host's line for room under GitHub's limits, waits
+    out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
+    of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
+    check=True raises GitHubError with a scrubbed message."""
+    argv = [gh_bin(), *map(str, args)]
+    resource = resource_of(args)
+    guard = guard_for(env)
+    program = os.path.basename(sys.argv[0] or "python")
+    call = gh_line.describe(args, resource, program, next((a for a in sys.argv[1:2] if a.isalpha()), ""))
+    line, deadline = gh_line.Line(guard.login, guard.root), time.time() + gh_line.patience(program)
+    try:
+        p, status, headers, lim = _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input)
+    finally:
+        line.close()
+    if lim is not None:
         if check:
             raise lim
-        return subprocess.CompletedProcess(argv, EX_LIMITED, p.stdout, str(lim))
+        return subprocess.CompletedProcess(argv, EX_LIMITED, p.stdout if p else "", str(lim))
     cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
     cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
     caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
@@ -549,7 +600,7 @@ class Client:
             if p.returncode == EX_LIMITED:
                 g = guard_for(self.env)
                 g.check("core")  # raises Limited with the block's end
-                raise Limited("core", time.time() + MIN_BLOCK)
+                raise Limited("core", time.time() + gh_line.setting("gh_block_min_seconds"))
             status, headers, body = _parse_include(p.stdout)
             if status == 304 and entry and "body" in entry:
                 entry["fetched"] = time.time()

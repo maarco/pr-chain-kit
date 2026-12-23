@@ -28,6 +28,8 @@ def make(settings: dict | None = None, *, runner: str | None = "host") -> str:
     if settings is None:
         settings = json.loads(Path(__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
     settings = json.loads(json.dumps(settings))
+    if "tuning" not in settings:  # a fake GitHub is not paced, and a block is answered at once (#731)
+        settings["tuning"] = json.loads(Path(__file__).with_name("test-settings.json").read_text(encoding="utf-8"))["tuning"]
     if runner and "type" not in (settings.get("runner") or {}):
         settings["runner"] = {**(settings.get("runner") or {}), "type": runner}
     return str(shared_config.create_manifest(base / "config", ROOT, settings))
@@ -47,3 +49,12 @@ def path() -> str:
     if _PATH is None:
         _PATH = make()
     return _PATH
+
+
+def no_line():
+    """For a test without a configuration: the [tuning] of test-settings.json as gh_line's stock values, so a fake GitHub
+    is not paced and a block is answered at once instead of waited out (#731)."""
+    sys.path.insert(0, str(ROOT / "chain"))
+    import gh_line
+    for name, value in json.loads(Path(__file__).with_name("test-settings.json").read_text())["tuning"].items():
+        gh_line.SETTINGS[name] = (value, *gh_line.SETTINGS[name][1:])

@@ -112,7 +112,7 @@ def environment(server, **tuning):
     settings = json.loads((ROOT / "chain/tests/test-settings.json").read_text())
     settings["tuning"] = {"gh_minute_seconds": MINUTE, "gh_hour_seconds": HOUR, "gh_host_share": 0.8, "gh_parallel": 8,
                           "gh_limit_run_seconds": 90 * MINUTE / 60, "gh_limit_graphql_run_seconds": 60 * MINUTE / 60,
-                          "gh_expected_seconds": 0.05, "gh_write_gap_seconds": 0, "gh_poll_seconds": 0.05,
+                          "gh_expected_seconds": 0.03, "gh_run_seconds_most": 0.03, "gh_write_gap_seconds": 0, "gh_poll_seconds": 0.05,
                           "gh_wait_max_seconds": 120, **tuning}
     return dict(os.environ, HOME=str(home), PATH=f"{gh.parent}{os.pathsep}{os.environ['PATH']}",
                 PR_CHAIN_STATE_DIR=str(home / "state"), PR_CHAIN_CONFIG=fixture_config.make(settings),
@@ -141,13 +141,13 @@ class Storm(unittest.TestCase):
             self.assertEqual((len(writes), len(set(writes)), len(github.done)), (200, 200, 300))  # none lost, none twice
 
     def test_a_refusal_makes_callers_wait_and_then_finish(self):
-        with FakeGitHub(refuse_first=6) as github:
+        with FakeGitHub(refuse_first=8) as github:
             env = environment(github, gh_block_min_seconds=1, gh_block_first_seconds=1, gh_block_max_seconds=2)
             codes = run_loops(env, loops=3, prs=4)
             self.assertEqual(codes, [0] * 36)
             self.assertEqual(sorted(d for d in github.done if d != "read"),
                              sorted(f"loop{i}-{n}-{w}" for i in range(3) for n in range(4) for w in ("comment", "label")))
-            self.assertEqual(len(github.refused), 6)
+            self.assertEqual(len(github.refused), 8)
             first_ok = min(r["at"] for r in github.rows)
             self.assertGreaterEqual(first_ok - github.refused_at[0], 0.9)  # nobody went out during the block
 
@@ -184,7 +184,7 @@ class Line(unittest.TestCase):
         for window, limit in ((60, 80), (3600, 500)):
             most = max(sum(1 for t in sent if start <= t < start + window) for start in sent)
             self.assertLessEqual(most, limit)
-        self.assertLess(sent[-1] - sent[0], 2 * 3600)  # and the line does use the room there is
+        self.assertLess(sent[-1] - sent[0], 1.25 * 3600)  # 191 a host fit in the first hour: the room there is gets used
 
     def test_landing_finds_room_when_background_reads_fill_the_line(self):
         line, taken = self.line(), 0

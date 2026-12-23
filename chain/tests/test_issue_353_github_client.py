@@ -19,6 +19,9 @@ WORK = pathlib.Path(tempfile.mkdtemp(prefix="gh353-work-"))
 os.environ.pop("PR_CHAIN_DRY", None)
 os.environ["GH_TOKEN"] = "ghp_" + "A" * 36  # a fake token: it must never appear on disk
 import github
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import fixture_config
+fixture_config.no_line()  # a block is answered at once here, not waited out (#731)
 
 TOKENS = {"ghp_" + "A" * 36: "chainbot", "ghp_" + "B" * 36: "mergebot"}
 
@@ -272,6 +275,7 @@ fake.subcommand = (1, "GraphQL: You have exceeded a secondary rate limit. Please
 github.run(["pr", "edit", "7", "--add-label", "x"])
 first = github.Guard("chainbot").state()
 assert all(55 < d["blocked_until"] - time.time() <= 61 for d in first.values()), first
+github.Guard("chainbot")._update("graphql", lambda d, now: d.update(blocked_until=now - 1))  # the first pause ended
 github.Guard("chainbot").trip("graphql", "secondary", None, "again")
 assert github.Guard("chainbot").state()["graphql"]["blocked_until"] - time.time() > 110, "no doubling"
 before = github.Guard("chainbot").state()["graphql"]["blocked_until"]

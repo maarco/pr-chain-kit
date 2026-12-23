@@ -1616,7 +1616,8 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         if policy.get("exclude_assigned", True) and issue.get("assignees"):
             continue
         if pc.local_issue_work(n, history, skip_failed=policy.get("skip_previously_blocked_or_failed", True),
-                               respect_cooldown=policy.get("respect_build_error_cooldown", True)):
+                               respect_cooldown=policy.get("respect_build_error_cooldown", True),
+                               issue_updated_at=issue.get("updatedAt")):  # else one GitHub read per old failure (#731)
             continue
         preliminary.append(issue)
 
