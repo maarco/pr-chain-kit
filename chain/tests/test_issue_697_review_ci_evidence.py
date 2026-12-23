@@ -131,6 +131,14 @@ check("review brief includes required checks, job results, and run IDs", has_ci_
 check("fix brief includes required checks, job results, and run IDs", has_ci_evidence(briefs["fix"]))
 check("CI was read for the reviewed head", bool(CHECK_CALLS) and all(call == (HEAD, 0) for call in CHECK_CALLS))
 
+saved_rollup = list(ROLLUP)
+ROLLUP.clear()
+missing = pc.ci_evidence(HEAD)
+check("missing CI jobs are reported as missing required evidence",
+      all(f"`{name}` (required): status `MISSING`, result `NO RESULT`" in missing for name in REQUIRED)
+      and "No CI jobs or commit statuses" in missing)
+ROLLUP.extend(saved_rollup)
+
 if failures:
     raise SystemExit(1)
 print("issue 697 CI brief evidence: ok")
