@@ -3088,6 +3088,18 @@ def shared_pr_reconcile(ctx, args):
     return shared_reconcile(ctx, args)
 
 
+def _saved_issue_reason(ctx, number, status):
+    """Why `build_issue` stopped, as it saved it. finish() writes ctx.why over that reason, and a retry reads it."""
+    work = getattr(ctx.pc, "WORK", None)
+    if work is None:
+        return ""
+    try:
+        state = json.loads((Path(work) / "issues" / str(number) / "STATE.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    return str(state.get("why") or "") if state.get("status") == status else ""
+
+
 def shared_build(ctx, args):
     owner = ctx.shared.owner
     if not ctx.shared.verified or owner is None or owner.kind != "issue":
@@ -3112,7 +3124,8 @@ def shared_build(ctx, args):
         return "closed"
     if result == "BUILD-ERROR":
         ctx.shared.build_error_retry_at = int(time.time()) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
-        ctx.why = "issue review or builder could not start; retry after the cooldown"
+        ctx.why = (_saved_issue_reason(ctx, owner.number, result)
+                   or "issue review or builder could not start; retry after the cooldown")
         return "build_error"
     if isinstance(result, dict) and type(result.get("wait_pr")) is int:
         ctx.shared.preflight_wait_pr = result["wait_pr"]
@@ -3139,7 +3152,7 @@ def shared_build(ctx, args):
         }
         ctx.shared.pr_number = number
         return "pr_opened"
-    ctx.why = str(result or "issue builder did not open a PR")
+    ctx.why = _saved_issue_reason(ctx, owner.number, result) or str(result or "issue builder did not open a PR")
     return "failed"
 
 

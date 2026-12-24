@@ -1,5 +1,5 @@
 """An issue retry is not refused because of the chain's own old branch, and the stop reason survives (#500)."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import json
@@ -23,7 +23,7 @@ os.environ["PR_CHAIN_WT_ROOT"] = str(Path(_tmp.name) / "wt")
 loader = importlib.machinery.SourceFileLoader("pc_500", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps  # noqa: E402
+import shared_steps
 
 BRANCH = "fix/issue-701-example"
 

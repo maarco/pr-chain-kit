@@ -4749,7 +4749,13 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         if retries:
             issue_set(n, reconsiderations=retries)
             if sh("git", "-C", str(CHECKOUT), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
-                return issue_end(n, "BUILD-FAILED", f"local branch {branch} already exists")
+                # An earlier attempt left this branch. Its own commits stay under refs/pr-chain/kept, then the name is free.
+                if sh("git", "-C", str(CHECKOUT), "rev-list", "--count", f"{main}..refs/heads/{branch}").stdout.strip() != "0":
+                    sh("git", "-C", str(CHECKOUT), "update-ref", f"refs/pr-chain/kept/{n}-{int(time.time())}",
+                       f"refs/heads/{branch}", check=True)
+                gone = sh("git", "-C", str(CHECKOUT), "branch", "-D", branch)
+                if gone.returncode:  # git refuses a branch that is open in another folder
+                    return issue_end(n, "BUILD-FAILED", f"local branch {branch} is in use: {gone.stderr.strip()[-160:]}")
         else:
             sh("git", "-C", str(CHECKOUT), "branch", "-D", branch)  # existing first-build behavior
         if remote_branch:
