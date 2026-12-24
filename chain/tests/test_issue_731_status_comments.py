@@ -12,9 +12,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-status-home-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"))
-import github
-import shared_authority
-import shared_visibility
+import github  # noqa: E402
+import shared_authority  # noqa: E402
+import shared_visibility  # noqa: E402
 
 
 class StatusComments(unittest.TestCase):
@@ -80,6 +80,12 @@ class StatusComments(unittest.TestCase):
         self.assertFalse(self.visibility.wrote(body + "\n\nPlease look at this"))
         self.assertFalse(self.visibility.wrote("Please look at this:\n\n" + body))
 
+    def test_a_restarted_process_edits_the_same_run_status_comment(self):
+        self.event("event-1", "starting review at abc123")
+        self.visibility._STATUS.clear()
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 1))
+
     def test_what_a_person_has_to_see_is_a_comment_of_its_own(self):
         """An edit notifies nobody."""
         self.event("event-1", "starting review at abc123", stage="review")
@@ -97,6 +103,7 @@ class StatusComments(unittest.TestCase):
         text = "".join(c["body"] for c in self.comments)
         for part in ("starting review", "heartbeat 1", "heartbeat 2"):
             self.assertEqual(text.count(part), 1, part)
+        self.assertEqual(len(self.comments), 1)
 
     def test_a_status_comment_that_was_deleted_or_is_full_is_followed_by_a_new_one(self):
         self.event("event-1", "starting review at abc123")

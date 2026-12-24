@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "chain"))
 sys.path.insert(0, str(ROOT / "chain" / "tests"))
 HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-home-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"), GH_TOKEN="ghp_" + "A" * 36)
-import fixture_config
+import fixture_config  # noqa: E402
 
 MINUTE, HOUR = 3.0, 180.0
 DOCUMENTED = {"concurrent": 100, "rest": 900, "graphql": 2000, "content_minute": 80, "content_hour": 500}
@@ -416,7 +416,22 @@ class Line(unittest.TestCase):
         self.now += 5
         self.assertIsNotNone(line.ask(self.call("pr", "view", "1"), None)[1])
         report = line.report()
-        self.assertEqual((report["running"], report["calls"], report["content"]), (1, 2, 1))
+        self.assertEqual((report["running"], report["calls"], report["content"]), (2, 2, 1))
+
+    def test_a_dead_caller_keeps_its_slot_until_the_child_call_can_end(self):
+        values = {"gh_parallel": 1, "gh_limit_concurrent": 1, "gh_host_share": 1.0, "gh_normal_part": 1.0}
+        setting = self.gh_line.setting
+        self.gh_line.setting = lambda name: values.get(name, setting(name))
+        self.addCleanup(lambda: setattr(self.gh_line, "setting", setting))
+        line = self.line()
+        call = self.call("pr", "view", "1")
+        ticket = line.ask(call, None)[1]
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        line.set_owner(ticket, gone.pid)
+        self.now += 5
+        _, next_ticket, _ = line.ask(call, None)
+        self.assertIsNone(next_ticket, "the first gh child may still be running in its own session")
 
     def test_a_line_that_cannot_be_written_stops_the_call(self):
         import github
