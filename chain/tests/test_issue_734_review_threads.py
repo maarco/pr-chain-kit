@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(tempfile.mkdtemp(prefix="pr-chain-issue-734-"))
@@ -167,7 +168,35 @@ def test_deleted_line_review_threads_map_to_removing_member():
     print("deleted review lines map to the member that removed them")
 
 
+def test_dry_run_skips_review_thread_processing():
+    calls = []
+    info = {"state": "OPEN", "isCrossRepository": False, "headRefOid": "a" * 40}
+    thread = {"id": "PRRT_dry", "isResolved": False, "path": "src.py", "line": 1,
+              "originalLine": 1, "comments": [{"author": {"login": "scanner[bot]", "__typename": "Bot"}}]}
+    with tempfile.TemporaryDirectory(dir=SCRATCH) as name:
+        work = Path(name) / "work"
+        with patch.multiple(
+            pc, WORK=work, DRY=True,
+            pr_info=lambda _pr: info,
+            branch_head=lambda _info: "a" * 40,
+            conversation_resolution_required=lambda _branch: calls.append("rules") or True,
+            review_threads=lambda _pr: calls.append("threads") or [thread],
+            fix=lambda *_args, **_kwargs: calls.append("fix") or (None, "dry run"),
+            batch_review_thread_member=lambda *_args: 1,
+            batch_end=lambda batch, *_args, **_kwargs: batch,
+        ):
+            direct = pc.review_thread_gate(1, "fix", "dry")
+            batch = pc.batch_review_thread_gate(
+                {"pr": 900, "base": "b" * 40, "commit": "c" * 40, "heads": {"1": "a" * 40}},
+                {"baseRefName": "main"}, {1: "a" * 40}, {1: {"gate_head": "a" * 40}}, [], [], set(), "fix",
+            )
+        assert (direct, batch, calls, work.exists()) == ({"state": "clear"}, None, [], False), (
+            f"dry thread gates did work: direct={direct}, batch={batch}, calls={calls}, work_exists={work.exists()}"
+        )
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
     test_deleted_line_review_threads_map_to_removing_member()
+    test_dry_run_skips_review_thread_processing()
