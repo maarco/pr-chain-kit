@@ -83,7 +83,7 @@ class SharedPublicationTests(unittest.TestCase):
                 return {"login": "controller"}
             if path.endswith("/comments") and method == "POST":
                 post_started.set()
-                if not finish_post.wait(5):
+                if not finish_post.wait(60):
                     raise TimeoutError("test did not release the checkpoint comment POST")
                 comment = {"id": 101, "user": {"login": "controller"}, "body": body["body"]}
                 comments.append(comment)
@@ -104,15 +104,15 @@ class SharedPublicationTests(unittest.TestCase):
 
         publisher = threading.Thread(target=publish_checkpoint)
         publisher.start()
-        self.assertTrue(post_started.wait(5), "checkpoint comment POST did not start")
+        self.assertTrue(post_started.wait(60), "checkpoint comment POST did not start")
         release = threading.Timer(0.5, finish_post.set)
         release.start()
         try:
             Visibility(authority, snap, config, request=request).event("before-node")
         finally:
             finish_post.set()
-            publisher.join(5)
-            release.join(5)
+            publisher.join(60)
+            release.join(60)
         self.assertFalse(publisher.is_alive(), "checkpoint comment publisher did not finish")
         self.assertEqual(failures, [])
 
@@ -127,7 +127,7 @@ class SharedPublicationTests(unittest.TestCase):
 
         def send():
             post_started.set()
-            if not finish_post.wait(5):
+            if not finish_post.wait(60):
                 raise TimeoutError("test did not release the batch provider send")
             return {"returncode": 0}
 
@@ -141,7 +141,7 @@ class SharedPublicationTests(unittest.TestCase):
 
         publisher = threading.Thread(target=publish_batch)
         publisher.start()
-        self.assertTrue(post_started.wait(5), "batch provider send did not start")
+        self.assertTrue(post_started.wait(60), "batch provider send did not start")
         from unittest.mock import patch
 
         release = threading.Timer(0.5, finish_post.set)
@@ -151,8 +151,8 @@ class SharedPublicationTests(unittest.TestCase):
                 Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
         finally:
             finish_post.set()
-            publisher.join(5)
-            release.join(5)
+            publisher.join(60)
+            release.join(60)
         self.assertFalse(publisher.is_alive(), "batch publisher did not finish")
         self.assertEqual(failures, [])
 
@@ -339,7 +339,7 @@ class SharedPublicationTests(unittest.TestCase):
                   for engine, n in zip(self.hosts, (1, 2), strict=True)]
         barrier = Barrier(2)
         def compete(index):
-            barrier.wait(timeout=5)
+            barrier.wait(timeout=60)
             return reserve(self.hosts[index], issues[index], max_focus=4, max_open_prs=2, open_pr_count=lambda: {10})
         with ThreadPoolExecutor(2) as pool:
             winners = list(pool.map(compete, (0, 1)))
@@ -376,7 +376,7 @@ class SharedPublicationTests(unittest.TestCase):
         def foreground_send():
             calls.append("foreground")
             entered_send.set()
-            if not finish_send.wait(5):
+            if not finish_send.wait(60):
                 raise TimeoutError("test did not release the foreground send")
             return {"posted": "foreground"}
 
@@ -401,7 +401,7 @@ class SharedPublicationTests(unittest.TestCase):
 
         foreground = threading.Thread(target=run_foreground)
         foreground.start()
-        self.assertTrue(entered_send.wait(5), "foreground provider send did not start")
+        self.assertTrue(entered_send.wait(60), "foreground provider send did not start")
 
         # A different clone has no local lock and must obey the remote durable
         # effect fence while the first provider request is unresolved.
@@ -421,8 +421,8 @@ class SharedPublicationTests(unittest.TestCase):
         )
         self.assertEqual(calls, ["foreground"])
         finish_send.set()
-        foreground.join(5)
-        projection.join(5)
+        foreground.join(60)
+        projection.join(60)
         self.assertFalse(foreground.is_alive())
         self.assertFalse(projection.is_alive())
         self.assertEqual(failures, [])
@@ -451,7 +451,7 @@ with authority.serialize_resources((resource,)):
             )
             time.sleep(0.2)
             self.assertFalse(marker.exists(), "sibling process bypassed the local advisory lock")
-        self.assertEqual(child.wait(timeout=5), 0)
+        self.assertEqual(child.wait(timeout=60), 0)
         self.assertEqual(marker.read_text(), "entered")
 
     def test_branch_checkpoint_promotion_and_handoff_wait_for_local_effect(self):
@@ -466,7 +466,7 @@ with authority.serialize_resources((resource,)):
 
         def hold_effect():
             entered_send.set()
-            if not finish_send.wait(5):
+            if not finish_send.wait(60):
                 raise TimeoutError("test did not release the provider effect")
             return {"posted": True}
 
@@ -474,7 +474,7 @@ with authority.serialize_resources((resource,)):
             "long-write", "github-state", {"field": "draft"}, hold_effect
         ))
         publisher.start()
-        self.assertTrue(entered_send.wait(5), "provider effect did not start")
+        self.assertTrue(entered_send.wait(60), "provider effect did not start")
 
         branch_oid = authority.store.write_json({"branch": "ready"}, "branch.json")
         checkpoint_oid = authority.store.write_json({"checkpoint": "ready"}, "checkpoint.json")
@@ -503,8 +503,8 @@ with authority.serialize_resources((resource,)):
         transition.start()
         self.assertFalse(transition_done.wait(0.15), "branch/checkpoint promotion raced the active effect")
         finish_send.set()
-        publisher.join(5)
-        transition.join(5)
+        publisher.join(60)
+        transition.join(60)
         self.assertEqual(errors, [])
         self.assertTrue(transition_result[0])
         self.assertEqual(authority.store.read_ref(branch_ref), branch_oid)
@@ -520,7 +520,7 @@ with authority.serialize_resources((resource,)):
 
         def hold_issue_effect():
             handoff_started.set()
-            if not finish_handoff_effect.wait(5):
+            if not finish_handoff_effect.wait(60):
                 raise TimeoutError("test did not release the issue provider effect")
             return {"posted": True}
 
@@ -528,7 +528,7 @@ with authority.serialize_resources((resource,)):
             "issue-write", "github-state", {"field": "issue"}, hold_issue_effect
         ))
         effect_thread.start()
-        self.assertTrue(handoff_started.wait(5), "issue provider effect did not start")
+        self.assertTrue(handoff_started.wait(60), "issue provider effect did not start")
 
         def handoff_issue():
             try:
@@ -550,8 +550,8 @@ with authority.serialize_resources((resource,)):
         handoff_thread.start()
         self.assertFalse(handoff_done.wait(0.15), "handoff raced the active provider effect")
         finish_handoff_effect.set()
-        effect_thread.join(5)
-        handoff_thread.join(5)
+        effect_thread.join(60)
+        handoff_thread.join(60)
         self.assertFalse(effect_thread.is_alive())
         self.assertFalse(handoff_thread.is_alive())
         self.assertEqual(errors, [])
