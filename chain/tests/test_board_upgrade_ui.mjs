@@ -160,7 +160,16 @@ const sandbox = {
     requests.push({ url, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null });
     if (url === '/api/updates') return { ok: true, json: async () => mockUpdates };
     if (url === '/api/updates/upgrade') {
-      mockUpdates = { ...mockUpdates, status: 'draining', active_chains: 2 };
+      mockUpdates = {
+        ...mockUpdates,
+        status: 'draining',
+        active_chains: 2,
+        upgrade_request: { repo_slug: 'org/app', requested_at: Math.floor(Date.now() / 1000) - 600 },
+        loops: [
+          { slug: 'org/app', active_chains: 2 },
+          { slug: 'org/long', active_chains: 4 },
+        ],
+      };
       return { ok: true, json: async () => mockUpdates };
     }
     if (url === '/api/updates/preview') {
@@ -207,6 +216,9 @@ await api.confirmUpgrade();
 assert.ok(requests.some((r) => r.url === '/api/updates/upgrade' && r.method === 'POST'));
 assert.match(banner.innerHTML, /Draining/i);
 assert.match(banner.innerHTML, /2 active chains/i);
+assert.match(banner.innerHTML, /org\/app/i, 'draining banner must name the repository being waited on');
+assert.match(banner.innerHTML, /10 min/i, 'draining banner must show elapsed drain time');
+assert.doesNotMatch(banner.innerHTML, /org\/long/i, 'draining banner must exclude other repositories');
 
 // 2. Breaking release auto-opens migration wizard modal once per session.
 dialog.close();

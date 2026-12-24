@@ -196,10 +196,40 @@ def check_config_check_interval():
     assert config.updates_check_interval_seconds() == 6 * 3600
 
 
+def check_drain_waits_only_for_the_requesting_repo():
+    _, root, cfg = make_managed()
+    original_latest = updates.latest_release
+    original_alive = updates._pid_alive
+    original_identity = updates._process_identity
+    try:
+        updates.latest_release = lambda: ("v0.2.0", make_archive("0.2.0", manifest={
+            "schema_version": 1,
+            "releases": [{"version": "0.2.0", "breaking": False, "summary": "New check mode", "notes": [], "changes": []}],
+        }))
+        updates.check(root, config_path=cfg)
+        updates._pid_alive = lambda pid: pid in (81001, 81002)
+        updates._process_identity = lambda pid: f"test:{pid}"
+        updates.register_loop(root, pid=81001, slug="org/long", release="v0.1.0", active_chains=1)
+        updates.register_loop(root, pid=81002, slug="org/app", release="v0.1.0", active_chains=0)
+
+        req = updates.request_upgrade(root, "v0.2.0", requested_by="board", config_path=cfg)
+        assert req["active_chains"] == 0, req
+        assert updates.is_draining(root, repo_slug="org/long") is None
+        assert updates.is_draining(root, repo_slug="org/app")["repo_slug"] == "org/app"
+        done = updates.complete_upgrade_if_drained(root, config_path=cfg)
+        assert done["state"] == "done" and done["installed_version"] == "v0.2.0", done
+        assert updates.total_active_chains(root) == 1
+    finally:
+        updates.latest_release = original_latest
+        updates._pid_alive = original_alive
+        updates._process_identity = original_identity
+
+
 def main():
     check_config_check_interval()
     check_non_breaking_check_drain_and_activate()
     check_breaking_release_blocks_auto_and_direct_upgrade_until_migrated()
+    check_drain_waits_only_for_the_requesting_repo()
     print("upgrade drain: check-only/multi-loop drain/cancel/breaking-block/activate/board-restart: ok")
 
 
