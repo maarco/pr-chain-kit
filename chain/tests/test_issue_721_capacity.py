@@ -106,6 +106,37 @@ class Issue721CapacityTests(unittest.TestCase):
         current = self.authority.read(holder.record.resource)
         self.assertEqual(current.record.generation, holder.record.generation)
 
+    def test_multiple_returning_claims_overbook_by_at_most_one(self):
+        holders = [self.claim(number) for number in (1, 2)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 2))
+        self.clock.value += 30_001
+        replacements = [self.claim(number) for number in (3, 4)]
+        for replacement in replacements:
+            self.assertTrue(self.reserve(replacement, 2))
+
+        resumed = [
+            self.authority.heartbeat(holder.record.resource, holder.record.generation, holder.record.run_id)
+            for holder in holders
+        ]
+        results = [self.reserve(snapshot, 2) for snapshot in resumed]
+        self.assertEqual(sorted(results), [False, True])
+        for snapshot, accepted in zip(resumed, results):
+            if not accepted:
+                self.authority.release(
+                    snapshot.record.resource,
+                    snapshot.record.generation,
+                    snapshot.record.run_id,
+                    stage="capacity-full",
+                )
+
+        claims = holders + replacements
+        current = [self.authority.read(claim.record.resource).record for claim in claims]
+        active = sum(record.lifecycle.value in {"claimed", "working", "transferring"} for record in current)
+        self.assertLessEqual(active, 3)
+        for claim, record in zip(claims, current):
+            self.assertEqual(record.generation, claim.record.generation)
+
     def test_closed_pull_request_claim_ends_on_the_next_capacity_pass(self):
         closed = self.claim(1)
         self.assertTrue(self.reserve(closed, 1, track_open=True))
