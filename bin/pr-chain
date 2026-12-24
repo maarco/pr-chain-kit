@@ -2838,12 +2838,16 @@ def record_fold_flakes(pr, output):
         body = scrub(f"Merge check on #{pr} failed, then the file passed on rerun.\n\n"
                      f"First: {first}\nRerun: {retry}")
         try:
-            issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
-            existing = next((issue for issue in issues if issue.get("title") == title), None)
-            if existing:
-                result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
-            else:
-                result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
+            import fcntl
+            FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
+            with open(FOLD_LOCKS / "flake-issues.lock", "a") as issue_lock:
+                fcntl.flock(issue_lock, fcntl.LOCK_EX)
+                issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
+                existing = next((issue for issue in issues if issue.get("title") == title), None)
+                if existing:
+                    result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
+                else:
+                    result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
             if result.returncode:
                 log(f"#{pr} could not record fold flake issue: {(result.stderr or result.stdout)[-200:]}")
         except (RuntimeError, ValueError, OSError) as exc:
@@ -2877,10 +2881,8 @@ def fold(pr, info):
     import fcntl
     train = fold_worktree(pr)
     lock = FOLD_LOCKS / f"{pr}.lock"
-    resource_lock = FOLD_LOCKS / "resource.lock"
     FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
-    with open(resource_lock, "a") as resource_lk, open(lock, "a") as lk:
-        fcntl.flock(resource_lk, fcntl.LOCK_EX)
+    with open(lock, "a") as lk:  # this PR's worktree only; fold.py's host check slots limit the checks (#496, #779)
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
