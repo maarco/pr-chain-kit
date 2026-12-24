@@ -1,6 +1,5 @@
-#!/usr/bin/env python3
 """#363: upgrade drains keep the loop's resume pass available."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import os
