@@ -3866,6 +3866,9 @@ def finish(ctx, status, end):
             ctx.pc.issue_set(
                 owner.number, status=status, why=why, shared_generation=owner.generation
             )
+        complete_batch_fix = (getattr(ctx, "external_context", None) or {}).get("batch_fix_complete")
+        if status not in ("CLAIMED", "RECOVERY-RETRY") and callable(complete_batch_fix):
+            complete_batch_fix()
         parked = end.get("group") in ("waiting", "parked")
         if parked and owner.kind == "pr":
             # A live worker checkpoint uses its exact stage worktree. Normal CLI
