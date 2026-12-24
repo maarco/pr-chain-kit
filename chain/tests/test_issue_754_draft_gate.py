@@ -49,12 +49,17 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
 
 
 def land_with_required_draft_dod(
-    tmp_path, after, approve_only=False, fresh_dod_failure=False, pause_seconds=0, fresh_dod_offset=None
+    tmp_path, after, approve_only=False, fresh_dod_failure=False, pause_seconds=0, fresh_dod_offset=None,
+    stale_dod_offset=None,
 ):
+    tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
     head = "a" * 40
     clock_start = time.time()
-    fresh_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + fresh_dod_offset)) if fresh_dod_offset else ""
+    fresh_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + fresh_dod_offset)) if fresh_dod_offset is not None else ""
+    stale_dod_at = time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + (stale_dod_offset if stale_dod_offset is not None else -10))
+    )
     before = {"state": "OPEN", "isDraft": True, "author": {"login": "owner"}, "headRefOid": head,
               "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
               "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
@@ -68,10 +73,10 @@ def land_with_required_draft_dod(
         "else printf '%s\\n' '" + json.dumps(before) + "'; fi; exit 0 ;;\n"
         "esac\n"
         "if [ \"$1\" = api ]; then case \"$2\" in\n"
-        "  *check-runs*) now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
-        "if [ \"$PROBE_FRESH_DOD_FAILURE\" = 1 ]; then "
-        "printf '{\"check_runs\":[{\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}}]}\\n' \"$now\" \"$now\"; "
-        "else printf '{\"check_runs\":[]}\\n'; fi; exit 0 ;;\n"
+        "  *check-runs*) if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_FRESH_DOD_FAILURE\" = 1 ]; then "
+        "now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
+        "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}}]}\\n' \"$now\" \"$now\"; "
+        "else printf '{\"check_runs\":[{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; fi; exit 0 ;;\n"
         "  repos/example/repo/rules/branches/main) printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]' ;;\n"
         "  repos/example/repo/branches/main/protection/required_status_checks) printf '%s\\n' '{\"contexts\":[],\"checks\":[]}' ;;\n"
         "  *) printf '{}\\n' ;; esac; exit 0; fi\n"
@@ -86,6 +91,7 @@ def land_with_required_draft_dod(
         "PROBE_READY": str(tmp_path / "ready"),
         "PROBE_FRESH_DOD_FAILURE": "1" if fresh_dod_failure else "0",
         "PROBE_DOD_COMPLETED_AT": fresh_dod_at,
+        "PROBE_STALE_DOD_COMPLETED_AT": stale_dod_at,
         "PROBE_CLOCK_START": str(clock_start),
         "LAND_PAUSE": str(pause_seconds),
     }
@@ -140,7 +146,7 @@ def test_approve_only_does_not_reject_the_pre_ready_dod_result(tmp_path):
              "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
              "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
                                      "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
-    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True)
+    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True, stale_dod_offset=-2)
     assert result.returncode == 0, result.stdout + result.stderr
     assert ready.exists()
 
@@ -169,6 +175,10 @@ def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path)
     assert ready.exists()
     assert result.returncode != 0, result.stdout + result.stderr
     assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
+    stale, stale_ready = land_with_required_draft_dod(tmp_path, after, stale_dod_offset=-2)
+    assert stale_ready.exists()
+    assert stale.returncode != 0, stale.stdout + stale.stderr
+    assert "dod/ready-for-review still red and not re-run since ready" in stale.stdout + stale.stderr
 
 
 if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
