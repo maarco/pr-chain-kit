@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chain"))
 import config  # noqa: E402
 import github  # the one GitHub client: guard blocks, budgets, scrub (#353)
+import shared_activity  # noqa: E402
 from atomic import write_json_atomic
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 
@@ -384,6 +385,7 @@ def main():
                         slug=CONF.slug,
                         release=UPDATE_RELEASE.name,
                         active_chains=active_now,
+                        pr=sorted({run["number"] for run in shared_activity.live_runs(WORK) if run["kind"] == "pr"}),
                         draining=bool(draining),
                     )
                 except OSError:

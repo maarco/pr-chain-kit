@@ -241,7 +241,10 @@ def default_config_path() -> Path:
     return path
 
 
-def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chains: int, draining: bool = False) -> None:
+def register_loop(
+    root: Path, *, pid: int, slug: str, release: str, active_chains: int, draining: bool = False,
+    pr: list[int] | None = None,
+) -> None:
     """Publish this loop process's active-chain count for shared drain coordination."""
     root = _managed_root(root)
     record = {
@@ -249,6 +252,7 @@ def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chain
         "slug": str(slug or ""),
         "release": str(release or ""),
         "active_chains": max(0, int(active_chains)),
+        "pr": sorted({number for number in (pr or ()) if type(number) is int and number > 0}),
         "draining": bool(draining),
         "updated_at": int(time.time()),
         "process_start_time": _process_identity(int(pid)),

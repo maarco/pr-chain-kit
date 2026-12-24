@@ -133,7 +133,9 @@
         !repoSlug || String(loop.slug || '').toLowerCase() === repoSlug.toLowerCase());
       const waiting = loops.map(loop => {
         const count = Math.max(0, Number(loop.active_chains || 0));
-        return `${loop.slug || repoSlug || 'loop'} (${count} active chain${count === 1 ? '' : 's'})`;
+        const prs = (Array.isArray(loop.pr) ? loop.pr : []).filter(pr => Number.isSafeInteger(pr) && pr > 0);
+        const ids = prs.map(pr => `PR #${pr}`).join(', ');
+        return `${loop.slug || repoSlug || 'loop'} (${ids ? `${ids}; ` : ''}${count} active chain${count === 1 ? '' : 's'})`;
       });
       const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - Number(request.requested_at || Date.now() / 1000)));
       const minutes = Math.floor(elapsed / 60);
