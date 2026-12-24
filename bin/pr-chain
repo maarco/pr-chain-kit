@@ -1027,6 +1027,7 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
         )
         if bot_only:
             resolve_review_thread(source_pr, thread["id"])
+            latest = {thread["id"]: thread for thread in review_threads(source_pr)}
         else:
             human.append(review_thread_description(source_pr, thread, pr if source_pr != pr else None))
     if human:
