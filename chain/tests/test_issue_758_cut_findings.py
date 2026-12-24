@@ -109,6 +109,9 @@ class CutFindings(unittest.TestCase):
         self.assertEqual(text.splitlines()[4:], ["    tests (macos): FAIL chain/tests/test_worker.py",
                                                  "    tests (macos): AssertionError: 1 != 0"])
 
+    def test_work_root_is_scoped_to_each_case(self):
+        self.assertEqual(self.pc.WORK, self.root / "work")
+
 
 if __name__ == "__main__":
     unittest.main()
