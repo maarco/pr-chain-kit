@@ -115,7 +115,8 @@ def is_content(args) -> bool:
 def describe(args, resource, program, command="", seconds=300) -> Call:
     """What a gh command costs and who goes first."""
     a, write = [str(x) for x in args], is_write(args)
-    points = setting("gh_points_write") if write else setting("gh_points_read")
+    free = a[:2] == ["api", "rate_limit"]
+    points = 0 if free else setting("gh_points_write") if write else setting("gh_points_read")
     lookup = setting("gh_points_lookup")
     if write and a[:1] != ["api"]:
         points += lookup
@@ -127,7 +128,8 @@ def describe(args, resource, program, command="", seconds=300) -> Call:
     else:
         rank = NORMAL
     kind = "api graphql" if resource == "graphql" and a[:1] == ["api"] else " ".join(a[:1] if a[:1] == ["api"] else a[:2])
-    return Call(resource or "", points, {"core": 0, "graphql": 1}.get(resource, 1 + lookup), int(write),
+    quota = 0 if free else {"core": 0, "graphql": 1}.get(resource, 1 + lookup)
+    return Call("free" if free else resource or "", points, quota, int(write),
                 int(write and is_content(a)), rank, f"{program} {command} {kind}".replace("  ", " "), seconds)
 
 

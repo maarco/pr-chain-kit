@@ -382,10 +382,11 @@ _API_VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F
 
 
 def resource_of(args):
-    """'core' for a REST `gh api` path, 'graphql' for `gh api graphql` and `gh pr|issue list|view --json`, None
-    (spends either) for anything else: writes and other subcommands."""
+    """'core' for REST, 'graphql' for GraphQL, 'free' for /rate_limit, and None for calls spending either budget."""
     a = [str(x) for x in args]
     if a[:1] == ["api"]:
+        if a[:2] == ["api", "rate_limit"]:
+            return "free"  # this endpoint is free against primary quotas
         i = 1
         while i < len(a):
             if a[i] in _API_VALUE_FLAGS:
@@ -427,28 +428,29 @@ def _limit_answer(status, headers, text):
 
 
 def rate_limit(env=None) -> dict:
-    """GET /rate_limit, which counts against no limit; records both resources' budgets in the guard, and in the line how
-    long a call takes that costs GitHub nothing (#731). {} when it cannot be read."""
+    """GET /rate_limit in the shared line; record its budgets and its cost-free run time. {} when it cannot be read."""
     e = _merged_env(env)
-    began = time.monotonic()
-    p = _SPAWN[0]([gh_bin(), "api", "rate_limit"], env=e, timeout=30)
-    took = time.monotonic() - began
+    elapsed = []
+    try:
+        g = guard_for(env)
+        p = run(["api", "rate_limit"], env=e, timeout=30, _login=g.login, _elapsed=elapsed)
+    except (GitHubError, OSError):
+        return {}
     try:
         res = json.loads(p.stdout or "")["resources"] if p.returncode == 0 else {}
     except (ValueError, KeyError, TypeError):
         res = {}
-    g = guard_for(env)
     for r in RESOURCES:
         if isinstance(res.get(r), dict) and {"remaining", "limit", "reset"} <= set(res[r]):
             g.record_budget(r, res[r]["remaining"], res[r]["limit"], res[r]["reset"])
-    if res:
+    if res and elapsed:
         line = gh_line.Line(g.login, g.root)
-        _save("the run time of a free call", line.free, took)
+        _save("the run time of a free call", line.free, elapsed[-1])
         line.close()
     return res
 
 
-def trip_from_answer(resource, status, headers, text, env=None):
+def trip_from_answer(resource, status, headers, text, env=None, probe=True):
     """A limit answer: block until GitHub's reset (primary), Retry-After, or the secondary schedule. Returns Limited."""
     g, now = guard_for(env), time.time()
     reason = (text or "").strip().splitlines()[-1:] or [""]
@@ -460,7 +462,7 @@ def trip_from_answer(resource, status, headers, text, env=None):
         targets = [resource] if resource in RESOURCES else list(RESOURCES)
         ends = [g.trip(r, "secondary", now + int(headers["retry-after"]), reason[0]) for r in targets]
         return Limited(targets[0], max(ends), "secondary", reason[0])
-    budget = rate_limit(env)  # gh subcommands print no headers: ask GitHub which budget is gone (free)
+    budget = rate_limit(env) if probe else {}  # the rate-limit probe itself cannot recursively probe
     targets = [resource] if resource in RESOURCES else list(RESOURCES)
     out = None
     for r in targets:
@@ -511,10 +513,11 @@ _MADE = re.compile(r"https://\S+/(?:pull|issues)/\d+")  # a refused command that
 def _pause(guard, resource, call, deadline):
     """The Limited this call has to wait out, or None. Only a call that may wait also leaves the last part of the hourly
     quota to callers that go before it."""
-    try:
-        guard.check(resource)
-    except Limited as lim:
-        return lim
+    if resource != "free":
+        try:
+            guard.check(resource)
+        except Limited as lim:
+            return lim
     now = time.time()
     if call.rank != gh_line.FIRST and deadline > now:
         floor = gh_line.setting("gh_normal_quota_floor" if call.rank == gh_line.NORMAL else "gh_background_quota_floor")
@@ -545,17 +548,17 @@ def _turn(guard, resource, call, line, deadline):
         raise _unusable(line.path.name, exc) from exc
 
 
-def _refusal(resource, status, headers, p, text, env):
+def _refusal(resource, status, headers, p, text, env, probe=True):
     """GitHub refused the call: note the block for every process and return it as Limited."""
     try:
-        return trip_from_answer(resource, status, headers, text, env)
+        return trip_from_answer(resource, status, headers, text, env, probe=probe)
     except OSError as exc:
         if _MADE.search(p.stdout or ""):  # the caller has to hear what the command made, noted or not
             return Limited(resource or "graphql", time.time() + gh_line.setting("gh_block_min_seconds"), reason=str(exc))
         raise NotCarriedOut(f"GitHub refused the call, and the gateway cannot keep its records ({exc.strerror or exc})") from exc
 
 
-def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered):
+def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered, elapsed=None):
     """Wait for a turn, start gh, and do both again after a refusal: (process, status, headers, None) for an answer,
     (process or None, None, {}, Limited) when the deadline passes first, (None, None, {}, None) when nothing had to be sent."""
     while True:
@@ -582,24 +585,27 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
                     line.set_owner(ticket, -os.getpid())  # unknown child until the process runner reports its pid
                 except (sqlite3.Error, OSError) as exc:
                     raise _unusable(line.path.name, exc) from exc
+                began = time.monotonic() if elapsed is not None else None
                 p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
+                if elapsed is not None:
+                    elapsed.append(time.monotonic() - began)
                 _save("the end of a child call", line.set_owner, ticket, 0)
                 status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
                 text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
                 refused = bool(p.returncode and status != 304 and _limit_answer(status, headers, text))
                 if not refused:
                     return p, status, headers, None
-                lim = _refusal(resource, status, headers, p, text, env)
-            finally:  # a refused call keeps its turn until the block is noted, so nobody starts in between
+            finally:  # release the turn before a rate-limit probe takes its own
                 _ACTIVE_CALL.current = previous
                 _save("the end of a call", line.done, ticket, refused)
+            lim = _refusal(resource, status, headers, p, text, env, probe=args[:2] != ["api", "rate_limit"])
         if lim.until <= deadline and not (p and _MADE.search(p.stdout or "")):
             time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
             continue
         return p, None, {}, lim
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None, _login=None):
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None, _login=None, _elapsed=None):
     """Run `gh <args>` when its turn comes (#731). The call waits in the host's line for room under GitHub's limits, waits
     out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
     of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
@@ -619,7 +625,8 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
     line = gh_line.Line(guard.login, guard.root)
     deadline = time.time() + (patience if most is None else min(patience, most))
     try:
-        p, status, headers, lim = _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered)
+        p, status, headers, lim = _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input,
+                                           answered, _elapsed)
     finally:
         line.close()
     if lim is not None:
@@ -629,7 +636,8 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
     if p is None:
         return None
     cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
-    cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
+    cmd = cmd[:1] + (["graphql"] if resource == "graphql" else ["rate_limit"] if args[:2] == ["api", "rate_limit"] else []) \
+        if cmd[:1] == ["api"] else cmd
     caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
     _save("the count of a call", guard.observe, resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
     if check and p.returncode:
