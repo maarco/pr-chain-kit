@@ -276,7 +276,12 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             handler = shared_steps.STEPS[node["do"]]
         try:
             ctx.a = stage_arguments(a, node)
-            outcome = handler(ctx, node.get("args") or {})
+            workflow_scope = getattr(pc, "workflow_stage_scope", None)
+            if callable(workflow_scope):
+                with workflow_scope(at):
+                    outcome = handler(ctx, node.get("args") or {})
+            else:
+                outcome = handler(ctx, node.get("args") or {})
             completed = getattr(pc, "stage_failure_succeeded", None)
             if callable(completed):
                 try:

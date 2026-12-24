@@ -49,6 +49,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 """
 import argparse
 import calendar
+import contextvars
 import importlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -857,8 +858,23 @@ def gh_cached(key, ttl, *args):
         lock.close()
 
 
+_WORKFLOW_STAGE = contextvars.ContextVar("pr_chain_workflow_stage", default=None)
+
+
+@contextmanager
+def workflow_stage_scope(stage):
+    token = _WORKFLOW_STAGE.set(str(stage))
+    try:
+        yield
+    finally:
+        _WORKFLOW_STAGE.reset(token)
+
+
 def ledger(**kw):
     if kw.get("stage") == "agent":
+        workflow_stage = _WORKFLOW_STAGE.get()
+        if workflow_stage is not None:
+            kw.setdefault("workflow_stage", workflow_stage)
         owner = current_shared_owner()
         if owner is not None and getattr(owner, "kind", None) == "pr" and str(kw.get("pr")) == str(owner.number):
             kw.setdefault("run_id", owner.run_id)
@@ -884,9 +900,10 @@ def agent_run_count(pr):
         if not isinstance(row, dict):
             raise SystemExit("agent-run cap cannot read ledger: malformed row")
         rows.append(row)
-    machine_failed_roles = set()
+    machine_failed_rows = set()
+    seen_failures = set()
     nodes = FLOW.get("nodes", {}) if isinstance(FLOW, dict) else {}
-    for row in rows:
+    for failure_index, row in enumerate(rows):
         if (
             row.get("stage") != "machine-failure"
             or row.get("pr") is None
@@ -898,18 +915,31 @@ def agent_run_count(pr):
         node = nodes.get(machine_stage)
         args = node.get("args") if isinstance(node, dict) else None
         role = args.get("role") if isinstance(args, dict) else None
-        machine_failed_roles.add(
-            (str(row["pr"]), str(row["run_id"]), str(role or machine_stage))
-        )
+        if not isinstance(role, str) or not role:
+            continue
+        failure_id = (str(row["pr"]), str(row["run_id"]), machine_stage)
+        if failure_id in seen_failures:
+            continue
+        seen_failures.add(failure_id)
+        candidates = [
+            (index, candidate)
+            for index, candidate in enumerate(rows[:failure_index])
+            if candidate.get("stage") == "agent"
+            and str(candidate.get("pr")) == str(row["pr"])
+            and str(candidate.get("run_id")) == str(row["run_id"])
+            and str(candidate.get("role")) == role
+        ]
+        if not candidates:
+            continue
+        index, candidate = candidates[-1]
+        recorded_stage = candidate.get("workflow_stage")
+        if recorded_stage is None or recorded_stage == machine_stage:
+            machine_failed_rows.add(index)
     return sum(
-        row.get("stage") == "agent"
+        index not in machine_failed_rows
+        and row.get("stage") == "agent"
         and str(row.get("pr")) == str(pr)
-        and (
-            row.get("run_id") is None
-            or (str(row.get("pr")), str(row.get("run_id")), str(row.get("role")))
-            not in machine_failed_roles
-        )
-        for row in rows
+        for index, row in enumerate(rows)
     )
 
 
