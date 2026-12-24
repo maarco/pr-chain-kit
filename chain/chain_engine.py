@@ -167,13 +167,19 @@ def release_end_states():
 def workflow_differences(flow):
     """What a saved workflow says differently from this release: end states (the release wins) and limits (the file wins)."""
     release = release_end_states()
-    found = [f"{name}.{field} is {end.get(field)!r}, the release's {release[name].get(field)!r} is used"
-             for name, end in flow.get("end_states", {}).items() if name in release
-             for field in RELEASE_END_FIELDS if end.get(field) != release[name].get(field)]
+    saved_ends = flow.get("end_states", {})
+    found = [f"{name} is missing from the saved workflow" for name in release if name not in saved_ends]
+    found += [f"{name}.{field} is {end.get(field)!r}, the release's {release[name].get(field)!r} is used"
+              for name, end in saved_ends.items() if name in release
+              for field in RELEASE_END_FIELDS if end.get(field) != release[name].get(field)]
     limits = json.loads(Path(__file__).with_name("flow.json").read_text(encoding="utf-8"))["limits"]
-    return found + [f"limit {name} {entry['value']:g} (release {limits[name]['value']:g})"
-                    for name, entry in flow.get("limits", {}).items()
-                    if name in limits and entry["value"] != limits[name]["value"]]
+    saved_limits = flow.get("limits", {})
+    missing_limits = [f"limit {name} is missing (release {entry['value']:g})"
+                      for name, entry in limits.items() if name not in saved_limits]
+    differences = [f"limit {name} {entry['value']:g} (release {limits[name]['value']:g})"
+                   for name, entry in saved_limits.items()
+                   if name in limits and entry["value"] != limits[name]["value"]]
+    return found + missing_limits + differences
 
 
 def load_flow():
