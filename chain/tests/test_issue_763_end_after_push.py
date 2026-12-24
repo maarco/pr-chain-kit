@@ -45,14 +45,14 @@ class HeadAfterAPushTest(unittest.TestCase):
 
 
 class EndOfARunTest(unittest.TestCase):
-    def run_that_ends(self, *, head, status="RESTING", prepare=lambda *_: None):
+    def run_that_ends(self, *, head, status="RESTING", prepare=lambda *_: None, retryable=("RECOVERY-RETRY",)):
         """Someone pushed after the run saved its work; the run ends and believes in `head`."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root, logs = Path(folder.name), []
         _, repo, resource, first, _, policy, _, self.authority, info = make_pr_claim_fixture(root / "remote", 763)
         ctx, _ = make_finish_context(root / "host", repo, self.authority, resource, policy, info, first, "run-a", {"head": first})
-        ctx.pc.log, ctx.pc.RETRYABLE = logs.append, ("RECOVERY-RETRY",)
+        ctx.pc.log, ctx.pc.RETRYABLE = logs.append, retryable
         with patch.object(shared_steps, "_visibility", lambda *_args, **_more: None):
             self.saved = shared_steps._publish_checkpoint_from_worktree(ctx, ctx.shared.owner, repo).checkpoint_oid
             git(repo, "commit", "--allow-empty", "-m", "a push")
@@ -89,9 +89,11 @@ class EndOfARunTest(unittest.TestCase):
 
     def test_a_machine_failure_keeps_the_claim(self):
         """The takeover after 45 minutes is the only pause between its retries; without it an outage uses them all up."""
-        claim = self.run_that_ends(head="unknown", status="RECOVERY-RETRY").record
-        self.assertEqual((self.ended, claim.lifecycle.value), ("RECOVERY-RETRY", "working"))
-        self.assertIn("leaving the claim recoverable", self.logs)
+        for retryable in (("RECOVERY-RETRY",), ("ERROR",)):  # a saved workflow may not mark it retryable (#748)
+            with self.subTest(retryable=retryable):
+                claim = self.run_that_ends(head="unknown", status="RECOVERY-RETRY", retryable=retryable).record
+                self.assertEqual((self.ended, claim.lifecycle.value), ("RECOVERY-RETRY", "working"))
+                self.assertIn("leaving the claim recoverable", self.logs)
 
     def test_a_worker_at_work_keeps_the_claim(self):
         def worker(ctx, resource):
