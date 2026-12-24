@@ -42,6 +42,12 @@ def test_every_model_role_is_on_a_card():
     assert not incorrect, f"model roles must appear on exactly one Wiki card: {incorrect}"
 
 
+def test_additional_model_roles_are_visible_on_the_card():
+    renderer = WIKI[WIKI.index("function flow()"):WIKI.index("function detail()")]
+    role_markup = re.search(r"<i>(.*?)</i>", renderer)
+    assert role_markup and "s.also" in role_markup[1], "secondary model roles are not rendered on the visible card"
+
+
 def test_each_card_links_to_its_program_rows():
     assert "own.map(link)" in WIKI
     assert re.search(r"const link=t=>`<a href=\"#\$\{F\.nodes\[t\]\?'n':'e'\}-\$\{esc\(t\)\}\">", WIKI)
@@ -60,6 +66,7 @@ def test_every_card_is_in_one_lane():
 if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
+    test_additional_model_roles_are_visible_on_the_card()
     test_each_card_links_to_its_program_rows()
     test_coordination_spec_calls_workflow_running()
     test_every_card_is_in_one_lane()
