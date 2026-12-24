@@ -4752,17 +4752,22 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         d = issue_dir(n)
         wt = wt_for(d)
     if restored_path is None:
+        local_branch = sh("git", "-C", str(CHECKOUT), "show-ref", "--verify", "--quiet",
+                          f"refs/heads/{branch}").returncode == 0
         if retries:
             issue_set(n, reconsiderations=retries)
-            if sh("git", "-C", str(CHECKOUT), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
-                return issue_end(n, "BUILD-FAILED", f"local branch {branch} already exists")
-        else:
-            sh("git", "-C", str(CHECKOUT), "branch", "-D", branch)  # existing first-build behavior
+            if local_branch:
+                # Keep commits beyond main reachable under refs/pr-chain/kept; leave the existing branch in place.
+                if sh("git", "-C", str(CHECKOUT), "rev-list", "--count", f"{main}..refs/heads/{branch}").stdout.strip() != "0":
+                    sh("git", "-C", str(CHECKOUT), "update-ref", f"refs/pr-chain/kept/{n}-{int(time.time())}",
+                       f"refs/heads/{branch}", check=True)
         if remote_branch:
             sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/pr-chain/resume/{n}", check=True)
             make_wt(wt, f"refs/pr-chain/resume/{n}")
         else:
-            make_wt(wt, main, branch=branch)
+            # A preexisting local branch may belong to someone else or be checked out elsewhere.
+            # Keep its ref and build detached so the guarded push still targets the claim-bound branch.
+            make_wt(wt, main, branch=None if local_branch else branch)
     if CFG.budgets["enabled"] and not DRY:
         state_existed = (d / "STATE.json").exists()
         planned = budgets.estimate(info.get("body") or "", CFG.budgets)
