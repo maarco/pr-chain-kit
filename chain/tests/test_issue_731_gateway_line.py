@@ -219,6 +219,37 @@ def unusable(path):
 
 
 class Storm(unittest.TestCase):
+    def test_a_rate_limit_fallback_gets_its_own_line_turn(self):
+        import hashlib
+        import gh_line
+        import github
+
+        token = os.environ["GH_TOKEN"]
+        key = hashlib.sha256(token.encode()).hexdigest()[:16]
+        response = {"resources": {name: {"remaining": 10, "limit": 100, "reset": 2000000000}
+                                   for name in github.RESOURCES}}
+        starts = []
+
+        def gh(argv, **_kwargs):
+            starts.append(argv[1:])
+            if argv[1:3] == ["api", "rate_limit"]:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(response), "")
+            return subprocess.CompletedProcess(argv, 1, "", "API rate limit exceeded")
+
+        with gateway(gh, gh_wait_max_seconds=0, gh_block_min_seconds=1, gh_block_first_seconds=1,
+                     gh_block_max_seconds=1) as state:
+            github._LOGIN_MEMO[key] = "chainbot"
+            result = github.run(["api", "graphql", "-f", "query=query{x}"])
+            self.assertEqual(result.returncode, github.EX_LIMITED)
+            self.assertEqual(starts, [["api", "graphql", "-f", "query=query{x}"], ["api", "rate_limit"]])
+            line = gh_line.Line("chainbot", state / "gh-limit")
+            try:
+                report = line.report()
+            finally:
+                line.close()
+        self.assertEqual(report["calls"], 2)
+        self.assertEqual(report["refused"], 1)
+
     def test_five_loops_starting_20_pull_requests_at_once_reach_no_limit(self):
         with FakeGitHub() as github:
             codes = run_loops(environment(github), loops=5, prs=20)
