@@ -155,11 +155,15 @@ def spawn_logged(log, *args):
     return p, pos
 
 
-def spawn_logged_current(log, *args, allow_exec=True):
+def spawn_logged_current(log, *args, allow_exec=True, allow_during_drain=False):
     if UPDATE_ROOT is None:
         return spawn_logged(log, *args)
     result = UPDATE_MODULE.launch_if_current(
-        UPDATE_ROOT, UPDATE_RELEASE, lambda: spawn_logged(log, *args)
+        UPDATE_ROOT,
+        UPDATE_RELEASE,
+        lambda: spawn_logged(log, *args),
+        repo_slug=CONF.slug,
+        allow_during_drain=allow_during_drain,
     )
     if result is None:
         if not allow_exec:
@@ -415,7 +419,9 @@ def main():
             free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
             if free_resume:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
-                launched = spawn_logged_current(log, "resume", allow_exec=not running)
+                launched = spawn_logged_current(
+                    log, "resume", allow_exec=not running, allow_during_drain=True
+                )
                 if launched is not None:
                     p, pos = launched
                     running[free_resume] = [p, log, pos]

@@ -905,7 +905,14 @@ def loop_restart_target(root: Path | None, release: Path, *, idle: bool) -> Path
     return selected if selected != release.resolve() else None
 
 
-def launch_if_current(root: Path, release: Path, launch):
+def launch_if_current(
+    root: Path,
+    release: Path,
+    launch,
+    *,
+    repo_slug: str | None = None,
+    allow_during_drain: bool = False,
+):
     """Serialize a loop's final release check and process launch with update activation."""
     lock_path = root / "state" / "update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -914,7 +921,10 @@ def launch_if_current(root: Path, release: Path, launch):
         selected = (root / "current").resolve()
         req = _read_json(_request_path(root))
         draining = req and req.get("state") == "draining" and req.get("target_version") != selected.name
-        if selected != release.resolve() or draining:
+        requested_slug = req.get("repo_slug") if req else None
+        if requested_slug and repo_slug and str(requested_slug).casefold() != repo_slug.casefold():
+            draining = False
+        if selected != release.resolve() or (draining and not allow_during_drain):
             return None
         return launch()
 
