@@ -461,6 +461,109 @@ class StageBreakTest(unittest.TestCase):
 
         self.assertEqual(pc.agent_run_count(735), 1)
 
+    def test_broken_counted_stage_does_not_consume_retry(self):
+        for pr in (751, 752, 753):
+            pc.stage_failures.record_failure(
+                pc.WORK,
+                "fix",
+                "shared worker unavailable",
+                "pr",
+                pr,
+                "ERROR",
+                now=pr,
+                retry_delay_seconds=0,
+            )
+        seen = {}
+
+        def handler(_ctx, _args):
+            raise AssertionError("broken stage handler should not run")
+
+        original_finish = chain_engine.shared_steps.finish
+
+        def capture_counts(ctx, status, end):
+            seen["fixes"] = ctx.counts["fixes"]
+            return original_finish(ctx, status, end)
+
+        flow = {
+            "start": "fix",
+            "nodes": {
+                "fix": {
+                    "do": "issue_633_test_stage",
+                    "kind": "agent",
+                    "count": "fixes",
+                    "limit": "max_fixes",
+                    "on_limit": "RESTING",
+                    "next": {"ok": "PASS"},
+                }
+            },
+            "limits": {"max_steps": {"value": 10}, "max_fixes": {"value": 2}},
+            "end_states": {
+                "PASS": {"group": "finished"},
+                "RESTING": {"group": "parked"},
+                "STAGE-BROKEN": {"group": "parked"},
+            },
+        }
+        with (
+            mock.patch.object(pc, "cap_stop", return_value=None),
+            mock.patch.object(chain_engine.shared_steps, "finish", side_effect=capture_counts),
+            mock.patch.dict(chain_engine.chain_steps.STEPS, {"issue_633_test_stage": handler}),
+            mock.patch.dict(chain_engine.STEPS, {"issue_633_test_stage": handler}),
+        ):
+            result = chain_engine.run(vars(pc), 754, SimpleNamespace(), flow=flow)
+
+        self.assertEqual(result, "STAGE-BROKEN")
+        self.assertEqual(seen["fixes"], 0)
+
+    def test_refused_second_agent_call_is_not_a_machine_failure(self):
+        cap_calls = {}
+
+        def cap_stop(pr):
+            cap_calls[pr] = cap_calls.get(pr, 0) + 1
+            return "total agent-run cap reached" if cap_calls[pr] == 3 else None
+
+        def fake_worker(role, _model, _brief, _cwd, _outdir, pr, *_args, **_kwargs):
+            pc.ledger(stage="agent", pr=pr, role=role)
+            return {"rc": 0}
+
+        def handler(ctx, _args):
+            pc.run_agent("ui", "test-model", None, pc.WORK, pc.WORK, ctx.pr)
+            pc.run_agent("ui", "test-model", None, pc.WORK, pc.WORK, ctx.pr)
+            return "ok"
+
+        flow = {
+            "start": "ui_review",
+            "nodes": {
+                "ui_review": {
+                    "do": "issue_633_test_stage",
+                    "kind": "agent",
+                    "next": {"ok": "PASS"},
+                }
+            },
+            "end_states": {
+                "PASS": {"group": "finished"},
+                "RECOVERY-RETRY": {"group": "parked"},
+                "NEEDS-PERSON": {"group": "parked"},
+            },
+        }
+        with (
+            mock.patch.object(pc, "cap_stop", side_effect=cap_stop),
+            mock.patch.object(pc, "issue_budget_check"),
+            mock.patch.object(pc, "_run_agent", side_effect=fake_worker),
+            mock.patch.object(pc, "provider_for_model", return_value=(None, None)),
+            mock.patch.object(pc.config, "make_stage_home", return_value=pc.WORK),
+            mock.patch.object(pc.config, "remove_stage_home"),
+            mock.patch.dict(chain_engine.chain_steps.STEPS, {"issue_633_test_stage": handler}),
+            mock.patch.dict(chain_engine.STEPS, {"issue_633_test_stage": handler}),
+        ):
+            results = [
+                chain_engine.run(vars(pc), pr, SimpleNamespace(), flow=flow)
+                for pr in (741, 742, 743)
+            ]
+
+        self.assertEqual(results, ["NEEDS-PERSON"] * 3)
+        self.assertEqual(pc.stage_failures.summaries(pc.WORK), [])
+        self.assertEqual([pc.agent_run_count(pr) for pr in (741, 742, 743)], [1, 1, 1])
+
     def test_agent_ledger_row_records_its_workflow_stage(self):
         scope = getattr(pc, "workflow_stage_scope", None)
         if scope is None:
