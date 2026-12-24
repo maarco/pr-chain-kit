@@ -93,7 +93,7 @@ def ours(cmdline):
 
 
 def process_repo(pid):
-    """Identify an untagged local process from its environment or the config it loads."""
+    """Identify a local process from its environment, config, or explicit repo argument."""
     try:
         proc = Path(f"/proc/{pid}")
         env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
@@ -127,7 +127,17 @@ def process_repo(pid):
         slug = data.get("repo", {}).get("slug")
         return slug if isinstance(slug, str) and slug else None
     except (OSError, ValueError, KeyError, TypeError, UnicodeError, AttributeError):
-        return None
+        try:
+            command = subprocess.run(
+                ["/bin/ps", "-p", str(pid), "-o", "command="],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        match = re.search(r"(?:^|\s)--repo\s+(\S+)(?:\s|$)", command)
+        return match.group(1) if match else None
 
 
 def chains_out():
@@ -385,7 +395,13 @@ def main():
                         slug=CONF.slug,
                         release=UPDATE_RELEASE.name,
                         active_chains=active_now,
-                        pr=sorted({run["number"] for run in shared_activity.live_runs(WORK) if run["kind"] == "pr"}),
+                        pr=sorted({
+                            run["number"]
+                            for run in shared_activity.live_runs(WORK)
+                            if run["kind"] == "pr"
+                            and (run_repo := process_repo(run["pid"])) is not None
+                            and run_repo.casefold() == CONF.slug.casefold()
+                        }),
                         draining=bool(draining),
                     )
                 except OSError:
