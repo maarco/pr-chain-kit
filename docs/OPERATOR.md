@@ -111,6 +111,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Its brief includes the configured required checks and the CI results and run IDs reported for that head. Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
 3. FAIL → FIX (new agent, red-first, commits locally; its brief includes the same head-pinned CI evidence, then the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
+   Per-run workflow counts reset when a fresh chain starts after `RESTING` or another retryable park, `RECOVERY-RETRY`, an older-head gate/CI state, or an unclaimed `BATCH-READY` save. A same-head `WAITING-CI` continuation and recovery from a saved `running` checkpoint keep their counts. The PR-wide agent-run cap continues across runs.
    When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
    the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
    content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
@@ -150,7 +151,9 @@ For a check named `python-suite`, fold runs only changed `test_*.py` scripts, on
 changes defer the full suite to required CI after the merge is pushed. A nonzero result or timeout is rerun
 once by itself with a fresh check timeout. If that retry passes after the suite budget is used, remaining
 changed test scripts defer to required CI. A passing retry is recorded as `fold-flake` in the ledger and filed
-or appended to an existing issue for that file. A persistent timeout or failure names its test in the finding,
+or appended to an existing issue for that file. A test that keeps failing also runs once on the merged main alone; a
+timeout is compared with main before the rerun. When main fails it on this host too, the fold records `fold-main-red`
+in the ledger, pushes the merge and leaves the test to required CI. A persistent timeout or failure names its test in the finding,
 so a different test or failure type does not count as the same finding on the next round. Required CI remains
 responsible for the full test suite.
 
@@ -250,6 +253,8 @@ current working directory and saved as an absolute path.
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
 pr-chain init --dry-run       # preview setup without writing files
+pr-chain init --detect        # print the detected repo, accounts and checks as JSON; writes nothing
+pr-chain init --yes --approver NAME --ui off  # never asks; fails naming what is missing (see init --help)
 pr-chain init DIR             # write the configuration folder somewhere else; select it with PR_CHAIN_CONFIG=DIR/config.json
 pr-chain migrate-config OLD.toml NEW_DIR   # one-time: turn a pr-chain.toml from an older release into a configuration folder
 pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows); requires an existing work folder
@@ -260,14 +265,14 @@ pr-chain issue 54             # build issue 54 into a DRAFT PR with one fresh bu
 pr-chain accept 54            # add status/accepted to open issue 54 so the background loop builds it in its normal order
 pr-chain scout                # one scout reads the code and files up to --scout-max well-evidenced issues; removes its worktree, also when the issue-list read fails
 pr-chain resume               # PRs waiting on a person
-pr-chain status               # one line per PR the chain has touched
+pr-chain status               # PR statuses; flags mismatched parked claim wake states
 pr-chain models               # effective model per stage and its source
 pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]   # read-only effectiveness report from the ledger; DAYS must be zero or greater
 pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix-model sonnet --gate-model opus \
   --effort medium --parallelism 2 --review-rounds 2
 pr-chain report --export csv   # project spend, effort and outcome export
 pr-chain report --export markdown
-pr-chain doctor               # stale state, stray labels, loop down, temp usage; writes doctor.json
+pr-chain doctor               # stale state, stray labels, loop down, temp usage, a saved workflow that differs; writes doctor.json
 pr-chain permissions          # check the GitHub credential's permissions on the configured repo
 pr-chain clean 970            # remove leftover worktrees (never --force)
 pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
@@ -279,7 +284,7 @@ pr-chain path                 # where the kit's own files live
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
-The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
+The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It adds `status/needs-repro` so the issue board shows why it was skipped, then removes the label and picks the issue up on a later pass once one of these headings is added. The bug report form asks for reproduction steps or a cause under `Steps to reproduce or root cause`. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
 
 Automatic issue selection also checks GitHub's native **Blocked by** relationships. An open blocker keeps an issue out of automatic selection even when it has an eligible label. Selection reads a bounded dependency summary for the configured repository, using the existing issue-list limit of up to 1,000 pages; it includes cross-repository blockers visible to the controller. A missing count skips that issue; an unreadable or incomplete summary skips candidates in that scan. The selector logs the reason and retries on a later lap. A blocker counts as satisfied only when its native issue state is closed; a ready label or a newly opened PR is not evidence that it closed or merged.
 

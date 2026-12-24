@@ -282,6 +282,31 @@ def configured_checks():
                 output = exc.stdout or b""
                 return output.decode(errors="replace") if isinstance(output, bytes) else output
 
+            def red_on_main(path, check_config=c):
+                """How the merged main alone fails this test on this host, or "" when it passes or has no such test."""
+                if run("git", "cat-file", "-e", f"{main}:{path}", check=False).returncode:
+                    return ""
+                run("git", "checkout", "-q", "-f", "--detach", main)
+                try:
+                    with host_check_slot(check_config["name"]) as slot_fd:
+                        alone = dev_run(*command_for(path), check=False, pass_fds=(slot_fd,), env=env,
+                                        timeout=check_config["timeout"], merge_output=True)
+                    return f"exit {alone.returncode}" if alone.returncode else ""
+                except subprocess.TimeoutExpired:
+                    return f"timed out after {round(check_config['timeout'])} s"
+                finally:
+                    run("git", "checkout", "-q", "-f", "--detach", new)
+
+            def left_to_ci(path, first, on_main):
+                """Record it. True when the time budget is used up, so the tests after it go to required CI as well."""
+                print(f"python-suite: {path} fails on {BASE} {main[:8]} alone too; left to required CI")
+                print(json.dumps({"stage": "fold-main-red", "test": str(path), "first": first, "main": on_main}))
+                if time.monotonic() < suite_deadline:
+                    return False
+                if path != test_files[-1]:
+                    print("python-suite: remaining changed tests deferred to CI")
+                return True
+
             suite_deadline = time.monotonic() + c["timeout"]
             if not any("{files}" in arg for arg in c["cmd"]):
                 print("python-suite: cmd has no {files}; running each changed test file as a standalone script")
@@ -310,6 +335,12 @@ def configured_checks():
                     print("python-suite:", first_output.splitlines()[-1] if first_output else f"{path} passed")
                     continue
                 first_marker = f"FAILED {display} exit {first_code}"
+                # A timeout is compared with main first: on a slow host a second full-length run proves nothing (#781).
+                on_main = red_on_main(path) if first_code == 124 else ""
+                if on_main:
+                    if left_to_ci(path, first_marker, on_main):
+                        break
+                    continue
                 # The isolated retry gets a fresh timeout even when the first run used the suite budget.
                 retry_remaining = c["timeout"]
                 if retry_remaining <= 0:
@@ -345,6 +376,12 @@ def configured_checks():
                     if time.monotonic() >= suite_deadline:
                         if path != test_files[-1]:
                             print("python-suite: remaining changed tests deferred to CI after isolated retry")
+                        break
+                    continue
+
+                on_main = red_on_main(path) if first_code != 124 else ""
+                if on_main:
+                    if left_to_ci(path, first_marker, on_main):
                         break
                     continue
 
