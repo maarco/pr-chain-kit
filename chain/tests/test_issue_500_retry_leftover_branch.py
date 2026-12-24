@@ -95,13 +95,23 @@ class LeftoverBranch(unittest.TestCase):
         self.assertEqual(self.started, ["build"], self.why())
         self.assertEqual(self.kept(), [old])
 
+    def test_an_unowned_branch_is_not_repointed(self):
+        tree = git(self.checkout, "rev-parse", "main^{tree}")
+        user_commit = git(self.checkout, "commit-tree", tree, "-p", "main", "-m", "manual local work")
+        git(self.checkout, "update-ref", f"refs/heads/{BRANCH}", user_commit)
+        self.build()
+        self.assertEqual(self.started, ["build"], self.why())
+        self.assertEqual(git(self.checkout, "rev-parse", f"refs/heads/{BRANCH}"), user_commit)
+
     def test_a_branch_open_in_another_folder_is_left_alone(self):
         other = self.root / "someone"
         git(self.checkout, "worktree", "add", "-q", str(other), BRANCH)
+        branch_tip = git(self.checkout, "rev-parse", f"refs/heads/{BRANCH}")
         self.assertEqual(self.build(), "BUILD-FAILED")
-        self.assertEqual(self.started, [])
-        self.assertIn(BRANCH, self.why())
+        self.assertEqual(self.started, ["build"])
+        self.assertEqual(self.why(), "builder said: BLOCKED needs a live device")
         self.assertEqual(git(other, "branch", "--show-current"), BRANCH)
+        self.assertEqual(git(self.checkout, "rev-parse", f"refs/heads/{BRANCH}"), branch_tip)
 
 
 class StopReason(unittest.TestCase):
