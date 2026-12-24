@@ -274,7 +274,14 @@ def init(args):
         checks = config.parse_required_checks(check_input, strict_json=check_input.startswith("json:["))
     except ValueError as error:
         sys.exit(str(error))
-    if not checks and not check_input.startswith("json:["):
+    empty_json_array = False
+    if check_input.startswith("json:"):
+        try:
+            parsed = json.loads(check_input[5:])
+            empty_json_array = isinstance(parsed, list) and not parsed
+        except ValueError:
+            pass
+    if not checks and not empty_json_array:
         sys.exit("--checks must name at least one required CI check or use an explicit JSON array")
     if not (checkout and author and merger):
         sys.exit("repo, checkout and both accounts are required")
