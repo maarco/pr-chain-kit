@@ -79,6 +79,22 @@ def main():
         assert pc.owner_reason(legacy_pr, "") == "stopped by operator; run the chain manually to resume", \
             "legacy operator STOP state was ranked as free"
         assert not shared_steps._pr_is_candidate(ctx, legacy_pr), "legacy operator STOP state was automatically selectable"
+
+        flag_only_pr = {
+            "number": 651, "author": {"login": "owner"}, "baseRefName": "main",
+            "headRefName": "operator-stop", "headRefOid": "def", "state": "OPEN",
+            "isCrossRepository": False,
+        }
+        pc.state_path(651).write_text(json.dumps({
+            "status": "STOPPED", "operator_stopped": True, "head": "def",
+        }), encoding="utf-8")
+        flag_only_observed = (
+            pc.owner_reason(flag_only_pr, ""),
+            shared_steps._pr_is_candidate(ctx, flag_only_pr),
+        )
+        assert flag_only_observed == (
+            "stopped by operator; run the chain manually to resume", False,
+        ), f"operator STOP state without a reason became selectable: {flag_only_observed!r}"
     print("PASS: STOPPED persists operator_stopped=true")
 
 
