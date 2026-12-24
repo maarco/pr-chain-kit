@@ -131,21 +131,57 @@ class StandIn(unittest.TestCase):
             self.gh(*args)
         self.assertEqual(self.rows("wrote, content"), [(0, 0)] * 4)
 
-    def test_over_the_limit_the_real_gh_starts_and_says_it_is_not_counted(self):
+    def full(self, **tuning):
+        """Fill the line with ten calls of this very process, the host's most; the settings a typed call then runs with."""
         self.gh(*READ)
-        db = sqlite3.connect(self.db)
-        now = time.time()
+        db, now = sqlite3.connect(self.db), time.time()
         db.executemany("INSERT INTO calls(pid, resource, caller, points, quota, wrote, content, started, until) "
                        "VALUES (?, 'core', 'x', 0, 0, 0, 0, ?, ?)", [(os.getpid(), now, now + 60)] * 10)
         db.commit()
         db.close()
         settings = json.loads((ROOT / "chain/tests/test-settings.json").read_text())
-        settings["tuning"].update(gh_board_wait_max_seconds=1, gh_poll_seconds=0.05, gh_parallel=10)
-        done = self.gh(*READ, PR_CHAIN_CONFIG=fixture_config.make(settings))
+        settings["tuning"].update({"gh_poll_seconds": 0.05, "gh_parallel": 10, **tuning})
+        return {**self.env, "PR_CHAIN_CONFIG": fixture_config.make(settings)}
+
+    def test_at_the_end_of_its_wait_the_real_gh_starts_and_says_it_is_not_counted(self):
+        env = self.full(gh_wait_max_seconds=1)
+        done = self.gh(*READ, PR_CHAIN_CONFIG=env["PR_CHAIN_CONFIG"])
         self.assertEqual(done.returncode, 0)
         self.assertIn("Title 7", done.stdout)
         self.assertRegex(done.stderr, r"\Agh: pr-chain does not count this call: .+\n\Z")
         self.assertEqual(len(self.rows()), 11)
+
+    def test_a_script_waits_as_long_as_the_kit_and_a_person_does_not(self):
+        env = self.full(gh_board_wait_max_seconds=1, gh_wait_max_seconds=600)
+        argv = [sys.executable, "-B", str(STAND_IN), *READ]
+        script = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        self.addCleanup(script.kill)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        person = subprocess.run(argv, env=env, stdin=slave, capture_output=True, text=True, timeout=30, check=False)
+        os.close(slave)
+        self.assertIn("does not count this call", person.stderr)
+        self.assertEqual((script.poll(), len(self.github.calls)), (None, 2))  # the first call and the person's
+        db = sqlite3.connect(self.db)
+        db.execute("UPDATE calls SET ended = ? WHERE caller = 'x'", (time.time(),))
+        db.commit()
+        db.close()
+        self.assertEqual((script.wait(20), len(self.github.calls)), (0, 3))
+
+    def test_a_script_waits_out_a_pause_of_github_and_says_so(self):
+        env = self.full(gh_board_wait_max_seconds=0, gh_wait_max_seconds=600)
+        guard = self.db.with_name("chainbot.core.json")
+        until = time.time() + 4
+        guard.write_text(json.dumps({"blocked_until": until, "reason": "secondary"}))
+        db = sqlite3.connect(self.db)
+        db.execute("UPDATE calls SET ended = ? WHERE caller = 'x'", (time.time(),))
+        db.commit()
+        db.close()
+        done = subprocess.run([sys.executable, "-B", str(STAND_IN), *READ], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=40, check=False)
+        self.assertGreaterEqual(time.time(), until)
+        self.assertEqual(done.returncode, 0)
+        self.assertRegex(done.stderr, r"\Agh: waits for GitHub: .+\n\Z")
 
     def test_a_line_that_cannot_be_opened_stops_nobody(self):
         self.gh(*READ)
