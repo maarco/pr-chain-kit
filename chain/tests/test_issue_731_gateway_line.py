@@ -438,6 +438,24 @@ class Line(unittest.TestCase):
         _, next_ticket, _ = line.ask(call, None)
         self.assertIsNone(next_ticket, "the first gh child may still be running in its own session")
 
+    def test_a_running_gh_child_keeps_its_slot_past_the_call_timeout(self):
+        values = {"gh_parallel": 1, "gh_limit_concurrent": 1, "gh_host_share": 1.0, "gh_normal_part": 1.0}
+        setting = self.gh_line.setting
+        self.gh_line.setting = lambda name: values.get(name, setting(name))
+        self.addCleanup(lambda: setattr(self.gh_line, "setting", setting))
+        line = self.line()
+        call = self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 1.0)
+        ticket = line.ask(call, None)[1]
+        child = subprocess.Popen(["sleep", "5"], start_new_session=True)
+        try:
+            line.set_owner(ticket, child.pid)
+            self.now += 2
+            _, next_ticket, _ = line.ask(call, None)
+            self.assertIsNone(next_ticket, "an active gh child still owns the only slot after its caller timeout")
+        finally:
+            child.kill()
+            child.wait()
+
     def test_a_line_that_cannot_be_written_stops_the_call(self):
         import github
         (self.root / "state").write_text("a file where the folder should be")
