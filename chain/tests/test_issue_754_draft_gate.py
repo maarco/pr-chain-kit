@@ -119,8 +119,8 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
     test_another_failure_beside_the_draft_is_still_a_finding()
     test_a_red_check_with_only_the_draft_waits_for_the_land_step()
     test_a_red_check_with_more_than_the_draft_does_not_wait()
-    for test in (test_land_marks_a_draft_ready_before_requiring_its_dod_check,
-                 test_approve_only_does_not_reject_the_pre_ready_dod_result):
-        with tempfile.TemporaryDirectory() as d:
-            test(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_land_marks_a_draft_ready_before_requiring_its_dod_check(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_approve_only_does_not_reject_the_pre_ready_dod_result(Path(d))
     print("draft gate: PASS")
