@@ -7008,11 +7008,29 @@ def batch_red(b, bad, rollup, live, rows):
 
 
 def batch_review_thread_member(b, thread):
-    """Attribute a batch review line to exactly one member using the line's introducing commit."""
+    """Attribute a batch review line to exactly one member by blame or its base-side diff hunk."""
     path = thread.get("path") or ""
-    line = thread.get("line") or thread.get("originalLine")
-    if (not path or Path(path).is_absolute() or ".." in Path(path).parts
-            or type(line) is not int or line < 1):
+    line = thread.get("line")
+    original_line = thread.get("originalLine")
+    if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+        return None
+    if line is None:
+        if type(original_line) is not int or original_line < 1:
+            return None
+        owners = []
+        for number, head in sorted((int(n), sha) for n, sha in b["heads"].items()):
+            changed = sh("git", "-C", str(CHECKOUT), "diff", "--unified=0", b["base"], head, "--", path,
+                         check=False)
+            if changed.returncode:
+                continue
+            for hunk in re.finditer(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", changed.stdout, re.MULTILINE):
+                old_start = int(hunk.group(1))
+                old_count = int(hunk.group(2) or "1")
+                if old_count and old_start <= original_line < old_start + old_count:
+                    owners.append(number)
+                    break
+        return owners[0] if len(owners) == 1 else None
+    if type(line) is not int or line < 1:
         return None
     blame = sh("git", "-C", str(CHECKOUT), "blame", "--line-porcelain", "-L", f"{line},{line}",
                b["commit"], "--", path, check=False)
