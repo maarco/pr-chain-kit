@@ -118,6 +118,24 @@ jobs:
             if [ -e "$logs/$t.failed" ] || ! tail -1 "$logs/$t.log" | grep -qx OK; then echo "FAIL $t"; tail -40 "$logs/$t.log"; fail=1; else echo "ok   $t"; fi
           done
           exit $fail
+      # Skipped without the sandbox, so the tests job shows these files as ok without running them (#825).
+      - name: Run the tests that need the sandbox
+        run: |
+          logs="$(mktemp -d "$RUNNER_TEMP/sandbox.XXXXXX")"
+          files="test_shared_cli_build test_shared_worker test_shared_worker_entry"
+          printf '%s\n' $files |
+            xargs -P 3 -I{} sh -c 'python -B "chain/tests/$1.py" -v > "$2/$1.log" 2>&1 || touch "$2/$1.failed"' _ {} "$logs"
+          fail=0
+          for t in $files; do
+            # Only a test that wants a Docker image may be skipped here.
+            skipped="$(grep -E "\.\.\. skipped" "$logs/$t.log" | grep -vi docker || true)"
+            if [ -e "$logs/$t.failed" ] || [ -n "$skipped" ] || ! grep -q "^OK" "$logs/$t.log"; then
+              echo "FAIL $t"; echo "$skipped"; tail -60 "$logs/$t.log"; fail=1
+            else
+              echo "ok   $t: $(grep "^Ran " "$logs/$t.log"), $(grep "^OK" "$logs/$t.log")"
+            fi
+          done
+          exit $fail
 
   package:
     runs-on: ubuntu-latest
