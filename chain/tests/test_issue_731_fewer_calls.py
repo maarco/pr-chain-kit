@@ -119,6 +119,39 @@ class Passes(unittest.TestCase):
             self.assertIsNone(self.choose())  # the shared list is from a moment ago and holds no work
             self.assertEqual(len(gh.sent), before)
 
+    def test_shared_reads_wait_when_a_no_line_fixture_was_loaded_first(self):
+        gh = GitHub(prs=[])
+        original = gh_line.SETTINGS["gh_wait_max_seconds"]
+        gh_line.SETTINGS["gh_wait_max_seconds"] = (0, *original[1:])
+        try:
+            with stands_for_gh(gh, gh_poll_seconds=0.01):
+                client, guard, got, checked = github.Client("o/r", self.work), github.guard_for(), [], threading.Event()
+                guard.trip("graphql", "secondary", time.time() + 600)
+                check = github.Guard.check
+
+                def observed_check(instance, resource=None):
+                    try:
+                        return check(instance, resource)
+                    finally:
+                        checked.set()
+
+                def read():
+                    try:
+                        got.append(client.pr_links(max_age=0, allow_stale=False))
+                    except Exception as exc:  # the configured block is cleared below
+                        got.append(exc)
+
+                reader = threading.Thread(target=read, daemon=True)
+                with patch.object(github.Guard, "check", observed_check):
+                    reader.start()
+                    self.assertTrue(checked.wait(2))
+                    guard._update("graphql", lambda d, now: d.update(blocked_until=0))
+                reader.join(5)
+                self.assertFalse(reader.is_alive())
+                self.assertEqual((got, gh.sent), ([{}], ["links"]))
+        finally:
+            gh_line.SETTINGS["gh_wait_max_seconds"] = original
+
     def test_processes_that_want_the_same_graphql_answer_send_it_once(self):
         gh = GitHub(prs=[], issues=[issue(1, "ready")])
         with stands_for_gh(gh, gh_line_stale_seconds=1, gh_same_read_wait_seconds=0.05, gh_poll_seconds=0.05):
