@@ -2894,12 +2894,14 @@ def fold(pr, info):
             return old
         if p.returncode:
             raise RuntimeError("fork PR is behind main and update-branch was refused: " + (p.stderr or p.stdout)[-160:])
-        for _ in range(math.ceil(config.tune("branch_update_wait_seconds") / 5)):
-            time.sleep(5)
+        wait_seconds = config.tune("branch_update_wait_seconds")
+        poll_seconds = config.tune("branch_update_poll_seconds")
+        for elapsed in range(0, wait_seconds, poll_seconds):
+            time.sleep(min(poll_seconds, wait_seconds - elapsed))
             new = pr_info(pr)["headRefOid"]
             if new != old:
                 return new
-        raise RuntimeError("update-branch did not move the fork PR head within 60 s")
+        raise RuntimeError(f"update-branch did not move the fork PR head within {wait_seconds} s")
     log(f"#{pr} behind main: fold")
     if DRY:
         log("[dry] would run fold.py --push")

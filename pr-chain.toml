@@ -236,6 +236,7 @@ field_guide = ""
 # quick_build_failure_seconds = 60  # a builder that ends sooner than this with no report counts as broken
 # process_term_grace_seconds = 30  # wait after asking a chain to stop, before it is killed
 # branch_update_wait_seconds = 60  # wait for GitHub to update a fork's branch
+# branch_update_poll_seconds = 5  # gap between checks while GitHub updates a fork branch
 # github_budget_poll_seconds = 60  # gap between the loop's reads of the GitHub budget
 # container_start_wait_seconds = 8  # wait for the egress proxy container to be ready
 # land_timeout_seconds = 1500  # time limit for landing one pull request
