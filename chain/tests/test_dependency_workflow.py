@@ -431,6 +431,7 @@ def _run_engine_scenarios(engine: str) -> None:
         pc.fold = lambda pr, i: i["headRefOid"]
         pc.ci_pending = lambda pr, head: False
         pc.wait_ci = lambda pr, head, minutes=45: "GREEN"
+        pc.review_thread_gate = lambda *a, **k: {"state": "clear"}
         pc.land = lambda pr, head, reviewer, approve_only=False: "MERGED"
         pc.file_followups = lambda pr, vp: None
         pc.main_only_move = lambda old, new: True

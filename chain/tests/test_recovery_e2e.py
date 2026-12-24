@@ -150,6 +150,8 @@ def answer_api(data, args):
         rows = [rest_pull(data, int(n)) for n, pr in data["prs"].items() if pr["state"] == "OPEN"]
         return "HTTP/2.0 200 OK\ncontent-type: application/json\n\n" + json.dumps(rows)
     ok = "HTTP/2.0 200 OK\ncontent-type: application/json\n\n"
+    if re.fullmatch(r"repos/[^/]+/[^/]+/branches/[^/]+/protection", path):
+        return ok + "{}"
     m = re.fullmatch(r"repos/[^/]+/[^/]+/commits/([0-9a-f]{40})/(check-runs|status|statuses)(\?.*)?", path)
     if m:
         statuses = [row for row in data.get("statuses", []) if row["sha"] == m.group(1)]
