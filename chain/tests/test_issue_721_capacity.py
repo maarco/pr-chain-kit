@@ -207,6 +207,18 @@ class Issue721CapacityTests(unittest.TestCase):
         final = self.authority.read(closed.record.resource)
         self.assertEqual(final.record.generation, reopened[0].record.generation)
         self.assertEqual(final.record.lifecycle.value, "claimed")
+        registry_ref = self.authority.store.read_ref(shared_capacity.REF)
+        registry = self.authority.store.read_json(registry_ref, shared_capacity.FILE)
+        reservation = next(
+            (
+                entry
+                for entry in registry["slots"]
+                if entry["resource"]["number"] == closed.record.resource.number
+            ),
+            None,
+        )
+        self.assertIsNotNone(reservation)
+        self.assertEqual(reservation["generation"], reopened[0].record.generation)
 
     def test_automatic_selection_does_not_initialize_authority_without_shared_config(self):
         ctx = SimpleNamespace(
