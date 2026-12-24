@@ -558,6 +558,14 @@ def _refusal(resource, status, headers, p, text, env, probe=True):
         raise NotCarriedOut(f"GitHub refused the call, and the gateway cannot keep its records ({exc.strerror or exc})") from exc
 
 
+def _reserve_refusal(guard, resource, text):
+    """Record a conservative block before a refused ticket is freed or a rate-limit probe is sent."""
+    targets = [resource] if resource in RESOURCES else list(RESOURCES)
+    reason = (text or "").strip().splitlines()[-1:] or [""]
+    ends = [guard.trip(target, "secondary", None, reason[0]) for target in targets]
+    return Limited(targets[0], max(ends), "secondary", reason[0])
+
+
 def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered, elapsed=None):
     """Wait for a turn, start gh, and do both again after a refusal: (process, status, headers, None) for an answer,
     (process or None, None, {}, Limited) when the deadline passes first, (None, None, {}, None) when nothing had to be sent."""
@@ -593,6 +601,11 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
                 status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
                 text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
                 refused = bool(p.returncode and status != 304 and _limit_answer(status, headers, text))
+                if refused:
+                    try:
+                        _reserve_refusal(guard, resource, text)
+                    except OSError:
+                        pass  # _refusal below preserves the existing error path when the guard cannot be written
                 if not refused:
                     return p, status, headers, None
             finally:  # release the turn before a rate-limit probe takes its own
