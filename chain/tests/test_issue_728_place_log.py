@@ -349,6 +349,7 @@ class RetryPassTests(Case):
 
     def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
         pc = self.pc(
+            REPO="o/r",
             RESUME_OWNED={"WAITING-CI"},
             CFG=NS(land_mode="pr", branch="main"),
             is_our_author=lambda _login: True,
