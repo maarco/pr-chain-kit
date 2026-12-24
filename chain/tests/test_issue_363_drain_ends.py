@@ -2,8 +2,9 @@
 
 Resume passes last for as long as their reviews and fixers. Two of them overlap, so without a limit one always runs.
 """
-import fixture_config  # noqa: F401,I001
+import fixture_config  # noqa: I001
 
+import importlib
 import importlib.machinery
 import importlib.util
 import json
@@ -18,7 +19,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 sys.path.insert(0, str(ROOT))
-from pr_chain_kit import updates  # noqa: E402
+updates = importlib.import_module("pr_chain_kit.updates")
 
 
 def load(name, path):
@@ -89,6 +90,10 @@ class DrainEndsTests(unittest.TestCase):
         starts, ended = self.drain(minutes_waited=21)
         self.assertEqual(starts, [])
         self.assertTrue(ended)
+
+    def test_no_new_pass_starts_at_the_drain_limit(self):
+        starts, ended = self.drain(minutes_waited=0, pass_minutes=20)
+        self.assertLess(max(starts), 20, f"a resume pass started at the limit: {starts}; drain ended at {ended}")
 
     def test_a_running_pass_ends_between_two_pull_requests_when_an_upgrade_waits(self):
         pc = load("drain_ends_pc", ROOT / "bin/pr-chain")
