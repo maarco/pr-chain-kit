@@ -357,14 +357,15 @@ def ci_red(ctx, args):
             return "red"
         if folded != "clean":
             return folded
-        bad = pc.ci_red(ctx.pr, ctx.head)
-        required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
-        if not required_bad:
-            return "not_red"
-        if bad and callable(dod_hold) and (hold := dod_hold(bad, getattr(ctx, "info", {}), getattr(ctx, "dep", None))):
-            ctx.why = hold
-            pc.ledger(pr=ctx.pr, stage="gates-hold", head=ctx.head, why=hold[:160])
-            return "unfixable_gate"
+        if ctx.head != red_head:
+            bad = pc.ci_red(ctx.pr, ctx.head)
+            required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
+            if not required_bad:
+                return "not_red"
+            if bad and callable(dod_hold) and (hold := dod_hold(bad, getattr(ctx, "info", {}), getattr(ctx, "dep", None))):
+                ctx.why = hold
+                pc.ledger(pr=ctx.pr, stage="gates-hold", head=ctx.head, why=hold[:160])
+                return "unfixable_gate"
     elif required_bad:
         ctx.head = red_head
     if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):

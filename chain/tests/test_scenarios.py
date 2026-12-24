@@ -107,15 +107,25 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
         f = pc.WORK / "prs" / "1" / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(body)
     pc.STOPFILE.parent.mkdir(parents=True, exist_ok=True)
     pc.STOPFILE.write_text("stop") if stop else pc.STOPFILE.unlink(missing_ok=True)
-    pc.pr_info = lambda pr: info
+    pc.pr_info = lambda pr, **_kwargs: info
     pc.branch_head = lambda i: heads if heads and not rs else st["head"]  # heads: the head once every review ran
     pc.fetch = lambda i: "m"
     pc.release = lambda pr: None
-    def fold_(pr, i):
+    def fold_(pr, i, *, force=False):
         if fred[0]:
             fred[0] = False; raise getattr(pc, "FoldRed", RuntimeError)("FAILED tests/unit/test_x.py::t - assert 1 == 2")
         return st["head"] if fold else None
     pc.fold = fold_
+
+    def fold_or_red(pr, force=False, fresh=False):
+        try:
+            return pc.fold(pr, pc.pr_info(pr, fresh=fresh), force=force)
+        except pc.FoldRed as exc:
+            return exc
+        except pc.FoldResource as exc:
+            return exc
+
+    pc.fold_or_red = fold_or_red
     k = [0]
     def vfile(v, body="- P1 x.py:1 - x - y"):
         k[0] += 1; vp = tmp / f"v{k[0]}.md"; vp.write_text(f"{v}\nhead {st['head']}\nFindings:\n{body}\n"); return vp
@@ -139,7 +149,9 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     reruns = list(rerun)
     pc.ci_red = lambda pr, head: [{"name": "ci/tests"}] if reds and reds.pop(0) else []
     pc.ci_rerun = lambda pr, head, bad: bool(reruns and reruns.pop(0))
-    pc.ci_findings = lambda pr, rnd, head, bad: vfile("FAIL", "- P1 ci:0 - required CI check `ci/tests` is red")
+    pc.ci_findings = lambda pr, rnd, head, bad, foreign=None, main=None: vfile(
+        "FAIL", "- P1 ci:0 - required CI check `ci/tests` is red"
+    )
     pc.finding_key = (lambda t: "same") if flags.pop("same_findings", False) else (lambda t: t)
     pc.ui_review = lambda pr, rnd, head, a: (us.pop(0), vfile("ui"), head)
     pc.human_gate = lambda pr, head, ui_vp, a, **kw: pc.die(pr, "AWAIT-HUMAN", "screenshots posted")
