@@ -47,65 +47,107 @@ class Case(unittest.TestCase):
         return path.read_text().splitlines() if path.exists() else []
 
 
-class LineTests(Case):
-    def note(self, *args, **kwargs):
-        import place_log
-        place_log.note(self.pc(), *args, **kwargs)
+class RetryPassTests(Case):
+    def resume(self, *, count=1, slot=True, stop=False, excluded=None):
+        pc = load_pc_module()
+        for number in (12, 13, 14):
+            path = self.work / "prs" / str(number) / "STATE.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{"status": "WAITING-CI"}')
+        if stop:
+            (self.work / "STOP").write_text("")
+        shared = pc.chain_engine.shared_steps
+        with patch.object(pc, "WORK", self.work), patch.object(pc, "STOPFILE", self.work / "STOP"), \
+                patch.object(pc, "DRY", False), patch.object(pc.CFG, "land_mode", "pr"), \
+                patch.object(pc, "exclusion", return_value=excluded), \
+                patch.object(pc, "pr_info", return_value={"state": "OPEN"}), \
+                patch.object(pc, "resume_worker_limit", return_value=1), \
+                patch.object(pc, "acquire_resume_worker_slot",
+                             side_effect=lambda _: NS(close=lambda: None) if slot else None), \
+                patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]), \
+                patch.object(pc.chain_engine, "run", return_value="IDLE"):
+            pc.shared_resume_all(types.SimpleNamespace(count=count, land=False))
 
-    def test_a_line_has_number_event_reason_and_places(self):
-        self.note("pr", 7, "took a place", "a run started work on it",
-                  report={"limit": 12, "holders": [("pr", 7, "being worked on")]})
-        (line,) = self.lines()
-        self.assertRegex(line, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| PR #7 \| took a place \| ")
-        self.assertIn("a run started work on it", line)
-        self.assertIn("places 1 of 12", line)
+    def test_f_pull_requests_left_out_of_a_pass_are_named_once(self):
+        self.resume()
+        self.resume()
+        lines = self.lines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("PR #13 | not tried by the retry pass", lines[0])
+        self.assertIn("takes only 1", lines[0])
+        self.assertIn("PR #14", lines[1])
 
-    def test_the_same_skip_repeated_is_one_line(self):
-        for _ in range(162):
-            self.note("pr", 7, "not tried", "the STOP file is present")
-        self.assertEqual(len(self.lines()), 1)
-        self.note("pr", 7, "not tried", "all resume workers are busy")
-        self.note("pr", 8, "not tried", "all resume workers are busy")
+    def test_f_no_free_worker_is_a_reason(self):
+        self.resume(count=None, slot=False)
         self.assertEqual(len(self.lines()), 3)
+        self.assertIn("all resume workers are busy", self.lines()[0])
 
-    def test_a_failed_write_is_swallowed(self):
-        import place_log
-        blocked = self.work / "file"
-        blocked.write_text("not a folder")
-        place_log.note(self.pc(WORK=blocked), "pr", 7, "took", "x")
-        place_log.note(NS(), "pr", 7, "took", "x")
+    def test_f_the_stop_file_is_a_reason(self):
+        self.resume(count=None, stop=True)
+        self.assertEqual(len(self.lines()), 3)
+        self.assertIn("STOP file", self.lines()[0])
 
-    def test_state_write_failure_does_not_duplicate_event(self):
-        import place_log
-        write_text = Path.write_text
-        failed = False
+    def test_f_zero_count_says_once_that_the_pass_looked_at_none(self):
+        self.resume(count=0)
+        self.resume(count=0)
+        (line,) = self.lines()
+        self.assertIn("all waiting PRs | not tried by the retry pass", line)
+        self.assertIn("--count 0", line)
 
-        def fail_once(path, *args, **kwargs):
-            nonlocal failed
-            if path.name == "places-state.json.tmp" and not failed:
-                failed = True
-                raise OSError("injected state write failure")
-            return write_text(path, *args, **kwargs)
+    def test_f_an_excluded_save_without_a_waiting_claim_is_not_logged(self):
+        self.resume(count=None, excluded="held by a person")
+        self.assertEqual(self.lines(), [])
 
-        with patch.object(Path, "write_text", fail_once):
-            place_log.note(self.pc(), "pr", 7, place_log.TOOK, "a run started work on it")
-        place_log.note(self.pc(), "pr", 7, place_log.TOOK, "a run started work on it")
-        self.assertEqual(len(self.lines()), 1)
+    def test_f_zero_count_does_not_query_github_or_remote_git(self):
+        pc = load_pc_module()
+        shared = pc.chain_engine.shared_steps
+        path = self.work / "prs" / "12" / "STATE.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"status": "WAITING-CI"}')
+        with patch.object(pc, "WORK", self.work), patch.object(pc.CFG, "land_mode", "pr"), \
+                patch.object(pc, "exclusion", return_value=None), \
+                patch.object(shared, "_authority", return_value=NS()), \
+                patch.object(shared, "_open_prs", return_value=[]) as open_prs, \
+                patch.object(pc, "pr_info", return_value={"state": "OPEN"}) as pr_info:
+            self.assertEqual(pc.shared_resume_all(types.SimpleNamespace(count=0, land=False)), [])
+        self.assertFalse(pr_info.called)
+        self.assertFalse(open_prs.called)
 
-    def test_a_takeover_keeps_the_place_count(self):
-        import place_log
-        self.note("pr", 7, place_log.TOOK, "a run started work on it",
-                  report={"limit": 2, "holders": [("pr", 7, "being worked on")]})
-        self.note("pr", 7, place_log.TAKEN_OVER, "the earlier run stopped sending signs of life")
-        self.assertIn("places 1 of 2", self.lines()[-1])
+    def test_f_remote_only_excluded_pr_is_logged(self):
+        from shared_authority import ClaimLifecycle
 
-    def test_no_limit_survives_a_release(self):
-        import place_log
-        self.note("pr", 7, place_log.TOOK, "a run started work on it",
-                  report={"limit": float("inf"), "holders": [("pr", 7, "being worked on")]})
-        self.note("pr", 7, place_log.GAVE_BACK, "the run finished")
-        self.assertIn("places 1 of no limit", self.lines()[0])
-        self.assertIn("places 0 of no limit", self.lines()[1])
+        pc = self.pc(
+            REPO="o/r",
+            RESUME_OWNED={"WAITING-CI"},
+            CFG=NS(land_mode="pr", branch="main"),
+            is_our_author=lambda _login: True,
+            exclusion=lambda _number, _head: "manually excluded",
+        )
+        ctx = NS(pc=pc, external_context={}, external_entry="resume")
+        authority = NS(read=lambda _resource: NS(record=NS(lifecycle=ClaimLifecycle.WAITING)))
+        prs = [{"number": 77, "author": {"login": "chain-bot"}, "baseRefName": "main", "headRefName": "topic"}]
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_open_prs", return_value=prs):
+            self.assertEqual(shared_steps.remote_resume_candidates(ctx), [])
+        (line,) = self.lines()
+        self.assertIn("PR #77 | not tried by the retry pass", line)
+        self.assertIn("manually excluded", line)
+
+    def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
+        pc = self.pc(
+            REPO="o/r",
+            RESUME_OWNED={"WAITING-CI"},
+            CFG=NS(land_mode="pr", branch="main"),
+            is_our_author=lambda _login: True,
+            exclusion=lambda _number, _head: "manually excluded",
+        )
+        ctx = NS(pc=pc, external_context={}, external_entry="resume")
+        authority = NS(read=lambda _resource: None)
+        prs = [{"number": 77, "author": {"login": "chain-bot"}, "baseRefName": "main", "headRefName": "topic"}]
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_open_prs", return_value=prs):
+            self.assertEqual(shared_steps.remote_resume_candidates(ctx), [])
+        self.assertEqual(self.lines(), [])
 
 
 class Store:
@@ -264,131 +306,65 @@ class TakeoverTests(Case):
         self.assertIn("PR #4 | taken over from a dead run", line)
 
 
-class RetryPassTests(Case):
-    def resume(self, *, count=1, slot=True, stop=False):
-        pc = load_pc_module()
-        for number in (12, 13, 14):
-            path = self.work / "prs" / str(number) / "STATE.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('{"status": "WAITING-CI"}')
-        if stop:
-            (self.work / "STOP").write_text("")
-        shared = pc.chain_engine.shared_steps
-        with patch.object(pc, "WORK", self.work), patch.object(pc, "STOPFILE", self.work / "STOP"), \
-                patch.object(pc, "DRY", False), patch.object(pc.CFG, "land_mode", "pr"), \
-                patch.object(pc, "exclusion", return_value=None), \
-                patch.object(pc, "pr_info", return_value={"state": "OPEN"}), \
-                patch.object(pc, "resume_worker_limit", return_value=1), \
-                patch.object(pc, "acquire_resume_worker_slot",
-                             side_effect=lambda _: NS(close=lambda: None) if slot else None), \
-                patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]), \
-                patch.object(pc.chain_engine, "run", return_value="IDLE"):
-            pc.shared_resume_all(types.SimpleNamespace(count=count, land=False))
+class LineTests(Case):
+    def note(self, *args, **kwargs):
+        import place_log
+        place_log.note(self.pc(), *args, **kwargs)
 
-    def test_f_pull_requests_left_out_of_a_pass_are_named_once(self):
-        self.resume()
-        self.resume()
-        lines = self.lines()
-        self.assertEqual(len(lines), 2, lines)
-        self.assertIn("PR #13 | not tried by the retry pass", lines[0])
-        self.assertIn("takes only 1", lines[0])
-        self.assertIn("PR #14", lines[1])
-
-    def test_f_no_free_worker_is_a_reason(self):
-        self.resume(count=None, slot=False)
-        self.assertEqual(len(self.lines()), 3)
-        self.assertIn("all resume workers are busy", self.lines()[0])
-
-    def test_f_the_stop_file_is_a_reason(self):
-        self.resume(count=None, stop=True)
-        self.assertEqual(len(self.lines()), 3)
-        self.assertIn("STOP file", self.lines()[0])
-
-    def test_f_zero_count_logs_each_waiting_pr_as_not_tried(self):
-        self.resume(count=0)
-        lines = self.lines()
-        self.assertEqual(len(lines), 3, lines)
-        self.assertTrue(all("not tried by the retry pass" in line for line in lines))
-        self.assertTrue(all("takes only 0" in line for line in lines))
-
-    def test_f_zero_count_logs_a_remote_only_waiting_pr(self):
-        pc = load_pc_module()
-        shared = pc.chain_engine.shared_steps
-        with patch.object(pc, "WORK", self.work), patch.object(pc.CFG, "land_mode", "pr"), \
-                patch.object(shared, "init"), \
-                patch.object(shared, "remote_resume_candidates", return_value=[(77, {"status": "WAITING-CI"})]):
-            pc.shared_resume_all(types.SimpleNamespace(count=0, land=False))
-        lines = self.lines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertIn("PR #77 | not tried by the retry pass", lines[0])
-        self.assertIn("takes only 0", lines[0])
-
-    def test_f_zero_count_keeps_local_logs_if_remote_scan_fails(self):
-        pc = load_pc_module()
-        shared = pc.chain_engine.shared_steps
-        path = self.work / "prs" / "12" / "STATE.json"
-        path.parent.mkdir(parents=True)
-        path.write_text('{"status": "WAITING-CI"}')
-        with patch.object(pc, "WORK", self.work), patch.object(pc.CFG, "land_mode", "pr"), \
-                patch.object(pc, "pr_info", return_value={"state": "OPEN"}), \
-                patch.object(pc, "exclusion", return_value=None), patch.object(pc, "log"), \
-                patch.object(shared, "init"), \
-                patch.object(shared, "remote_resume_candidates", side_effect=RuntimeError("offline")):
-            self.assertEqual(pc.shared_resume_all(types.SimpleNamespace(count=0, land=False)), [])
-        lines = self.lines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertIn("PR #12 | not tried by the retry pass", lines[0])
-
-    def test_f_zero_count_does_not_query_github_or_remote_git(self):
-        pc = load_pc_module()
-        shared = pc.chain_engine.shared_steps
-        path = self.work / "prs" / "12" / "STATE.json"
-        path.parent.mkdir(parents=True)
-        path.write_text('{"status": "WAITING-CI"}')
-        with patch.object(pc, "WORK", self.work), patch.object(pc.CFG, "land_mode", "pr"), \
-                patch.object(pc, "exclusion", return_value=None), \
-                patch.object(shared, "_authority", return_value=NS()), \
-                patch.object(shared, "_open_prs", return_value=[]) as open_prs, \
-                patch.object(pc, "pr_info", return_value={"state": "OPEN"}) as pr_info:
-            self.assertEqual(pc.shared_resume_all(types.SimpleNamespace(count=0, land=False)), [])
-        self.assertFalse(pr_info.called)
-        self.assertFalse(open_prs.called)
-
-    def test_f_remote_only_excluded_pr_is_logged(self):
-        from shared_authority import ClaimLifecycle
-
-        pc = self.pc(
-            REPO="o/r",
-            RESUME_OWNED={"WAITING-CI"},
-            CFG=NS(land_mode="pr", branch="main"),
-            is_our_author=lambda _login: True,
-            exclusion=lambda _number, _head: "manually excluded",
-        )
-        ctx = NS(pc=pc, external_context={}, external_entry="resume")
-        authority = NS(read=lambda _resource: NS(record=NS(lifecycle=ClaimLifecycle.WAITING)))
-        prs = [{"number": 77, "author": {"login": "chain-bot"}, "baseRefName": "main", "headRefName": "topic"}]
-        with patch.object(shared_steps, "_authority", return_value=authority), \
-                patch.object(shared_steps, "_open_prs", return_value=prs):
-            self.assertEqual(shared_steps.remote_resume_candidates(ctx), [])
+    def test_a_line_has_number_event_reason_and_places(self):
+        self.note("pr", 7, "took a place", "a run started work on it",
+                  report={"limit": 12, "holders": [("pr", 7, "being worked on")]})
         (line,) = self.lines()
-        self.assertIn("PR #77 | not tried by the retry pass", line)
-        self.assertIn("manually excluded", line)
+        self.assertRegex(line, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| PR #7 \| took a place \| ")
+        self.assertIn("a run started work on it", line)
+        self.assertIn("places 1 of 12", line)
 
-    def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
-        pc = self.pc(
-            REPO="o/r",
-            RESUME_OWNED={"WAITING-CI"},
-            CFG=NS(land_mode="pr", branch="main"),
-            is_our_author=lambda _login: True,
-            exclusion=lambda _number, _head: "manually excluded",
-        )
-        ctx = NS(pc=pc, external_context={}, external_entry="resume")
-        authority = NS(read=lambda _resource: None)
-        prs = [{"number": 77, "author": {"login": "chain-bot"}, "baseRefName": "main", "headRefName": "topic"}]
-        with patch.object(shared_steps, "_authority", return_value=authority), \
-                patch.object(shared_steps, "_open_prs", return_value=prs):
-            self.assertEqual(shared_steps.remote_resume_candidates(ctx), [])
-        self.assertEqual(self.lines(), [])
+    def test_the_same_skip_repeated_is_one_line(self):
+        for _ in range(162):
+            self.note("pr", 7, "not tried", "the STOP file is present")
+        self.assertEqual(len(self.lines()), 1)
+        self.note("pr", 7, "not tried", "all resume workers are busy")
+        self.note("pr", 8, "not tried", "all resume workers are busy")
+        self.assertEqual(len(self.lines()), 3)
+
+    def test_a_failed_write_is_swallowed(self):
+        import place_log
+        blocked = self.work / "file"
+        blocked.write_text("not a folder")
+        place_log.note(self.pc(WORK=blocked), "pr", 7, "took", "x")
+        place_log.note(NS(), "pr", 7, "took", "x")
+
+    def test_state_write_failure_does_not_duplicate_event(self):
+        import place_log
+        write_text = Path.write_text
+        failed = False
+
+        def fail_once(path, *args, **kwargs):
+            nonlocal failed
+            if path.name == "places-state.json.tmp" and not failed:
+                failed = True
+                raise OSError("injected state write failure")
+            return write_text(path, *args, **kwargs)
+
+        with patch.object(Path, "write_text", fail_once):
+            place_log.note(self.pc(), "pr", 7, place_log.TOOK, "a run started work on it")
+        place_log.note(self.pc(), "pr", 7, place_log.TOOK, "a run started work on it")
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_a_takeover_keeps_the_place_count(self):
+        import place_log
+        self.note("pr", 7, place_log.TOOK, "a run started work on it",
+                  report={"limit": 2, "holders": [("pr", 7, "being worked on")]})
+        self.note("pr", 7, place_log.TAKEN_OVER, "the earlier run stopped sending signs of life")
+        self.assertIn("places 1 of 2", self.lines()[-1])
+
+    def test_no_limit_survives_a_release(self):
+        import place_log
+        self.note("pr", 7, place_log.TOOK, "a run started work on it",
+                  report={"limit": float("inf"), "holders": [("pr", 7, "being worked on")]})
+        self.note("pr", 7, place_log.GAVE_BACK, "the run finished")
+        self.assertIn("places 1 of no limit", self.lines()[0])
+        self.assertIn("places 0 of no limit", self.lines()[1])
 
 
 if __name__ == "__main__":
