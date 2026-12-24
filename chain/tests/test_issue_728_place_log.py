@@ -166,13 +166,16 @@ class VerifyTests(Case):
 
 
 class FinishTests(Case):
-    def finish(self, status, group, *, why="", fail=None, kind="pr", work=None):
+    def finish(
+        self, status, group, *, why="", fail=None, kind="pr", work=None, checkpoint_status="confirmed"
+    ):
         def change(*args, **kwargs):
             if fail:
                 raise RuntimeError(fail)
 
         authority = NS(verify=lambda *a: True, release=change, park=change,
-                       read=lambda resource: NS(record=NS(generation="g", run_id="r", checkpoint_oid="c")))
+                       read=lambda resource: NS(record=NS(generation="g", run_id="r", checkpoint_oid="c",
+                                                          pending_effect=None)))
         owner = NS(kind=kind, number=5, generation="g", run_id="r", resource="res", stopped=False,
                    authority=authority, supervisor=None, snapshot=None)
         pc = self.pc(pr_info=lambda *a, **k: {})
@@ -183,7 +186,7 @@ class FinishTests(Case):
         with patch.object(shared_steps, "_visibility", return_value=True), \
                 patch.object(shared_steps, "_worker_is_active", return_value=False), \
                 patch.object(shared_steps, "_final_parked_checkpoint",
-                             return_value=NS(status="confirmed", checkpoint_oid="c")), \
+                             return_value=NS(status=checkpoint_status, checkpoint_oid="c")), \
                 patch.object(shared_steps, "_resting_state_fields", return_value={}):
             return shared_steps.finish(ctx, status, {"group": group})
 
@@ -208,6 +211,12 @@ class FinishTests(Case):
         (line,) = self.lines()
         self.assertIn("PR #5 | still holds its place", line)
         self.assertIn("claim changed while releasing", line)
+
+    def test_unconfirmed_checkpoint_that_releases_place_says_it_was_released(self):
+        self.assertEqual(self.finish("WAITING-CI", "waiting", checkpoint_status="unconfirmed"), "RECOVERY-RETRY")
+        (line,) = self.lines()
+        self.assertIn("PR #5 | gave its place back", line)
+        self.assertNotIn("still holds its place", line)
 
     def test_h_a_rate_limit_is_named(self):
         self.finish("RECOVERY-RETRY", "parked", why="step x stopped: GitHub rate limit: paused until 10:00")
