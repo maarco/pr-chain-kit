@@ -3,9 +3,9 @@ import copy
 import importlib.machinery
 import importlib.util
 import os
-from pathlib import Path
 import sys
 import types
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path("/tmp/pr-chain-worker-vichhsic/writable-0/probes/issue-734-test")
