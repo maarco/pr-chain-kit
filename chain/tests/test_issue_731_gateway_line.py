@@ -221,6 +221,7 @@ def unusable(path):
 class Storm(unittest.TestCase):
     def test_a_rate_limit_fallback_gets_its_own_line_turn(self):
         import hashlib
+
         import gh_line
         import github
 
