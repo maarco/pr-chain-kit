@@ -17,8 +17,12 @@ ALLOW: set[str] = set()
 # kit.gh_env reads a token with `gh auth token --user <account>`: a local keyring read that makes no GitHub request.
 # It cannot go through github.run() because the guard is keyed by the identity this read produces.
 TOKEN_READS = {"agent-kit/kit.py"}
-# bin/pr-chain's sh() hands every gh call to github.run(); chain_steps calls it through the module alias pc.
-WRAPPER_CALLS = {"chain/chain_steps.py": 'pc.sh("gh"', "bin/pr-chain": 'sh("gh"'}
+# bin/pr-chain's sh() hands every gh call to github.run(); chain_steps and shared_steps call it through their context.
+WRAPPER_CALLS = {
+    "chain/chain_steps.py": 'pc.sh("gh"',
+    "chain/shared_steps.py": 'ctx.pc.sh(\n            "gh"',
+    "bin/pr-chain": 'sh("gh"',
+}
 NOT_GH = {"which", "print", "get", "getenv", "getattr", "setdefault", "startswith", "endswith"}  # take "gh" as text
 SHELL_GH = re.compile(r"(?:^|[\s;&|(`])gh\s+(?:pr|api|issue|repo|release|auth|run)\b")
 
@@ -111,15 +115,17 @@ def scan():
                 found = gh_starts(text)
             except SyntaxError:  # a shell script: a gh command line is a start
                 found = [(n, []) for n, line in enumerate(lines, 1) if SHELL_GH.search(line)]
-            rows += [(rel, n, lines[n - 1].strip(), words) for n, words in found]
+            rows += [(rel, n, lines[n - 1].strip(), words,
+                      "\n".join(lines[n - 1:n - 1 + len(WRAPPER_CALLS.get(rel, "").splitlines())]))
+                     for n, words in found]
     return rows
 
 
 selftest()
 bad = []
-for rel, line, text, words in scan():
+for rel, line, text, words, callsite in scan():
     token_read = rel in TOKEN_READS and words[:2] == ["auth", "token"]
-    wrapper = rel in WRAPPER_CALLS and WRAPPER_CALLS[rel] in text
+    wrapper = rel in WRAPPER_CALLS and WRAPPER_CALLS[rel] in callsite
     ok = rel in ALLOW or token_read or wrapper
     print(f"{'allowed' if ok else 'BAD'} {rel}:{line}: {text[:120]}")
     if not ok:
