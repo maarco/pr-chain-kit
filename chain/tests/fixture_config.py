@@ -56,5 +56,17 @@ def no_line():
     is not paced and a block is answered at once instead of waited out (#731)."""
     sys.path.insert(0, str(ROOT / "chain"))
     import gh_line
-    for name, value in json.loads(Path(__file__).with_name("test-settings.json").read_text())["tuning"].items():
-        gh_line.SETTINGS[name] = (value, *gh_line.SETTINGS[name][1:])
+    tuning = json.loads(Path(__file__).with_name("test-settings.json").read_text())["tuning"]
+    previous = gh_line.setting
+
+    def setting(name):
+        try:
+            import config
+            configured = config.ensure_standalone().tuning
+        except (ImportError, OSError, ValueError, KeyError, AttributeError, RuntimeError, SystemExit):
+            configured = {}
+        if name in configured:
+            return configured[name]
+        return tuning[name] if name in tuning else previous(name)
+
+    gh_line.setting = setting
