@@ -119,9 +119,10 @@ class Issue721CapacityTests(unittest.TestCase):
             self.authority.heartbeat(holder.record.resource, holder.record.generation, holder.record.run_id)
             for holder in holders
         ]
-        results = [self.reserve(snapshot, 2) for snapshot in resumed]
-        self.assertEqual(sorted(results), [False, True])
-        for snapshot, accepted in zip(resumed, results):
+        results = []
+        for snapshot in resumed:
+            accepted = self.reserve(snapshot, 2)
+            results.append(accepted)
             if not accepted:
                 self.authority.release(
                     snapshot.record.resource,
@@ -129,6 +130,7 @@ class Issue721CapacityTests(unittest.TestCase):
                     snapshot.record.run_id,
                     stage="capacity-full",
                 )
+        self.assertEqual(sorted(results), [False, True])
 
         claims = holders + replacements
         current = [self.authority.read(claim.record.resource).record for claim in claims]
