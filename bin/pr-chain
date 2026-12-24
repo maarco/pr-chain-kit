@@ -938,17 +938,26 @@ def reply_review_thread(pr, thread_id, body):
         raise RuntimeError(f"GitHub did not confirm a reply on PR #{pr}") from exc
 
 
-def resolve_review_thread(pr, thread_id):
-    """Resolve one bot-only thread, returning only after GitHub confirms the resolved state."""
-    query = ("mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) "
-             "{ thread { isResolved } } }")
+def resolve_review_thread(pr, thread_id, *, resolved=True):
+    """Resolve one bot-only thread, returning True only after GitHub confirms the resolved state.
+
+    GitHub cannot refuse the call when a person replied since the last look, so its answer also carries the thread's
+    comments: with a person among them the thread is opened again and the result is False."""
+    name = "resolveReviewThread" if resolved else "unresolveReviewThread"
+    query = (f"mutation($threadId: ID!) {{ {name}(input: {{threadId: $threadId}}) "
+             "{ thread { isResolved comments(last: 100) { nodes { author { __typename } } } } } }")
     result = gh_json("api", "graphql", "-f", f"threadId={thread_id}", "-f", f"query={query}")
     try:
-        resolved = result["data"]["resolveReviewThread"]["thread"]["isResolved"] is True
+        thread = result["data"][name]["thread"]
+        confirmed = thread["isResolved"] is resolved
+        person = any((comment.get("author") or {}).get("__typename") != "Bot" for comment in thread["comments"]["nodes"])
     except (KeyError, TypeError) as exc:
         raise RuntimeError(f"GitHub did not confirm resolution on PR #{pr}") from exc
-    if not resolved:
-        raise RuntimeError(f"GitHub left a review thread unresolved on PR #{pr}")
+    if not confirmed:
+        raise RuntimeError(f"GitHub left a review thread {'unresolved' if resolved else 'resolved'} on PR #{pr}")
+    if resolved and person:
+        resolve_review_thread(pr, thread_id, resolved=False)
+        return False
     return True
 
 
@@ -1026,8 +1035,11 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
             (comment.get("author") or {}).get("__typename") == "Bot" for comment in comments
         )
         if bot_only:
-            resolve_review_thread(source_pr, thread["id"])
+            reopened = resolve_review_thread(source_pr, thread["id"]) is False
             latest = {thread["id"]: thread for thread in review_threads(source_pr)}
+            if reopened:
+                human.append(review_thread_description(source_pr, latest.get(thread["id"], thread),
+                                                       pr if source_pr != pr else None))
         else:
             human.append(review_thread_description(source_pr, thread, pr if source_pr != pr else None))
     if human:
