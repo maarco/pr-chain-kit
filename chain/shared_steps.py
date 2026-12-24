@@ -2353,7 +2353,11 @@ def shared_select(ctx, args):
     try:
         _register_environment(ctx)
         selected = _choose(ctx)
-        if ctx.external_entry == "auto" and not getattr(ctx.pc, "DRY", False):
+        if (
+            ctx.external_entry == "auto"
+            and not getattr(ctx.pc, "DRY", False)
+            and getattr(ctx.shared, "config", None)
+        ):
             from shared_authority import SharedAuthority
 
             authority = _authority(ctx)
