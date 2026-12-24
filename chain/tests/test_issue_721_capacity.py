@@ -107,7 +107,15 @@ class Issue721CapacityTests(unittest.TestCase):
 
         self.assertTrue(self.reserve(next_pickup, 1, track_open=True))
         current = self.authority.read(closed.record.resource)
-        self.assertEqual(current.record.lifecycle.value, "complete")
+        self.assertEqual(current.record.lifecycle.value, "released")
+        reopened = self.authority.acquire(
+            current.record.resource,
+            "worker-b",
+            "run-reopened",
+            expected_oid=current.oid,
+            allow_released=True,
+        )
+        self.assertNotEqual(reopened.record.generation, current.record.generation)
 
     def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
         holder = self.claim(1)
