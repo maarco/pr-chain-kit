@@ -1,0 +1,126 @@
+"""A repository's gate may check for drafts: the land step marks a pull request ready, so it is no finding before the review (#754)."""
+import fixture_config  # noqa: F401,I001  (first: it points the kit at a throwaway configuration)
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from test_review_gate_routing import run_probe
+
+DRAFT = "draft_state: pull request is still a draft"
+ISSUE = "linked_issue: no 'Fixes #N' or 'Refs #N' in the pull request body"
+
+GATE = """
+gate = {gate!r}
+module.sh = lambda *a, **k: types.SimpleNamespace(returncode=1 if "--pr" in a else 0, stdout=gate if "--pr" in a else "", stderr="")
+found = module.gate_findings(7)
+assert found == {found!r}, found
+"""
+CHECK = """
+module.check_summary = lambda _url: {items!r}
+red = dict(name="dod/ready-for-review", conclusion="FAILURE", detailsUrl="")
+assert module.later_owned(red) is {later!r}
+"""
+
+
+def probe(code):
+    with tempfile.TemporaryDirectory() as tmp:
+        run_probe(Path(tmp), code)
+
+
+def test_a_draft_alone_is_no_finding_before_the_review():
+    probe(GATE.format(gate=f"- {DRAFT}\nAudited 7\n", found=[]))
+
+
+def test_another_failure_beside_the_draft_is_still_a_finding():
+    probe(GATE.format(gate=f"- {DRAFT}\n- {ISSUE}\nAudited 7\n", found=[ISSUE]))
+
+
+def test_a_red_check_with_only_the_draft_waits_for_the_land_step():
+    probe(CHECK.format(items=[f"- {DRAFT}"], later=True))
+
+
+def test_a_red_check_with_more_than_the_draft_does_not_wait():
+    probe(CHECK.format(items=[f"- {DRAFT}", f"- {ISSUE}"], later=False))
+
+
+def land_with_required_draft_dod(tmp_path, after, approve_only=False):
+    root = Path(__file__).resolve().parents[2]
+    head = "a" * 40
+    before = {"state": "OPEN", "isDraft": True, "author": {"login": "owner"}, "headRefOid": head,
+              "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+              "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
+                                      "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
+    fake = tmp_path / "gh"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "case \"$1 $2\" in\n"
+        "  'pr ready') : > \"$PROBE_READY\"; exit 0 ;;\n"
+        "  'pr view') if [ -f \"$PROBE_READY\" ]; then printf '%s\\n' '" + json.dumps(after) + "'; "
+        "else printf '%s\\n' '" + json.dumps(before) + "'; fi; exit 0 ;;\n"
+        "esac\n"
+        "if [ \"$1\" = api ]; then case \"$2\" in\n"
+        "  repos/example/repo/rules/branches/main) printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]' ;;\n"
+        "  repos/example/repo/branches/main/protection/required_status_checks) printf '%s\\n' '{\"contexts\":[],\"checks\":[]}' ;;\n"
+        "  *) printf '{}\\n' ;; esac; exit 0; fi\n"
+        "exit 0\n"
+    )
+    fake.chmod(0o755)
+    env = os.environ.copy() | {
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "KIT_REPO": "example/repo",
+        "KIT_MERGER": "bot",
+        "KIT_WORK": str(tmp_path / "work"),
+        "PROBE_READY": str(tmp_path / "ready"),
+    }
+    env.pop("PR_CHAIN_CONFIG", None)
+    env.pop("PR_CHAIN_LANDING_OWNERS", None)
+    (tmp_path / "work").mkdir()
+    result = subprocess.run(
+        [sys.executable, "-B", str(root / "agent-kit/land/land_pr.py"), "1", head, "bot", head, "review",
+         *( ["--approve-only"] if approve_only else [])],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return result, tmp_path / "ready"
+
+
+def test_land_marks_a_draft_ready_before_requiring_its_dod_check(tmp_path):
+    head = "a" * 40
+    after = {"state": "MERGED", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS",
+                                     "detailsUrl": "https://example.test/runs/2"}],
+             "mergedBy": {"login": "bot"}, "mergeCommit": {"oid": "c" * 40}}
+    result, ready = land_with_required_draft_dod(tmp_path, after)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ready.exists()
+
+
+def test_approve_only_does_not_reject_the_pre_ready_dod_result(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
+                                     "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ready.exists()
+
+
+if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
+    test_a_draft_alone_is_no_finding_before_the_review()
+    test_another_failure_beside_the_draft_is_still_a_finding()
+    test_a_red_check_with_only_the_draft_waits_for_the_land_step()
+    test_a_red_check_with_more_than_the_draft_does_not_wait()
+    for test in (test_land_marks_a_draft_ready_before_requiring_its_dod_check,
+                 test_approve_only_does_not_reject_the_pre_ready_dod_result):
+        with tempfile.TemporaryDirectory() as d:
+            test(Path(d))
+    print("draft gate: PASS")
