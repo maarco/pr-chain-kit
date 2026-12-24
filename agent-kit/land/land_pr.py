@@ -250,7 +250,8 @@ if APPROVE_ONLY:
            optional_red_checks=reported_optional)
     sys.exit(0)
 time.sleep(int(os.environ.get("LAND_PAUSE", "0")))  # gives the dry-run bot time to log its decision
-ready_at = time.time()
+if not was_draft:
+    ready_at = time.time()
 
 end = time.time() + 300
 while True:
