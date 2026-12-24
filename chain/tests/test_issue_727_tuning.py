@@ -343,6 +343,20 @@ class ChangedValuesReachTheCode(unittest.TestCase):
         with patch.dict(config.CFG.tuning, sizes):
             self.assertEqual(pc.ui_viewports(), "desktop=1000x700,tablet=900x1100,phone=360x780")
 
+    def test_environment_registry_settings_reach_normal_registration(self):
+        shared = pc.chain_engine.shared_steps
+        captured = {}
+        ctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, REPO="org/repo"),
+                              shared=SimpleNamespace(workflow={}, config={}))
+        with (patch.dict(config.CFG.tuning, {"environment_refresh_seconds": 120, "environment_stale_seconds": 300}),
+              patch.object(config, "SHARED_PATHS", {"environments": Path("/tmp/env-registry.json")}),
+              patch.object(shared, "_authority", return_value=SimpleNamespace(store="store")),
+              patch.object(shared, "_run_identity", return_value=("environment", "run")),
+              patch.object(shared, "checkpoint_config_version", return_value="fingerprint"),
+              patch("shared_environments.register", side_effect=lambda *args, **kwargs: captured.update(kwargs))):
+            shared._register_environment(ctx)
+        self.assertEqual((captured["refresh_seconds"], captured["stale_after_seconds"]), (120, 300), captured)
+
     def test_build_rest_max_hours_caps_both_rest_state_paths(self):
         head = "a" * 40
         limits = dict(pc.LIM, rest_hours_max=8)
