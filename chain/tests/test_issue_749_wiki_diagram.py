@@ -33,6 +33,12 @@ def test_every_model_role_is_on_a_card():
     assert not roles - shown, f"model roles that no Wiki card names: {sorted(roles - shown)}"
 
 
+def test_each_card_links_to_its_program_rows():
+    assert "own.map(link)" in WIKI
+    assert re.search(r"const link=t=>`<a href=\"#\$\{F\.nodes\[t\]\?'n':'e'\}-\$\{esc\(t\)\}\">", WIKI)
+    assert '<tr id="n-${esc(n)}">' in WIKI
+
+
 def test_every_card_is_in_one_lane():
     assert sorted(LANE_IDS) == sorted(CARDS), sorted(set(LANE_IDS) ^ set(CARDS))
 
@@ -40,5 +46,6 @@ def test_every_card_is_in_one_lane():
 if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
+    test_each_card_links_to_its_program_rows()
     test_every_card_is_in_one_lane()
     print("the Wiki diagram covers the program")
