@@ -133,8 +133,10 @@ def gh_bin() -> str:
 
 def _default_spawn(argv, env=None, cwd=None, timeout=300, input=None):
     try:
+        lock_fd = child_lock_fd()
+        inherited = {"pass_fds": (lock_fd,)} if lock_fd is not None else {}
         with subprocess.Popen(argv, env=env, cwd=cwd, stdin=None if input is None else subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **inherited) as child:
             try:
                 child_started(child.pid)
                 out, err = child.communicate(input, timeout=timeout)
@@ -153,7 +155,8 @@ _SPAWN = [_default_spawn]
 
 def set_spawn(fn):
     """Install the process runner every gh start uses (bin/pr-chain installs its process-group-aware one; tests a stub).
-    fn(argv, env=None, cwd=None, timeout=300, input=None) -> CompletedProcess. It calls child_started(pid) once gh runs."""
+    fn(argv, env=None, cwd=None, timeout=300, input=None) -> CompletedProcess. It passes child_lock_fd() to the child before
+    calling child_started(pid) once gh runs."""
     _SPAWN[0] = fn or _default_spawn
 
 
@@ -480,6 +483,15 @@ def child_started(pid):
     if active:
         line, ticket = active
         _save("the child of a call", line.set_owner, ticket, pid)
+
+
+def child_lock_fd():
+    """The child runner inherits the ticket lock before it starts gh."""
+    active = getattr(_ACTIVE_CALL, "current", None)
+    if active:
+        line, ticket = active
+        return line.child_fd(ticket)
+    return None
 
 
 @contextmanager
