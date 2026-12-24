@@ -168,6 +168,15 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         assert reviews == [] and saved(81)["ci_settled"] == heads["81 first"], (reviews, saved(81))
         command("auto", "--land", "--no-post")
         assert reviews == [(81, "auto")], reviews
+    elif scenario == "auto-without-local-state":
+        checks.update({81: "SUCCESS", 82: "SUCCESS"})
+        command("resume")
+        assert [saved(n)["ci_settled"] for n in NUMBERS] == [heads[f"{n} first"] for n in NUMBERS]
+        for number in NUMBERS:
+            pc.state_path(number).unlink()  # another host has only the shared claim
+        command("auto", "--land", "--no-post")
+        command("auto", "--land", "--no-post")
+        assert sorted(reviews) == [(81, "auto"), (82, "auto")], reviews
     elif scenario == "one-thread":
         checks.update({81: "SUCCESS", 82: "SUCCESS"})
         command("resume")
@@ -191,7 +200,7 @@ class SettledHandover(unittest.TestCase):
     def setUpClass(cls):
         """Each scenario has its own repository, so all of them run at the same time."""
         with ThreadPoolExecutor() as pool:
-            jobs = {name: pool.submit(run, name) for name in ("handover", "withdrawn", "other-host")}
+            jobs = {name: pool.submit(run, name) for name in ("handover", "withdrawn", "other-host", "auto-without-local-state")}
             jobs["one-thread"] = pool.submit(run, "one-thread", threads=1)
         cls.results = {name: job.result() for name, job in jobs.items()}
 
@@ -207,6 +216,9 @@ class SettledHandover(unittest.TestCase):
 
     def test_a_host_without_a_local_save_can_take_it_too(self):
         self.passed("other-host")
+
+    def test_auto_on_a_host_without_local_saves_takes_settled_prs(self):
+        self.passed("auto-without-local-state")
 
     def test_with_one_thread_resume_still_runs_it(self):
         self.passed("one-thread")
