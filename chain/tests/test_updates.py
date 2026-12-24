@@ -96,7 +96,40 @@ def race_worker(root, release, barrier, calls):
     updates.update(pathlib.Path(root))
 
 
+def test_slow_release_probe_timeout():
+    import subprocess
+
+    with tempfile.TemporaryDirectory(prefix="pr-chain-release-probe-") as directory:
+        root = pathlib.Path(directory)
+        release = root / "releases" / "v0.2.0"
+        release.mkdir(parents=True)
+        (root / "current").symlink_to(pathlib.Path("releases") / "v0.2.0")
+        real_validate_files = updates._validate_files
+        real_run = updates.subprocess.run
+        real_config_path = updates.default_config_path
+        observed_timeouts = []
+
+        def run_slow_probe(command, *, timeout, **kwargs):
+            observed_timeouts.append(timeout)
+            if timeout < 59:
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        updates._validate_files = lambda *_args: None
+        updates.subprocess.run = run_slow_probe
+        updates.default_config_path = lambda: root / "missing-config.json"
+        try:
+            updates._validate(root, release, "0.2.0")
+        finally:
+            updates._validate_files = real_validate_files
+            updates.subprocess.run = real_run
+            updates.default_config_path = real_config_path
+        assert observed_timeouts == [60], observed_timeouts
+
+
 def _run_tests():
+    test_slow_release_probe_timeout()
+
     import config as chain_config
     assert chain_config.Cfg().updates_enabled is False, "automatic updates must default off"
 
@@ -210,7 +243,7 @@ def _run_tests():
         os.environ.pop("PR_CHAIN_CONFIG", None)
     else:
         os.environ["PR_CHAIN_CONFIG"] = old_config
-    print("updates: install/default-off/no-release/offline/verification rollback/interrupted activation/race/data preservation: ok")
+    print("updates: install/default-off/no-release/offline/verification rollback/interrupted activation/race/data preservation/slow-host release probe: ok")
 
 
 def main():
