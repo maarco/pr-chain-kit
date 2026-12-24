@@ -332,6 +332,7 @@ class RetryPassTests(Case):
         from shared_authority import ClaimLifecycle
 
         pc = self.pc(
+            REPO="o/r",
             RESUME_OWNED={"WAITING-CI"},
             CFG=NS(land_mode="pr", branch="main"),
             is_our_author=lambda _login: True,
