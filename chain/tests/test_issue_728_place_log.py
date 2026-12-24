@@ -75,6 +75,23 @@ class LineTests(Case):
         place_log.note(self.pc(WORK=blocked), "pr", 7, "took", "x")
         place_log.note(NS(), "pr", 7, "took", "x")
 
+    def test_state_write_failure_does_not_duplicate_event(self):
+        import place_log
+        write_text = Path.write_text
+        failed = False
+
+        def fail_once(path, *args, **kwargs):
+            nonlocal failed
+            if path.name == "places-state.json.tmp" and not failed:
+                failed = True
+                raise OSError("injected state write failure")
+            return write_text(path, *args, **kwargs)
+
+        with patch.object(Path, "write_text", fail_once):
+            place_log.note(self.pc(), "pr", 7, place_log.TOOK, "a run started work on it")
+        place_log.note(self.pc(), "pr", 7, place_log.TOOK, "a run started work on it")
+        self.assertEqual(len(self.lines()), 1)
+
     def test_a_takeover_keeps_the_place_count(self):
         import place_log
         self.note("pr", 7, place_log.TOOK, "a run started work on it",
