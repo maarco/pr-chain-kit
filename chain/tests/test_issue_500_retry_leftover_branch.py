@@ -23,7 +23,7 @@ os.environ["PR_CHAIN_WT_ROOT"] = str(Path(_tmp.name) / "wt")
 loader = importlib.machinery.SourceFileLoader("pc_500", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps
+shared_steps = importlib.import_module("shared_steps")
 
 BRANCH = "fix/issue-701-example"
 
