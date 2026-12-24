@@ -7226,6 +7226,8 @@ def _batch_step_body(a, run_chains=True):
 
 def batch_step(a, run_chains=True):
     """Use group ownership. The loop leaves long chains to a normal resume pass."""
+    if CFG.land_mode != "batch":
+        return []
     body = _shared_batch_step
     return with_lock(lambda: body(a, run_chains=run_chains), key="batch-step", if_held=[])
 
