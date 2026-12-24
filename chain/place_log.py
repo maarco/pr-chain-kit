@@ -93,10 +93,26 @@ def _write(pc, key, event, reason, report, echo):
         shown = "no limit" if limit in (None, -1, float("inf")) else limit
         places = f"places {'not counted yet,' if held is None else len(held)} {'limit' if held is None else 'of'} {shown}"
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {key} | {event} | {reason} | {places}{holders}"
-        with open(pc.WORK / "places.log", "a") as fh:
-            fh.write(line + "\n")
-        if echo:
-            pc.log(line.split(" | ", 1)[1])
+        log_path = pc.WORK / "places.log"
+        already_logged = False
+        try:
+            with open(log_path) as fh:
+                for previous in reversed(fh.read().splitlines()):
+                    _, separator, rest = previous.partition(" | ")
+                    previous_key, separator, detail = rest.partition(" | ")
+                    if separator and previous_key == key:
+                        prefix = f"{event} | {reason} | "
+                        if detail.startswith(prefix):
+                            payload = detail[len(prefix):]
+                            already_logged = payload.endswith(holders) if holders else " | held by:" not in payload
+                        break
+        except OSError:
+            pass
+        if not already_logged:
+            with open(log_path, "a") as fh:
+                fh.write(line + "\n")
+            if echo:
+                pc.log(line.split(" | ", 1)[1])
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps({"last": last, "held": held, "limit": -1 if limit == float("inf") else limit}))
     temporary.replace(path)
