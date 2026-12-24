@@ -360,6 +360,38 @@ class StageBreakTest(unittest.TestCase):
         pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
         self.assertEqual(pc.agent_run_count(732), 1)
 
+    def test_machine_failure_excludes_only_the_failed_same_role_invocation(self):
+        scenarios = (
+            ("fix", ("fix", "fix")),
+            ("land_fix", ("fix", "land_fix")),
+        )
+        for machine_stage, agent_stages in scenarios:
+            for tagged in (False, True):
+                with self.subTest(machine_stage=machine_stage, tagged=tagged):
+                    rows = [
+                        {"stage": "agent", "pr": 733, "run_id": "claim-1", "role": "review"}
+                    ]
+                    for agent_stage in agent_stages:
+                        agent_row = {
+                            "stage": "agent",
+                            "pr": 733,
+                            "run_id": "claim-1",
+                            "role": "fix",
+                        }
+                        if tagged:
+                            agent_row["workflow_stage"] = agent_stage
+                        rows.append(agent_row)
+                    rows.append(
+                        {
+                            "stage": "machine-failure",
+                            "pr": 733,
+                            "run_id": "claim-1",
+                            "machine_stage": machine_stage,
+                        }
+                    )
+                    pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    self.assertEqual(pc.agent_run_count(733), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
