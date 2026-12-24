@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import chain_steps
+import chain_steps  # noqa: I001
 
 
 HEAD = "a" * 40
