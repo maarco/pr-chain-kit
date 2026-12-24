@@ -1,6 +1,5 @@
 """A run that ends right after its fixer pushed closes its claim (#763)."""
 
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -94,6 +93,22 @@ class EndOfARunTest(unittest.TestCase):
                 claim = self.run_that_ends(head="unknown", status="RECOVERY-RETRY", retryable=retryable).record
                 self.assertEqual((self.ended, claim.lifecycle.value), ("RECOVERY-RETRY", "working"))
                 self.assertIn("leaving the claim recoverable", self.logs)
+
+    def test_a_non_machine_retryable_end_gives_the_claim_back(self):
+        claim = self.run_that_ends(
+            head="old", status="NO-VERDICT", retryable=("RECOVERY-RETRY", "NO-VERDICT")
+        )
+        self.assertEqual((self.ended, claim.record.lifecycle.value), ("RECOVERY-RETRY", "released"), self.logs)
+        self.assertEqual(claim.record.checkpoint_oid, self.saved)
+        taken = self.authority.acquire(
+            self.resource,
+            "host-b",
+            "run-b",
+            expected_oid=claim.oid,
+            allow_released=True,
+            owned_branch_ref=claim.record.owned_branch_ref,
+        )
+        self.assertEqual(taken.record.lifecycle.value, "claimed")
 
     def test_a_worker_at_work_keeps_the_claim(self):
         def worker(ctx, resource):
