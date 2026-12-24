@@ -334,6 +334,15 @@ def is_draining(root: Path, *, repo_slug: str | None = None) -> dict | None:
     return req
 
 
+def upgrade_waits(package_dir: Path, *, repo_slug: str | None = None) -> bool:
+    """True when a run from this release should end soon: its repository drains, or another release is selected already."""
+    release = package_dir.resolve().parent
+    root = release.parent.parent
+    if release.parent.name != "releases" or not (root / "current").exists():
+        return False  # a checkout, not a managed release
+    return (root / "current").resolve() != release or is_draining(root, repo_slug=repo_slug) is not None
+
+
 def board_restart_target(root: Path | None, release: Path) -> Path | None:
     """Return the newly activated release directory when current moved away from a running board."""
     if root is None:

@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 sys.path.insert(0, str(ROOT))
-from pr_chain_kit import updates  # noqa: E402
+from pr_chain_kit import updates
 
 
 def load(name, path):
@@ -69,7 +69,8 @@ class DrainEndsTests(unittest.TestCase):
             loop.time = types.SimpleNamespace(time=lambda: clock.now, sleep=nap, strftime=lambda *_a: "00:00:00",
                                               localtime=lambda *_a: None, monotonic=lambda: clock.now)
             loop.shared_activity = types.SimpleNamespace(live_runs=lambda _work: iter(()))
-            loop.nap, loop.poll_budget, loop.chains_out = nap, lambda: None, lambda: 0
+            loop.nap, loop.poll_budget = nap, lambda: None
+            loop.chains_out = lambda: 1 if clock.now < begun + 60 else 0  # one other job still runs for a minute
             loop._reexec_if_selected = lambda **_k: None
             loop.start_pause, loop.backoff_until, loop.slot_ended = lambda: 0, lambda _slot: 0, lambda *_a: None
             loop.spawn_logged_current = spawn
@@ -93,7 +94,7 @@ class DrainEndsTests(unittest.TestCase):
         pc = load("drain_ends_pc", ROOT / "bin/pr-chain")
         for waits, expected in ((False, [11, 12, 13]), (True, [11])):
             with self.subTest(upgrade_waits=waits), tempfile.TemporaryDirectory() as tmp:
-                work, ran, answers = Path(tmp), [], iter([waits, waits])
+                work, ran = Path(tmp), []
                 files = []
                 for number in (11, 12, 13):
                     path = work / "prs" / str(number) / "STATE.json"
@@ -108,8 +109,8 @@ class DrainEndsTests(unittest.TestCase):
                     patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=[]),
                     patch.object(pc, "resume_worker_limit", return_value=1),
                     patch.object(pc, "acquire_resume_worker_slot", return_value=types.SimpleNamespace(close=lambda: None)),
-                    patch.object(pc, "_run_workflow", side_effect=lambda n, *_a, **_k: ran.append(n) or "DONE"),
-                    patch.object(pc, "upgrade_waits", side_effect=lambda: next(answers), create=True), patch("builtins.print"),
+                    patch.object(pc, "_run_workflow", side_effect=lambda n, *_a, _ran=ran, **_k: _ran.append(n) or "DONE"),
+                    patch.object(pc, "upgrade_waits", return_value=waits, create=True), patch("builtins.print"),
                 ):
                     pc.shared_resume_all(types.SimpleNamespace(count=None), workers=1)
                 self.assertEqual(ran, expected)
@@ -120,7 +121,9 @@ class DrainEndsTests(unittest.TestCase):
             old, new = root / "releases" / "v0.1.0", root / "releases" / "v0.2.0"
             for release in (old, new):
                 (release / "pr_chain_kit").mkdir(parents=True)
-            (root / "state").mkdir()
+            for folder in ("state", "bin"):
+                (root / folder).mkdir()
+            (root / "bin" / "pr-chain").write_text("", encoding="utf-8")
             (root / "current").symlink_to(old)
 
             def waits(slug, release=old):

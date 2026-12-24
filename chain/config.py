@@ -346,6 +346,8 @@ class Cfg:
             self.updates_check_interval_hours = raw_interval
         else:
             self.updates_check_interval_hours = 6
+        raw_minutes = updates.get("drain_resume_minutes", 20) if isinstance(updates, dict) else 20
+        self.updates_drain_resume_minutes = raw_minutes if type(raw_minutes) in (int, float) and 0 <= raw_minutes <= 1440 else 20
 
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):
