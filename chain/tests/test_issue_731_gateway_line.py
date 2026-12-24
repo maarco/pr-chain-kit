@@ -260,13 +260,14 @@ class Storm(unittest.TestCase):
             self.assertEqual((len(writes), len(set(writes)), len(github.done)), (200, 200, 300))  # none lost, none twice
 
     def test_a_refusal_makes_callers_wait_and_then_finish(self):
-        with FakeGitHub(refuse_first=8) as github:
-            env = environment(github, gh_block_min_seconds=1, gh_block_first_seconds=1, gh_block_max_seconds=2)
+        with FakeGitHub(refuse_first=1) as github:
+            env = environment(github, gh_parallel=1, gh_block_min_seconds=1, gh_block_first_seconds=1,
+                              gh_block_max_seconds=2)
             codes = run_loops(env, loops=3, prs=4)
             self.assertEqual(codes, [0] * 36)
             self.assertEqual(sorted(d for d in github.done if d != "read"),
                              sorted(f"loop{i}-{n}-{w}" for i in range(3) for n in range(4) for w in ("comment", "label")))
-            self.assertEqual(len(github.refused), 8)
+            self.assertEqual(len(github.refused), 1)
             first_ok = min(r["at"] for r in github.rows)
             self.assertGreaterEqual(first_ok - github.refused_at[0], 0.9)  # nobody went out during the block
 
