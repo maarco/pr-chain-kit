@@ -3852,12 +3852,26 @@ def finish(ctx, status, end):
                 result = _final_parked_checkpoint(ctx, owner)
             if getattr(result, "status", None) != "confirmed":
                 detail = getattr(result, "detail", None)
-                ctx.pc.log(
-                    f"#{owner.number} could not confirm the final parked checkpoint; leaving the claim recoverable"
-                    + (f": {str(detail)[:160]}" if detail else "")
-                )
                 if owner.supervisor is not None:
                     owner.supervisor.release()
+                # The run ends here, so its claim would hold a place until the takeover, for nothing (#763). After a machine
+                # failure it stays: that wait is the only pause between the retries.
+                failed = status in {
+                    "CI-TIMEOUT",
+                    "ERROR",
+                    "FETCH-FAILED",
+                    "RECOVERY-RETRY",
+                    "STACK-DOWN",
+                }  # a saved workflow may not mark RECOVERY-RETRY retryable (#748)
+                latest = None if failed else owner.authority.read(owner.resource)
+                over = latest is not None and not latest.record.pending_effect and not _worker_is_active(ctx, owner)
+                ctx.pc.log(
+                    f"#{owner.number} could not confirm the final parked checkpoint; "
+                    + ("the run gives the claim back" if over else "leaving the claim recoverable")
+                    + (f": {str(detail)[:160]}" if detail else "")
+                )
+                if over:
+                    owner.authority.release(owner.resource, owner.generation, owner.run_id, stage=ctx.node)
                 _deactivate(ctx)
                 return "RECOVERY-RETRY"
             # Stop heartbeats/checkpoints before establishing the final
