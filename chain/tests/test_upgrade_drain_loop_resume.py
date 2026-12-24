@@ -42,7 +42,7 @@ class UpgradeDrainResumeTests(unittest.TestCase):
 
             class Updates:
                 def maybe_check(self, *_args, **_kwargs):
-                    return None
+                    pass
 
                 def status(self, *_args, **_kwargs):
                     return {"status": "draining"}
@@ -52,13 +52,12 @@ class UpgradeDrainResumeTests(unittest.TestCase):
 
                 def register_loop(self, *_args, **_kwargs):
                     registered.append(_kwargs)
-                    return None
 
                 def complete_upgrade_if_drained(self, *_args, **_kwargs):
                     return {"state": "draining", "active_chains": 1}
 
                 def unregister_loop(self, *_args, **_kwargs):
-                    return None
+                    pass
 
             loop.WORK = work
             loop.CFG = board_config
