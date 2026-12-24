@@ -1995,7 +1995,8 @@ def claim_status_mismatch(snapshot, saved_state, number, end_states=None):
     if not condition.startswith("status:"):
         return None
     expected = condition.removeprefix("status:")
-    status = saved_state.get("status") if isinstance(saved_state, dict) else None
+    status_present = isinstance(saved_state, dict) and "status" in saved_state
+    status = saved_state.get("status") if status_present else None
     if end_states is None:
         shared = getattr(config, "SHARED_CONFIG", None)
         workflow = shared.get("workflow", {}) if isinstance(shared, dict) else {}
@@ -2009,7 +2010,12 @@ def claim_status_mismatch(snapshot, saved_state, number, end_states=None):
                 end_states = {}
     elif isinstance(end_states, dict) and "end_states" in end_states:
         end_states = end_states.get("end_states")
-    if not isinstance(end_states, dict) or status not in end_states:
+    if (
+        not isinstance(end_states, dict)
+        or expected not in end_states
+        or not status_present
+        or (status and status not in end_states)
+    ):
         return None
     if status == expected:
         return None
