@@ -357,6 +357,24 @@ class ChangedValuesReachTheCode(unittest.TestCase):
             shared._register_environment(ctx)
         self.assertEqual((captured["refresh_seconds"], captured["stale_after_seconds"]), (120, 300), captured)
 
+    def test_environment_registry_keeps_workflow_heartbeat_when_not_tuned(self):
+        shared = pc.chain_engine.shared_steps
+        captured = {}
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, REPO="org/repo"),
+            shared=SimpleNamespace(
+                workflow={"parallel_services": {"heartbeat": {"interval_seconds": 120, "missed_before_stale": 2}}},
+                config={"settings": {"repo": {"slug": "org/repo"}}, "workflow": {}},
+            ),
+        )
+        with (patch.dict(config.CFG.tuning, {}, clear=True),
+              patch.object(config, "SHARED_PATHS", {"environments": Path("/tmp/env-registry.json")}),
+              patch.object(shared, "_authority", return_value=SimpleNamespace(store="store")),
+              patch.object(shared, "_run_identity", return_value=("environment", "run")),
+              patch("shared_environments.register", side_effect=lambda *args, **kwargs: captured.update(kwargs))):
+            shared._register_environment(ctx)
+        self.assertEqual((captured["refresh_seconds"], captured["stale_after_seconds"]), (120, 240), captured)
+
     def test_build_rest_max_hours_caps_both_rest_state_paths(self):
         head = "a" * 40
         limits = dict(pc.LIM, rest_hours_max=8)
