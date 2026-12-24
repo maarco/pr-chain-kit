@@ -1222,8 +1222,10 @@
       "exit_by": "next scheduled selection lap"
     },
     "RECOVERY-RETRY": {
-      "group": "waiting",
-      "exit_by": "automatic retry after connectivity or safe reconciliation"
+      "group": "parked",
+      "retryable": true,
+      "means": "the workflow or a stage worker could not finish safely",
+      "then": "retried at the same head up to retry_cap"
     },
     "WAITING-PR": {
       "group": "waiting",

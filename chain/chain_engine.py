@@ -151,6 +151,37 @@ def dead_ends(flow):
     return bad
 
 
+RELEASE_END_FIELDS = ("group", "retryable")  # what an end state means to the program; its texts and labels belong to the saved file
+
+
+def release_end_states():
+    """The end states of this release: the shipped workflow (it alone has the shared steps' states), then flow.json."""
+    chain = Path(__file__).resolve().parent
+    ends = {}
+    for path in (chain.parent / "docs/specs/github-coordination/proposed/workflow.json", chain / "flow.json"):
+        if path.is_file():
+            ends.update(json.loads(path.read_text(encoding="utf-8"))["end_states"])
+    return ends
+
+
+def workflow_differences(flow):
+    """What a saved workflow says differently from this release: end states (the release wins) and limits (the file wins)."""
+    release = release_end_states()
+    saved_ends = flow.get("end_states", {})
+    found = [f"{name} is missing from the saved workflow" for name in release if name not in saved_ends]
+    found += [f"{name}.{field} is {end.get(field)!r}, the release's {release[name].get(field)!r} is used"
+              for name, end in saved_ends.items() if name in release
+              for field in RELEASE_END_FIELDS if end.get(field) != release[name].get(field)]
+    limits = json.loads(Path(__file__).with_name("flow.json").read_text(encoding="utf-8"))["limits"]
+    saved_limits = flow.get("limits", {})
+    missing_limits = [f"limit {name} is missing (release {entry['value']:g})"
+                      for name, entry in limits.items() if name not in saved_limits]
+    differences = [f"limit {name} {entry['value']:g} (release {limits[name]['value']:g})"
+                   for name, entry in saved_limits.items()
+                   if name in limits and entry["value"] != limits[name]["value"]]
+    return found + missing_limits + differences
+
+
 def load_flow():
     """Load the shared graph from the configuration's workflow."""
     shared = getattr(config, "SHARED_CONFIG", None)
@@ -163,6 +194,13 @@ def load_flow():
     for name in shared_config.AGENT_RETRY_NODES:  # added to this copy only: the saved workflow is part of every checkpoint's fingerprint
         if name in flow["nodes"]:
             flow["nodes"][name].setdefault("next", {}).setdefault("machine_failure", "RECOVERY-RETRY")
+    # An upgrade never rewrites a saved workflow, so a state fixed in a release would stay broken there (#748).
+    release = release_end_states()
+    for name, end in flow.get("end_states", {}).items():
+        for field in RELEASE_END_FIELDS if name in release else ():
+            end.pop(field, None)
+            if field in release[name]:
+                end[field] = release[name][field]
     for key, value in getattr(config.CFG, "limits", {}).items():
         if key not in flow.get("limits", {}):
             raise ValueError(f"configured limit {key!r} is absent from shared workflow")
