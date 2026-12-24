@@ -114,6 +114,35 @@ class Issue748StatusMismatch(unittest.TestCase):
         self.assertEqual(outcome, "build_disabled")
         self.assertIn("saved status is BATCH-READY", ctx.why)
 
+    def test_start_by_number_blocks_a_cleared_status_mismatch(self):
+        self.state_file.write_text(json.dumps({"status": None, "head": HEAD}), encoding="utf-8")
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                STOPFILE=self.root / "STOP",
+                DRY=False,
+                FLOW=pc.FLOW,
+                state_path=lambda _number: self.state_file,
+            ),
+            external_entry="run",
+            external_context={"requested_pr": PR},
+            shared=SimpleNamespace(),
+        )
+        selected = {"kind": "pr", "number": PR, "requested": True}
+
+        def route(context, _kind, _number):
+            context.shared.pr_snapshot = self.snapshot
+            return "ready"
+
+        with (
+            patch.object(shared_steps, "_register_environment"),
+            patch.object(shared_steps, "_choose", return_value=selected),
+            patch.object(shared_steps, "_route_candidate", side_effect=route),
+        ):
+            outcome = shared_steps.shared_select(ctx, {})
+
+        self.assertEqual(outcome, "build_disabled")
+        self.assertIn("saved status is free", ctx.why)
+
 
 if __name__ == "__main__":
     unittest.main()
