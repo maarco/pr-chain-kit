@@ -327,8 +327,9 @@ class Guard:
             d.update(remaining=int(remaining), limit=int(limit), reset=int(reset), budget_read=now)
         self._update(resource, f)
 
-    def trip(self, resource, kind, until=None, reason=""):
-        """Start or extend a block. Never shortens one, and never ends sooner than gh_block_min_seconds from now."""
+    def trip(self, resource, kind, until=None, reason="", count=True):
+        """Start or extend a block. Never shortens one, and never ends sooner than gh_block_min_seconds from now.
+        count=False: the same refusal is recorded once more afterwards, and is counted then."""
         out = {}
 
         def f(d, now):
@@ -338,7 +339,7 @@ class Guard:
                 gh_line.setting("gh_block_first_seconds") * 2 ** max(strikes - 1, 0), gh_line.setting("gh_block_max_seconds"))
             end = max(end, now + gh_line.setting("gh_block_min_seconds"), d.get("blocked_until", 0))
             d.update(blocked_until=end, kind=kind, reason=scrub(reason)[-200:], strikes=strikes, tripped=now,
-                     limited=d.get("limited", 0) + 1)
+                     limited=d.get("limited", 0) + bool(count))
             out["until"] = end
         self._update(resource, f)
         return out["until"]
@@ -562,7 +563,7 @@ def _reserve_refusal(guard, resource, text):
     """Record a conservative block before a refused ticket is freed or a rate-limit probe is sent."""
     targets = [resource] if resource in RESOURCES else list(RESOURCES)
     reason = (text or "").strip().splitlines()[-1:] or [""]
-    ends = [guard.trip(target, "secondary", None, reason[0]) for target in targets]
+    ends = [guard.trip(target, "secondary", None, reason[0], count=False) for target in targets]
     return Limited(targets[0], max(ends), "secondary", reason[0])
 
 

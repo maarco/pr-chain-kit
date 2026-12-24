@@ -7270,7 +7270,7 @@ def github_lines():
             out.append(f"GitHub {login} line: cannot be used, so every call fails: {exc}")
         if d:
             out.append(f"GitHub {login} line: {d['running']} running, {d['waiting']} waiting; last hour {d['calls']} calls, "
-                       f"{d['content']} of them writes, longest wait {d['waited']:.0f} s; most: "
+                       f"{d['content']} of them create content, longest wait {d['waited']:.0f} s; most: "
                        + ", ".join(f"{who} {n}" for who, n in d["top"]))
     return out
 
