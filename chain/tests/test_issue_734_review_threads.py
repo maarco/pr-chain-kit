@@ -1,7 +1,7 @@
 """Focused regression checks for required review-thread handling in #734."""
+import copy
 import importlib.machinery
 import importlib.util
-import copy
 import os
 from pathlib import Path
 import sys
@@ -12,8 +12,8 @@ SCRATCH = Path("/tmp/pr-chain-worker-vichhsic/writable-0/probes/issue-734-test")
 SCRATCH.mkdir(parents=True, exist_ok=True)
 os.environ["TMPDIR"] = str(SCRATCH)
 sys.path[:0] = [str(ROOT / "chain"), str(ROOT / "chain/tests")]
-import fixture_config  # noqa: E402
-import shared_landing  # noqa: E402
+fixture_config = importlib.import_module("fixture_config")
+shared_landing = importlib.import_module("shared_landing")
 
 os.environ.update(
     PR_CHAIN_CONFIG=fixture_config.path(),
