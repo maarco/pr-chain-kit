@@ -46,7 +46,7 @@ SETTINGS = {
     "gh_same_read_wait_seconds": (5.0, 0, 3600, "seconds", "how long a read waits for a process that makes the same one; then it gets in line itself"),
     "gh_shared_read_seconds": (60.0, 0, 3600, "seconds", "how old lists and claims may be while a pass looks for work; what it finds is decided on fresh ones"),
     "gh_wait_max_seconds": (3600, 0, 86400, "seconds", "longest wait for a turn or for a GitHub block to end"),
-    "gh_board_wait_max_seconds": (20, 0, 3600, "seconds", "the same for the board and for a typed gh, where a person waits"),
+    "gh_board_wait_max_seconds": (20, 0, 3600, "seconds", "the same for the board and for a gh typed at a terminal, where a person waits"),
     "gh_heartbeat_wait_max_seconds": (30, 0, 3600, "seconds", "the same for the note a claim's heartbeat posts; it must not delay the next renewal"),
     "gh_block_min_seconds": (60, 0.1, 3600, "seconds", "shortest pause after GitHub says stop"),
     "gh_block_first_seconds": (60, 0.1, 3600, "seconds", "first pause when GitHub names no time; it doubles"),

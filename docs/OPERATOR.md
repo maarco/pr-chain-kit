@@ -804,7 +804,7 @@ gh_wait_max_seconds = 3600
 | `gh_same_read_wait_seconds` | 5 | 0 to 3600 | seconds | how long a read waits for a process that makes the same one; then it gets in line itself |
 | `gh_shared_read_seconds` | 60 | 0 to 3600 | seconds | how old lists and claims may be while a pass looks for work; what it finds is decided on fresh ones |
 | `gh_wait_max_seconds` | 3600 | 0 to 86400 | seconds | longest wait for a turn or for a GitHub block to end |
-| `gh_board_wait_max_seconds` | 20 | 0 to 3600 | seconds | the same for the board and for a typed gh, where a person waits |
+| `gh_board_wait_max_seconds` | 20 | 0 to 3600 | seconds | the same for the board and for a gh typed at a terminal, where a person waits |
 | `gh_heartbeat_wait_max_seconds` | 30 | 0 to 3600 | seconds | the same for the note a claim's heartbeat posts; it must not delay the next renewal |
 | `gh_block_min_seconds` | 60 | 0.1 to 3600 | seconds | shortest pause after GitHub says stop |
 | `gh_block_first_seconds` | 60 | 0.1 to 3600 | seconds | first pause when GitHub names no time; it doubles |
@@ -817,8 +817,10 @@ puts it first on PATH (#743). Add that line to your shell's start file and to sc
 or a script start then waits its turn and becomes the real `gh`: same input, output and exit code. It counts as `gh pr view` and
 the like in `pr-chain status`.
 
-- **It never stands in the way.** When the kit is broken or gone, when the line cannot be used, or after
-  `gh_board_wait_max_seconds`, the real `gh` starts anyway and says on stderr that the call is not counted.
+- **It never stands in the way.** When the kit is broken or gone, when the line cannot be used, or at
+  the end of its wait, the real `gh` starts anyway and says on stderr that the call is not counted.
+- **How long it waits**: at a terminal at most `gh_board_wait_max_seconds`, because a person waits. A script or an agent waits as
+  long as the kit does (`gh_wait_max_seconds`), so it does not call GitHub during a pause. It says on stderr that it waits.
 - **No turn is needed** for `gh auth`, `gh config`, `gh help`, `gh --version`, `gh api rate_limit` and the like.
 - **After a refusal** by GitHub a typed call is not sent again, and the line does not hear of it.
 - **To take it away:** `pr-chain gateway uninstall`, then remove the line from PATH. A `gh` in that folder that is not the

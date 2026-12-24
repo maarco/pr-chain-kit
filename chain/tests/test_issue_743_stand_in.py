@@ -33,7 +33,7 @@ print("problem", file=sys.stderr); sys.exit(3)
 class StandIn(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()
-        self.host = Host(self.github, tuning={"gh_board_wait_max_seconds": 20, "gh_poll_seconds": 0.05, "gh_parallel": 10})
+        self.host = Host(self.github, tuning={"gh_board_wait_max_seconds": 20, "gh_wait_max_seconds": 20, "gh_poll_seconds": 0.05, "gh_parallel": 10})
         self.addCleanup(self.host.close)
         self.real = self.host.home / "bin" / "gh"
         first = self.host.home / "first"
@@ -161,6 +161,7 @@ class StandIn(unittest.TestCase):
         person = subprocess.run(argv, env=env, stdin=slave, capture_output=True, text=True, timeout=30, check=False)
         os.close(slave)
         self.assertIn("does not count this call", person.stderr)
+        time.sleep(1.5)  # the script has now waited longer than a person does
         self.assertEqual((script.poll(), len(self.github.calls)), (None, 2))  # the first call and the person's
         db = sqlite3.connect(self.db)
         db.execute("UPDATE calls SET ended = ? WHERE caller = 'x'", (time.time(),))

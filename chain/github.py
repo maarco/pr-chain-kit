@@ -634,11 +634,11 @@ def turn_for_typed(args) -> str:
     guard = guard_for()
     if guard.login == "anonymous":
         return ""  # without a login gh asks GitHub nothing
-    resource, most = resource_of(args), gh_line.patience("gh")
-    call = gh_line.describe(args, resource, "gh", seconds=gh_line.setting("gh_wait_max_seconds"))
-    if sys.stdin and sys.stdin.isatty():
-        call = replace(call, rank=gh_line.FIRST)  # a person waits
-    line, deadline = gh_line.Line(guard.login, guard.root, lock_seconds=most), time.time() + most
+    resource, longest = resource_of(args), gh_line.setting("gh_wait_max_seconds")
+    call, most, told = gh_line.describe(args, resource, "gh", seconds=longest), longest, False
+    if sys.stdin and sys.stdin.isatty():  # a person waits: first in line, and not for long. A script waits as the kit does
+        call, most = replace(call, rank=gh_line.FIRST), gh_line.patience("gh")
+    line, deadline = gh_line.Line(guard.login, guard.root, lock_seconds=gh_line.patience("gh")), time.time() + most
     try:
         while True:
             ticket, lim = _turn(guard, resource, call, line, deadline)
@@ -647,6 +647,9 @@ def turn_for_typed(args) -> str:
             if lim.until > deadline:
                 _save("a call without a turn", line.around, call)
                 return f"{lim}" + (f", {lim.reason}" if lim.reason else "")
+            if not told:
+                told = True
+                print(f"gh: waits for GitHub: {lim}", file=sys.stderr, flush=True)
             time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
     finally:
         line.close()

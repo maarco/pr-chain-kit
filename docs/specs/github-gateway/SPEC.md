@@ -241,7 +241,8 @@ Each is one pull request that works alone.
    change, counted by a fake GitHub.
 3. **The `gh` stand-in** (#743): `bin/gh-stand-in`, put on PATH by `pr-chain gateway install`; the bypass check; the updater
    behind the line. The stand-in takes a turn and becomes the real `gh`, so its output is never read: a refusal of a typed call is
-   not noted, and the call is not sent again. After `gh_board_wait_max_seconds` it goes out uncounted and says so. The updater
+   not noted, and the call is not sent again. A call at a terminal waits `gh_board_wait_max_seconds`, one from
+   a script `gh_wait_max_seconds`; after that it goes out uncounted and says so. The updater
    has no token, so its requests are in a line of their own (`anonymous`). Test: a hand-typed `gh` waits its turn; a call around
    the line is reported. Open: the board watchdog and the loop monitor on the chain host are not checked yet.
 4. **The gateway service and MCP server** with the list of allowed calls (#744): `pr-chain gateway`. Only the MCP server has an
