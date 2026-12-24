@@ -485,7 +485,7 @@ def agent_ui_review(ctx, args):
     if retry_disputed:
         ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(
             ctx.pr, ctx.ui_tag, ctx.head, ctx.a, extra=str(dispute.get("evidence") or ""))
-        if ctx.uv not in ("FETCH-FAILED", "STACK-DOWN", "DRY"):
+        if ctx.uv in ("PASS", "FAIL"):
             pc.set_state(ctx.pr, ui_dispute="")
     else:
         if dispute:
