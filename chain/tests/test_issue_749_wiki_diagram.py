@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WIKI = (ROOT / "chain" / "board" / "wiki.html").read_text(encoding="utf-8")
 STEPS = WIKI[WIKI.index("const STEPS={"):WIKI.index("const LANES=")]
-CARDS = {m[1]: m[2] for m in re.finditer(r"^ (\w+):\{(.*?)(?=^ \w+:\{|^\};)", STEPS, re.M | re.S)}
+CARDS = {m[1]: m[2] for m in re.finditer(r"^ (\w+):\{(.*?)(?=^ \w+:\{|^\};)", STEPS, re.MULTILINE | re.DOTALL)}
 LANE_IDS = re.findall(r"'([^']+)'", " ".join(re.findall(r"\['\w+','[^']+',\[([^\]]*)\]\]", WIKI)))
 
 
