@@ -419,9 +419,7 @@ def main():
             free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
             if free_resume:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
-                launched = spawn_logged_current(
-                    log, "resume", allow_exec=not running, allow_during_drain=True
-                )
+                launched = spawn_logged_current(log, "resume", allow_exec=not running, allow_during_drain=True)
                 if launched is not None:
                     p, pos = launched
                     running[free_resume] = [p, log, pos]
