@@ -188,6 +188,53 @@ class Issue721CapacityTests(unittest.TestCase):
             self.assertEqual(shared_steps.shared_select(ctx, {}), "none")
             authority.assert_not_called()
 
+    def test_doctor_does_not_report_capacity_unavailable_without_shared_mode(self):
+        root = Path(__file__).resolve().parents[2]
+        script = """import importlib.machinery
+import importlib.util
+import os
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+root = Path.cwd()
+sys.path.insert(0, str(root / "chain" / "tests"))
+import fixture_config
+
+with tempfile.TemporaryDirectory() as temporary:
+    scratch = Path(temporary)
+    os.environ.update(
+        PR_CHAIN_CONFIG=fixture_config.path(),
+        KIT_WORK=str(scratch / "work"),
+        PR_CHAIN_WT_ROOT=str(scratch / "wt"),
+    )
+    sys.path.insert(0, str(root / "chain"))
+    loader = importlib.machinery.SourceFileLoader("doctor_capacity_test", str(root / "bin" / "pr-chain"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("doctor_capacity_test", loader))
+    loader.exec_module(module)
+    module.config.SHARED_CONFIG = None
+    module.WORK.mkdir(parents=True, exist_ok=True)
+    module.system_temp_warning = lambda: None
+    module.github_lines = lambda: []
+    module.gh_client = lambda: SimpleNamespace(prs=lambda **_kwargs: [])
+    module.pr_state_files = lambda: []
+    module.pr_leftovers = lambda _number: False
+    module.run_janitor = lambda: None
+    module.build_history = lambda: []
+    module.loop_alive = lambda: True
+    rows = module.doctor()
+    assert not any(row.get("kind") == "capacity-unavailable" for row in rows), rows
+"""
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
         holder = self.claim(1)
         self.assertTrue(self.reserve(holder, 1))
