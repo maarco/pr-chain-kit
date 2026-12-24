@@ -276,6 +276,18 @@ class Line:
         own = (1.0, setting("gh_normal_part"), setting("gh_background_part"))[call.rank]
         part = setting("gh_host_share") * own
         expected, most = setting("gh_expected_seconds"), setting("gh_run_seconds_most")
+        if call.resource in ("", "core") and call.points > setting("gh_limit_rest_points") * part:
+            return math.inf
+        if call.resource in ("", "graphql") and call.points > setting("gh_limit_graphql_points") * part:
+            return math.inf
+        if expected > setting("gh_limit_run_seconds") * part:
+            return math.inf
+        if call.resource in ("", "graphql") and expected > setting("gh_limit_graphql_run_seconds") * part:
+            return math.inf
+        if call.quota > setting("gh_limit_graphql_hour") * part:
+            return math.inf
+        if call.content and call.content > min(setting("gh_limit_content_minute"), setting("gh_limit_content_hour")) * part:
+            return math.inf
         rows = db.execute("SELECT started, ended, resource, points, content FROM calls WHERE started > ? OR ended IS NULL "
                           "OR ended > ? ORDER BY started", (now - minute, now - minute)).fetchall()
         waits = [0.0]
