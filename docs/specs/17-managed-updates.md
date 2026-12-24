@@ -22,7 +22,7 @@ Each managed `pr-chain-loop` writes a heartbeat under `state/loops/<pid>.json` r
 
 While `draining` is active:
 - Loops for the requesting repo stop launching new PR runs and issue builds. Loops for other repos sharing the managed root continue their normal work.
-- The requesting repo's `resume` pass keeps running so approved PRs can land during the drain.
+- The requesting repo's `resume` pass and `batch-step` turn keep running so approved PRs can land during the drain.
 - The operator may cancel the drain before activation begins (`POST /api/updates/cancel` or `pr-chain updates cancel`).
 - Once every live loop for the requesting repo reaches `active_chains == 0` (or immediately when that repo has no active loops), `complete_upgrade_if_drained()` re-probes the config against the staged release, atomically replaces `current`, runs post-activation validation (rolling back on error), and marks the request `done`.
 - Idle loops `os.execv` themselves onto the new `current` release. Managed `pr-chain-board` processes watch `current` in the background, cleanly close their listening socket once the new version is active, and `os.execv` onto the new release with the same port arguments.

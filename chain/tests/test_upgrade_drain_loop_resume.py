@@ -79,13 +79,14 @@ class UpgradeDrainResumeTests(unittest.TestCase):
             loop.backoff_until = lambda _slot: 0
             loop.nap = lambda _seconds: setattr(stop, "stopped", True)
 
-            def spawn(_log, *args, **_kwargs):
-                started.append(args)
+            def spawn(_log, *args, **kwargs):
+                if kwargs.get("allow_during_drain"):  # the real one refuses every other start while an upgrade waits
+                    started.append(args)
                 return types.SimpleNamespace(poll=lambda: None), 0
 
             loop.spawn_logged_current = spawn
             loop.main()
-            self.assertEqual(started, [("resume",)])
+            self.assertEqual(started, [("resume",), ("batch-step",)], "a waiting upgrade must not stop approved PRs from landing")
             self.assertEqual(registered[0].get("pr"), [123, 789])
 
 
