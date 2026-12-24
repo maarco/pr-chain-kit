@@ -7,9 +7,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_capacity
+import shared_steps
 from shared_authority import (
     GitPushRefStore,
     ResourceIdentity,
@@ -132,6 +135,25 @@ class Issue721CapacityTests(unittest.TestCase):
 
         current = self.authority.read(closed.record.resource)
         self.assertEqual(current.record.lifecycle.value, "released")
+
+    def test_automatic_selection_does_not_initialize_authority_without_shared_config(self):
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, STOPFILE=self.authority.store.repo_path / "STOP"),
+            external_entry="auto",
+            external_context={},
+            shared=SimpleNamespace(config={}, workflow={}, authority=None),
+            why="",
+        )
+        with (
+            patch("shared_steps._register_environment"),
+            patch("shared_steps._choose", return_value=None),
+            patch(
+                "shared_steps._authority",
+                side_effect=RuntimeError("authority is not configured"),
+            ) as authority,
+        ):
+            self.assertEqual(shared_steps.shared_select(ctx, {}), "none")
+            authority.assert_not_called()
 
     def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
         holder = self.claim(1)
