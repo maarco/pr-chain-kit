@@ -48,7 +48,7 @@ class StatusComments(unittest.TestCase):
         path = path.removeprefix("repos/o/r/")
         if self.not_sent and method != "GET":
             raise github.NotCarriedOut("the call was not sent")
-        self.sent.append(f"{method} {path}")
+        self.sent.append(f"{'READ' if path == 'graphql' else method} {path}")
         if path == "user":
             return {"login": "chainbot"}
         if path == "graphql":
@@ -193,8 +193,8 @@ class StatusComments(unittest.TestCase):
         self.sent.clear()
         self.event("event-4", "starting review at abc456", stage="review")
         self.assertEqual([row.split("/", 1)[0] for row in self.sent],
-                         ["GET issues", "POST issues", "DELETE issues", "GET issues", "PATCH issues"])
-        self.assertTrue(self.sent[-2].endswith("issues/7/comments"), self.sent)
+                         ["GET issues", "POST issues", "DELETE issues", "GET issues", "PATCH issues", "READ graphql"])
+        self.assertTrue(self.sent[-3].endswith("issues/7/comments"), self.sent)
         self.assertEqual(self.labels, {"bug", "chain/review"})
 
 

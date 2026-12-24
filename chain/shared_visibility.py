@@ -303,10 +303,10 @@ class Visibility:
             if known and len(known[1]) + len(text) < COMMENT_ROOM:
                 body = known[1] + "\n\n" + text
                 try:
-                    self.request("PATCH", f"repos/{self.record.resource.repository}/issues/comments/{known[0]}", {"body": body})
-                    known[1] = body
-                    _STATUS[run] = known
-                    return known[0]
+                    if self._edit(known[0], known[1], body):
+                        known[1] = body
+                        _STATUS[run] = known
+                        return known[0]
                 except github.NotFound:
                     pass  # someone deleted it
             number = self.request("POST", path, {"body": text})["id"]
@@ -315,6 +315,33 @@ class Visibility:
             return number
 
         self.pub.perform(operation_id, "stage-comment", details, post, observe)
+
+    def _edit(self, number, before, body):
+        """Write `body` over the text `before` of a comment. GitHub cannot refuse an edit because a person changed the comment
+        since the last look, so the edit history shows what this one replaced: a person's text is put back, and the result
+        is False."""
+        path, kept = f"repos/{self.record.resource.repository}/issues/comments/{number}", True
+        for _ in range(5):  # a person can edit again while their text is put back
+            replaced = _replaced_text(self.request, self.request("PATCH", path, {"body": body}), body)
+            if replaced in (None, before):
+                break
+            before, body, kept = body, replaced, False
+        return kept
+
+
+def _replaced_text(request, row, body):
+    """The text that the edit which wrote `body` replaced. None when the history does not show that edit as the newest one
+    and in full: then nothing is known to be lost."""
+    node = row.get("node_id") if isinstance(row, dict) else None
+    if not node:
+        return None
+    query = "query($id: ID!) { node(id: $id) { ... on IssueComment { userContentEdits(first: 2) { nodes { diff } } } } }"
+    try:
+        answer = request("POST", "graphql", {"query": query, "variables": {"id": node}})
+        texts = [edit["diff"] for edit in answer["data"]["node"]["userContentEdits"]["nodes"]]
+    except (github.GitHubError, KeyError, TypeError):  # the edit itself was carried out, so the event counts as told
+        return None
+    return texts[1] if len(texts) > 1 and texts[0] == body else None
 
 
 def _label_definition(request, path, name):
