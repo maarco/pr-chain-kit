@@ -26,6 +26,7 @@ loader = importlib.machinery.SourceFileLoader("prchain_issue_734", str(ROOT / "b
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue_734", loader))
 loader.exec_module(pc)
 original_sh = pc.sh
+original_reply, original_resolve = pc.reply_review_thread, pc.resolve_review_thread
 
 
 def test_classic_branch_protection_gates_landing():
@@ -205,6 +206,58 @@ def test_human_reply_on_later_thread_during_resolution_stays_open():
     print("a person joining a later thread during resolution leaves it open")
 
 
+def test_person_replying_just_before_the_resolve_reopens_the_thread():
+    def bot(body):
+        return {"body": body, "author": {"login": "scanner[bot]", "__typename": "Bot"}}
+
+    def run(person_joins):
+        thread = {"id": "PRRT_race", "isResolved": False, "path": "src/a.py", "line": 1, "originalLine": 1,
+                  "comments": [bot("bot note")]}
+        work, sent = Path(tempfile.mkdtemp(prefix="resolve-race-", dir=SCRATCH)), []
+
+        def api(*args):
+            query = next(arg[6:] for arg in args if arg.startswith("query="))
+            if "reviewThreads(" in query:
+                nodes = [] if thread["isResolved"] else [
+                    {**thread, "comments": {"pageInfo": {"hasNextPage": False}, "nodes": list(thread["comments"])}}]
+                return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}
+            name = next(name for name in ("unresolveReviewThread", "resolveReviewThread", "addPullRequestReviewThreadReply") if name in query)
+            sent.append(name)
+            if name == "addPullRequestReviewThreadReply":
+                thread["comments"].append(bot(next(arg[5:] for arg in args if arg.startswith("body="))))
+                return {"data": {name: {"comment": {"id": "reply"}}}}
+            if name == "resolveReviewThread" and person_joins:  # after the last look, before GitHub resolves the thread
+                thread["comments"].append({"body": "Please keep this open.", "author": {"login": "reviewer", "__typename": "User"}})
+            thread["isResolved"] = name == "resolveReviewThread"
+            return {"data": {name: {"thread": {"isResolved": thread["isResolved"], "comments": {"nodes": list(thread["comments"])}}}}}
+
+        def fix(pr, tag, _model, _seed, _head, _last_head):
+            report = work / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text("No code change.\nReview thread reply 1: Covered already.\nFIXED\n")
+            return None, "fixer made no commit"
+
+        with patch.multiple(
+            pc, DRY=False, WORK=work, gh_json=api, fix=fix,
+            pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+            branch_head=lambda _info: "a" * 40,
+            conversation_resolution_required=lambda _branch: True,
+            reply_review_thread=original_reply, resolve_review_thread=original_resolve,
+        ):
+            return pc.review_thread_gate(1, "fix", "resolve-race"), thread["isResolved"], sent
+
+    result, resolved, sent = run(person_joins=True)
+    assert result["state"] == "needs-person" and "@reviewer" in result["details"] and not resolved, (
+        f"a thread with a person's reply stayed resolved: result={result}, resolved={resolved}, sent={sent}"
+    )
+    result, resolved, sent = run(person_joins=False)
+    assert result["state"] == "clear" and resolved and "unresolveReviewThread" not in sent, (
+        f"a bot-only thread was not left resolved: result={result}, resolved={resolved}, sent={sent}"
+    )
+    print("a person's reply in the moment of the resolve reopens the thread")
+
+
 def test_deleted_line_review_threads_map_to_removing_member():
     with tempfile.TemporaryDirectory(prefix="deleted-review-line-", dir=SCRATCH) as name:
         repo = Path(name)
@@ -263,5 +316,6 @@ if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
     test_human_reply_on_later_thread_during_resolution_stays_open()
+    test_person_replying_just_before_the_resolve_reopens_the_thread()
     test_deleted_line_review_threads_map_to_removing_member()
     test_dry_run_skips_review_thread_processing()
