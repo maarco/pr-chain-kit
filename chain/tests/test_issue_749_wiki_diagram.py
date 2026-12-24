@@ -39,6 +39,11 @@ def test_each_card_links_to_its_program_rows():
     assert '<tr id="n-${esc(n)}">' in WIKI
 
 
+def test_coordination_spec_calls_workflow_running():
+    spec = (ROOT / "docs" / "specs" / "github-coordination" / "README.md").read_text(encoding="utf-8")
+    assert "[The running workflow]" in spec
+
+
 def test_every_card_is_in_one_lane():
     assert sorted(LANE_IDS) == sorted(CARDS), sorted(set(LANE_IDS) ^ set(CARDS))
 
@@ -47,5 +52,6 @@ if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
     test_each_card_links_to_its_program_rows()
+    test_coordination_spec_calls_workflow_running()
     test_every_card_is_in_one_lane()
     print("the Wiki diagram covers the program")
