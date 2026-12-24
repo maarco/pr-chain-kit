@@ -1421,8 +1421,11 @@ def _pr_is_candidate(ctx, pr):
             and state.get("status") != "STOPPED"
         )
         or (
-            state.get("status") == "STOPPED"
-            and str(state.get("why") or "").startswith("STOP file")
+            status == "STOPPED"
+            and (
+                str(state.get("why") or "").startswith("STOP file")
+                or (state.get("operator_stopped") and not state.get("why"))
+            )
         )
         or (status in ("STUCK", "POLICY-HOLD") and not new_head_lift)
         or status == "MERGED"
