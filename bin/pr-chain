@@ -954,6 +954,8 @@ def resolve_review_thread(pr, thread_id):
 
 def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required=None):
     """Send required unresolved threads to the fixer; resolve bot-only threads and leave people-authored threads open."""
+    if DRY:
+        return {"state": "clear"}
     source_pr = source_pr or pr
     if required is None:
         source_info = pr_info(source_pr)
@@ -7090,6 +7092,8 @@ def batch_review_thread_member(b, thread):
 
 def batch_review_thread_gate(b, view, live, ready, rows, chains, skip, fix_model):
     """Resolve the batch's own review threads before merge; remove only their identified member when code or a person is needed."""
+    if DRY:
+        return None
     base = view.get("baseRefName") or ""
     if not base or not conversation_resolution_required(base):
         return None
