@@ -1270,10 +1270,13 @@ def _retarget_stacked(ctx, number, info):
     reason, merged = _stacked_state(ctx, info)
     if reason or merged is None:
         return False
-    moved = pc.sh("gh", "pr", "edit", str(number), "-R", pc.REPO, "--base", branch)
-    if moved.returncode:
-        pc.log(f"PR #{number}: base stays {base}: GitHub refused the move to {branch}: "
-               f"{(moved.stderr or moved.stdout or '').strip()[:140]}")
+    try:
+        moved = pc.move_pr_base(number)
+        refused = (moved.stderr or moved.stdout or "").strip() if moved.returncode else None
+    except RuntimeError as exc:  # the publisher could not confirm it; the next run tries again
+        refused = str(exc)
+    if refused is not None:
+        pc.log(f"PR #{number}: base stays {base}: the move to {branch} was not confirmed: {refused[:140]}")
         return False
     pc.log(f"PR #{number}: base moved from {base} to {branch}: #{merged}, which owned {base}, merged")
     return True

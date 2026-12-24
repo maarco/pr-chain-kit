@@ -1537,6 +1537,12 @@ def base_branch_prs(branch):
                      "--json", "number,state,baseRefName") or []
 
 
+def move_pr_base(pr):
+    """Move a pull request to the configured branch. Every gh start lives here or in chain/github.py (#353), and sh()
+    sends this one through the shared publisher, which confirms it by reading the base back (#764)."""
+    return sh("gh", "pr", "edit", str(pr), "-R", REPO, "--base", CFG.branch)
+
+
 def open_issues():
     """Open issues with what issue_prios and pick_issue need, read once per window for every process (#329)."""
     return gh_client().issues(state="open", max_pages=10, limit=500, max_age=GH_LIST_TTL)
