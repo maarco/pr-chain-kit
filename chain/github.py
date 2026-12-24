@@ -197,7 +197,8 @@ def login_for(env=None) -> str:
         return known[key]
     e = _merged_env(env)
     e["GH_TOKEN"] = tok
-    p = _SPAWN[0]([gh_bin(), "api", "user", "--jq", ".login"], env=e, timeout=30)
+    # We need this answer to name the account's line. Until then, queue it on a stable line keyed by this token.
+    p = run(["api", "user", "--jq", ".login"], env=e, timeout=30, _login="token-" + key)
     login = (p.stdout or "").strip()
     if p.returncode or not re.fullmatch(r"[A-Za-z0-9-]+(\[bot\])?", login):
         _LOGIN_MEMO[key] = "token-" + key  # stable for this token; looked up again by the next process, not every call
@@ -587,7 +588,7 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
         return p, None, {}, lim
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None):
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None, _login=None):
     """Run `gh <args>` when its turn comes (#731). The call waits in the host's line for room under GitHub's limits, waits
     out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
     of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
@@ -597,7 +598,7 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
     try:
-        guard = guard_for(env)
+        guard = Guard(_login) if _login is not None else guard_for(env)
     except OSError as exc:
         raise _unusable("the name of the account", exc) from exc
     program, command = _caller()

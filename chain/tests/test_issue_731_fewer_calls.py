@@ -17,10 +17,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-fewer-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"), GH_TOKEN="ghp_" + "A" * 36)
-import gh_line
-import github
-import shared_authority
-import shared_steps
+import gh_line  # noqa: E402
+import github  # noqa: E402
+import shared_authority  # noqa: E402
+import shared_steps  # noqa: E402
 
 LAST_PAGE = {"hasNextPage": False, "endCursor": None}
 

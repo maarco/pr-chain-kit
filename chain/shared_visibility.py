@@ -282,10 +282,20 @@ class Visibility:
 
         def post():
             known = None if alone else _STATUS.pop(run, None)  # kept only when the outcome is known: a lost edit is not written over
+            if not known and not alone:
+                run_text = f"Environment `{self.record.environment_id}` · run `{self.record.run_id}`"
+                rows = self.request("GET", path, pages=True)
+                known = next(([row["id"], row["body"]] for row in rows
+                              if matches_publisher(row, details) and isinstance(row.get("body"), str)
+                              and run_text in row["body"] and wrote(row["body"])), None)
+            if known and marker in known[1]:
+                _STATUS[run] = known
+                return known[0]
             if known and len(known[1]) + len(text) < COMMENT_ROOM:
-                known[1] += "\n\n" + text
+                body = known[1] + "\n\n" + text
                 try:
-                    self.request("PATCH", f"repos/{self.record.resource.repository}/issues/comments/{known[0]}", {"body": known[1]})
+                    self.request("PATCH", f"repos/{self.record.resource.repository}/issues/comments/{known[0]}", {"body": body})
+                    known[1] = body
                     _STATUS[run] = known
                     return known[0]
                 except github.NotFound:
