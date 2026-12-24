@@ -166,7 +166,7 @@ const sandbox = {
         active_chains: 2,
         upgrade_request: { repo_slug: 'org/app', requested_at: Math.floor(Date.now() / 1000) - 600 },
         loops: [
-          { slug: 'org/app', active_chains: 2 },
+          { slug: 'org/app', active_chains: 2, pr: [123, 456] },
           { slug: 'org/long', active_chains: 4 },
         ],
       };
@@ -217,6 +217,8 @@ assert.ok(requests.some((r) => r.url === '/api/updates/upgrade' && r.method === 
 assert.match(banner.innerHTML, /Draining/i);
 assert.match(banner.innerHTML, /2 active chains/i);
 assert.match(banner.innerHTML, /org\/app/i, 'draining banner must name the repository being waited on');
+assert.match(banner.innerHTML, /PR #123/i, 'draining banner must identify the first waiting PR');
+assert.match(banner.innerHTML, /PR #456/i, 'draining banner must identify the second waiting PR');
 assert.match(banner.innerHTML, /10 min/i, 'draining banner must show elapsed drain time');
 assert.doesNotMatch(banner.innerHTML, /org\/long/i, 'draining banner must exclude other repositories');
 

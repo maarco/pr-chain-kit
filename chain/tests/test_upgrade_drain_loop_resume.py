@@ -38,6 +38,7 @@ class UpgradeDrainResumeTests(unittest.TestCase):
             stop = types.SimpleNamespace(stopped=False)
             stop.exists = lambda: stop.stopped
             started = []
+            registered = []
 
             class Updates:
                 def maybe_check(self, *_args, **_kwargs):
@@ -50,6 +51,7 @@ class UpgradeDrainResumeTests(unittest.TestCase):
                     return {"target_version": "v0.2.0"}
 
                 def register_loop(self, *_args, **_kwargs):
+                    registered.append(_kwargs)
                     return None
 
                 def complete_upgrade_if_drained(self, *_args, **_kwargs):
@@ -63,6 +65,11 @@ class UpgradeDrainResumeTests(unittest.TestCase):
             loop.STOP = stop
             loop.UPDATE_ROOT = root / "managed"
             loop.UPDATE_MODULE = Updates()
+            loop.shared_activity = types.SimpleNamespace(live_runs=lambda _work: iter([
+                {"kind": "pr", "number": 123},
+                {"kind": "issue", "number": 456},
+                {"kind": "pr", "number": 789},
+            ]))
             loop.poll_budget = lambda: None
             loop.chains_out = lambda: 1
             loop._reexec_if_selected = lambda **_kwargs: None
@@ -77,6 +84,7 @@ class UpgradeDrainResumeTests(unittest.TestCase):
             loop.spawn_logged_current = spawn
             loop.main()
             self.assertEqual(started, [("resume",)])
+            self.assertEqual(registered[0].get("pr"), [123, 789])
 
 
 if __name__ == "__main__":
