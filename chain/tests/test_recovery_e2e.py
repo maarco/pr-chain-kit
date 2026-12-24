@@ -649,6 +649,13 @@ class RealProgramRecovery(unittest.TestCase):
         )
         self.addCleanup(self.sb.close)
 
+    def test_unprotected_branch_lands_with_no_open_threads(self) -> None:
+        sb = self.sb
+        sb.gh_update(checks="SUCCESS")
+        landed = sb.run_host()
+        self.assertEqual(result(landed), "MERGED", tail(landed))
+        self.assertEqual(sb.merges(), [PR])
+
     def test_recovery_retry_continues_once_the_claim_is_answered(self) -> None:
         sb = self.sb
         sb.gh_update(checks="SUCCESS", claim_refusals=1)
