@@ -141,6 +141,70 @@ def test_all_bot_comments_are_paginated_before_resolution():
     print("all bot comments are read before resolving the thread")
 
 
+def test_human_reply_on_later_thread_during_resolution_stays_open():
+    def make_thread(thread_id):
+        return {
+            "id": thread_id,
+            "isResolved": False,
+            "path": "src/a.py",
+            "line": 1,
+            "originalLine": 1,
+            "comments": {
+                "nodes": [{"body": "bot note", "author": {"login": "scanner[bot]", "__typename": "Bot"}}]
+            },
+        }
+
+    threads = [make_thread("PRRT_first"), make_thread("PRRT_second")]
+    work = Path(tempfile.mkdtemp(prefix="resolution-race-", dir=SCRATCH))
+    resolved, replies = [], []
+
+    def snapshot(_pr):
+        return [copy.deepcopy(thread) for thread in threads if not thread["isResolved"]]
+
+    def fix(pr, tag, _model, _seed, _head, _last_head):
+        report = work / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(
+            "No code change.\nReview thread reply 1: Covered already.\n"
+            "Review thread reply 2: Covered already.\nFIXED\n"
+        )
+        return None, "fixer made no commit"
+
+    def reply(_pr, thread_id, body):
+        replies.append(thread_id)
+        next(thread for thread in threads if thread["id"] == thread_id)["comments"]["nodes"].append(
+            {"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}}
+        )
+
+    def resolve(_pr, thread_id):
+        thread = next(thread for thread in threads if thread["id"] == thread_id)
+        thread["isResolved"] = True
+        if thread_id == "PRRT_first":
+            threads[1]["comments"]["nodes"].append(
+                {"body": "Please keep this open.", "author": {"login": "reviewer", "__typename": "User"}}
+            )
+        resolved.append(thread_id)
+
+    with patch.multiple(
+        pc,
+        DRY=False,
+        WORK=work,
+        pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda _info: "a" * 40,
+        conversation_resolution_required=lambda _branch: True,
+        review_threads=snapshot,
+        fix=fix,
+        reply_review_thread=reply,
+        resolve_review_thread=resolve,
+    ):
+        result = pc.review_thread_gate(1, "fix", "resolution-race")
+
+    assert result["state"] == "needs-person" and resolved == ["PRRT_first"] and "@reviewer" in result["details"], (
+        f"later human comment was resolved: result={result}, resolved={resolved}, replies={replies}"
+    )
+    print("a person joining a later thread during resolution leaves it open")
+
+
 def test_deleted_line_review_threads_map_to_removing_member():
     with tempfile.TemporaryDirectory(prefix="deleted-review-line-", dir=SCRATCH) as name:
         repo = Path(name)
@@ -198,5 +262,6 @@ def test_dry_run_skips_review_thread_processing():
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
+    test_human_reply_on_later_thread_during_resolution_stays_open()
     test_deleted_line_review_threads_map_to_removing_member()
     test_dry_run_skips_review_thread_processing()
