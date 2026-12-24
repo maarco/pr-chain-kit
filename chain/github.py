@@ -619,15 +619,28 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
         return p, None, {}, lim
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None, _login=None, _elapsed=None):
+def _checked(argv, args, p, check):
+    """The process of an answered call; with check=True a failed one raises."""
+    if check and p.returncode:
+        status = _parse_include(p.stdout)[0] if "-i" in args or "--include" in args else None
+        msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
+        raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)
+    return p
+
+
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None, rate_guard=True, _login=None,
+        _elapsed=None):
     """Run `gh <args>` when its turn comes (#731). The call waits in the host's line for room under GitHub's limits, waits
     out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
     of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
     check=True raises GitHubError with a scrubbed message. A gateway that cannot keep its records raises GitHubError
     before the call; after it, the answer is returned all the same. answered() is asked when the turn comes: true means
-    another process has the answer, while None means it is still sending the same read and this turn should be released."""
+    another process has the answer, while None means it is still sending the same read and this turn should be released.
+    rate_guard=False is for setup that only looks around: the call goes straight out and nothing is written (#606)."""
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
+    if not rate_guard:
+        return _checked(argv, args, _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input), check)
     try:
         guard = Guard(_login) if _login is not None else guard_for(env)
     except OSError as exc:
@@ -654,10 +667,7 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
         if cmd[:1] == ["api"] else cmd
     caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
     _save("the count of a call", guard.observe, resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
-    if check and p.returncode:
-        msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
-        raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)
-    return p
+    return _checked(argv, args, p, check)
 
 
 def low_water(resource="graphql", env=None) -> bool:
