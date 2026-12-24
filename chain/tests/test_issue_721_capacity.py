@@ -169,6 +169,67 @@ class Issue721CapacityTests(unittest.TestCase):
         current = self.authority.read(closed.record.resource)
         self.assertEqual(current.record.lifecycle.value, "released")
 
+    def test_empty_lap_keeps_reopened_generation_after_close_snapshot(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        release = self.authority.release_closed_pull_request
+        reopened = []
+
+        def release_after_reopen(snapshot):
+            ended = self.authority.release(
+                closed.record.resource, closed.record.generation, closed.record.run_id
+            )
+            reopened.append(
+                self.authority.acquire(
+                    closed.record.resource,
+                    "worker-b",
+                    "run-reopened",
+                    expected_oid=ended.oid,
+                    allow_released=True,
+                )
+            )
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = release_after_reopen
+        shared_capacity.reconcile_closed_claims(
+            self.authority, open_pr_numbers=set(self.open_prs)
+        )
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.generation, reopened[0].record.generation)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+
+    def test_capacity_pass_keeps_reopened_generation_after_close_snapshot(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        next_pickup = self.claim(2)
+        release = self.authority.release_closed_pull_request
+        reopened = []
+
+        def release_after_reopen(snapshot):
+            ended = self.authority.release(
+                closed.record.resource, closed.record.generation, closed.record.run_id
+            )
+            reopened.append(
+                self.authority.acquire(
+                    closed.record.resource,
+                    "worker-b",
+                    "run-reopened",
+                    expected_oid=ended.oid,
+                    allow_released=True,
+                )
+            )
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = release_after_reopen
+        self.assertTrue(self.reserve(next_pickup, 2, track_open=True))
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.generation, reopened[0].record.generation)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+
     def test_failed_pending_reconciliation_does_not_release_a_reopened_generation(self):
         closed = self.claim(1)
         self.assertTrue(self.reserve(closed, 2, track_open=True))
