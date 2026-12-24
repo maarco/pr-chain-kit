@@ -2696,27 +2696,35 @@ def src_path(wt):
 
 def render(tpl, **kv):
     text = config.prompt_file(tpl).read_text()
+    guide_template = None
+    configured_guide = ""
     if "{{GUIDE}}" in text:  # the shared field guide every stage gets; it uses the same placeholders as the briefs
-        guide = config.prompt_file("field-guide.md").read_text().strip()
+        guide_template = config.prompt_file("field-guide.md").read_text().strip()
         if CFG.field_guide and CFG.field_guide.exists():  # the per-project section: repo map, local check commands
-            guide += "\n\n" + CFG.field_guide.read_text().strip()
-        text = text.replace("{{GUIDE}}", guide)
-    for k, v in {"{{ENV}}": "".join(f" {a}={b}" for a, b in CFG.agent_env.items()),   # extra env from pr-chain.toml [agent]
-                 "{{RULES_DOC}}": CFG.rules_doc,                                      # the repo's own contributor rules
-                 "{{BASE_BRANCH}}": CFG.branch,
-                 "{{RUFF_GATE}}": str(ROOT / "chain/ruff_gate.py"),
-                 "{{FE}}": CFG.ui_frontend_dir, "{{FRAG_DIR}}": CFG.fragment_dir,
-                 "{{PW_CACHE}}": (f"PLAYWRIGHT_BROWSERS_PATH={CFG.playwright_browsers} " if CFG.playwright_browsers else "")}.items():
-        text = text.replace(k, v)
+            configured_guide = CFG.field_guide.read_text().strip()
     if "CALLS" in kv:  # one sentence for the call budget; flow.json agent_calls -1 = no limit, never "inf tool calls"
         kv["CALLS_RULE"] = ("No tool-call limit: take the calls the job needs, then write your file." if kv["CALLS"] == math.inf
                             else f"You have {kv['CALLS']} tool calls. At {kv.get('CALLS_SOFT', kv['CALLS'])} stop exploring and write your file.")
-    for k, v in kv.items():
-        text = text.replace("{{" + k + "}}", str(v))
-    left = re.findall(r"\{\{[A-Z_]+\}\}", text)
+    values = kv | {"ENV": "".join(f" {a}={b}" for a, b in CFG.agent_env.items()),   # extra env from pr-chain.toml [agent]
+                   "RULES_DOC": CFG.rules_doc,                                      # the repo's own contributor rules
+                   "BASE_BRANCH": CFG.branch,
+                   "RUFF_GATE": str(ROOT / "chain/ruff_gate.py"),
+                   "FE": CFG.ui_frontend_dir, "FRAG_DIR": CFG.fragment_dir,
+                   "PW_CACHE": f"PLAYWRIGHT_BROWSERS_PATH={CFG.playwright_browsers} " if CFG.playwright_browsers else ""}
+    slot = r"\{\{([A-Z_]+)\}\}"
+    if guide_template is not None:
+        guide_left = {name for name in re.findall(slot, guide_template) if name not in values}
+        if guide_left:
+            raise RuntimeError(f"unfilled placeholders in {tpl}: {guide_left}")
+        guide = re.sub(slot, lambda m: str(values[m[1]]), guide_template)
+        if configured_guide:
+            guide += "\n\n" + configured_guide
+        values["GUIDE"] = guide
+    left = {name for name in re.findall(slot, text) if name not in values}
     if left:
-        raise RuntimeError(f"unfilled placeholders in {tpl}: {set(left)}")
-    return text
+        raise RuntimeError(f"unfilled placeholders in {tpl}: {left}")
+    # one pass: a verdict or a log that comes in with a value may hold words in double braces itself (#761)
+    return re.sub(slot, lambda m: str(values[m[1]]), text)
 
 
 def scrub(text):
