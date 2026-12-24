@@ -506,6 +506,8 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   On `/issues`, Build Failed filters failed builds, and search includes chain build status and its reason. Failed-build details explain the automatic retry triggers, retries remaining, and the `pr-chain issue N` manual command.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+- While `/prs` and `/issues` load, the top line says when the data on the screen was read from GitHub, for example “Showing
+  cached list from 5:03 PM while updating…”. Data from another day shows its date too.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
   in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
   To enable supervised stop, save-and-stop, and custom-message controls on Linux, set
