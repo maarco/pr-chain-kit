@@ -5235,7 +5235,7 @@ def retried_shots(shots):
     return {name for name in retried if isinstance(name, str)}
 
 
-def ui_review(pr, rnd, head, a):
+def ui_review(pr, rnd, head, a, extra=None):
     """A vision-capable reviewer drives a scratch stack built from the head and assumes the UI is wrong. (verdict, path, head)."""
     info = pr_info(pr)
     try:
@@ -5246,7 +5246,7 @@ def ui_review(pr, rnd, head, a):
     d = WORK / "prs" / str(pr) / f"r{rnd}-ui"
     vp = d / "ui-verdict.md"
     cached_verdict = parse_verdict(vp) if vp.exists() and head in vp.read_text() else None
-    if cached_verdict and (DRY or has_readonly_proof(d, head)):
+    if cached_verdict and extra is None and (DRY or has_readonly_proof(d, head)):
         if cached_verdict != "PASS":
             return cached_verdict, vp, head
         problems = screenshot_problems(d / "shots")
@@ -5295,9 +5295,15 @@ def ui_review(pr, rnd, head, a):
         url = up.stdout.strip().splitlines()[-1]
         term_note = term_shots(pr, d, wt, main, head, shots)
         brief = d / "brief.md"
+        fixer_evidence = ""
+        if extra is not None:
+            evidence = extra.strip() or "The fixer did not include additional evidence."
+            fixer_evidence = ("## Previous UI fixer's evidence\n"
+                              "The previous UI fixer disputed the findings for this same head. Consider the evidence below:\n\n"
+                              + evidence + "\n\n")
         brief.write_text(render("ui-review.md", PR=pr, HEAD=head, MAIN=main, WT=wt, DIR=d, UI_FILES=", ".join(ui_files[:20]),
                                 STACK_URL=url, SHOTS=shots, TERM_SHOTS=term_note, TERM_SHOOT=term_cmd(wt, d, shots), UI_SHOOT=UI_SHOOT, CALLS=CAPS["ui"], CALLS_SOFT=CAPS["ui"] - 10,
-                                SCRATCH_HOME=SCRATCH_HOME, PY=PY, SRC=src_path(wt))
+                                SCRATCH_HOME=SCRATCH_HOME, PY=PY, SRC=src_path(wt), FIXER_EVIDENCE=fixer_evidence)
                          + pr_body_guidance(info, d))
         try:  # the per-PR block replaces a plain marker line, so a chain still running older code is unaffected
             focus = ui_focus(pr, info, main, head, d)
