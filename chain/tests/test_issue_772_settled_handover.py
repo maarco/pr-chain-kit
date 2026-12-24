@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import test_shared_transport_cli as bench
@@ -168,29 +169,41 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
     print("SCENARIO PASSED")
 
 
+def run(name, threads=2):
+    with tempfile.TemporaryDirectory(prefix="issue-772-") as folder:
+        root = Path(folder)
+        bare, checkout, config, ssh, heads = prepare(root, threads)
+        env = {**os.environ, "HOME": str(root / "home")}
+        (root / "home").mkdir()
+        return subprocess.run(
+            [sys.executable, "-B", __file__, "--child", name, *map(str, (root, bare, checkout, config, ssh)), json.dumps(heads)],
+            cwd=ROOT, env=env, text=True, capture_output=True, timeout=600, check=False)
+
+
 class SettledHandover(unittest.TestCase):
-    def scenario(self, name, threads=2):
-        with tempfile.TemporaryDirectory(prefix="issue-772-") as folder:
-            root = Path(folder)
-            bare, checkout, config, ssh, heads = prepare(root, threads)
-            env = {**os.environ, "HOME": str(root / "home")}
-            (root / "home").mkdir()
-            result = subprocess.run(
-                [sys.executable, "-B", __file__, "--child", name, *map(str, (root, bare, checkout, config, ssh)), json.dumps(heads)],
-                cwd=ROOT, env=env, text=True, capture_output=True, timeout=600, check=False)
-            self.assertIn("SCENARIO PASSED", result.stdout, result.stdout[-3000:] + "\n" + result.stderr[-3000:])
+    @classmethod
+    def setUpClass(cls):
+        """Each scenario has its own repository, so all of them run at the same time."""
+        with ThreadPoolExecutor() as pool:
+            jobs = {name: pool.submit(run, name) for name in ("handover", "withdrawn", "other-host")}
+            jobs["one-thread"] = pool.submit(run, "one-thread", threads=1)
+        cls.results = {name: job.result() for name, job in jobs.items()}
+
+    def passed(self, name):
+        result = self.results[name]
+        self.assertIn("SCENARIO PASSED", result.stdout, result.stdout[-3000:] + "\n" + result.stderr[-3000:])
 
     def test_resume_marks_it_and_a_free_thread_runs_the_review(self):
-        self.scenario("handover")
+        self.passed("handover")
 
     def test_a_new_head_or_checks_that_run_again_take_the_mark_back(self):
-        self.scenario("withdrawn")
+        self.passed("withdrawn")
 
     def test_a_host_without_a_local_save_can_take_it_too(self):
-        self.scenario("other-host")
+        self.passed("other-host")
 
     def test_with_one_thread_resume_still_runs_it(self):
-        self.scenario("one-thread", threads=1)
+        self.passed("one-thread")
 
 
 if __name__ == "__main__":
