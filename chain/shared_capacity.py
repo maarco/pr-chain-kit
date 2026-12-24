@@ -156,7 +156,12 @@ def _reserve(
                         raise ClaimConflict("reserved pull request disappeared during effect reconciliation")
                     rec = existing.record
                     if rec.generation != entry["generation"]:
-                        if rec.lifecycle in ACTIVE or rec.pending_effect is not None:
+                        ci_wait = (
+                            rec.lifecycle == ClaimLifecycle.WAITING
+                            and rec.wake_condition == "status:WAITING-CI"
+                            and (type(open_prs) is int or resource.number in open_prs)
+                        )
+                        if rec.lifecycle in ACTIVE or ci_wait or rec.pending_effect is not None:
                             refreshed = {"resource": resource.to_dict(), "generation": rec.generation}
                             retained.append(refreshed)
                             if rec.pending_effect is not None or not _heartbeat_is_stale(authority, rec):
