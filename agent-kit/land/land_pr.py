@@ -227,6 +227,7 @@ print("already approved by" if approved else "approved as", approver)
 if APPROVE_ONLY and (now := state()["headRefOid"]) != head:  # the caller must not record this PR as approved at `head`
     sys.exit(f"STOP: head moved to {now}")
 was_draft = s["isDraft"]
+ready_at = time.time() if was_draft else None
 if was_draft:  # approve-only too: a live batch landed PRs that were ready and approved
     gh(kit.MERGER, "pr", "ready", number, "-R", REPO)
     print("marked ready")
@@ -241,6 +242,10 @@ if APPROVE_ONLY:
     if s["state"] != "OPEN" or s["headRefOid"] != head:
         sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
     ci_runs = check_urls(s, require_green(s, defer_dod=was_draft))
+    if was_draft:
+        done, conclusion, summary = latest_dod()
+        if done is not None and done >= ready_at - 5 and conclusion == "failure":
+            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
     record(base=s.get("baseRefOid"), state=s["state"], approve_only=True,
            optional_red_checks=reported_optional)
     sys.exit(0)
