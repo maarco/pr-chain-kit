@@ -881,7 +881,12 @@ def ledger(**kw):
         scope = _WORKFLOW_STAGE.get()
         if scope is not None:
             kw.setdefault("workflow_stage", scope["stage"])
-            invocation_id = kw.setdefault("agent_invocation_id", uuid.uuid4().hex)
+            invocation_id = kw.get("agent_invocation_id")
+            if not isinstance(invocation_id, str) or not invocation_id:
+                invocation_id = scope.get("agent_invocation_id")
+            if not isinstance(invocation_id, str) or not invocation_id:
+                invocation_id = uuid.uuid4().hex
+            kw["agent_invocation_id"] = invocation_id
             scope["agent_invocation_id"] = invocation_id
         owner = current_shared_owner()
         if owner is not None and getattr(owner, "kind", None) == "pr" and str(kw.get("pr")) == str(owner.number):
@@ -974,12 +979,30 @@ def stage_failure_gate(ctx, node):
     ctx.stage_failure_key = key
     ctx.stage_failure_stage = stage
     ctx.stage_failure_kind = kind
+    ctx.stage_failure_run_id = run_id
+    ctx.stage_failure_probe_claimed = bool(breaker.get("gate_allowed"))
+    if ctx.stage_failure_probe_claimed:
+        return None
     return {
         "key": key,
         "stage": stage,
         "reason": breaker.get("reason_display") or breaker.get("reason") or "machine failure",
         "why": f"{stage} is paused for a shared machine failure; one retry of {breaker.get('probe_item')} is due after the delay",
     }
+
+
+def stage_failure_release_probe(ctx):
+    if not getattr(ctx, "stage_failure_probe_claimed", False):
+        return
+    try:
+        stage_failures.release_probe(
+            WORK,
+            getattr(ctx, "stage_failure_key", ""),
+            getattr(ctx, "stage_failure_run_id", ""),
+        )
+    except (RuntimeError, OSError, ValueError) as exc:
+        log(f"stage failure probe lease could not be released: {str(exc)[:160]}")
+    ctx.stage_failure_probe_claimed = False
 
 
 def stage_failure_succeeded(ctx, stage, outcome, next_state=None):
@@ -2120,6 +2143,9 @@ class AgentStopped(BaseException):
 def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
               worker_read_only_paths=(), worker_merge_head=None):
     """Run one fresh agent to completion, synchronously. Returns dict(rc, secs, turns, cost)."""
+    scope = _WORKFLOW_STAGE.get()
+    if scope is not None:
+        scope["agent_invocation_id"] = uuid.uuid4().hex
     if not DRY:
         issue_budget_check(pr, role)
     why = None if role == ESCALATE_ROLE else cap_stop(pr)

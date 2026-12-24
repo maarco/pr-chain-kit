@@ -307,7 +307,7 @@ def gate(
         row = active[0]
         probe = row.get("probe_item")
         if not isinstance(probe, dict) or not _same_item(probe, item) or stamp < float(row.get("next_retry_at") or 0):
-            return dict(row)
+            return {**row, "gate_allowed": False}
         current_run = row.get("probe_run_id")
         started = row.get("probe_started_at")
         if (
@@ -321,12 +321,33 @@ def gate(
             row["probe_run_id"] = None
             row["probe_started_at"] = None
         if current_run not in (None, str(run_id)):
-            return dict(row)
+            return {**row, "gate_allowed": False}
         if current_run is None:
             row["probe_run_id"] = str(run_id)
             row["probe_started_at"] = stamp
             _save(work, data)
-        return None
+        return {**row, "gate_allowed": True}
+
+
+def release_probe(work: Path | str, key: str, run_id: str) -> bool:
+    """Release an unstarted probe lease when a workflow limit prevents its handler from running."""
+    if not isinstance(key, str) or not key or not isinstance(run_id, str) or not run_id:
+        return False
+    if not _path(work).exists():
+        return False
+    with _locked(work) as data:
+        _validate_breakers(data)
+        row = data["breakers"].get(key)
+        if (
+            not isinstance(row, dict)
+            or row.get("broken") is not True
+            or row.get("probe_run_id") != run_id
+        ):
+            return False
+        row["probe_run_id"] = None
+        row["probe_started_at"] = None
+        _save(work, data)
+        return True
 
 
 def resume_decision(
