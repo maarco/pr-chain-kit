@@ -33,6 +33,8 @@ class UIDisputeTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("pc696", loader)
         self.pc = importlib.util.module_from_spec(spec)
         loader.exec_module(self.pc)
+        self.pc.WORK = self.root / "work"
+        self.pc.WT_ROOT = self.root / "wt"
         self.pc.WORK.mkdir(parents=True, exist_ok=True)
         self.pc.WT_ROOT.mkdir(parents=True, exist_ok=True)
         self.pc.DRY = False
@@ -123,6 +125,32 @@ class UIDisputeTest(unittest.TestCase):
         self.assertIn(DISPUTE_EVIDENCE, self.agent_calls[0])
         prompt = (ROOT / "chain/prompts/ui-review.md").read_text(encoding="utf-8")
         self.assertIn("{{FIXER_EVIDENCE}}", prompt)
+
+    def test_unresolved_retry_keeps_dispute_evidence_for_next_review(self):
+        dispute = {"head": HEAD, "evidence": DISPUTE_EVIDENCE}
+        self.pc.set_state(PR, ui_dispute=dispute)
+        review_evidence = []
+
+        def rejected_review(_pr, _rnd, _head, _args, extra=None):
+            review_evidence.append(extra)
+            return None, self.review_dir / "ui-verdict.md", HEAD
+
+        self.pc.ui_review = rejected_review
+        first_state = json.loads(self.pc.state_path(PR).read_text(encoding="utf-8"))
+        first = self.review_context(first_state)
+        self.assertEqual(chain_steps.agent_ui_review(first, {}), "no_verdict")
+
+        state = json.loads(self.pc.state_path(PR).read_text(encoding="utf-8"))
+        self.assertEqual(state["ui_dispute"], dispute)
+
+        def passing_review(_pr, _rnd, _head, _args, extra=None):
+            review_evidence.append(extra)
+            return "PASS", self.review_dir / "ui-verdict.md", HEAD
+
+        self.pc.ui_review = passing_review
+        next_run = self.review_context(state)
+        self.assertEqual(chain_steps.agent_ui_review(next_run, {}), "pass")
+        self.assertEqual(review_evidence, [DISPUTE_EVIDENCE, DISPUTE_EVIDENCE])
 
 
 if __name__ == "__main__":
