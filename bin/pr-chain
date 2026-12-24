@@ -2921,7 +2921,8 @@ def fold(pr, info, *, force=False):
 
 def fold_or_red(pr, *, force=False, fresh=False):
     try:
-        return fold(pr, pr_info(pr, fresh=fresh), force=force)
+        info = pr_info(pr, fresh=True) if fresh else pr_info(pr)
+        return fold(pr, info, force=True) if force else fold(pr, info)
     except FoldRed as e:
         return FoldResource(str(e)) if fold_resource_error(str(e)) else e
     except OSError as e:

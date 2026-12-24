@@ -315,7 +315,7 @@ def fold_main(ctx, args):
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-conflict.md"
         ctx.vp.parent.mkdir(parents=True, exist_ok=True)
         base_ref = pc.base_remote_ref()
-        ctx.vp.write_text(f"FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with {base_ref} - "
+        ctx.vp.write_text(f"FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with {pc.CFG.branch} - "
                           f"`git merge {base_ref}` stops with conflicts; resolve them, keep both sides' intent\n")
         ctx.verdict, ctx.head, ctx.src = "FAIL", _head(ctx), "review replaced by a merge conflict"
         return "dry" if _verdict(ctx) else "conflict"

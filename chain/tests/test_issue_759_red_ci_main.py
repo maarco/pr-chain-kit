@@ -33,7 +33,7 @@ class RedCiMain(unittest.TestCase):
             return HEAD
 
         pc = SimpleNamespace(
-            CHECKS=("ci/tests",), DRY=False, DRIFT_TRIES=3,
+            CHECKS=("ci/tests",), DRY=False, DRIFT_TRIES=3, CFG=SimpleNamespace(branch="main"),
             WORK=Path(temp.name), FoldResource=type("FoldResource", (Exception,), {}),
             FoldRed=type("FoldRed", (Exception,), {}),
             ci_red=lambda _pr, head: calls.append(("ci", head)) or ([REQUIRED] if head == HEAD else []),
