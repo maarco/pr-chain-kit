@@ -141,6 +141,9 @@ if args[:1] == ["api"] and len(args) > 1:
     if endpoint.startswith(f"repos/{repo}/rules/branches/"):
         output([])
         raise SystemExit(0)
+    if endpoint == f"repos/{repo}/branches/{encoded_base}/protection":
+        output({})
+        raise SystemExit(0)
     if endpoint == f"repos/{repo}/branches/{encoded_base}/protection/required_status_checks":
         message = "Upgrade to GitHub Pro or make this repository public to enable this feature."
         print(json.dumps({"message": message}))

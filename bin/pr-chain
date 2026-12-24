@@ -837,12 +837,12 @@ def review_threads(pr):
         "repository(owner: $owner, name: $name) { pullRequest(number: $pr) { "
         "reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { "
         "id isResolved path line originalLine comments(first: 100) { "
-        "pageInfo { hasNextPage endCursor } nodes { body author { login __typename } } } } } } } }"
+        "pageInfo { hasNextPage endCursor } nodes { id body author { login __typename } } } } } } } }"
     )
     comment_query = (
         "query($threadId: ID!, $cursor: String) { node(id: $threadId) { "
         "... on PullRequestReviewThread { comments(first: 100, after: $cursor) { "
-        "pageInfo { hasNextPage endCursor } nodes { body author { login __typename } } } } } }"
+        "pageInfo { hasNextPage endCursor } nodes { id body author { login __typename } } } } } }"
     )
     found, cursor, seen = [], None, set()
     for _ in range(100):
@@ -942,34 +942,40 @@ def resolve_review_thread(pr, thread_id, *, resolved=True):
     """Resolve one bot-only thread, returning True only after GitHub confirms the resolved state.
 
     GitHub cannot refuse the call when a person replies during resolution, so compare the mutation's comment count
-    with a complete pre-mutation snapshot and reopen if anything arrived in between."""
+    and latest comment IDs with a complete pre-mutation snapshot and reopen if anything arrived in between."""
     expected_count = None
+    expected_ids = []
     if resolved:
         before = next((thread for thread in review_threads(pr) if thread["id"] == thread_id), None)
         if before is None:
             return True
         comments = review_thread_comments(before)
         if (not before.get("commentsComplete", True) or not comments
-                or any((comment.get("author") or {}).get("__typename") != "Bot" for comment in comments)):
+                or any(not isinstance(comment, dict) or not isinstance(comment.get("id"), str)
+                       or not comment["id"] or (comment.get("author") or {}).get("__typename") != "Bot"
+                       for comment in comments)):
             return False
         expected_count = len(comments)
+        expected_ids = [comment["id"] for comment in comments]
     name = "resolveReviewThread" if resolved else "unresolveReviewThread"
     query = (f"mutation($threadId: ID!) {{ {name}(input: {{threadId: $threadId}}) "
-             "{ thread { isResolved comments(last: 100) { totalCount nodes { author { __typename } } } } } }")
+             "{ thread { isResolved comments(last: 100) { totalCount nodes { id author { __typename } } } } } }")
     result = gh_json("api", "graphql", "-f", f"threadId={thread_id}", "-f", f"query={query}")
     try:
         thread = result["data"][name]["thread"]
         confirmed = thread["isResolved"] is resolved
         comments = thread["comments"]
         comment_count = comments["totalCount"]
+        comment_ids = [comment["id"] for comment in comments["nodes"]]
         person = any((comment.get("author") or {}).get("__typename") != "Bot" for comment in comments["nodes"])
     except (KeyError, TypeError) as exc:
         raise RuntimeError(f"GitHub did not confirm resolution on PR #{pr}") from exc
-    if type(comment_count) is not int or comment_count < 0:
+    if (type(comment_count) is not int or comment_count < 0
+            or any(not isinstance(comment_id, str) or not comment_id for comment_id in comment_ids)):
         raise RuntimeError(f"GitHub did not confirm the review-thread comment count on PR #{pr}")
     if not confirmed:
         raise RuntimeError(f"GitHub left a review thread {'unresolved' if resolved else 'resolved'} on PR #{pr}")
-    if resolved and (person or comment_count != expected_count):
+    if resolved and (person or comment_count != expected_count or comment_ids != expected_ids[-100:]):
         resolve_review_thread(pr, thread_id, resolved=False)
         return False
     return True
