@@ -117,6 +117,18 @@ class Issue721CapacityTests(unittest.TestCase):
         )
         self.assertNotEqual(reopened.record.generation, current.record.generation)
 
+    def test_closed_claim_ends_on_a_lap_without_a_new_pickup(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 1, track_open=True))
+        self.open_prs.remove(1)
+
+        shared_capacity.reconcile_closed_claims(
+            self.authority, open_pr_numbers=set(self.open_prs)
+        )
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.lifecycle.value, "released")
+
     def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
         holder = self.claim(1)
         self.assertTrue(self.reserve(holder, 1))
