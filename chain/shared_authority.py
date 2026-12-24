@@ -1208,6 +1208,48 @@ class SharedAuthority:
             current = latest
         raise ClaimConflict("claim changed repeatedly while releasing")
 
+    @_serialize_resources("snapshot")
+    def release_closed_pull_request(self, snapshot: ClaimSnapshot) -> ClaimSnapshot:
+        """Release a PR claim after an uncached GitHub read confirmed it is closed."""
+        resource = snapshot.record.resource
+        if resource.kind != ResourceKind.PR:
+            raise ValueError("only pull-request claims can be completed as closed")
+        operation_id = _new_id()
+        current = self.read(resource)
+        for _ in range(self._max_state_retries):
+            if current is None or current.record.generation != snapshot.record.generation:
+                raise LostOwnership("pull-request generation changed before closed-claim cleanup")
+            if current.record.lifecycle in (ClaimLifecycle.COMPLETE, ClaimLifecycle.RELEASED):
+                return current
+            self._require_no_effect(current.record)
+            if current.record.lifecycle not in (
+                ClaimLifecycle.CLAIMED,
+                ClaimLifecycle.WORKING,
+                ClaimLifecycle.WAITING,
+                ClaimLifecycle.STALE,
+                ClaimLifecycle.TRANSFERRING,
+            ):
+                raise ClaimConflict(f"cannot release closed {current.record.lifecycle.value} claim")
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.RELEASED,
+                stage="closed",
+                wake_condition=None,
+                wake_updated_at_utc_ms=None,
+                park_reason=None,
+                operation_id=operation_id,
+            )
+            if self._commit_one(current, record):
+                self._clear_observation(resource)
+                return self._snapshot_for(record)
+            latest = self.read(resource)
+            if latest is None or latest.record.generation != snapshot.record.generation:
+                raise LostOwnership("pull-request generation changed during closed-claim cleanup")
+            if not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while releasing a closed pull request")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while releasing a closed pull request")
+
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
         transaction = getattr(self._observation_store, "observation_transaction", nullcontext)

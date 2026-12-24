@@ -5575,6 +5575,21 @@ def doctor():
     except Exception as e:  # noqa: BLE001 - GitHub down must not stop the lap
         open_prs = None
         rows.append(dict(kind="github-unreadable", what=str(e)[:120], action="none"))
+    try:
+        import shared_capacity
+        from shared_authority import SharedAuthority
+
+        authority = SharedAuthority.from_config(config.SHARED_CONFIG, CHECKOUT)
+        if problem := shared_capacity.stale_worker_hold_problem(
+            authority, max_focus=LIM.get("prs_at_once", -1)
+        ):
+            rows.append(problem)
+    except Exception as e:  # noqa: BLE001 - report capacity visibility failures without stopping other checks
+        rows.append(dict(
+            kind="capacity-unavailable",
+            what=f"shared capacity could not be checked: {str(e)[:120]}",
+            action="check shared state access",
+        ))
     states = {}
     for sp in pr_state_files():
         n, st = int(sp.parent.name), json.loads(sp.read_text())

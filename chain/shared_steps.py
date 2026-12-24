@@ -857,12 +857,27 @@ def _verify(ctx, kind, *, delay=True):
                 limit_focus = ctx.limits.get("prs_at_once", ctx.pc.LIM.get("prs_at_once", float("inf")))
                 limit_open = ctx.limits.get("max_open_prs", ctx.pc.LIM.get("max_open_prs", float("inf")))
 
+                open_pr_rows = None
+
+                def read_open_prs():
+                    nonlocal open_pr_rows
+                    if open_pr_rows is None:
+                        open_pr_rows = _open_prs(ctx, links=False)
+                    return open_pr_rows
+
                 def open_chain_prs():
                     return {
                         row["number"]
-                        for row in _open_prs(ctx, links=False)
+                        for row in read_open_prs()
                         if type(row.get("number")) is int
                         and ctx.pc.is_our_author((row.get("author") or {}).get("login"))
+                    }
+
+                def open_pr_numbers():
+                    return {
+                        row["number"]
+                        for row in read_open_prs()
+                        if type(row.get("number")) is int
                     }
 
                 capacity = shared_capacity.reserve(
@@ -871,6 +886,8 @@ def _verify(ctx, kind, *, delay=True):
                     max_focus=limit_focus,
                     max_open_prs=limit_open,
                     open_pr_count=open_chain_prs,
+                    open_pr_numbers=open_pr_numbers,
+                    reconcile_pending=lambda claim: _reconcile_pending_effect(ctx, claim),
                 )
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
@@ -1821,6 +1838,9 @@ def _choose(ctx):
         return None
 
     all_prs = _open_prs(ctx)
+    ctx.shared.open_pr_numbers = {
+        row["number"] for row in all_prs if type(row.get("number")) is int
+    }
     prs = [row for row in all_prs if _pr_is_candidate(ctx, row)]
     policy = _settings(ctx, "shared_select")
     order = _settings(ctx, "shared_pick_issue").get("priority_order", [f"priority/p{i}" for i in range(4)])
@@ -2333,6 +2353,18 @@ def shared_select(ctx, args):
     try:
         _register_environment(ctx)
         selected = _choose(ctx)
+        if ctx.external_entry == "auto" and not getattr(ctx.pc, "DRY", False):
+            from shared_authority import SharedAuthority
+
+            authority = _authority(ctx)
+            if isinstance(authority, SharedAuthority):
+                import shared_capacity
+
+                shared_capacity.reconcile_closed_claims(
+                    authority,
+                    open_pr_numbers=getattr(ctx.shared, "open_pr_numbers", ()),
+                    reconcile_pending=lambda claim: _reconcile_pending_effect(ctx, claim),
+                )
     except Exception as exc:  # noqa: BLE001 -- list failure or authority transport fault is not an empty queue
         details = str(exc)[:160]
         if not _read_only_observer(ctx):
