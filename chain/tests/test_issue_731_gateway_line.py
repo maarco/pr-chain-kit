@@ -365,6 +365,11 @@ class Pace(unittest.TestCase):
         self.assertGreater(len(calls), 100)
         self.assertLessEqual(max(sum(1 for s, _ in calls if at <= s < at + 3600) for at, _ in calls), 100)
 
+    def test_a_call_larger_than_its_configured_quota_never_gets_a_ticket(self):
+        self.set(gh_host_share=0.01, gh_normal_part=0.01, gh_limit_rest_points=1, gh_limit_run_seconds=10000)
+        call = self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 1.0)
+        self.assertIsNone(self.line.ask(call, None)[1])
+
 
 class Line(unittest.TestCase):
     def setUp(self):
