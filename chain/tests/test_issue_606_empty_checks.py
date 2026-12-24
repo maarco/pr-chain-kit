@@ -20,7 +20,7 @@ def main():
                 f"--yes accepted empty checks {check_input!r}: returncode={result.returncode}, output={output!r}"
             )
 
-        for index, check_input in enumerate(("[]", "[ ]"), start=2):
+        for index, check_input in enumerate(("[]", "[ ]", "json: [ ]"), start=2):
             folder = root / str(index)
             folder.mkdir()
             env, repo, config = fixture.setup(folder, rules=[])
