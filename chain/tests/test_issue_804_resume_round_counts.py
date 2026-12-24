@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections import defaultdict
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,7 +46,7 @@ class ResumeRoundCountsTest(unittest.TestCase):
             pc=self.pc,
             pr=PR,
             info=dict(self.info),
-            counts={},
+            counts=defaultdict(int),
             prev={},
             why="",
             shared=SimpleNamespace(
