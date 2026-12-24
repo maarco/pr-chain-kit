@@ -823,6 +823,19 @@ with section("D: killed after closing a red batch of one"):
     w.chains.clear(); pc.set_state(1, status="RESTING"); pc.batch_step(ARGS)
     check("D: the seed is consumed once", (w.chains, (w.batch() or {}).get("fix")), ([], None))
 
+with section("#741: the batch turn queues a fixer for resume"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS, run_chains=False)
+    h2 = w.pr(2, {"f2.py": "2\n"})
+    w.prs[900]["checks"] = "FAILURE"
+    pc.batch_step(ARGS, run_chains=False)
+    queued = (w.batch() or {}).get("fix") or []
+    pc.batch_step(ARGS, run_chains=False)
+    check("#741: no fixer chain runs under the batch lock and another PR is planned",
+          (w.chains, [(f["pr"], bool(f.get("seed"))) for f in queued], (w.batch() or {}).get("heads")),
+          ([], [(1, True)], {"2": h2}))
+
 with section("E: a member's check turned red"):
     for result in ("FAILURE", "CANCELLED"):
         w = World(); w.pr(1, {"f1.py": "1\n"}); h2 = w.pr(2, {"f2.py": "2\n"})

@@ -71,7 +71,7 @@ def branch(name, text):
 
 (seed / "tests").mkdir()
 (seed / "tests/test_flaky.py").write_text(
-    "import os, pathlib, sys\nstate = pathlib.Path(os.environ['FLAKE_STATE'])\nfirst = not state.exists()\nstate.touch()\nprint('first failure' if first else 'second output')\nsys.exit(1 if first or os.environ.get('ALWAYS_FAIL') else 0)\n"
+    "import os, pathlib, sys\nstate = pathlib.Path(os.environ['FLAKE_STATE'])\nfirst = not state.exists()\nstate.touch()\nprint('first failure' if first else 'second output')\nsys.exit(1 if first or (os.environ.get('ALWAYS_FAIL') and '# changed' + ' by' in pathlib.Path(__file__).read_text()) else 0)\n"
 )
 g("add", "tests/test_flaky.py")
 g("commit", "-q", "-m", "test fixture")
@@ -157,7 +157,7 @@ check(
     r.stdout[-1000:],
 )
 (tmp / "state").unlink(missing_ok=True)
-os.environ["ALWAYS_FAIL"] = "1"
+os.environ["ALWAYS_FAIL"] = "1"  # fails in the pull request's version of the file only; main passes (#781)
 r = fold("good")
 check(
     "persistent test remains red with both outputs",

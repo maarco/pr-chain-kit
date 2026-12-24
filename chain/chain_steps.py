@@ -480,7 +480,17 @@ def ui_needed(ctx, args):
 
 def agent_ui_review(ctx, args):
     pc = ctx.pc  # a vision model runs ui-slop-review on screenshots and assumes the UI is wrong
-    ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a)
+    dispute = (getattr(ctx, "st0", None) or {}).get("ui_dispute")
+    retry_disputed = isinstance(dispute, dict) and dispute.get("head") == ctx.head
+    if retry_disputed:
+        ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(
+            ctx.pr, ctx.ui_tag, ctx.head, ctx.a, extra=str(dispute.get("evidence") or ""))
+        if ctx.uv in ("PASS", "FAIL"):
+            pc.set_state(ctx.pr, ui_dispute="")
+    else:
+        if dispute:
+            pc.set_state(ctx.pr, ui_dispute="")
+        ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a)
     pc.log(f"#{ctx.pr} UI review ({ctx.a.ui_model}): {ctx.uv} at {ctx.uhead[:8] if ctx.uhead else '?'}")
     pc.ledger(pr=ctx.pr, stage="ui-review", n=ctx.ui_tag, verdict=ctx.uv, head=ctx.uhead, model=ctx.a.ui_model)
     if ctx.uv in ("PASS", "FAIL"):
@@ -502,8 +512,12 @@ def agent_ui_fix(ctx, args):
         return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.uhead or ctx.head, note)
-    if new_head is None or new_head == "DISPUTE":
-        ctx.why = "UI fixer " + ("disputed the UI findings; see " + str(ctx.uvp) if new_head else "produced nothing usable: " + note)
+    if new_head == "DISPUTE":
+        pc.set_state(pr, ui_dispute={"head": ctx.uhead or ctx.head, "evidence": str(note or "")})
+        ctx.why = "UI fixer disputed the UI findings; see " + str(ctx.uvp)
+        return "nothing"
+    if new_head is None:
+        ctx.why = "UI fixer produced nothing usable: " + note
         return "nothing"
     ctx.head, ctx.ui_tag = new_head, tag
     pc.set_state(pr, head=new_head, last_verdict="UI-FIXED")
@@ -606,6 +620,7 @@ def agent_fix(ctx, args):
         return "nothing"
     if ctx.src == "review replaced by red CI" and getattr(ctx, "foreign_ci", None) and new_head != ctx.head:
         pc.set_state(pr, foreign_ci_fix={"head": new_head, "jobs": ctx.foreign_ci})
+    ctx.head = new_head  # the round cap can end the run right here, and the claim is parked at this head (#763)
     return "fixed"
 
 
@@ -691,6 +706,7 @@ def agent_land_fix(ctx, args):
             pc.set_state(pr, rest_total=0, rests={})
         ctx.why = (f"the landing fixer pushed code ({cur[:8]} -> {new_head[:8]}): the approval does not stand for the new head; "
                    "the next run reviews it from the top")
+        ctx.head = new_head  # the run ends here: the claim is parked at this head (#763)
         return "pushed_code"
     if new_head != cur:  # #1101: the head was behind main when the fixer started, so its push was only a merge of main
         pc.log(f"#{pr} the landing fixer's push only merged main ({cur[:8]} -> {new_head[:8]}): the approval stands")

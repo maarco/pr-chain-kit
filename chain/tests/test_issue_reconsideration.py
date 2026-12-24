@@ -160,6 +160,30 @@ class Reconsideration(unittest.TestCase):
                 state.write_text(json.dumps(dict(st, reconsiderations=2)))
                 self.assertIn("already tried", pc.local_issue_work(701))
 
+    def test_non_prefix_build_failure_retries_after_issue_edit(self):
+        failure_at = int(time.time()) - 3600
+        state = {
+            "status": "BUILD-FAILED",
+            "why": "push refused: remote rejected the branch",
+            "base": "a" * 40,
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(failure_at)),
+            "issue_fingerprint": "before-edit",
+        }
+        issue = {"title": "Example", "body": "Updated after fixing the remote branch"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_path = root / "issues/710/STATE.json"
+            state_path.parent.mkdir(parents=True)
+            state_path.write_text(json.dumps(state))
+
+            def git(*args, **kwargs):
+                return SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{pc.CFG.branch}\n")
+
+            with (patch.object(pc, "WORK", root), patch.object(pc, "CLAIMS", root / "claims"),
+                  patch.object(pc, "build_history", return_value=[]),
+                  patch.object(pc, "sh", side_effect=git), patch.object(pc, "gh_json", return_value=issue)):
+                self.assertIsNone(pc.local_issue_work(710))
+
     def test_legacy_unreproduced_retries_after_issue_edit_only_under_cap(self):
         failure_at = 1000
         now = failure_at + 10 * 24 * 3600
