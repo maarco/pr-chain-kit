@@ -1861,6 +1861,8 @@ def _choose(ctx):
     ctx.shared.candidate_prs = prs
     selected_pr = _first_available(ctx, "pr", prs)
     ctx.shared.candidate_pr = selected_pr
+    if selected_pr and _checks_finished_here(ctx, selected_pr):
+        return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
     selected_issue = None
     if not ctx.pc.NO_BUILD.exists():
         candidates = _eligible_issues(ctx, all_prs, issues)
