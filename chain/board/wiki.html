@@ -98,8 +98,8 @@ const STEPS={
  run:{t:'Run Chains',lane:'loop',n:['stop_check','start_run','pr_open','lift_check','mode','approval_check','rest_check','ui_seed','round_setup','round','round_stop','seed_check'],sub:'up to threads',role:null,prompts:[],
   d:'Starts pr-chain auto --land in each free thread. Each one picks a PR or an issue, claims it, and takes it through its chain to an end state. Every chain process of this repository counts against the threads, including ones a person started.',
   r:['Resume processes use up threads too, but one thread always stays for new work.','prs_at_once and max_open_prs count for the whole repository, on every computer that works on it. When they are full, the claim is given back.','A chain that found nothing to do holds the next one back for 20 s.','Each thread writes logs/run-auto<n>.log; pr-chain run <PR> started by hand works the same way.']},
- preflight:{t:'Issue Preflight',lane:'loop',sub:'before every build',role:'review',prompts:['issue-preflight.md'],
-  d:'Before Auto Build writes any code, a read-only agent reads the picked issue, its comments, every other issue and every PR against current main, and writes decision.json: BUILD, CLOSE_FIXED, CLOSE_DUPLICATE, CLOSE_SUPERSEDED or COVERED_BY_OPEN_PR.',
+ preflight:{t:'Issue Preflight',lane:'loop',sub:'before every build',role:null,prompts:['issue-preflight.md'],
+  d:'Before Auto Build writes any code, a read-only agent reads the picked issue, its comments, every other issue and every PR against current main, and writes decision.json: BUILD, CLOSE_FIXED, CLOSE_DUPLICATE, CLOSE_SUPERSEDED or COVERED_BY_OPEN_PR. It uses the model setting shown on the Review card.',
   r:['BUILD hands the issue to Auto Build. A CLOSE outcome posts its reason with evidence on the issue and closes it. COVERED_BY_OPEN_PR waits for that PR.','A close needs a comment and no unverified requirement; a duplicate must name a different issue.','The issue changed while the agent read it: the decision is dropped and the issue is reviewed again.','A review that fails or writes a bad decision ends BUILD-ERROR and is retried after a cooldown.','Skipped when a build resumes work already on its branch. Off with workflow.json shared_build preflight enabled false.']},
  auto:{t:'Auto Build',lane:'loop',n:['shared_build','shared_scout'],sub:'issue to draft PR',role:'build',also:['scout'],prompts:['build.md','scout.md'],
   d:'Builds the claimed issue into a draft PR. With no free PR and no free issue, a scout looks for new problems instead and files them.',
@@ -178,7 +178,7 @@ function detail(){const s=STEPS[cur],ps=s.prompts.filter(n=>D.prompts.some(p=>p.
  ${s.role?`<div class="kv"><span class="k">Model</span><select id="model">${opts.map(o=>`<option${o===val?' selected':''}>${esc(o)}</option>`).join('')}</select>
  <span class="k">Runs as</span><span class="mono dim">${esc(D.labels[s.role]||'')}</span><span class="k">Source</span><span class="mono f">${esc(D.models[s.role][1])}</span></div>
  <div class="act"><a class="go" id="savemodel" aria-disabled="true">Save Model</a><span class="msg" id="modelmsg"></span></div>
- <p class="f" style="margin-top:8px">The ${esc(s.role)} model is shared by every step that uses it. Add a new command line on the Config page.</p>`:'<p class="f">No model: the script does this step itself.</p>'}
+ <p class="f" style="margin-top:8px">The ${esc(s.role)} model is shared by every step that uses it. Add a new command line on the Config page.</p>`:'<p class="f">No model role is assigned to this card.</p>'}
  ${own.length?`<p class="f">In the program: ${own.map(link).join(', ')}</p>`:''}</div>`;
  const right=ps.length?`<div class="card"><div class="pr-tabs">${ps.map((n,i)=>`<a data-t="${i}" class="${i===tab?'on':''}">${n}</a>`).join('')}</div>
  <textarea class="ed" id="ed" spellcheck="false">${esc(draft[ps[tab]]??D.prompts.find(p=>p.name===ps[tab]).text)}</textarea>
