@@ -81,6 +81,13 @@ jobs:
           targets=($targets_text)
           if [ -d starter-pack/tests ]; then targets+=(starter-pack/tests); fi
           python -m pytest -q "${targets[@]}"
+      # The kit has no dependencies, so its own Python skips the MCP client test. Here it runs with the gateway's packages.
+      - name: MCP client test
+        run: |
+          python -m venv "$RUNNER_TEMP/mcp"
+          "$RUNNER_TEMP/mcp/bin/python" -m pip install --quiet --no-deps --only-binary :all: -r chain/gateway-requirements.txt
+          "$RUNNER_TEMP/mcp/bin/python" -B chain/tests/test_issue_744_mcp_client.py 2>&1 | tee "$RUNNER_TEMP/mcp.log"
+          tail -1 "$RUNNER_TEMP/mcp.log" | grep -qx OK  # a skipped test does not count as passed
 
   # The real `pr-chain` program against a stand-in GitHub: each test stops a run one way and a later run must finish the
   # pull request. They take minutes, so they run side by side here and are skipped in the `tests` job.
