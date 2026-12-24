@@ -3820,7 +3820,8 @@ def finish(ctx, status, end):
                     owner.supervisor.release()
                 # The run ends here, so its claim would hold a place until the takeover, for nothing (#763). After a machine
                 # failure it stays: that wait is the only pause between the retries.
-                latest = None if retryable else owner.authority.read(owner.resource)
+                failed = retryable or status == "RECOVERY-RETRY"  # a saved workflow may not mark it retryable (#748)
+                latest = None if failed else owner.authority.read(owner.resource)
                 over = latest is not None and not latest.record.pending_effect and not _worker_is_active(ctx, owner)
                 ctx.pc.log(
                     f"#{owner.number} could not confirm the final parked checkpoint; "
