@@ -2813,7 +2813,7 @@ def fold_timeout():
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
-    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+    return max(900, sum(max(0, int(c.get("timeout", 900))) * (3 if c.get("name") == "python-suite" else 1)
                         for c in checks) + 120)
 
 
@@ -2831,6 +2831,9 @@ def record_fold_flakes(pr, output):
         try:
             row = json.loads(line)
         except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") == "fold-main-red":  # main fails it too: required CI judges it
+            ledger(pr=pr, stage="fold-main-red", **{key: str(row.get(key)) for key in ("test", "first", "main")})
             continue
         if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
                 or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
@@ -5644,6 +5647,10 @@ def doctor():
     temp_warning = system_temp_warning()
     if temp_warning:
         rows.append(temp_warning)
+    differences = chain_engine.workflow_differences((config.SHARED_CONFIG or {}).get("workflow") or {})
+    if differences:
+        rows.append(dict(kind="workflow-differs", what="the saved workflow.json differs from this release: " + "; ".join(differences),
+                         action="none: change a limit in the file if it was not meant"))
     rows += [dict(kind="github-paused", what=line, action="none: the loop starts nothing until the pause ends")
              for line in github_lines() if "paused" in line]
     try:
@@ -7439,8 +7446,37 @@ def cmd_adopt_checkpoint(a):
     print(f"adoption recorded for {a.kind} #{a.number}; resume to verify and restore the checkpoint")
 
 
+def claim_status_mismatch_lines():
+    """Report a parked remote claim whose wake status differs from its saved PR status."""
+    if not config.SHARED_CONFIG:
+        return []
+    try:
+        from shared_authority import ResourceIdentity, ResourceKind
+
+        authority = _shared_batch_authority()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable claim is not the same as no claim
+        return [f"shared claim wake check unavailable: {str(exc)[:140]}"]
+    lines = []
+    for path in pr_state_files():
+        number = int(path.parent.name)
+        try:
+            saved_state = json.loads(path.read_text())
+            snapshot = authority.read(ResourceIdentity(REPO, ResourceKind.PR, number))
+        except Exception as exc:  # noqa: BLE001 -- keep a transport error visible in status
+            lines.append(f"PR #{number} claim wake check unavailable: {str(exc)[:140]}")
+            continue
+        if snapshot is None:
+            continue
+        mismatch = chain_engine.shared_steps.claim_status_mismatch(
+            snapshot, saved_state, number, FLOW.get("end_states", {})
+        )
+        if mismatch:
+            lines.append(mismatch)
+    return lines
+
+
 def cmd_status(_a):
-    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
+    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines() + claim_status_mismatch_lines():
         print(line)
     for p in pr_state_files():
         s = json.loads(p.read_text())
