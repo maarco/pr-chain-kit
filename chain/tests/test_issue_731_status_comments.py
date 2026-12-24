@@ -148,7 +148,9 @@ class StatusComments(unittest.TestCase):
         self.event("event-3", "starting claim at abc123", stage="claim")
         self.sent.clear()
         self.event("event-4", "starting review at abc456", stage="review")
-        self.assertEqual([row.split("/")[0] for row in self.sent], ["GET issues", "POST issues", "DELETE issues", "PATCH issues"])
+        self.assertEqual([row.split("/", 1)[0] for row in self.sent],
+                         ["GET issues", "POST issues", "DELETE issues", "GET issues", "PATCH issues"])
+        self.assertTrue(self.sent[-2].endswith("issues/7/comments"), self.sent)
         self.assertEqual(self.labels, {"bug", "chain/review"})
 
 

@@ -282,7 +282,16 @@ class Visibility:
 
         def post():
             known = None if alone else _STATUS.pop(run, None)  # kept only when the outcome is known: a lost edit is not written over
-            if not known and not alone:
+            checked = False
+            if known and not alone:
+                rows = self.request("GET", path, pages=True)
+                checked = True
+                current = next((row for row in rows if row.get("id") == known[0]), None)
+                if not current or not isinstance(current.get("body"), str):
+                    known = None
+                elif current["body"] != known[1]:
+                    known = [current["id"], current["body"]] if wrote(current["body"]) else None
+            if not known and not alone and not checked:
                 run_text = f"Environment `{self.record.environment_id}` · run `{self.record.run_id}`"
                 rows = self.request("GET", path, pages=True)
                 known = next(([row["id"], row["body"]] for row in rows
