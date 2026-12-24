@@ -2255,6 +2255,15 @@ def _wake_satisfied(ctx, selected, snapshot):
             selected.get("requested")
         )
     if status == "AWAIT-HUMAN":
+        saved_head = state.get("gate_head") or state.get("head")
+        if isinstance(saved_head, str) and saved_head:
+            try:
+                info = ctx.pc.pr_info(selected["number"], fresh=True)
+                current_head = ctx.pc.branch_head(info)
+            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed gate head
+                current_head = None
+            if isinstance(current_head, str) and current_head and current_head != saved_head:
+                return True, True
         try:
             return True, ctx.pc.human_signal(selected["number"], state)[0] in (
                 "approved",
