@@ -217,6 +217,16 @@ def login_for(env=None) -> str:
     return login
 
 
+def _on_record(env) -> bool:
+    """True when this host already counts the calls of the account behind `env`. It only looks: no call, no file."""
+    e = _merged_env(env)
+    tok = e.get("GH_TOKEN") or e.get("GITHUB_TOKEN") or ""
+    try:
+        return hashlib.sha256(tok.encode()).hexdigest()[:16] in json.loads((state_dir() / "logins.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 # ---------- the guard ----------
 
 @contextmanager
@@ -636,10 +646,11 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered
     check=True raises GitHubError with a scrubbed message. A gateway that cannot keep its records raises GitHubError
     before the call; after it, the answer is returned all the same. answered() is asked when the turn comes: true means
     another process has the answer, while None means it is still sending the same read and this turn should be released.
-    rate_guard=False is for setup that only looks around: the call goes straight out and nothing is written (#606)."""
+    rate_guard=False is for setup that only looks around: where this host keeps no records of the account yet, the call
+    goes straight out and nothing is written (#606)."""
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
-    if not rate_guard:
+    if not rate_guard and not _on_record(env):
         return _checked(argv, args, _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input), check)
     try:
         guard = Guard(_login) if _login is not None else guard_for(env)
