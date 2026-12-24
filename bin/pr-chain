@@ -5616,14 +5616,15 @@ def doctor():
         open_prs = None
         rows.append(dict(kind="github-unreadable", what=str(e)[:120], action="none"))
     try:
-        import shared_capacity
-        from shared_authority import SharedAuthority
+        if config.SHARED_CONFIG is not None:
+            import shared_capacity
+            from shared_authority import SharedAuthority
 
-        authority = SharedAuthority.from_config(config.SHARED_CONFIG, CHECKOUT)
-        if problem := shared_capacity.stale_worker_hold_problem(
-            authority, max_focus=LIM.get("prs_at_once", -1)
-        ):
-            rows.append(problem)
+            authority = SharedAuthority.from_config(config.SHARED_CONFIG, CHECKOUT)
+            if problem := shared_capacity.stale_worker_hold_problem(
+                authority, max_focus=LIM.get("prs_at_once", -1)
+            ):
+                rows.append(problem)
     except Exception as e:  # noqa: BLE001 - report capacity visibility failures without stopping other checks
         rows.append(dict(
             kind="capacity-unavailable",
