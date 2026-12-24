@@ -1738,7 +1738,9 @@ def _has_repro(ctx, issue):
     return False
 
 
-def _first_available(ctx, kind, rows):
+def _first_available(ctx, kind, rows, preferred_numbers=None):
+    """Return the first available row, preferring ranked rows with one of these numbers."""
+    fallback = None
     for row in rows:
         if kind == "issue" and not _has_repro(ctx, row):
             continue
@@ -1770,8 +1772,13 @@ def _first_available(ctx, kind, rows):
             for link in snapshot.record.linked_resources
         ):
             continue
-        return row
-    return None
+        if not preferred_numbers:
+            return row
+        if row["number"] in preferred_numbers:
+            return row
+        if fallback is None:
+            fallback = row
+    return fallback
 
 
 def _rank_open_prs(ctx, prs, issues, order):
@@ -1859,9 +1866,10 @@ def _choose(ctx):
     issues = _open_issues(ctx) if prs or not ctx.pc.NO_BUILD.exists() else []
     _rank_open_prs(ctx, prs, issues, order)
     ctx.shared.candidate_prs = prs
-    selected_pr = _first_available(ctx, "pr", prs)
+    settled_prs = {pr["number"] for pr in prs if _checks_finished_here(ctx, pr)}
+    selected_pr = _first_available(ctx, "pr", prs, preferred_numbers=settled_prs)
     ctx.shared.candidate_pr = selected_pr
-    if selected_pr and _checks_finished_here(ctx, selected_pr):
+    if selected_pr and selected_pr["number"] in settled_prs:
         return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
     selected_issue = None
     if not ctx.pc.NO_BUILD.exists():
