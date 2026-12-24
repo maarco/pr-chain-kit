@@ -169,6 +169,45 @@ class Issue721CapacityTests(unittest.TestCase):
         current = self.authority.read(closed.record.resource)
         self.assertEqual(current.record.lifecycle.value, "released")
 
+    def test_failed_pending_reconciliation_does_not_release_a_reopened_generation(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.authority.begin_effect(closed, "effect-1", "stage-comment", {"message": "started"})
+        self.open_prs.remove(1)
+        reopened = []
+
+        def reconcile_then_reopen(snapshot):
+            self.authority.finish_effect(snapshot, "effect-1", {"confirmed": True})
+            released = self.authority.release(
+                closed.record.resource, snapshot.record.generation, snapshot.record.run_id
+            )
+            reopened.append(
+                self.authority.acquire(
+                    closed.record.resource,
+                    "worker-b",
+                    "run-reopened",
+                    expected_oid=released.oid,
+                    allow_released=True,
+                )
+            )
+            return False
+
+        next_pickup = self.claim(2)
+        self.assertTrue(
+            shared_capacity.reserve(
+                self.authority,
+                next_pickup,
+                max_focus=2,
+                max_open_prs=-1,
+                open_pr_count=lambda: set(self.open_prs),
+                open_pr_numbers=lambda: set(self.open_prs),
+                reconcile_pending=reconcile_then_reopen,
+            )
+        )
+        final = self.authority.read(closed.record.resource)
+        self.assertEqual(final.record.generation, reopened[0].record.generation)
+        self.assertEqual(final.record.lifecycle.value, "claimed")
+
     def test_automatic_selection_does_not_initialize_authority_without_shared_config(self):
         ctx = SimpleNamespace(
             pc=SimpleNamespace(DRY=False, STOPFILE=self.authority.store.repo_path / "STOP"),
