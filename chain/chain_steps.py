@@ -606,6 +606,7 @@ def agent_fix(ctx, args):
         return "nothing"
     if ctx.src == "review replaced by red CI" and getattr(ctx, "foreign_ci", None) and new_head != ctx.head:
         pc.set_state(pr, foreign_ci_fix={"head": new_head, "jobs": ctx.foreign_ci})
+    ctx.head = new_head  # the round cap can end the run right here, and the claim is parked at this head (#763)
     return "fixed"
 
 
@@ -691,6 +692,7 @@ def agent_land_fix(ctx, args):
             pc.set_state(pr, rest_total=0, rests={})
         ctx.why = (f"the landing fixer pushed code ({cur[:8]} -> {new_head[:8]}): the approval does not stand for the new head; "
                    "the next run reviews it from the top")
+        ctx.head = new_head  # the run ends here: the claim is parked at this head (#763)
         return "pushed_code"
     if new_head != cur:  # #1101: the head was behind main when the fixer started, so its push was only a merge of main
         pc.log(f"#{pr} the landing fixer's push only merged main ({cur[:8]} -> {new_head[:8]}): the approval stands")
