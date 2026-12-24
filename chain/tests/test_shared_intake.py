@@ -412,6 +412,10 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
         self.assertEqual(self.label_updates, [])
 
+    def test_bug_issue_template_requests_repro_steps_or_cause_under_a_recognized_heading(self):
+        template = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
+        self.assertIn("label: Steps to reproduce or root cause", template.read_text())
+
     def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
         self.add_issue(1, "ready")
         self.bodies[1] = "Add concurrency tests."
