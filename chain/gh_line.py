@@ -6,6 +6,7 @@ service that could be down. chain/github.py is the only caller; bin/gh-stand-in 
 """
 from __future__ import annotations
 
+import fcntl
 import math
 import os
 import re
@@ -114,7 +115,8 @@ def is_content(args) -> bool:
 def describe(args, resource, program, command="", seconds=300) -> Call:
     """What a gh command costs and who goes first."""
     a, write = [str(x) for x in args], is_write(args)
-    points = setting("gh_points_write") if write else setting("gh_points_read")
+    free = a[:2] == ["api", "rate_limit"]
+    points = 0 if free else setting("gh_points_write") if write else setting("gh_points_read")
     lookup = setting("gh_points_lookup")
     if write and a[:1] != ["api"]:
         points += lookup
@@ -126,7 +128,8 @@ def describe(args, resource, program, command="", seconds=300) -> Call:
     else:
         rank = NORMAL
     kind = "api graphql" if resource == "graphql" and a[:1] == ["api"] else " ".join(a[:1] if a[:1] == ["api"] else a[:2])
-    return Call(resource or "", points, {"core": 0, "graphql": 1}.get(resource, 1 + lookup), int(write),
+    quota = 0 if free else {"core": 0, "graphql": 1}.get(resource, 1 + lookup)
+    return Call("free" if free else resource or "", points, quota, int(write),
                 int(write and is_content(a)), rank, f"{program} {command} {kind}".replace("  ", " "), seconds)
 
 
@@ -185,11 +188,46 @@ class Line:
         self.path = Path(root) / (re.sub(r"[^A-Za-z0-9_.-]", "_", str(login))[:120] + ".line.db")
         self.clock, self.sleep, self._db = clock, sleep, None
         self.lock_seconds = setting("gh_lock_seconds") if lock_seconds is None else lock_seconds
+        self._held_children = {}
 
     def close(self):
+        for fd in self._held_children.values():
+            os.close(fd)
+        self._held_children.clear()
         if self._db is not None:
             self._db.close()
             self._db = None
+
+    def _child_lock_path(self, ticket):
+        return self.path.with_name(f"{self.path.name}.{ticket}.child")
+
+    def child_fd(self, ticket):
+        """The child must inherit this lock before it can outlive its caller."""
+        return self._held_children.get(ticket)
+
+    def _child_running(self, ticket):
+        """Whether a child holds the lock inherited before exec; an unknown pid alone cannot prove that it is gone."""
+        path = self._child_lock_path(ticket)
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except FileNotFoundError:
+            return False
+        locked = False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except BlockingIOError:
+                return True
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            return False
+        finally:
+            if locked:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
     def open(self):
         """The line's file, ready to use. An OSError or sqlite3.Error when it is not."""
@@ -244,15 +282,18 @@ class Line:
     def _ask(self, db, call, me, now):
         db.execute("UPDATE calls SET until = until - started + ?, started = ?, ended = min(ended, ?) WHERE started > ?",
                    (now,) * 4)  # written while the clock ran ahead
-        db.execute("UPDATE calls SET ended = until WHERE ended IS NULL AND until <= ?", (now,))  # its end was never noted
+        for ticket_id, pid, until in db.execute("SELECT id, pid, until FROM calls WHERE ended IS NULL").fetchall():
+            # pid > 0: the gh child, or the caller before it starts one. A living child keeps its slot past the timeout, for
+            # an hour at most: the system may have given its number to another process. pid < 0: the child is not known yet;
+            # its inherited lock shows whether it can still be running. With pid = 0 the call ends at its timeout.
+            if until <= now - setting("gh_hour_seconds") or (not _alive(pid) if pid > 0 else pid < 0 and until <= now):
+                if self._child_running(ticket_id):
+                    continue
+                db.execute("UPDATE calls SET pid = 0 WHERE id = ? AND ended IS NULL", (ticket_id,))
+        db.execute("UPDATE calls SET ended = until WHERE ended IS NULL AND pid = 0 AND until <= ?", (now,))
         db.execute("DELETE FROM calls WHERE ended IS NOT NULL AND ended < ? AND started < ?",
                    (now - setting("gh_hour_seconds"),) * 2)
         db.execute("DELETE FROM seen WHERE call NOT IN (SELECT id FROM calls)")
-        for pid, in db.execute("SELECT DISTINCT pid FROM calls WHERE ended IS NULL").fetchall():
-            if pid and not _alive(pid):
-                # github.run starts gh in its own session, so the child can outlive this process. Keep its slot until
-                # the call's maximum run time expires; there is no way to know that the detached request has ended.
-                db.execute("UPDATE calls SET pid = 0 WHERE ended IS NULL AND pid = ?", (pid,))
         stale = setting("gh_line_stale_seconds")
         db.execute("DELETE FROM waiting WHERE (seen < ? OR seen > ?) AND id != ?", (now - stale, now + stale, me or 0))
         mine = me or 1 << 62
@@ -377,7 +418,23 @@ class Line:
         self._do(lambda db: db.execute("DELETE FROM calls WHERE id = ?", (ticket,)))
 
     def set_owner(self, ticket, pid):
-        self._do(lambda db: db.execute("UPDATE calls SET pid = ? WHERE id = ?", (pid, ticket)))
+        if pid < 0:
+            path = self._child_lock_path(ticket)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except BaseException:
+                os.close(fd)
+                raise
+            self._held_children[ticket] = fd
+        try:
+            self._do(lambda db: db.execute("UPDATE calls SET pid = ? WHERE id = ?", (pid, ticket)))
+        except BaseException:
+            if pid < 0:
+                os.close(self._held_children.pop(ticket))
+            raise
+        if pid >= 0 and (fd := self._held_children.pop(ticket, None)) is not None:
+            os.close(fd)
 
     @staticmethod
     def _gap(db, since):

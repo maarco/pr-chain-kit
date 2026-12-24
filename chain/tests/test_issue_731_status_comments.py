@@ -1,5 +1,6 @@
 """#731, step 2: a run keeps one status comment on its pull request and edits it, and asks GitHub only for what can have
 changed. A real claim store on this computer; GitHub is a function in this file."""
+import importlib
 import os
 import pathlib
 import subprocess
@@ -12,9 +13,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-status-home-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"))
-import github  # noqa: E402
-import shared_authority  # noqa: E402
-import shared_visibility  # noqa: E402
+github = importlib.import_module("github")
+shared_authority = importlib.import_module("shared_authority")
+shared_visibility = importlib.import_module("shared_visibility")
 
 
 class StatusComments(unittest.TestCase):

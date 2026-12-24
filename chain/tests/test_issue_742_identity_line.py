@@ -1,4 +1,5 @@
 """#742: the first account lookup must wait in a GitHub line and be counted there."""
+import importlib
 import os
 import pathlib
 import sqlite3
@@ -9,7 +10,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import github  # noqa: E402
+github = importlib.import_module("github")
 
 
 class IdentityLine(unittest.TestCase):

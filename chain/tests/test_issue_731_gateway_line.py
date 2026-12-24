@@ -5,6 +5,7 @@ same code and the same numbers run in a short time. A fake `gh` passes each comm
 the configuration are throwaway folders; the real GitHub is never called."""
 import contextlib
 import heapq
+import importlib
 import itertools
 import json
 import os
@@ -26,7 +27,7 @@ sys.path.insert(0, str(ROOT / "chain"))
 sys.path.insert(0, str(ROOT / "chain" / "tests"))
 HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-home-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"), GH_TOKEN="ghp_" + "A" * 36)
-import fixture_config  # noqa: E402
+fixture_config = importlib.import_module("fixture_config")
 
 MINUTE, HOUR = 3.0, 180.0
 DOCUMENTED = {"concurrent": 100, "rest": 900, "graphql": 2000, "content_minute": 80, "content_hour": 500}
@@ -164,10 +165,11 @@ def gateway(gh, **values):
     """The gateway in this process: its own state folder, `gh` as the gh program, and these [tuning] values."""
     import gh_line
     import github
-    folder, stock = os.environ["PR_CHAIN_STATE_DIR"], dict(gh_line.SETTINGS)
+    folder, stock, setting = os.environ["PR_CHAIN_STATE_DIR"], dict(gh_line.SETTINGS), gh_line.setting
     state = pathlib.Path(tempfile.mkdtemp(prefix="gh731-state-")) / "state"
     os.environ["PR_CHAIN_STATE_DIR"] = str(state)
     gh_line.SETTINGS.update({name: (value, *stock.get(name, (0, 0, 0, "", ""))[1:]) for name, value in values.items()})
+    gh_line.setting = lambda name: gh_line.SETTINGS[name][0]
     github._LOGIN_MEMO.clear()
     github.set_spawn(gh)
     try:
@@ -176,6 +178,7 @@ def gateway(gh, **values):
         os.environ["PR_CHAIN_STATE_DIR"] = folder
         gh_line.SETTINGS.clear()
         gh_line.SETTINGS.update(stock)
+        gh_line.setting = setting
         github.set_spawn(None)
 
 
@@ -216,6 +219,38 @@ def unusable(path):
 
 
 class Storm(unittest.TestCase):
+    def test_a_rate_limit_fallback_gets_its_own_line_turn(self):
+        import hashlib
+
+        import gh_line
+        import github
+
+        token = os.environ["GH_TOKEN"]
+        key = hashlib.sha256(token.encode()).hexdigest()[:16]
+        response = {"resources": {name: {"remaining": 10, "limit": 100, "reset": 2000000000}
+                                   for name in github.RESOURCES}}
+        starts = []
+
+        def gh(argv, **_kwargs):
+            starts.append(argv[1:])
+            if argv[1:3] == ["api", "rate_limit"]:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(response), "")
+            return subprocess.CompletedProcess(argv, 1, "", "API rate limit exceeded")
+
+        with gateway(gh, gh_wait_max_seconds=0, gh_block_min_seconds=1, gh_block_first_seconds=1,
+                     gh_block_max_seconds=1) as state:
+            github._LOGIN_MEMO[key] = "chainbot"
+            result = github.run(["api", "graphql", "-f", "query=query{x}"])
+            self.assertEqual(result.returncode, github.EX_LIMITED)
+            self.assertEqual(starts, [["api", "graphql", "-f", "query=query{x}"], ["api", "rate_limit"]])
+            line = gh_line.Line("chainbot", state / "gh-limit")
+            try:
+                report = line.report()
+            finally:
+                line.close()
+        self.assertEqual(report["calls"], 2)
+        self.assertEqual(report["refused"], 1)
+
     def test_five_loops_starting_20_pull_requests_at_once_reach_no_limit(self):
         with FakeGitHub() as github:
             codes = run_loops(environment(github), loops=5, prs=20)
@@ -294,7 +329,10 @@ class Pace(unittest.TestCase):
         self.gh_line, self.clock = gh_line, [1_000_000.0]
         self.line = gh_line.Line("chainbot", tempfile.mkdtemp(prefix="gh731-pace-"), clock=lambda: self.clock[0])
         stock = dict(gh_line.SETTINGS)
+        setting = gh_line.setting
+        gh_line.setting = lambda name: gh_line.SETTINGS[name][0]
         self.addCleanup(lambda: (gh_line.SETTINGS.clear(), gh_line.SETTINGS.update(stock)))
+        self.addCleanup(lambda: setattr(gh_line, "setting", setting))
 
     def set(self, **values):
         for name, value in values.items():
@@ -376,6 +414,9 @@ class Line(unittest.TestCase):
         import gh_line
         self.gh_line, self.now = gh_line, 1_000_000.0
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="gh731-line-"))
+        setting = gh_line.setting
+        gh_line.setting = lambda name: gh_line.SETTINGS[name][0]
+        self.addCleanup(lambda: setattr(gh_line, "setting", setting))
 
     def line(self, name="chainbot"):
         return self.gh_line.Line(name, self.root, clock=lambda: self.now)
@@ -437,6 +478,100 @@ class Line(unittest.TestCase):
         self.now += 5
         _, next_ticket, _ = line.ask(call, None)
         self.assertIsNone(next_ticket, "the first gh child may still be running in its own session")
+
+    def test_a_running_gh_child_keeps_its_slot_past_the_call_timeout(self):
+        values = {"gh_parallel": 1, "gh_limit_concurrent": 1, "gh_host_share": 1.0, "gh_normal_part": 1.0}
+        setting = self.gh_line.setting
+        self.gh_line.setting = lambda name: values.get(name, setting(name))
+        self.addCleanup(lambda: setattr(self.gh_line, "setting", setting))
+        line = self.line()
+        call = self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 1.0)
+        ticket = line.ask(call, None)[1]
+        child = subprocess.Popen(["sleep", "5"], start_new_session=True)
+        try:
+            line.set_owner(ticket, child.pid)
+            self.now += 2
+            _, next_ticket, _ = line.ask(call, None)
+            self.assertIsNone(next_ticket, "an active gh child still owns the only slot after its caller timeout")
+        finally:
+            child.kill()
+            child.wait()
+
+    def one_slot(self):
+        values = {"gh_parallel": 1, "gh_limit_concurrent": 1, "gh_host_share": 1.0, "gh_normal_part": 1.0}
+        setting = self.gh_line.setting
+        self.gh_line.setting = lambda name: values.get(name, setting(name))
+        self.addCleanup(lambda: setattr(self.gh_line, "setting", setting))
+        return self.line(), self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 5.0)
+
+    def test_a_child_in_the_unknown_owner_gap_keeps_the_slot_after_its_timeout(self):
+        line, _ = self.one_slot()
+        call = self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 1.0)
+        ticket = line.ask(call, None)[1]
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        line.set_owner(ticket, -gone.pid)
+        lock_path = line.path.with_name(f"{line.path.name}.{ticket}.child")
+        ready = self.root / "child-ready"
+        child_fd = getattr(line, "child_fd", None)
+        if child_fd:
+            code = "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(5)"
+            child = subprocess.Popen([sys.executable, "-c", code, str(ready)], pass_fds=(child_fd(ticket),),
+                                     start_new_session=True)
+        else:
+            code = ("import fcntl,pathlib,sys,time; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); "
+                    "pathlib.Path(sys.argv[2]).touch(); time.sleep(5)")
+            child = subprocess.Popen([sys.executable, "-c", code, str(lock_path), str(ready)], start_new_session=True)
+        next_ticket = None
+        try:
+            deadline = time.monotonic() + 2
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists(), "the detached child did not start")
+            line.close()  # the caller died after starting the child but before recording its pid
+            self.now += 2
+            place, next_ticket, _ = line.ask(call, None)
+            self.assertIsNone(next_ticket, "the line granted a second slot while the unknown child still ran")
+        finally:
+            child.kill()
+            child.wait()
+            if next_ticket is None:
+                self.now += 1
+                _, next_ticket, _ = line.ask(call, place)
+                self.assertIsNotNone(next_ticket, "the slot did not become available after the child exited")
+            line.close()
+
+    def test_a_caller_that_died_before_its_child_was_known_frees_the_slot_after_the_timeout(self):
+        line, call = self.one_slot()
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        line.set_owner(line.ask(call, None)[1], -gone.pid)
+        line.close()  # the unknown owner's process ended without ever starting a child
+        self.now += 2
+        me, ticket, _ = line.ask(call, None)
+        self.assertIsNone(ticket, "the unknown child may still run until its timeout")
+        self.now += 4
+        self.assertIsNotNone(line.ask(call, me)[1], "nothing else can ever free this slot")
+
+    def test_a_reused_process_number_cannot_hold_a_slot_for_more_than_an_hour(self):
+        line, call = self.one_slot()
+        line.set_owner(line.ask(call, None)[1], os.getpid())
+        self.now += self.gh_line.setting("gh_hour_seconds") + 6
+        self.assertIsNotNone(line.ask(call, None)[1])
+
+    def test_the_default_runner_reports_the_child_it_started(self):
+        import github
+        seen, started = [], github.child_started
+        github.child_started = seen.append
+        try:
+            code = "import os; print(os.getpid())"
+            done = github._default_spawn([sys.executable, "-c", code], timeout=30)
+            late = github._default_spawn([sys.executable, "-c", "import time; time.sleep(60)"], timeout=0.5)
+        finally:
+            github.child_started = started
+        self.assertEqual((done.returncode, seen[0]), (0, int(done.stdout)))
+        self.assertEqual((late.returncode, len(seen)), (124, 2))
+        self.assertFalse(self.gh_line._alive(seen[1]), "a timed out child is stopped")
 
     def test_a_line_that_cannot_be_written_stops_the_call(self):
         import github

@@ -1381,7 +1381,11 @@ def _person_park(ctx, number, snapshot):
             ours = end.get("stage") == "end"
         else:
             generation = _record_value(snapshot, "generation")
-            ours = bool(generation) and end.get("generation") == generation
+            # A capacity reservation can claim a new generation without doing work or replacing the prior park.
+            ours = (
+                _record_value(snapshot, "stage") == "capacity-full"
+                or (bool(generation) and end.get("generation") == generation)
+            )
         return (str(end.get("why") or ""), end["at"]) if ours and end.get("status") == "NEEDS-PERSON" else None
     if lifecycle != "waiting":
         return None
@@ -1823,6 +1827,19 @@ def preview_prs(pc):
         reason = None
         if not _pr_is_candidate(ctx, row):
             reason = "excluded by PR eligibility or saved workflow state"
+            number = row.get("number")
+            label = getattr(pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
+            if (
+                isinstance(row.get("labels"), list)
+                and label in _label_names(row)
+            ):
+                try:
+                    state_path = pc.state_path(number) if type(number) is int else None
+                    state = json.loads(state_path.read_text()) if state_path and state_path.exists() else {}
+                except (OSError, ValueError):
+                    state = {}
+                if state.get("status") == "NEEDS-PERSON":
+                    reason = f"{label} label is still applied"
         else:
             state, snap, _ = _read_candidate_claim(ctx, "pr", row["number"])
             if snap and state not in ("ready", "stale"):
@@ -3887,12 +3904,26 @@ def finish(ctx, status, end):
                 result = _final_parked_checkpoint(ctx, owner)
             if getattr(result, "status", None) != "confirmed":
                 detail = getattr(result, "detail", None)
-                ctx.pc.log(
-                    f"#{owner.number} could not confirm the final parked checkpoint; leaving the claim recoverable"
-                    + (f": {str(detail)[:160]}" if detail else "")
-                )
                 if owner.supervisor is not None:
                     owner.supervisor.release()
+                # The run ends here, so its claim would hold a place until the takeover, for nothing (#763). After a machine
+                # failure it stays: that wait is the only pause between the retries.
+                failed = status in {
+                    "CI-TIMEOUT",
+                    "ERROR",
+                    "FETCH-FAILED",
+                    "RECOVERY-RETRY",
+                    "STACK-DOWN",
+                }  # a saved workflow may not mark RECOVERY-RETRY retryable (#748)
+                latest = None if failed else owner.authority.read(owner.resource)
+                over = latest is not None and not latest.record.pending_effect and not _worker_is_active(ctx, owner)
+                ctx.pc.log(
+                    f"#{owner.number} could not confirm the final parked checkpoint; "
+                    + ("the run gives the claim back" if over else "leaving the claim recoverable")
+                    + (f": {str(detail)[:160]}" if detail else "")
+                )
+                if over:
+                    owner.authority.release(owner.resource, owner.generation, owner.run_id, stage=ctx.node)
                 _deactivate(ctx)
                 return "RECOVERY-RETRY"
             # Stop heartbeats/checkpoints before establishing the final

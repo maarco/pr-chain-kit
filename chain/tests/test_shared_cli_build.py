@@ -302,8 +302,9 @@ class SharedBuildCLI(unittest.TestCase):
             models["role_models"]["review"] = "cmd:fixture-review"
             models_path.write_text(json.dumps(models))
 
+            # The limits here only end a hang: one run takes about 90 seconds on a host at four times its cores (#781).
             result = subprocess.run([str(ROOT / "bin/pr-chain"), "issue", "34"], env=env, cwd=checkout,
-                                    text=True, capture_output=True, timeout=90, check=False)
+                                    text=True, capture_output=True, timeout=300, check=False)
             state = json.loads(database.read_text())
             errors = database.with_suffix(".errors")
             detail = result.stdout + result.stderr + (errors.read_text() if errors.exists() else "")
@@ -318,7 +319,7 @@ class SharedBuildCLI(unittest.TestCase):
                 other_env = dict(env, PR_CHAIN_ENVIRONMENT_ID="second-controller",
                                  PR_CHAIN_STATE_DIR=str(root / "state-two"))
                 other = subprocess.run([str(ROOT / "bin/pr-chain"), "issue", "34"], env=other_env, cwd=checkout,
-                                       text=True, capture_output=True, timeout=90, check=False)
+                                       text=True, capture_output=True, timeout=300, check=False)
                 other_detail = other.stdout + other.stderr
                 self.assertIn("retry cooldown", other_detail)
                 self.assertIn("RESULT: CLAIMED", other_detail)
@@ -439,7 +440,7 @@ class SharedBuildCLI(unittest.TestCase):
                     first.kill()
                     self.fail("first controller never reached the post-claim barrier: " + "".join(first.communicate()))
                 second = subprocess.run(command, check=False, env=other_env, cwd=second_checkout, capture_output=True, text=True,
-                                        timeout=90)
+                                        timeout=300)
                 self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
                 self.assertIn("RESULT: CLAIMED", second.stdout)
                 self.assertNotIn("isolated worker start", second.stdout)
