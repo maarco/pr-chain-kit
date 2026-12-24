@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -116,6 +118,78 @@ class FoldMainRed(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.runs(), ["feature", "main"])
         self.assertEqual(self.events(r, "fold-main-red")[0]["main"], "timed out after 2 s")
+
+    def test_main_comparison_waits_for_host_check_slot(self):
+        slot_dir = self.tmp / "check-slots"
+        slot_dir.mkdir()
+        paths = {name: str(self.tmp / name.lower()) for name in
+                 ("HOLDER_GATE", "HOLDER_READY", "HOLDER_ACQUIRED", "HOLDER_RELEASE")}
+        self.env.update(PR_CHAIN_CHECK_SLOT_DIR=str(slot_dir), PR_CHAIN_CHECK_SLOTS="1", **paths)
+        holder_script = self.tmp / "hold_check_slot.py"
+        holder_script.write_text(
+            "import fcntl\n"
+            "import os\n"
+            "import time\n"
+            "from pathlib import Path\n\n"
+            'directory = Path(os.environ["PR_CHAIN_CHECK_SLOT_DIR"])\n'
+            'gate = Path(os.environ["HOLDER_GATE"])\n'
+            'ready = Path(os.environ["HOLDER_READY"])\n'
+            'acquired = Path(os.environ["HOLDER_ACQUIRED"])\n'
+            'release = Path(os.environ["HOLDER_RELEASE"])\n'
+            'while not gate.exists() and not release.exists():\n'
+            '    time.sleep(0.01)\n'
+            'if release.exists():\n'
+            '    raise SystemExit(0)\n'
+            'with (directory / "slot-1.lock").open("a+") as slot:\n'
+            '    ready.touch()\n'
+            '    fcntl.flock(slot, fcntl.LOCK_EX)\n'
+            '    acquired.touch()\n'
+            '    while not release.exists():\n'
+            '        time.sleep(0.01)\n')
+        holder = subprocess.Popen([sys.executable, "-B", str(holder_script)], env=self.env)
+        results = []
+
+        def run_fold():
+            results.append(self.fold({"tests/test_a.py": script("main", "sys.exit(7)")},
+                                     {"tests/test_a.py": script("feature", """from pathlib import Path
+if Path(os.environ["RUN_LOG"]).read_text().split().count("feature") == 2:
+    Path(os.environ["HOLDER_GATE"]).touch()
+    deadline = time.monotonic() + 10
+    while not Path(os.environ["HOLDER_READY"]).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)
+sys.exit(7)""")}, timeout=10))
+
+        fold_thread = threading.Thread(target=run_fold)
+        fold_thread.start()
+
+        def cleanup():
+            Path(paths["HOLDER_RELEASE"]).touch()
+            try:
+                holder.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                holder.terminate()
+                holder.wait(timeout=5)
+            fold_thread.join(timeout=20)
+
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 20
+        while not Path(paths["HOLDER_ACQUIRED"]).exists() and fold_thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(Path(paths["HOLDER_ACQUIRED"]).exists(), "the competing fold did not acquire the slot")
+        self.assertEqual(self.runs(), ["feature", "feature"], "main ran while the other fold held the slot")
+        time.sleep(0.3)
+        self.assertEqual(self.runs(), ["feature", "feature"], "main ran while the other fold held the slot")
+        Path(paths["HOLDER_RELEASE"]).touch()
+        fold_thread.join(timeout=20)
+        self.assertFalse(fold_thread.is_alive(), "the fold did not resume after the slot was released")
+        self.assertEqual(len(results), 1)
+        r = results[0]
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("python-suite: waiting for host check slot(s) 1/1", r.stdout)
+        self.assertEqual(self.runs(), ["feature", "feature", "main"])
+        (event,) = self.events(r, "fold-main-red")
+        self.assertEqual((event["test"], event["main"]), ("tests/test_a.py", "exit 7"))
 
     def test_budget_exhaustion_after_main_timeout_defers_remaining_tests_to_ci(self):
         r = self.fold({"tests/test_a.py": script("main", "time.sleep(60)")},
