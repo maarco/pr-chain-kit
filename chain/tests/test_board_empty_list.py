@@ -17,7 +17,7 @@ const vm = require('vm');
   const ctx = {document:{querySelectorAll:()=>[]}, $:id=>els[id], P:{flt:{},sort:'updated'},
    prs:[], items:[], loaded:false, which:'open', sel:null, seen:{}, markSeen(){}, esc:s=>String(s),
    FLT:[], SORT:{updated:'Updated'}, BoardActions:{buttons:()=>''},
-   BoardCache:{read:()=>null,write(){cacheWrites++},prefetch(){prefetches++}},
+   BoardCache:{read:()=>null,from:()=> ' from today',write(){cacheWrites++},prefetch(){prefetches++}},
    fetch:async()=>({json:async()=>response})};
   vm.createContext(ctx);
   vm.runInContext(html.slice(start, end), ctx);
