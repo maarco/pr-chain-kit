@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from test_review_gate_routing import run_probe
@@ -47,9 +48,13 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
     probe(CHECK.format(items=[f"- {DRAFT}", f"- {ISSUE}"], later=False))
 
 
-def land_with_required_draft_dod(tmp_path, after, approve_only=False, fresh_dod_failure=False):
+def land_with_required_draft_dod(
+    tmp_path, after, approve_only=False, fresh_dod_failure=False, pause_seconds=0, fresh_dod_offset=None
+):
     root = Path(__file__).resolve().parents[2]
     head = "a" * 40
+    clock_start = time.time()
+    fresh_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + fresh_dod_offset)) if fresh_dod_offset else ""
     before = {"state": "OPEN", "isDraft": True, "author": {"login": "owner"}, "headRefOid": head,
               "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
               "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
@@ -63,7 +68,7 @@ def land_with_required_draft_dod(tmp_path, after, approve_only=False, fresh_dod_
         "else printf '%s\\n' '" + json.dumps(before) + "'; fi; exit 0 ;;\n"
         "esac\n"
         "if [ \"$1\" = api ]; then case \"$2\" in\n"
-        "  *check-runs*) now=$(date -u +%Y-%m-%dT%H:%M:%SZ); "
+        "  *check-runs*) now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
         "if [ \"$PROBE_FRESH_DOD_FAILURE\" = 1 ]; then "
         "printf '{\"check_runs\":[{\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}}]}\\n' \"$now\" \"$now\"; "
         "else printf '{\"check_runs\":[]}\\n'; fi; exit 0 ;;\n"
@@ -80,12 +85,32 @@ def land_with_required_draft_dod(tmp_path, after, approve_only=False, fresh_dod_
         "KIT_WORK": str(tmp_path / "work"),
         "PROBE_READY": str(tmp_path / "ready"),
         "PROBE_FRESH_DOD_FAILURE": "1" if fresh_dod_failure else "0",
+        "PROBE_DOD_COMPLETED_AT": fresh_dod_at,
+        "PROBE_CLOCK_START": str(clock_start),
+        "LAND_PAUSE": str(pause_seconds),
     }
     env.pop("PR_CHAIN_CONFIG", None)
     env.pop("PR_CHAIN_LANDING_OWNERS", None)
     (tmp_path / "work").mkdir()
+    clock_shim = """
+import os, runpy, sys, time
+land = os.path.realpath(sys.argv[1])
+now = [float(os.environ["PROBE_CLOCK_START"])]
+real_sleep = time.sleep
+def fake_time():
+    return now[0]
+def fake_sleep(seconds):
+    if os.path.realpath(sys._getframe(1).f_code.co_filename) == land:
+        now[0] += seconds
+    else:
+        real_sleep(seconds)
+time.time = fake_time
+time.sleep = fake_sleep
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
     result = subprocess.run(
-        [sys.executable, "-B", str(root / "agent-kit/land/land_pr.py"), "1", head, "bot", head, "review",
+        [sys.executable, "-B", "-c", clock_shim, str(root / "agent-kit/land/land_pr.py"), "1", head, "bot", head, "review",
          *( ["--approve-only"] if approve_only else [])],
         cwd=root,
         env=env,
@@ -132,6 +157,20 @@ def test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(tmp_path):
     assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
 
 
+def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "UNSTABLE", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
+                                     "detailsUrl": "https://example.test/runs/2"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(
+        tmp_path, after, fresh_dod_failure=True, pause_seconds=10, fresh_dod_offset=3
+    )
+    assert ready.exists()
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
+
+
 if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
     test_a_draft_alone_is_no_finding_before_the_review()
     test_another_failure_beside_the_draft_is_still_a_finding()
@@ -143,4 +182,6 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_approve_only_does_not_reject_the_pre_ready_dod_result(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(Path(d))
     print("draft gate: PASS")
