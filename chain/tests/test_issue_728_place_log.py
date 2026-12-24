@@ -347,6 +347,21 @@ class RetryPassTests(Case):
         self.assertIn("PR #77 | not tried by the retry pass", line)
         self.assertIn("manually excluded", line)
 
+    def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
+        pc = self.pc(
+            RESUME_OWNED={"WAITING-CI"},
+            CFG=NS(land_mode="pr", branch="main"),
+            is_our_author=lambda _login: True,
+            exclusion=lambda _number, _head: "manually excluded",
+        )
+        ctx = NS(pc=pc, external_context={}, external_entry="resume")
+        authority = NS(read=lambda _resource: None)
+        prs = [{"number": 77, "author": {"login": "chain-bot"}, "baseRefName": "main", "headRefName": "topic"}]
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_open_prs", return_value=prs):
+            self.assertEqual(shared_steps.remote_resume_candidates(ctx), [])
+        self.assertEqual(self.lines(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
