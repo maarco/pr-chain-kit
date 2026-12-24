@@ -1,4 +1,5 @@
 """A legacy STOP-file hold survives config migration even with a false flag (#647)."""
+import importlib
 import json
 import os
 import sys
@@ -7,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import config  # noqa: E402
+config = importlib.import_module("config")
 
 
 def main():
