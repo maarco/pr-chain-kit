@@ -1003,7 +1003,7 @@ def escalate(pr, runs, cap, dispute=None):
     if dispute:
         vp, note = dispute
         try:
-            findings = Path(vp).read_text()[:6000]
+            findings = brief_findings(vp, d)
         except OSError:
             findings = "(the findings file could not be read)"
         (d / "dispute.md").write_text(f"## Findings the chain wrote\n{findings}\n\n## The fixer's dispute\n{(note or '')[:4000]}\n")
@@ -2845,12 +2845,16 @@ def record_fold_flakes(pr, output):
         body = scrub(f"Merge check on #{pr} failed, then the file passed on rerun.\n\n"
                      f"First: {first}\nRerun: {retry}")
         try:
-            issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
-            existing = next((issue for issue in issues if issue.get("title") == title), None)
-            if existing:
-                result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
-            else:
-                result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
+            import fcntl
+            FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
+            with open(FOLD_LOCKS / "flake-issues.lock", "a") as issue_lock:
+                fcntl.flock(issue_lock, fcntl.LOCK_EX)
+                issues = gh_json("issue", "list", "-R", REPO, "--state", "all", "--limit", "1000", "--json", "number,title")
+                existing = next((issue for issue in issues if issue.get("title") == title), None)
+                if existing:
+                    result = sh("gh", "issue", "comment", str(existing["number"]), "-R", REPO, "--body", body)
+                else:
+                    result = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body)
             if result.returncode:
                 log(f"#{pr} could not record fold flake issue: {(result.stderr or result.stdout)[-200:]}")
         except (RuntimeError, ValueError, OSError) as exc:
@@ -2884,10 +2888,8 @@ def fold(pr, info):
     import fcntl
     train = fold_worktree(pr)
     lock = FOLD_LOCKS / f"{pr}.lock"
-    resource_lock = FOLD_LOCKS / "resource.lock"
     FOLD_LOCKS.mkdir(parents=True, exist_ok=True)
-    with open(resource_lock, "a") as resource_lk, open(lock, "a") as lk:
-        fcntl.flock(resource_lk, fcntl.LOCK_EX)
+    with open(lock, "a") as lk:  # this PR's worktree only; fold.py's host check slots limit the checks (#496, #779)
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
         env = dict(os.environ, KIT_TRAIN=str(train))
@@ -3399,7 +3401,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             else:
                 state = f"{base_ref} was merged in cleanly (merge commit made)."
         brief = d / "brief.md"
-        brief.write_text(render(prompt, PR=pr, ROUND=rnd, HEAD=head, VERDICT=verdict_path.read_text()[:6000], VERDICT_DIR=(verdict_path.parent if verdict_path.name in ("verdict.md", "ui-verdict.md") else
+        brief.write_text(render(prompt, PR=pr, ROUND=rnd, HEAD=head, VERDICT=brief_findings(verdict_path, d), VERDICT_DIR=(verdict_path.parent if verdict_path.name in ("verdict.md", "ui-verdict.md") else
                                              "none: the script wrote this verdict itself (red CI, the merge gate, a conflict or the finding history)"),
                                 MERGE_STATE=state,
                                 WT=wt, DIR=d, BRANCH=info["headRefName"], SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY,
@@ -3681,6 +3683,8 @@ SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
 FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
 CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b|##\[error\](?!Process completed with exit code \d+)")
 
+FAILURE_BLOCK_RE = re.compile(r"Traceback \(most recent call last\)|^_{3,} .+ _{3,}$")  # where a traceback or a pytest failure starts
+
 
 def extract_failed_test_ids(text):
     """Extract failing test ids from pytest (`FAILED path::node`) and direct-script (`FAIL path/test_x.py`) CI logs."""
@@ -3735,9 +3739,32 @@ def main_flake_rerun(pr, head, bad):
         and not ci_red(pr, head)
 
 
+def foreign_failure_lines(entries):
+    """A log this host cannot reproduce, reduced to what a fixer needs: every failure line first, then each traceback or
+    test failure with the lines after it. [] when nothing in it looks like a failure."""
+    first = [line[:300] for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
+    keep, until = [], -1
+    for i, (msg, line) in enumerate(entries):
+        if FAILURE_BLOCK_RE.search(msg) or extract_failed_test_ids(msg):
+            until = i + LIM["failure_context_lines"]
+        if i <= until:
+            keep.append(line)
+    return first + (["The failures with the lines after them:"] + keep if keep else [])
+
+
+def brief_findings(path, folder):
+    """The findings text a brief can hold. A longer one is cut, says so, and is copied whole into the agent's own folder."""
+    text, limit = Path(path).read_text(), LIM["brief_findings_chars"]
+    if len(text) <= limit:
+        return text
+    whole = Path(folder) / "findings-full.md"
+    whole.write_text(text)
+    return f"{text[:int(limit)]}\n\n(cut: the first {int(limit)} of {len(text)} characters are above; read the rest in {whole})"
+
+
 def ci_findings(pr, rnd, head, bad, foreign=None):
     """Red CI becomes a findings file for the fixer, so no reviewer or vision model runs on a head whose tests fail."""
-    out = ["FAIL", f"head {head}", "Findings:"]
+    out, whole_logs = ["FAIL", f"head {head}", "Findings:"], []
     for c in bad:
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
@@ -3751,7 +3778,10 @@ def ci_findings(pr, rnd, head, bad, foreign=None):
                 job = ln.split("\t", 1)[0] if "\t" in ln else ""
                 entries.append((msg, f"{job}: {msg}" if job else msg))
             if foreign:
-                lines = [line for _, line in entries]
+                whole = [line for _, line in entries]
+                lines = foreign_failure_lines(entries) or whole
+                if lines is not whole and whole not in whole_logs:
+                    whole_logs.append(whole)
             else:
                 failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
                 recent = failures[-25:]
@@ -3769,6 +3799,8 @@ def ci_findings(pr, rnd, head, bad, foreign=None):
                     "with the evidence for an alert that is a false positive (only an owner can dismiss an alert)")
         out.append(f"- P1 ci:0 - required CI check `{name}` is red at this head - {hint}")
         out += ["    " + ln for ln in lines]
+    for whole in whole_logs:  # after every check's failures, so a cut brief loses these lines first
+        out += ["Whole log:"] + ["    " + ln for ln in whole]
     vp = WORK / "prs" / str(pr) / f"r{rnd}-ci.md"
     vp.parent.mkdir(parents=True, exist_ok=True)
     vp.write_text("\n".join(out) + "\n")
