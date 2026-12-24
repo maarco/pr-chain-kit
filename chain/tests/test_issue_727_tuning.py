@@ -70,6 +70,7 @@ DEFAULTS = {
     "gh_api_timeout_seconds": 60, "gh_diff_timeout_seconds": 90, "gh_log_timeout_seconds": 120,
     "gh_slow_timeout_seconds": 180, "npm_install_timeout_seconds": 900, "node_check_timeout_seconds": 30,
     "quick_build_failure_seconds": 60, "process_term_grace_seconds": 30, "branch_update_wait_seconds": 60,
+    "branch_update_poll_seconds": 5,
     "github_budget_poll_seconds": 60, "container_start_wait_seconds": 8,
     "fold_timeout_floor_seconds": 900, "merge_check_timeout_seconds": 900, "land_timeout_seconds": 1500, "term_shots_timeout_seconds": 1800,
     "ui_stack_timeout_seconds": 1200, "janitor_timeout_seconds": 120, "process_scan_timeout_seconds": 60,
@@ -291,7 +292,7 @@ class ChangedValuesReachTheCode(unittest.TestCase):
     def test_branch_update_wait_respects_nonmultiple_setting(self):
         info = {"isCrossRepository": True, "headRefOid": "old"}
         waits = []
-        with (patch.dict(config.CFG.tuning, {"branch_update_wait_seconds": 6}),
+        with (patch.dict(config.CFG.tuning, {"branch_update_wait_seconds": 6, "branch_update_poll_seconds": 4}),
               patch.object(pc, "fetch", return_value="main"),
               patch.object(pc, "branch_head", return_value="old"),
               patch.object(pc, "needs_main", return_value=True),
@@ -300,7 +301,7 @@ class ChangedValuesReachTheCode(unittest.TestCase):
               patch.object(pc.time, "sleep", waits.append), patch.object(pc, "DRY", False),
               self.assertRaises(RuntimeError) as raised):
             pc.fold(1, info)
-        self.assertEqual(waits, [5, 1])
+        self.assertEqual(waits, [4, 2])
         self.assertIn("within 6 s", str(raised.exception))
 
     def test_resume_count(self):
