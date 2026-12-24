@@ -174,6 +174,7 @@ with contextlib.redirect_stdout(out):
     loop.main()
 assert naps and 0 < naps[0] <= 60, naps
 assert not PICKS.exists() and not (work / "logs" / "resume.log").exists(), "a start ran during a GitHub block"
+assert not (work / "logs" / "batch-step.log").exists(), "batch-step started during a GitHub block"
 assert out.getvalue().count("GitHub paused until") == 1, out.getvalue()
 assert ["api", "rate_limit"] in fake.calls[calls_before:], "the first lap did not read the budget"
 

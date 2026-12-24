@@ -332,6 +332,7 @@ def main():
     running = {}  # pr -> [process, its run log, log size when it started]
     last_others = 0
     last_resume = 0.0
+    last_batch_step = 0.0
     last_budget = 0.0  # when the GitHub budget was last read: every 60 s (#353)
     next_auto = 0.0  # earliest time a new `auto` may start after one ended having built nothing (11-16)
     last_drain_note = ""
@@ -418,13 +419,27 @@ def main():
                     p, pos = launched
                     running[free_resume] = [p, log, pos]
                     last_resume = time.time()
+            # Batch planning and landing has a turn of its own. It does not use a resume slot or wait for a thread;
+            # its batch-step lock serializes turns, and the command queues any long chain for a normal resume pass.
+            if "batch-step" not in running and time.time() - last_batch_step >= 180:
+                log = WORK / "logs" / "batch-step.log"
+                launched = spawn_logged_current(log, "batch-step", allow_exec=not running)
+                if launched is not None:
+                    p, pos = launched
+                    running["batch-step"] = [p, log, pos]
+                    last_batch_step = time.time()
             # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
             # available slot so its configured ordering applies before any PR is started, including at threads=1.
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
             # Resume children use up the limit too, but one thread always stays for new work: a pass over every parked PR can
             # last for hours (#719).
             resuming = sum(str(name).startswith("resume") for name in running)
-            while (n_out := max(len(running), chains_out())) - resuming < max(limit - resuming, 1) and time.time() >= next_auto:
+            while (
+                (n_out := max(len(running) - int("batch-step" in running), chains_out())) - resuming
+                < max(limit - resuming, 1) and time.time() >= next_auto
+            ):
+                if last_batch_step and time.time() - last_batch_step >= 170:
+                    break  # leave one loop nap to reach the 180 s batch deadline on time
                 slot = auto_slot(running)
                 if slot is None or start_pause():
                     break
@@ -436,16 +451,19 @@ def main():
                 p, pos = launched
                 running[slot] = [p, log, pos]
                 time.sleep(2)  # let the shared claim settle before another auto selection
-            others = max(0, chains_out() - len(running))
+            others = max(0, chains_out() - (len(running) - int("batch-step" in running)))
             if others and others != last_others:
                 say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
             last_others = others
             _reexec_if_selected(idle=not running and not others)
             if running or others:
-                nap(10)
+                wait = 10
             else:
                 say(f"no free PR; next look in {IDLE} s")
-                nap(IDLE)
+                wait = IDLE
+            if last_batch_step:
+                wait = min(wait, max(1, last_batch_step + 180 - time.time()))
+            nap(wait)
         say("STOP file present; stopped")
     finally:
         if UPDATE_ROOT is not None:
