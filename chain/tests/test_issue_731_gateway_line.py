@@ -463,6 +463,43 @@ class Line(unittest.TestCase):
         self.addCleanup(lambda: setattr(self.gh_line, "setting", setting))
         return self.line(), self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 5.0)
 
+    def test_a_child_in_the_unknown_owner_gap_keeps_the_slot_after_its_timeout(self):
+        line, _ = self.one_slot()
+        call = self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 1.0)
+        ticket = line.ask(call, None)[1]
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        line.set_owner(ticket, -gone.pid)
+        lock_path = line.path.with_name(f"{line.path.name}.{ticket}.child")
+        ready = self.root / "child-ready"
+        child_fd = getattr(line, "child_fd", None)
+        if child_fd:
+            code = "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(5)"
+            child = subprocess.Popen([sys.executable, "-c", code, str(ready)], pass_fds=(child_fd(ticket),),
+                                     start_new_session=True)
+        else:
+            code = ("import fcntl,pathlib,sys,time; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); "
+                    "pathlib.Path(sys.argv[2]).touch(); time.sleep(5)")
+            child = subprocess.Popen([sys.executable, "-c", code, str(lock_path), str(ready)], start_new_session=True)
+        next_ticket = None
+        try:
+            deadline = time.monotonic() + 2
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists(), "the detached child did not start")
+            line.close()  # the caller died after starting the child but before recording its pid
+            self.now += 2
+            _, next_ticket, _ = line.ask(call, None)
+            self.assertIsNone(next_ticket, "the line granted a second slot while the unknown child still ran")
+        finally:
+            child.kill()
+            child.wait()
+            if next_ticket is None:
+                self.now += 1
+                _, next_ticket, _ = line.ask(call, None)
+                self.assertIsNotNone(next_ticket, "the slot did not become available after the child exited")
+            line.close()
+
     def test_a_caller_that_died_before_its_child_was_known_frees_the_slot_after_the_timeout(self):
         line, call = self.one_slot()
         gone = subprocess.Popen([sys.executable, "-c", ""])
