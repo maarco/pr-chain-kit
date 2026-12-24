@@ -276,7 +276,7 @@ def test_person_reply_hidden_by_newer_bot_comments_stays_open():
         if "addPullRequestReviewThreadReply" in query:
             thread["comments"].append(bot("chain reply"))
             return {"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "reply"}}}}
-        name = "resolveReviewThread" if "resolveReviewThread" in query else "unresolveReviewThread"
+        name = "unresolveReviewThread" if "unresolveReviewThread" in query else "resolveReviewThread"
         if name == "resolveReviewThread":
             thread["comments"].extend([person, *[bot(f"new bot {i}") for i in range(100)]])
         thread["isResolved"] = name == "resolveReviewThread"
