@@ -87,6 +87,15 @@ class StatusComments(unittest.TestCase):
         self.event("event-2", "worker heartbeat 1 on pr #7")
         self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 1))
 
+    def test_a_status_update_does_not_replace_a_persons_edit(self):
+        note = "Please pause this run until I review it."
+        self.event("event-1", "starting review at abc123")
+        self.comments[0]["body"] += "\n\n" + note
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        bodies = [row["body"] for row in self.comments]
+        self.assertIn(note, bodies[0])
+        self.assertTrue(any("worker heartbeat 1" in body for body in bodies))
+
     def test_what_a_person_has_to_see_is_a_comment_of_its_own(self):
         """An edit notifies nobody."""
         self.event("event-1", "starting review at abc123", stage="review")
