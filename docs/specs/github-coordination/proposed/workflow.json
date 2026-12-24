@@ -1346,6 +1346,14 @@
     "daily_token_cap": {
       "value": -1,
       "what": "tokens used by agents per local calendar day before new agent runs are refused; -1 = no cap"
+    },
+    "brief_findings_chars": {
+      "value": 6000,
+      "what": "characters of findings copied into a brief; longer findings are cut there and the brief names the file with the rest; -1 = never cut"
+    },
+    "failure_context_lines": {
+      "value": 40,
+      "what": "log lines kept after each failure of a check that this host cannot run"
     }
   },
   "agent_calls": {
