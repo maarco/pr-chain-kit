@@ -837,7 +837,12 @@ def review_threads(pr):
         "repository(owner: $owner, name: $name) { pullRequest(number: $pr) { "
         "reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { "
         "id isResolved path line originalLine comments(first: 100) { "
-        "pageInfo { hasNextPage } nodes { body author { login __typename } } } } } } } }"
+        "pageInfo { hasNextPage endCursor } nodes { body author { login __typename } } } } } } } }"
+    )
+    comment_query = (
+        "query($threadId: ID!, $cursor: String) { node(id: $threadId) { "
+        "... on PullRequestReviewThread { comments(first: 100, after: $cursor) { "
+        "pageInfo { hasNextPage endCursor } nodes { body author { login __typename } } } } } }"
     )
     found, cursor, seen = [], None, set()
     for _ in range(100):
@@ -862,8 +867,31 @@ def review_threads(pr):
             if (not isinstance(comments, dict) or not isinstance(comment_page, dict)
                     or type(comment_page.get("hasNextPage")) is not bool or not isinstance(comment_nodes, list)):
                 raise RuntimeError(f"GitHub returned invalid review-thread comments for PR #{pr}")
-            thread["commentsComplete"] = not comment_page["hasNextPage"]
-            thread["comments"] = comment_nodes
+            complete_comments = list(comment_nodes)
+            comment_cursors = set()
+            for _ in range(100):
+                if not comment_page["hasNextPage"]:
+                    break
+                comment_cursor = comment_page.get("endCursor")
+                if not isinstance(comment_cursor, str) or not comment_cursor or comment_cursor in comment_cursors:
+                    raise RuntimeError(f"review-thread comment pagination did not advance for PR #{pr}")
+                comment_cursors.add(comment_cursor)
+                more = gh_json("api", "graphql", "-f", f"threadId={thread['id']}", "-f",
+                               f"cursor={comment_cursor}", "-f", f"query={comment_query}")
+                try:
+                    comment_connection = more["data"]["node"]["comments"]
+                    more_nodes, next_page = comment_connection["nodes"], comment_connection["pageInfo"]
+                except (KeyError, TypeError) as exc:
+                    raise RuntimeError(f"GitHub did not return review-thread comments for PR #{pr}") from exc
+                if (not isinstance(more_nodes, list) or not isinstance(next_page, dict)
+                        or type(next_page.get("hasNextPage")) is not bool):
+                    raise RuntimeError(f"GitHub returned invalid review-thread comment pagination for PR #{pr}")
+                complete_comments.extend(more_nodes)
+                comment_page = next_page
+            else:
+                raise RuntimeError(f"review-thread comment pagination exceeded 100 pages for PR #{pr}")
+            thread["commentsComplete"] = True
+            thread["comments"] = complete_comments
             if not thread["isResolved"]:
                 found.append(thread)
         if not page.get("hasNextPage"):
