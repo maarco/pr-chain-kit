@@ -138,6 +138,12 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         assert reviews == [], f"resume ran a review itself: {reviews}"
         assert sorted(looks) == [81, 82], f"one look for each pull request: {looks}"
         assert [saved(n)["ci_settled"] for n in NUMBERS] == [heads["81 first"], heads["82 first"]], [saved(n) for n in NUMBERS]
+        checks[81] = ""  # required checks can rerun at the same head after the handover
+        command("resume")
+        assert saved(81)["ci_settled"] is False, f"same-head rerun kept the settled mark: {saved(81)}"
+        checks[81] = "SUCCESS"
+        command("resume")
+        assert saved(81)["ci_settled"] == heads["81 first"], f"finished checks did not restore the handover: {saved(81)}"
         command("auto", "--land", "--no-post")
         assert reviews == [(81, "auto")], reviews
         command("auto", "--land", "--no-post")
