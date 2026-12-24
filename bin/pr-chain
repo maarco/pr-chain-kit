@@ -5899,6 +5899,10 @@ def shared_resume_all(a, workers=None):
             queued = batch_work[number]
             if head != queued.get("head") or head != state.get("gate_head"):
                 batch_work[number] = {**queued, "head": head, "seed": None}
+                queued = batch_work[number]
+            if batch_fix_done(number, queued):
+                by_number.pop(number, None)
+                continue
             by_number[number] = state
     a.land = True
     worker_limit = resume_worker_limit()
@@ -5942,9 +5946,14 @@ def shared_resume_all(a, workers=None):
             elif state.get("status") == "BATCH-READY" and CFG.land_mode == "batch" and number in batch_work:
                 queued = batch_work[number]
                 seed = Path(queued["seed"]) if queued.get("seed") else None
+                resume_context["batch_fix_complete"] = (
+                    lambda: write_json_atomic(batch_fix_done_path(number, queued), queued, indent=1)
+                )
                 result = run_chain(number, a, seed=seed, entry="resume", context=resume_context)
                 if not DRY and result not in ("CLAIMED", "RECOVERY-RETRY"):
-                    with_lock(lambda: batch_forget_fix(number), key="batch-step", if_held=[])
+                    removed = with_lock(lambda: batch_forget_fix(number), key="batch-step", if_held=[])
+                    if removed == [] and not batch_fix_done(number, queued):
+                        write_json_atomic(batch_fix_done_path(number, queued), queued, indent=1)
             else:
                 result = _run_workflow(number, a, entry="resume", context=resume_context)
         except Exception as exc:
@@ -6462,6 +6471,19 @@ def batch_end(b, comment, rows, red=None):
 def batch_forget_fix(n):
     b = json.loads(BATCH.read_text())
     batch_save(dict(b, fix=[f for f in b.get("fix") or [] if f["pr"] != n]))
+
+
+def batch_fix_done_path(n, fix):
+    identity = json.dumps([fix.get("head"), fix.get("seed")], separators=(",", ":"))
+    digest = hashlib.sha256(identity.encode()).hexdigest()
+    return state_path(n).parent / f"batch-fix-done-{digest}.json"
+
+
+def batch_fix_done(n, fix):
+    try:
+        return batch_fix_done_path(n, fix).is_file()
+    except OSError as exc:
+        raise RuntimeError(f"batch fixer completion marker could not be checked: {str(exc)[:160]}") from exc
 
 
 def batch_recover(b):
@@ -7153,6 +7175,8 @@ def _batch_step_body(a, run_chains=True):
         fixes = saved.get("fix") or []
         for f in fixes:  # kept in batch.json until its chain starts, so no lap loses it
             n = f["pr"]
+            if batch_fix_done(n, f):
+                continue
             if n in waiting and n not in skip and live.get(n) == f["head"] == waiting[n].get("gate_head"):
                 if run_chains:
                     chains.append((n, Path(f["seed"]) if f.get("seed") else None))
