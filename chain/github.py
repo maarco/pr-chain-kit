@@ -133,8 +133,15 @@ def gh_bin() -> str:
 
 def _default_spawn(argv, env=None, cwd=None, timeout=300, input=None):
     try:
-        return subprocess.run(argv, env=env, cwd=cwd, timeout=timeout, input=input, capture_output=True, text=True,
-                              check=False)
+        with subprocess.Popen(argv, env=env, cwd=cwd, stdin=None if input is None else subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+            try:
+                child_started(child.pid)
+                out, err = child.communicate(input, timeout=timeout)
+            except BaseException:
+                child.kill()
+                raise
+        return subprocess.CompletedProcess(argv, child.returncode, out, err)
     except FileNotFoundError:
         return subprocess.CompletedProcess(argv, 127, "", f"{argv[0]}: command not found")
     except subprocess.TimeoutExpired:
@@ -146,7 +153,7 @@ _SPAWN = [_default_spawn]
 
 def set_spawn(fn):
     """Install the process runner every gh start uses (bin/pr-chain installs its process-group-aware one; tests a stub).
-    fn(argv, env=None, cwd=None, timeout=300, input=None) -> CompletedProcess."""
+    fn(argv, env=None, cwd=None, timeout=300, input=None) -> CompletedProcess. It calls child_started(pid) once gh runs."""
     _SPAWN[0] = fn or _default_spawn
 
 

@@ -240,10 +240,10 @@ class Line:
         db.execute("UPDATE calls SET until = until - started + ?, started = ?, ended = min(ended, ?) WHERE started > ?",
                    (now,) * 4)  # written while the clock ran ahead
         for ticket_id, pid, until in db.execute("SELECT id, pid, until FROM calls WHERE ended IS NULL").fetchall():
-            if pid > 0 and not _alive(pid):
-                db.execute("UPDATE calls SET pid = 0 WHERE id = ? AND ended IS NULL", (ticket_id,))
-            elif pid < 0 and until <= now and _alive(-pid):
-                # The live caller's runner enforces the timeout; after caller death an unreported child may still run.
+            # pid > 0: the gh child, or the caller before it starts one. A living child keeps its slot past the timeout, for
+            # an hour at most: the system may have given its number to another process. pid < 0: the child is not known (yet),
+            # so the timeout is all there is. With pid = 0 the call ends at its timeout.
+            if until <= now - setting("gh_hour_seconds") or (not _alive(pid) if pid > 0 else pid < 0 and until <= now):
                 db.execute("UPDATE calls SET pid = 0 WHERE id = ? AND ended IS NULL", (ticket_id,))
         db.execute("UPDATE calls SET ended = until WHERE ended IS NULL AND pid = 0 AND until <= ?", (now,))
         db.execute("DELETE FROM calls WHERE ended IS NOT NULL AND ended < ? AND started < ?",
