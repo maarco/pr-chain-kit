@@ -288,6 +288,21 @@ class ChangedValuesReachTheCode(unittest.TestCase):
               patch.object(pc.CFG, "merge_checks", [])):
             self.assertEqual(pc.fold_timeout(), 1200)
 
+    def test_branch_update_wait_respects_nonmultiple_setting(self):
+        info = {"isCrossRepository": True, "headRefOid": "old"}
+        waits = []
+        with (patch.dict(config.CFG.tuning, {"branch_update_wait_seconds": 6}),
+              patch.object(pc, "fetch", return_value="main"),
+              patch.object(pc, "branch_head", return_value="old"),
+              patch.object(pc, "needs_main", return_value=True),
+              patch.object(pc, "sh", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")),
+              patch.object(pc, "pr_info", return_value=info), patch.object(pc, "ledger"),
+              patch.object(pc.time, "sleep", waits.append), patch.object(pc, "DRY", False)):
+            with self.assertRaises(RuntimeError) as raised:
+                pc.fold(1, info)
+        self.assertEqual(waits, [5, 1])
+        self.assertIn("within 6 s", str(raised.exception))
+
     def test_resume_count(self):
         with patch.dict(config.CFG.tuning, {"resume_prs_per_pass": 2}):
             self.assertEqual(self.resumed("resume"), [12, 13])
