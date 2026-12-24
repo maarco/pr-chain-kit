@@ -1672,6 +1672,22 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.assertEqual(selected["kind"], "pr")
         self.assertEqual(selected["number"], 81)
 
+    def test_later_settled_pr_preempts_urgent_issue(self):
+        self.add_pr(80, "low")
+        self.prs[0].update(headRefOid="h80", state="OPEN", closingIssuesReferences=[])
+        self.add_pr(81, "low")
+        self.prs[1].update(headRefOid="h81", state="OPEN", closingIssuesReferences=[])
+        self.pc.state_path(81).write_text(
+            json.dumps({"status": "WAITING-CI", "ci_wait": "review", "ci_settled": "h81"}),
+            encoding="utf-8",
+        )
+        self.add_issue(90, "ready", "high")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["kind"], "pr")
+        self.assertEqual(selected["number"], 81)
+
 
 if __name__ == "__main__":
     unittest.main()
