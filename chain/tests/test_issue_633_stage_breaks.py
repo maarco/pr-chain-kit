@@ -324,23 +324,50 @@ class StageBreakTest(unittest.TestCase):
 
     def test_agent_run_count_ignores_agent_work_in_machine_failed_runs(self):
         rows = [
-            {"stage": "agent", "pr": 731, "run_id": "machine-run", "role": "review"},
+            {
+                "stage": "agent",
+                "pr": 731,
+                "run_id": "machine-run",
+                "role": "review",
+                "agent_invocation_id": "machine-invocation",
+            },
             {"stage": "agent", "pr": 731, "run_id": "healthy-run", "role": "review"},
             {"stage": "agent", "pr": 731},
-            {"stage": "machine-failure", "pr": 731, "run_id": "machine-run", "machine_stage": "review"},
+            {
+                "stage": "machine-failure",
+                "pr": 731,
+                "run_id": "machine-run",
+                "machine_stage": "review",
+                "agent_invocation_id": "machine-invocation",
+            },
         ]
         pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
         self.assertEqual(pc.agent_run_count(731), 2)
 
     def test_successful_agent_stage_still_counts_when_later_stage_fails(self):
         rows = [
-            {"stage": "agent", "pr": 731, "run_id": "chain-42", "role": "review"},
-            {"stage": "agent", "pr": 731, "run_id": "chain-42", "role": "fix"},
+            {
+                "stage": "agent",
+                "pr": 731,
+                "run_id": "chain-42",
+                "role": "review",
+                "workflow_stage": "review",
+                "agent_invocation_id": "review-invocation",
+            },
+            {
+                "stage": "agent",
+                "pr": 731,
+                "run_id": "chain-42",
+                "role": "fix",
+                "workflow_stage": "fix",
+                "agent_invocation_id": "fix-invocation",
+            },
             {
                 "stage": "machine-failure",
                 "pr": 731,
                 "run_id": "chain-42",
                 "machine_stage": "fix",
+                "agent_invocation_id": "fix-invocation",
             },
         ]
         pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -348,13 +375,28 @@ class StageBreakTest(unittest.TestCase):
 
     def test_machine_failed_ui_stage_does_not_count_but_earlier_review_does(self):
         rows = [
-            {"stage": "agent", "pr": 732, "run_id": "ui-run", "role": "review"},
-            {"stage": "agent", "pr": 732, "run_id": "ui-run", "role": "ui"},
+            {
+                "stage": "agent",
+                "pr": 732,
+                "run_id": "ui-run",
+                "role": "review",
+                "workflow_stage": "review",
+                "agent_invocation_id": "review-invocation",
+            },
+            {
+                "stage": "agent",
+                "pr": 732,
+                "run_id": "ui-run",
+                "role": "ui",
+                "workflow_stage": "ui_review",
+                "agent_invocation_id": "ui-invocation",
+            },
             {
                 "stage": "machine-failure",
                 "pr": 732,
                 "run_id": "ui-run",
                 "machine_stage": "ui_review",
+                "agent_invocation_id": "ui-invocation",
             },
         ]
         pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -371,12 +413,13 @@ class StageBreakTest(unittest.TestCase):
                     rows = [
                         {"stage": "agent", "pr": 733, "run_id": "claim-1", "role": "review"}
                     ]
-                    for agent_stage in agent_stages:
+                    for index, agent_stage in enumerate(agent_stages):
                         agent_row = {
                             "stage": "agent",
                             "pr": 733,
                             "run_id": "claim-1",
                             "role": "fix",
+                            "agent_invocation_id": f"invocation-{index}",
                         }
                         if tagged:
                             agent_row["workflow_stage"] = agent_stage
@@ -387,10 +430,36 @@ class StageBreakTest(unittest.TestCase):
                             "pr": 733,
                             "run_id": "claim-1",
                             "machine_stage": machine_stage,
+                            "agent_invocation_id": f"invocation-{len(agent_stages) - 1}",
                         }
                     )
                     pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
                     self.assertEqual(pc.agent_run_count(733), 2)
+
+    def test_machine_failure_before_agent_start_preserves_prior_same_stage_run(self):
+        pc.LEDGER.write_text(
+            json.dumps(
+                {
+                    "stage": "agent",
+                    "pr": 735,
+                    "run_id": "claim-2",
+                    "role": "fix",
+                    "workflow_stage": "fix",
+                    "agent_invocation_id": "successful-fix",
+                }
+            )
+            + "\n"
+        )
+        owner = SimpleNamespace(kind="pr", number=735, run_id="claim-2")
+        ctx = SimpleNamespace(
+            shared=SimpleNamespace(owner=owner),
+            node="fix",
+            why="workflow step failed before agent start",
+        )
+
+        pc.stage_failure_ended(ctx, "RECOVERY-RETRY")
+
+        self.assertEqual(pc.agent_run_count(735), 1)
 
     def test_agent_ledger_row_records_its_workflow_stage(self):
         scope = getattr(pc, "workflow_stage_scope", None)
@@ -402,6 +471,7 @@ class StageBreakTest(unittest.TestCase):
 
         row = json.loads(pc.LEDGER.read_text())
         self.assertEqual(row.get("workflow_stage"), "land_fix")
+        self.assertIsInstance(row.get("agent_invocation_id"), str)
 
 
 if __name__ == "__main__":
