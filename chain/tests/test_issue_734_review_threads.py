@@ -3,13 +3,14 @@ import copy
 import importlib.machinery
 import importlib.util
 import os
+import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRATCH = Path("/tmp/pr-chain-worker-vichhsic/writable-0/probes/issue-734-test")
-SCRATCH.mkdir(parents=True, exist_ok=True)
+SCRATCH = Path(tempfile.mkdtemp(prefix="pr-chain-issue-734-"))
 os.environ["TMPDIR"] = str(SCRATCH)
 sys.path[:0] = [str(ROOT / "chain"), str(ROOT / "chain/tests")]
 fixture_config = importlib.import_module("fixture_config")
@@ -23,6 +24,7 @@ os.environ.update(
 loader = importlib.machinery.SourceFileLoader("prchain_issue_734", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue_734", loader))
 loader.exec_module(pc)
+original_sh = pc.sh
 
 
 def test_classic_branch_protection_gates_landing():
@@ -138,6 +140,34 @@ def test_all_bot_comments_are_paginated_before_resolution():
     print("all bot comments are read before resolving the thread")
 
 
+def test_deleted_line_review_threads_map_to_removing_member():
+    with tempfile.TemporaryDirectory(prefix="deleted-review-line-", dir=SCRATCH) as name:
+        repo = Path(name)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "probe"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "probe@example.invalid"], cwd=repo, check=True)
+        (repo / "src.py").write_text("context\nline-to-delete\ntail\n")
+        subprocess.run(["git", "add", "src.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        (repo / "src.py").write_text("context\ntail\n")
+        subprocess.run(["git", "commit", "-qam", "delete reviewed line"], cwd=repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        previous_checkout, previous_sh = pc.CHECKOUT, pc.sh
+        try:
+            pc.CHECKOUT = repo
+            pc.sh = original_sh
+            member = pc.batch_review_thread_member(
+                {"commit": head, "base": base, "heads": {"1": head}},
+                {"path": "src.py", "line": None, "originalLine": 2},
+            )
+        finally:
+            pc.CHECKOUT, pc.sh = previous_checkout, previous_sh
+        assert member == 1, f"deleted review line should map to member 1, got {member!r}"
+    print("deleted review lines map to the member that removed them")
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
+    test_deleted_line_review_threads_map_to_removing_member()
