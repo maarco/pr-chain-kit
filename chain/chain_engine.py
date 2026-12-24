@@ -278,7 +278,7 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             ctx.a = stage_arguments(a, node)
             workflow_scope = getattr(pc, "workflow_stage_scope", None)
             if callable(workflow_scope):
-                with workflow_scope(at):
+                with workflow_scope(at, ctx):
                     outcome = handler(ctx, node.get("args") or {})
             else:
                 outcome = handler(ctx, node.get("args") or {})
