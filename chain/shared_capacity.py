@@ -126,6 +126,7 @@ def _reserve(
         retained = []
         held = []
         inherited = False
+        registered_owner = False
         for entry in registry["slots"]:
             resource = ResourceIdentity.from_dict(entry["resource"])
             if resource.repository != owner.resource.repository:
@@ -139,6 +140,7 @@ def _reserve(
             if resource == owner.resource:
                 if rec.generation == owner.generation:
                     inherited = True
+                    registered_owner = True
                     retained.append(entry)
                 continue
             closed_pr = (
@@ -167,8 +169,16 @@ def _reserve(
                 retained.append(entry)
                 if rec.pending_effect is not None or not _heartbeat_is_stale(authority, rec):
                     held.append(entry)
-        if not inherited and (len(held) >= max_focus or
-                (is_issue and count + sum(s["resource"]["kind"] == "issue" for s in held) >= max_open_prs)):
+        # A registered owner can return after one replacement already used its stale slot.
+        allowance = 1 if registered_owner else 0
+        if (not inherited or registered_owner) and (
+            len(held) >= max_focus + allowance
+            or (
+                is_issue
+                and count + sum(s["resource"]["kind"] == "issue" for s in held)
+                >= max_open_prs + allowance
+            )
+        ):
             return False
         if not inherited:
             retained.append({"resource": owner.resource.to_dict(), "generation": owner.generation})
