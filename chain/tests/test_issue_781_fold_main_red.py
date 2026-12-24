@@ -117,6 +117,15 @@ class FoldMainRed(unittest.TestCase):
         self.assertEqual(self.runs(), ["feature", "main"])
         self.assertEqual(self.events(r, "fold-main-red")[0]["main"], "timed out after 2 s")
 
+    def test_budget_exhaustion_after_main_timeout_defers_remaining_tests_to_ci(self):
+        r = self.fold({"tests/test_a.py": script("main", "time.sleep(60)")},
+                      {"tests/test_a.py": script("feature", "time.sleep(60)"),
+                       "tests/test_b.py": script("b", "sys.exit(9)")}, timeout=1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.runs(), ["feature", "main"])
+        self.assertIn("remaining changed tests deferred to CI", r.stdout)
+        self.assertEqual(self.events(r, "fold-test-result"), [])
+
     def test_the_tests_after_it_still_run(self):
         r = self.fold({"tests/test_a.py": script("main", "sys.exit(7)")},
                       {"tests/test_a.py": script("feature", "sys.exit(7)"),
@@ -140,6 +149,15 @@ class Record(unittest.TestCase):
                 json.dumps({"pr": "7", "branch": "b", "old": "o", "base": "m", "new": "n"}))))
             self.assertEqual(rows, [{"pr": 7, "stage": "fold-main-red", **event}])
             self.assertEqual(calls, [], "no issue: required CI judges the test")
+
+    def test_python_suite_outer_timeout_reserves_the_main_comparison(self):
+        with tempfile.TemporaryDirectory() as work:
+            os.environ["PR_CHAIN_CONFIG"], os.environ["KIT_WORK"] = fixture_config.path(), work
+            loader = importlib.machinery.SourceFileLoader("pc_781_timeout", str(ROOT / "bin/pr-chain"))
+            pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(pc)
+            pc.CFG.merge_checks = [{"name": "python-suite", "timeout": 1800}]
+            self.assertEqual(pc.fold_timeout(), 5520)
 
 
 if __name__ == "__main__":
