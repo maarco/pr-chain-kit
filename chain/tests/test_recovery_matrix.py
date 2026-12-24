@@ -33,6 +33,8 @@ RECOVERY = {
     "CI-TIMEOUT": (("test_scenarios.py", "text:CI timeout (replay)"), (FAMILY, "test_each_retryable_end_state_wakes_until_cap_then_parks")),
     "STACK-DOWN": (("test_scenarios.py", "text:ui_review maps STACK-BROKEN to STACK-DOWN"),
                    ("test_issue_547_shared_retries.py", "test_stack_down_without_ui_stack_does_not_auto_retry")),
+    "STAGE-BROKEN": (("test_issue_633_stage_breaks.py", "test_three_items_trip_once_and_a_success_resumes_waiters"),
+                     (FAMILY, "test_stage_broken_waits_for_its_breaker_probe")),
     "RECOVERY-RETRY": ((E2E, "test_recovery_retry_continues_once_the_claim_is_answered"), (E2E, "test_recovery_retry_continues_once_the_claim_is_answered")),
     "LAND-STOPPED": ((E2E, "test_land_stopped_continues_on_a_later_run"), (E2E, "test_land_stopped_continues_on_a_later_run")),
     "BATCH-READY": (("test_batch_land.py", "park_batch_ready"),

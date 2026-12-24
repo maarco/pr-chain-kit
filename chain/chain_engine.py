@@ -195,7 +195,18 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
 
 
 def _finish(ctx, status, end):
+    recorder = getattr(ctx.pc, "stage_failure_ended", None)
+    if callable(recorder):
+        try:
+            recorder(ctx, status)
+        except Exception as exc:  # noqa: BLE001 -- breaker bookkeeping must not suppress workflow completion
+            ctx.pc.log(f"shared stage failure tracking could not finish safely: {str(exc)[:160]}")
     result = shared_steps.finish(ctx, status, end)
+    if result != status and callable(recorder):
+        try:
+            recorder(ctx, result)
+        except Exception as exc:  # noqa: BLE001 -- breaker bookkeeping must not suppress workflow completion
+            ctx.pc.log(f"shared stage failure tracking could not finish safely: {str(exc)[:160]}")
     if getattr(ctx, "limited", None) is not None:
         raise ctx.limited  # finished and parked for resume; the run itself still stops LIMITED (#513)
     return result
@@ -223,15 +234,14 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
                 ctx.why = why
                 at = "NEEDS-PERSON"
                 continue
-        if node.get("uncount"):
-            ctx.counts[node["uncount"]] -= 1
-        if node.get("count"):
-            c = node["count"]
-            ctx.counts[c] += 1
-            if node.get("limit") and ctx.counts[c] > limit_of(ctx, node["limit"]):
-                ctx.why = node.get("why", f"{c} reached its limit").format(count=ctx.counts[c], limit=limit_of(ctx, node["limit"]))
-                at = node["on_limit"]
-                continue
+        uncount = node.get("uncount")
+        if uncount:
+            ctx.counts[uncount] -= 1
+        count = node.get("count")
+        limit_reached = False
+        if count:
+            ctx.counts[count] += 1
+            limit_reached = bool(node.get("limit") and ctx.counts[count] > limit_of(ctx, node["limit"]))
         if node.get("kind") == "agent" and pc.STOPFILE.exists():
             ctx.why, at = "STOP file", "STOPPED"
             continue
@@ -243,6 +253,37 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             activity.clear()
             at = "CLAIMED"
             continue
+        gate = getattr(pc, "stage_failure_gate", None)
+        try:
+            waiting = gate(ctx, node) if callable(gate) else None
+        except Exception as exc:  # noqa: BLE001 -- a broken breaker store parks work for recovery
+            if count:
+                ctx.counts[count] -= 1
+            if uncount:
+                ctx.counts[uncount] += 1
+            ctx.why = f"shared stage failure gate could not read safely at {at}: {str(exc)[:160]}"
+            pc.log(f"#{pr} {ctx.why}")
+            status = "RECOVERY-RETRY"
+            return _finish(ctx, status, ends.get(status, {"group": "parked", "means": ctx.why}))
+        if waiting:
+            if count:
+                ctx.counts[count] -= 1
+            if uncount:
+                ctx.counts[uncount] += 1
+            activity.clear()
+            ctx.stage_failure_wait = waiting
+            ctx.why = waiting.get("why") or f"stage {at} is waiting for its shared machine failure to clear"
+            at = "STAGE-BROKEN"
+            continue
+        if limit_reached:
+            release_probe = getattr(pc, "stage_failure_release_probe", None)
+            if callable(release_probe):
+                release_probe(ctx)
+            ctx.why = node.get("why", f"{count} reached its limit").format(
+                count=ctx.counts[count], limit=limit_of(ctx, node["limit"])
+            )
+            at = node["on_limit"]
+            continue
         activity.update(ctx.shared.owner, at)
         # chain_steps holds the workflow's handlers (claim, seed, fold_main, land, ...), so it is looked up first.
         # The shared registry contains only the split-manifest handlers, while validation uses the merged registry above.
@@ -251,8 +292,24 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             handler = shared_steps.STEPS[node["do"]]
         try:
             ctx.a = stage_arguments(a, node)
-            outcome = handler(ctx, node.get("args") or {})
+            workflow_scope = getattr(pc, "workflow_stage_scope", None)
+            if callable(workflow_scope):
+                with workflow_scope(at, ctx):
+                    outcome = handler(ctx, node.get("args") or {})
+            else:
+                outcome = handler(ctx, node.get("args") or {})
+            completed = getattr(pc, "stage_failure_succeeded", None)
+            if callable(completed):
+                try:
+                    next_state = ctx.ended if outcome == "ended" else node["next"].get(outcome)
+                    completed(ctx, at, outcome, next_state)
+                except Exception as exc:  # noqa: BLE001 -- breaker bookkeeping must not change a completed step
+                    pc.log(f"shared stage success tracking could not finish safely at {at}: {str(exc)[:160]}")
         except Exception as exc:
+            if isinstance(exc, getattr(pc, "AgentRunLimit", ())):
+                ctx.why = str(exc)
+                at = "NEEDS-PERSON"
+                continue
             ctx.why = f"shared workflow step {at} failed safely: {str(exc)[:160]}"
             pc.log(f"#{pr} {ctx.why}")
             at = "RECOVERY-RETRY"
