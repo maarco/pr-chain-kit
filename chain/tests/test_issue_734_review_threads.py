@@ -208,7 +208,8 @@ def test_human_reply_on_later_thread_during_resolution_stays_open():
 
 def test_person_replying_just_before_the_resolve_reopens_the_thread():
     def bot(body):
-        return {"body": body, "author": {"login": "scanner[bot]", "__typename": "Bot"}}
+        return {"id": f"comment-{body}", "body": body,
+                "author": {"login": "scanner[bot]", "__typename": "Bot"}}
 
     def run(person_joins):
         thread = {"id": "PRRT_race", "isResolved": False, "path": "src/a.py", "line": 1, "originalLine": 1,
@@ -228,7 +229,8 @@ def test_person_replying_just_before_the_resolve_reopens_the_thread():
                 thread["comments"].append(bot(next(arg[5:] for arg in args if arg.startswith("body="))))
                 return {"data": {name: {"comment": {"id": "reply"}}}}
             if name == "resolveReviewThread" and person_joins:  # after the last look, before GitHub resolves the thread
-                thread["comments"].append({"body": "Please keep this open.", "author": {"login": "reviewer", "__typename": "User"}})
+                thread["comments"].append({"id": "person-reply", "body": "Please keep this open.",
+                                            "author": {"login": "reviewer", "__typename": "User"}})
             thread["isResolved"] = name == "resolveReviewThread"
             return {"data": {name: {"thread": {"isResolved": thread["isResolved"], "comments": {
                 "totalCount": len(thread["comments"]), "nodes": list(thread["comments"])}}}}}
@@ -261,11 +263,13 @@ def test_person_replying_just_before_the_resolve_reopens_the_thread():
 
 def test_person_reply_hidden_by_newer_bot_comments_stays_open():
     def bot(body):
-        return {"body": body, "author": {"login": "scanner[bot]", "__typename": "Bot"}}
+        return {"id": f"comment-{body}", "body": body,
+                "author": {"login": "scanner[bot]", "__typename": "Bot"}}
 
-    person = {"body": "Please keep this open.", "author": {"login": "reviewer", "__typename": "User"}}
+    person = {"id": "person-reply", "body": "Please keep this open.",
+              "author": {"login": "reviewer", "__typename": "User"}}
     thread = {"id": "PRRT_hidden", "isResolved": False, "path": "src/a.py", "line": 1, "originalLine": 1,
-              "comments": [bot("original bot note")]}
+              "comments": [bot(f"original bot note {i}") for i in range(101)]}
     work = Path(tempfile.mkdtemp(prefix="hidden-person-", dir=SCRATCH))
 
     def snapshot(_pr):
@@ -278,7 +282,7 @@ def test_person_reply_hidden_by_newer_bot_comments_stays_open():
             return {"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "reply"}}}}
         name = "unresolveReviewThread" if "unresolveReviewThread" in query else "resolveReviewThread"
         if name == "resolveReviewThread":
-            thread["comments"].extend([person, *[bot(f"new bot {i}") for i in range(100)]])
+            thread["comments"] = [thread["comments"][-1], person, *[bot(f"new bot {i}") for i in range(100)]]
         thread["isResolved"] = name == "resolveReviewThread"
         comments = thread["comments"][-100:]
         return {"data": {name: {"thread": {"isResolved": thread["isResolved"], "comments": {
@@ -299,7 +303,8 @@ def test_person_reply_hidden_by_newer_bot_comments_stays_open():
         result = pc.review_thread_gate(1, "fix", "hidden-person")
 
     assert result["state"] == "needs-person" and "@reviewer" in result["details"] and not thread["isResolved"], (
-        f"a human reply hidden behind newer bot comments was resolved: result={result}, resolved={thread['isResolved']}"
+        f"a human reply hidden behind newer bot comments at an unchanged count was resolved: "
+        f"result={result}, resolved={thread['isResolved']}"
     )
     print("a human reply hidden behind newer bot comments stays open")
 
