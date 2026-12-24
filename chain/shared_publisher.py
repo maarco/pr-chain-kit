@@ -189,7 +189,7 @@ def _state_details(argv, repo):
     # command may have succeeded partway and needs its own reconciliation.
     allowed = {
         ("label", "create"): {"--color", "-c", "--description", "-d", "--force"},
-        ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
+        ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F", "--base"},
         ("issue", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
         ("pr", "ready"): {"--undo"}, ("pr", "close"): set(), ("issue", "close"): set(),
     }
@@ -215,6 +215,9 @@ def _state_details(argv, repo):
     if sub == "edit":
         add, remove = _option(args, "--add-label"), _option(args, "--remove-label")
         body = _option(args, "--body-file", "-F")
+        base = _option(args, "--base") if group == "pr" else None
+        if base:  # a stacked pull request moves to the configured base (#764); never together with another effect
+            return None if add or remove or body else {**details, "action": "base", "base": base}
         if body and body != "-" and not add and not remove:
             digest = hashlib.sha256(Path(body).read_text().encode()).hexdigest()
             return {**details, "action": "body", "sha256": digest}
@@ -238,7 +241,7 @@ def _observe_state(details, *, env=None):
     if action == "label-create":
         path = f"{base}/labels/{quote(details['name'], safe='')}"
     else:
-        collection = "pulls" if action == "ready" else "issues"
+        collection = "pulls" if action in ("ready", "base") else "issues"
         path = f"{base}/{collection}/{details['number']}"
     try:
         row = json.loads(github.run(["api", path], env=env, check=True).stdout)
@@ -254,6 +257,8 @@ def _observe_state(details, *, env=None):
         done = labels.issuperset(details["add"]) and labels.isdisjoint(details["remove"])
     elif action == "ready":
         done = row["draft"] is details["draft"]
+    elif action == "base":
+        done = row["base"]["ref"] == details["base"]
     elif action == "body":
         done = hashlib.sha256((row.get("body") or "").encode()).hexdigest() == details["sha256"]
     else:

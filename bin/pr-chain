@@ -1530,6 +1530,13 @@ def list_prs():
     return gh_client().prs(state="open", max_pages=1, limit=100, files=True, links=True, max_age=GH_LIST_TTL)
 
 
+def base_branch_prs(branch):
+    """Every pull request whose head is `branch`, in any state: who owns the base of a stacked pull request (#764).
+    Shared for one list window, so a stacked pull request costs one read per window, not one per pick."""
+    return gh_cached(f"head-prs-{branch}", GH_LIST_TTL, "pr", "list", "-R", REPO, "--head", branch, "--state", "all",
+                     "--json", "number,state,baseRefName") or []
+
+
 def open_issues():
     """Open issues with what issue_prios and pick_issue need, read once per window for every process (#329)."""
     return gh_client().issues(state="open", max_pages=10, limit=500, max_age=GH_LIST_TTL)
