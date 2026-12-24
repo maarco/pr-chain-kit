@@ -29,6 +29,7 @@ class UpgradeDrainResumeTests(unittest.TestCase):
                 "PR_CHAIN_CONFIG": config_path,
                 "KIT_WORK": str(work),
                 "PR_CHAIN_WT_ROOT": str(root / "worktrees"),
+                "KIT_REPO": "org/app",
             }):
                 loop = load_loop("upgrade_drain_loop_resume", ROOT / "bin/pr-chain-loop")
 
@@ -65,10 +66,12 @@ class UpgradeDrainResumeTests(unittest.TestCase):
             loop.UPDATE_ROOT = root / "managed"
             loop.UPDATE_MODULE = Updates()
             loop.shared_activity = types.SimpleNamespace(live_runs=lambda _work: iter([
-                {"kind": "pr", "number": 123},
-                {"kind": "issue", "number": 456},
-                {"kind": "pr", "number": 789},
+                {"kind": "pr", "number": 123, "pid": 101},
+                {"kind": "issue", "number": 456, "pid": 101},
+                {"kind": "pr", "number": 789, "pid": 101},
+                {"kind": "pr", "number": 987, "pid": 202},
             ]))
+            loop.process_repo = lambda pid: {101: "org/app", 202: "org/long"}[pid]
             loop.poll_budget = lambda: None
             loop.chains_out = lambda: 1
             loop._reexec_if_selected = lambda **_kwargs: None
