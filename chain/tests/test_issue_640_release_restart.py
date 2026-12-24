@@ -357,7 +357,6 @@ class ReleaseRestartTest(unittest.TestCase):
     def test_capacity_full_claim_preserves_the_older_released_park(self):
         save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
         self.gh.applied(PARKED - 600)
-        self.gh.removed(PARKED + 60)
         capacity_full = snapshot("status:NEEDS-PERSON", PLATFORM_WHY)
         capacity_full.record.lifecycle = ClaimLifecycle.RELEASED
         capacity_full.record.generation = "gen-2"
@@ -368,7 +367,12 @@ class ReleaseRestartTest(unittest.TestCase):
             "generation": "gen-1", "why": PLATFORM_WHY,
         })
 
-        self.assertEqual(self.pick_pr(), SELECTED, "a no-work capacity claim leaves the earlier human release intact")
+        self.assertIsNone(self.pick_pr(), "capacity-full does not release the still-labelled park")
+        self.assertIsNone(self.pick_pr(), "a second pass still leaves the label-held park alone")
+        self.gh.removed(PARKED + 60)
+        selected = self.pick_pr()
+        self.assertEqual((selected["kind"], selected["number"]), ("pr", 7),
+                         "a no-work capacity claim leaves the earlier human release intact")
 
     def test_pick_explains_a_needs_person_park_that_still_has_its_label(self):
         save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
