@@ -2062,7 +2062,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             fcntl.flock(lk, fcntl.LOCK_EX)
             check_daily_token_cap()
             result = invoke()
-    if result.get("rc") and not DRY:  # no fallback took it: the account's limit, not this stage's failure (#810)
+    if isinstance(result, dict) and result.get("rc") and not DRY:  # no fallback took it: the account's limit, not this stage's failure (#810)
         model_limit_stop(model, role, pr, outdir)
     return result
 

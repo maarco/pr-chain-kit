@@ -1965,6 +1965,15 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
         ):
             return True
         return _park_released(ctx, selected["number"], snapshot)
+    if parked == "MODEL-LIMIT":  # the account, not the PR: free when the pause ends, on a new head or a start by number (#810)
+        paused_until = getattr(ctx.pc, "model_limit_until", None)
+        if selected.get("requested") is True or not callable(paused_until) or not paused_until(state.get("limit_model") or ""):
+            return True
+        try:
+            current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
+        except Exception:  # noqa: BLE001 -- GitHub does not answer yet
+            return False
+        return bool(state.get("head") and current_head) and current_head != state.get("head")
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
         return None
     if state.get("status") in _HELD:
@@ -2269,7 +2278,7 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
-    wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
+    wakes = ("RESTING", "POLICY-HOLD", "STUCK", "MODEL-LIMIT", *getattr(ctx.pc, "RETRYABLE", ()))
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )
