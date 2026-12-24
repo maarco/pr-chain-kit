@@ -1461,8 +1461,6 @@ def _pr_is_candidate(ctx, pr):
 
 def remote_resume_candidates(ctx):
     """Find parked PRs whose latest workflow state exists only in remote checkpoints."""
-    if ctx.external_context.get("resume_count") == 0:
-        return []
     from shared_checkpoint import CheckpointConfigurationMismatch
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))

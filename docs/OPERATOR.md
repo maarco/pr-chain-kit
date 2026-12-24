@@ -225,7 +225,7 @@ audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the
 ## Why is the chain stuck? The place log
 
 A place is one of the `[limits] prs_at_once` slots. Open `<work>/places.log` and search for the number, for example
-`grep "PR #3167" <work>/places.log`. The last line for a number is its current story:
+`grep "PR #31 " <work>/places.log`. The last line for a number is its current story:
 
 ```
 2026-01-05 14:05:11 | PR #31 | could not start | all places are taken | places 12 of 12 | held by: PR #7 (being worked on), PR #9 (waiting for CI checks)
@@ -238,6 +238,7 @@ start, not tried by the retry pass, still holds its place.
 - A line is written only when what happened or the reason changed for that number, so an old last line still applies.
 - The count is what this host saw at its last reservation, adjusted by its own changes since. Another host's changes show
   at the next reservation.
+- A line for `all waiting PRs` means that a retry pass was started with `--count 0`. It looked at none, so it names none.
 - Issues are numbered `issue #N`. Batch landing and the scout take no place and write no line.
 
 ## Commands

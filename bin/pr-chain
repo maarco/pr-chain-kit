@@ -5787,8 +5787,8 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
-def note_not_tried(number, why, echo=True):
-    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why, echo=echo)
+def note_not_tried(number, why):
+    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why)
 
 
 def drop_shared_owner():
@@ -5807,8 +5807,11 @@ def shared_resume_all(a, workers=None):
     count = getattr(a, "count", None)
     if count is not None:
         count = max(0, int(count))
+        if count == 0:
+            note_not_tried(None, "this retry pass was started with --count 0 and looked at none")
+            return []
     batch_work = {}
-    if CFG.land_mode == "batch" and count != 0:
+    if CFG.land_mode == "batch":
         try:
             saved_batch = json.loads(BATCH.read_text()) if BATCH.exists() else {}
             batch_work = {int(item["pr"]): item for item in saved_batch.get("fix") or []}
@@ -5834,11 +5837,8 @@ def shared_resume_all(a, workers=None):
     # An unreadable PR stays in the list; the shared run decides what to do with it.
     results = []
     for number in list(by_number):
-        if count == 0:
-            continue
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
-            note_not_tried(number, why, echo=False)
             del by_number[number]
             continue
         try:
@@ -5848,7 +5848,6 @@ def shared_resume_all(a, workers=None):
             continue
         if why := exclusion(number, info.get("headRefName") or ""):
             log(f"#{number} resume skipped: {why}")
-            note_not_tried(number, why, echo=False)
             del by_number[number]
             continue
         if state != "OPEN":
@@ -5866,7 +5865,7 @@ def shared_resume_all(a, workers=None):
         shared_steps = chain_engine.shared_steps
         probe = SimpleNamespace(
             pc=chain_engine.Live(globals()),
-            external_context={"resume_count": count},
+            external_context={},
             external_entry="resume",
         )
         shared_steps.init(probe)
@@ -5899,10 +5898,7 @@ def shared_resume_all(a, workers=None):
                             log(f"#{number} malformed local resume cache could not be restored: {str(exc)[:160]}")
             by_number[number] = {**by_number.get(number, {}), **state}
     except Exception as exc:
-        if count == 0:
-            log(f"remote shared resume scan failed safely: {str(exc)[:160]}")
-        else:
-            raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
+        raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     # Batch turns only queue work here; resume owns the long chain that fixes it.
     for number in batch_work:
         try:
@@ -5992,8 +5988,6 @@ def shared_resume_all(a, workers=None):
         for number, _state in candidates[count:]:
             note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
         candidates = candidates[:count]
-        if count == 0:
-            return []
     if DRY:
         candidates = candidates[:1]
     batch = CFG.land_mode == "batch"

@@ -34,6 +34,8 @@ def ended(status, why):
 
 
 def _name(kind, number):
+    if number is None:
+        return "all waiting PRs"  # a pass that looked at none cannot name them
     return f"{'issue' if kind == 'issue' else 'PR'} #{number}"
 
 
