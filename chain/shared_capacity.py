@@ -88,7 +88,10 @@ def reconcile_closed_claims(authority, *, open_pr_numbers, reconcile_pending=Non
             continue
         if current.record.lifecycle in (ClaimLifecycle.COMPLETE, ClaimLifecycle.RELEASED):
             continue
-        authority.release_closed_pull_request(current)
+        try:
+            authority.release_closed_pull_request(current)
+        except LostOwnership:
+            continue
         released += 1
     return released
 
@@ -168,7 +171,32 @@ def _reserve(
                                 held.append(refreshed)
                         continue
                 if rec.pending_effect is None:
-                    authority.release_closed_pull_request(existing)
+                    try:
+                        authority.release_closed_pull_request(existing)
+                    except LostOwnership:
+                        latest = authority.read(resource)
+                        if latest is not None:
+                            latest_record = latest.record
+                            latest_ci_wait = (
+                                latest_record.lifecycle == ClaimLifecycle.WAITING
+                                and latest_record.wake_condition == "status:WAITING-CI"
+                                and (type(open_prs) is int or resource.number in open_prs)
+                            )
+                            if (
+                                latest_record.lifecycle in ACTIVE
+                                or latest_ci_wait
+                                or latest_record.pending_effect is not None
+                            ):
+                                refreshed = {
+                                    "resource": resource.to_dict(),
+                                    "generation": latest_record.generation,
+                                }
+                                retained.append(refreshed)
+                                if (
+                                    latest_record.pending_effect is not None
+                                    or not _heartbeat_is_stale(authority, latest_record)
+                                ):
+                                    held.append(refreshed)
                     continue
             if (resource in current.record.linked_resources and current.record.handoff_operation_id
                     and rec.handoff_operation_id == current.record.handoff_operation_id):
