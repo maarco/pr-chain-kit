@@ -5,7 +5,6 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
