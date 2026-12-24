@@ -88,10 +88,14 @@ def check_non_breaking_check_drain_and_activate():
         assert (root / "releases" / "v0.2.0").is_dir()
 
         # Register two live loops (current PID + synthetic dead PID that must be pruned).
-        updates.register_loop(root, pid=os.getpid(), slug="org/app", release="v0.1.0", active_chains=2, draining=False)
+        updates.register_loop(
+            root, pid=os.getpid(), slug="org/app", release="v0.1.0", active_chains=2,
+            draining=False, pr=[123, 456],
+        )
         updates.register_loop(root, pid=999999, slug="org/dead", release="v0.1.0", active_chains=5, draining=False)
         loops = updates.active_loops(root)
         assert len(loops) == 1 and loops[0]["slug"] == "org/app" and loops[0]["active_chains"] == 2, loops
+        assert loops[0]["pr"] == [123, 456], loops
         assert updates.total_active_chains(root) == 2
 
         # Request upgrade enters draining; activation MUST wait while active_chains > 0.
