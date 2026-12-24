@@ -10,8 +10,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_capacity
-from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
-
+from shared_authority import (
+    GitPushRefStore,
+    ResourceIdentity,
+    ResourceKind,
+    SharedAuthority,
+)
 
 REPOSITORY = "sample/example"
 
