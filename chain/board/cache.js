@@ -6,8 +6,8 @@ window.BoardCache = (() => {
  /* The time a value was read lives beside it, not in it: details that did not change must stay equal. `age` is the server's own cache. */
  function write(k,v) { if(!v || v.error) return; const at=Date.now()-(v.age||0)*1000; mem.set(k,v); mem.set(k+'.at',at);
   try { sessionStorage.setItem(key(k),JSON.stringify(v)); sessionStorage.setItem(key(k+'.at'),at) } catch(_) {} }
- /* " from 5:03 PM", with the date when that was another day, '' when the time is not known. */
- function from(k) { const at=read(k+'.at'); if(!at) return ''; const d=new Date(at);
+ /* " from 5:03 PM", with the date when that was another day, " from today" when the time is unknown. */
+ function from(k) { const at=read(k+'.at'); if(!at) return ' from today'; const d=new Date(at);
   return ' from '+(d.toDateString()===new Date().toDateString()?'':d.toLocaleDateString([],{month:'short',day:'numeric'})+', ')+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}) }
  async function load(k,url,fresh=false) {
   if(!fresh && pending.has(k)) return pending.get(k);
