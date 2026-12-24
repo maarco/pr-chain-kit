@@ -415,6 +415,7 @@ class SharedIntakeTest(unittest.TestCase):
     def test_bug_issue_template_requests_repro_steps_or_cause_under_a_recognized_heading(self):
         template = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
         self.assertIn("label: Steps to reproduce or root cause", template.read_text())
+        self.assertIsNotNone(shared_steps._REPRO.search("### Steps to reproduce or root cause\nA root cause."))
 
     def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
         self.add_issue(1, "ready")
