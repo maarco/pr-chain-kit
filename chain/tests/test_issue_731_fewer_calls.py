@@ -124,7 +124,7 @@ class Passes(unittest.TestCase):
         original = gh_line.SETTINGS["gh_wait_max_seconds"]
         gh_line.SETTINGS["gh_wait_max_seconds"] = (0, *original[1:])
         try:
-            with stands_for_gh(gh, gh_poll_seconds=0.01):
+            with stands_for_gh(gh, gh_poll_seconds=0.01, gh_line_stale_seconds=0.05):
                 client, guard, got, checked = github.Client("o/r", self.work), github.guard_for(), [], threading.Event()
                 guard.trip("graphql", "secondary", time.time() + 600)
                 check = github.Guard.check
