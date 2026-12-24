@@ -16,18 +16,19 @@ const tab = () => { const ctx = {window: {}, Date: Clock, fetch: async () => ({o
   vm.runInNewContext(fs.readFileSync(root + '/chain/board/cache.js', 'utf8').replace('__BOARD_REPO_SCOPE__', '"owner/repo"'), ctx);
   return ctx.window.BoardCache };
 const html = fs.readFileSync(root + '/chain/board/' + kind + '.html', 'utf8');
-const shown = async (cache, name, reply) => {   // the message while the request runs, and after its answer
+const shown = async (cache, name, reply, response={error: 'stop here'}, empty=false) => {   // the message while the request runs, and after its answer
   const texts = [], meta = {set textContent(v) { texts.push(v) }, set innerHTML(v) { texts.push(v) }};
   const el = {scrollTop: 0, classList: {add() {}, remove() {}}, offsetWidth: 0};
   const start = html.indexOf('async function ' + name + '('), end = html.indexOf('\nfunction ', start);
-  await new Function('$', 'BoardCache', 'fetch', 'Runs', 'redraws', `let listStarted=0,listApplied=0,which='open',sel=7,det={n:7},prs=[1],items=[1];
-    const esc=String,markSeen=()=>{},redraw=()=>{},listHtml=()=>{},detHtml=()=>redraws.push(1);
+  await new Function('$', 'BoardCache', 'fetch', 'Runs', 'redraws', 'empty', `let listStarted=0,listApplied=0,which='open',sel=7,det={n:7},prs=empty?[]:[1],items=empty?[]:[1];
+    const esc=String,markSeen=()=>{},redraw=()=>{},listHtml=()=>{};listHtml.loaded=true;const detHtml=()=>redraws.push(1);
     ${html.slice(start, end)}; return ${name}()`)(id => id === 'meta' ? meta : el, {...cache, prefetch() {}, ...(reply || {})},
-    async () => ({json: async () => ({error: 'stop here'})}), {load() {}}, shown.redraws = []);
+    async () => ({json: async () => response}), {load() {}}, shown.redraws = [], empty);
   return texts };
 (async () => {
   const cache = tab(), list = kind + ':list:open', detail = one + ':7';
   assert.deepEqual((await shown(cache, 'loadList'))[0], 'Showing cached list from today while updating…', 'unknown list time: today');
+  assert.deepEqual((await shown(tab(), 'loadList', undefined, undefined, true))[0], 'Showing cached list from today while updating…', 'empty cached list with unknown time: today');
   const missing = {load: async () => { throw Error('request failed') }};
   assert.equal((await shown(tab(), 'loadDet', missing)).at(-1), 'Showing cached details from today · refresh failed');
 
@@ -35,9 +36,10 @@ const shown = async (cache, name, reply) => {   // the message while the request
   cache.write(detail, {n: 7});
   const read = now - 420e3, saved = now;
   now += 5 * 60e3;
-  assert.equal((await shown(cache, 'loadList'))[0], `Showing cached list from ${time(read)} while updating…`);
-  const texts = await shown(cache, 'loadDet');
+  assert.equal((await shown(cache, 'loadList', undefined, undefined, true))[0], `Showing cached list from ${time(read)} while updating…`);
+  const texts = await shown(cache, 'loadDet', undefined, {n: 7});
   assert.equal(texts[0], `Showing cached details from ${time(saved)} · updating…`);
+  assert.equal(texts.at(-1), 'Details updated just now', 'identical detail request succeeded');
   assert.equal(shown.redraws.length, 0, 'the same details are not drawn again because of the time');
 
   const failed = {load: async () => { throw Error('request failed') }};
