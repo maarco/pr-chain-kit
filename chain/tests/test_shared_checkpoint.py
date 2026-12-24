@@ -1208,7 +1208,7 @@ class SharedCheckpointTest(unittest.TestCase):
             )
 
         current = authority.read(resource)
-        self.assertEqual(current.record.lifecycle.value, "working")
+        self.assertEqual(current.record.lifecycle.value, "released")  # not parked, and no place is held (#763)
         self.assertIsNone(current.record.checkpoint_oid)
 
     def test_final_park_survives_a_configuration_change(self):
@@ -1297,7 +1297,7 @@ class SharedCheckpointTest(unittest.TestCase):
             )
 
         current = authority.read(resource)
-        self.assertEqual(current.record.lifecycle.value, "working")
+        self.assertEqual(current.record.lifecycle.value, "released")  # not parked, and no place is held (#763)
         self.assertIsNone(current.record.checkpoint_oid)
         self.assertTrue(any("PR head changed" in message for message in logs), logs)
         self.assertEqual(
