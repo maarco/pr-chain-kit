@@ -38,7 +38,7 @@ pc.ledger = lambda **kwargs: None
 pc.log = lambda message: None
 pc.pr_info = lambda pr: {"headRefOid": "head"}
 
-# Replace flock only to observe the host and PR lock files; the test has no competing processes.
+# Replace flock only to observe the PR lock files; the test has no competing processes.
 real_flock = fcntl.flock
 
 def observe_flock(fd, operation):
@@ -56,8 +56,7 @@ finally:
     fcntl.flock = real_flock
 
 assert len(set(fold_envs)) == 2, f"different PRs used the same fold worktree: {fold_envs}"
-assert len({lock for lock in locks if lock.name.endswith(".lock") and lock.name != "resource.lock"}) == 2, locks
-assert locks.count(pc.FOLD_LOCKS / "resource.lock") == 2, f"folds did not share the host resource lock: {locks}"
+assert set(locks) == {pc.FOLD_LOCKS / "137.lock", pc.FOLD_LOCKS / "138.lock"}, f"a fold took another lock: {locks}"
 # A dirty worktree is discarded and re-added before the next fold.
 train = pc.fold_worktree(139)
 train.mkdir(parents=True)
@@ -72,4 +71,4 @@ pc.sh = recover_sh
 pc.heal_train(train)
 assert not train.exists(), "dirty fold worktree was not removed before rebuilding"
 assert any(cmd[:4] == ("git", "-C", str(pc.CHECKOUT), "worktree") and "add" in cmd for cmd in recovery), recovery
-print("PASS: folds use distinct worktrees and a shared resource lock; dirty worktree recovery is isolated")
+print("PASS: folds use distinct worktrees and one lock per PR; dirty worktree recovery is isolated")
