@@ -12,7 +12,6 @@ Refuses unless the reviewed sha IS the head. Appends PR, head, base, reviewer, t
 checks on that exact head, and the merge commit to landings.jsonl (private audit evidence).
 Reads: KIT_REPO, KIT_MERGER, KIT_WORK; env LAND_PAUSE (seconds to pause after ready, default 0).
 """
-import calendar
 import json
 import os
 import pathlib
@@ -179,15 +178,16 @@ def report_optional_red(s, required, reported):
 
 
 def latest_dod():
-    """The newest dod/ready-for-review run on the head: (completed epoch or None, conclusion, summary)."""
+    """The newest dod/ready-for-review run on the head: (identity, conclusion, summary)."""
     runs = json.loads(gh(approver, "api", f"repos/{REPO}/commits/{head}/check-runs?check_name=dod/ready-for-review"))
-    runs = sorted(runs.get("check_runs", []), key=lambda r: r.get("started_at") or "")
+    runs = sorted(
+        runs.get("check_runs", []), key=lambda r: (r.get("started_at") or "", int(r.get("id") or 0))
+    )
     if not runs:
         return None, None, ""
     run = runs[-1]
-    done = run.get("completed_at")
-    stamp = calendar.timegm(time.strptime(done, "%Y-%m-%dT%H:%M:%SZ")) if done else None
-    return stamp, run.get("conclusion"), ((run.get("output") or {}).get("summary") or "")[:400]
+    identity = (run.get("id"), run.get("started_at"))
+    return identity, run.get("conclusion"), ((run.get("output") or {}).get("summary") or "")[:400]
 
 
 s = state()
@@ -227,7 +227,7 @@ print("already approved by" if approved else "approved as", approver)
 if APPROVE_ONLY and (now := state()["headRefOid"]) != head:  # the caller must not record this PR as approved at `head`
     sys.exit(f"STOP: head moved to {now}")
 was_draft = s["isDraft"]
-ready_at = time.time() if was_draft else None
+pre_ready_dod = latest_dod()[0] if was_draft else None
 if was_draft:  # approve-only too: a live batch landed PRs that were ready and approved
     gh(kit.MERGER, "pr", "ready", number, "-R", REPO)
     print("marked ready")
@@ -243,15 +243,13 @@ if APPROVE_ONLY:
         sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
     ci_runs = check_urls(s, require_green(s, defer_dod=was_draft))
     if was_draft:
-        done, conclusion, summary = latest_dod()
-        if done is not None and done >= ready_at - 5 and conclusion == "failure":
+        identity, conclusion, summary = latest_dod()
+        if identity != pre_ready_dod and conclusion == "failure":
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
     record(base=s.get("baseRefOid"), state=s["state"], approve_only=True,
            optional_red_checks=reported_optional)
     sys.exit(0)
 time.sleep(int(os.environ.get("LAND_PAUSE", "0")))  # gives the dry-run bot time to log its decision
-if not was_draft:
-    ready_at = time.time()
 
 end = time.time() + 300
 while True:
@@ -267,8 +265,8 @@ while True:
     if red:
         if s["mergeStateStatus"] == "UNSTABLE" and set(red) == {"dod/ready-for-review"}:
             # The gate re-runs when the PR turns ready; a red result from before then is stale.
-            done, conclusion, summary = latest_dod()
-            if done is not None and done >= ready_at - 5 and conclusion == "failure":
+            identity, conclusion, summary = latest_dod()
+            if identity != pre_ready_dod and conclusion == "failure":
                 sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
             if time.time() > end:
                 sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
