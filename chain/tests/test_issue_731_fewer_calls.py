@@ -1,6 +1,7 @@
 """#731, step 2: a pass that finds nothing asks GitHub nothing when a process of this host just read the same lists, and one
 list of the claims serves a whole pass. What a pass does find is always decided on fresh answers."""
 import contextlib
+import importlib
 import json
 import os
 import pathlib
@@ -17,10 +18,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 HOME = pathlib.Path(tempfile.mkdtemp(prefix="gh731-fewer-"))
 os.environ.update(HOME=str(HOME), PR_CHAIN_STATE_DIR=str(HOME / "state"), GH_TOKEN="ghp_" + "A" * 36)
-import gh_line  # noqa: E402
-import github  # noqa: E402
-import shared_authority  # noqa: E402
-import shared_steps  # noqa: E402
+gh_line = importlib.import_module("gh_line")
+github = importlib.import_module("github")
+shared_authority = importlib.import_module("shared_authority")
+shared_steps = importlib.import_module("shared_steps")
 
 LAST_PAGE = {"hasNextPage": False, "endCursor": None}
 
@@ -61,9 +62,10 @@ def issue(number, *labels, assignee=None):
 @contextlib.contextmanager
 def stands_for_gh(gh, **values):
     """`gh` as the gh program, an own state folder, and these [tuning] values."""
-    stock, folder = dict(gh_line.SETTINGS), os.environ["PR_CHAIN_STATE_DIR"]
+    stock, folder, setting = dict(gh_line.SETTINGS), os.environ["PR_CHAIN_STATE_DIR"], gh_line.setting
     os.environ["PR_CHAIN_STATE_DIR"] = tempfile.mkdtemp(prefix="gh731-state-", dir=HOME)
     gh_line.SETTINGS.update({name: (value, *stock.get(name, (0, 0, 0, "", ""))[1:]) for name, value in values.items()})
+    gh_line.setting = lambda name: gh_line.SETTINGS[name][0]
     github.set_spawn(gh)
     try:
         yield
@@ -71,6 +73,7 @@ def stands_for_gh(gh, **values):
         os.environ["PR_CHAIN_STATE_DIR"] = folder
         gh_line.SETTINGS.clear()
         gh_line.SETTINGS.update(stock)
+        gh_line.setting = setting
         github.set_spawn(None)
 
 
