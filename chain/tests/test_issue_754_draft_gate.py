@@ -47,16 +47,13 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
     probe(CHECK.format(items=[f"- {DRAFT}", f"- {ISSUE}"], later=False))
 
 
-def test_land_marks_a_draft_ready_before_requiring_its_dod_check(tmp_path):
+def land_with_required_draft_dod(tmp_path, after, approve_only=False):
     root = Path(__file__).resolve().parents[2]
     head = "a" * 40
     before = {"state": "OPEN", "isDraft": True, "author": {"login": "owner"}, "headRefOid": head,
               "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
               "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
                                       "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
-    after = before | {"state": "MERGED", "isDraft": False, "statusCheckRollup": [
-        {"name": "dod/ready-for-review", "conclusion": "SUCCESS", "detailsUrl": "https://example.test/runs/2"}],
-        "mergedBy": {"login": "bot"}, "mergeCommit": {"oid": "c" * 40}}
     fake = tmp_path / "gh"
     fake.write_text(
         "#!/bin/sh\n"
@@ -83,15 +80,38 @@ def test_land_marks_a_draft_ready_before_requiring_its_dod_check(tmp_path):
     env.pop("PR_CHAIN_LANDING_OWNERS", None)
     (tmp_path / "work").mkdir()
     result = subprocess.run(
-        [sys.executable, "-B", str(root / "agent-kit/land/land_pr.py"), "1", head, "bot", head, "review"],
+        [sys.executable, "-B", str(root / "agent-kit/land/land_pr.py"), "1", head, "bot", head, "review",
+         *( ["--approve-only"] if approve_only else [])],
         cwd=root,
         env=env,
         capture_output=True,
         text=True,
         timeout=60,
     )
+    return result, tmp_path / "ready"
+
+
+def test_land_marks_a_draft_ready_before_requiring_its_dod_check(tmp_path):
+    head = "a" * 40
+    after = {"state": "MERGED", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS",
+                                     "detailsUrl": "https://example.test/runs/2"}],
+             "mergedBy": {"login": "bot"}, "mergeCommit": {"oid": "c" * 40}}
+    result, ready = land_with_required_draft_dod(tmp_path, after)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "ready").exists()
+    assert ready.exists()
+
+
+def test_approve_only_does_not_reject_the_pre_ready_dod_result(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
+                                     "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ready.exists()
 
 
 if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
@@ -99,6 +119,8 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
     test_another_failure_beside_the_draft_is_still_a_finding()
     test_a_red_check_with_only_the_draft_waits_for_the_land_step()
     test_a_red_check_with_more_than_the_draft_does_not_wait()
-    with tempfile.TemporaryDirectory() as d:
-        test_land_marks_a_draft_ready_before_requiring_its_dod_check(Path(d))
+    for test in (test_land_marks_a_draft_ready_before_requiring_its_dod_check,
+                 test_approve_only_does_not_reject_the_pre_ready_dod_result):
+        with tempfile.TemporaryDirectory() as d:
+            test(Path(d))
     print("draft gate: PASS")
