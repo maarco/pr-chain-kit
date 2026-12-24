@@ -18,6 +18,17 @@ shared_authority = importlib.import_module("shared_authority")
 shared_visibility = importlib.import_module("shared_visibility")
 
 
+class _Fixed(dict):
+    """An edit history that shows the same texts for every comment."""
+
+    def __init__(self, texts):
+        super().__init__()
+        self.texts = texts
+
+    def get(self, *_args):
+        return self.texts
+
+
 class StatusComments(unittest.TestCase):
     """GitHub limits new comments more than anything else, so a run keeps one status comment and edits it."""
 
@@ -30,6 +41,7 @@ class StatusComments(unittest.TestCase):
         self.pr = shared_authority.ResourceIdentity("o/r", shared_authority.ResourceKind.PR, 7)
         self.claim = self.authority.acquire(self.pr, "machine-a", "run-a")
         self.comments, self.labels, self.sent, self.lose_reply, self.not_sent = [], {"bug"}, [], False, False
+        self.edits, self.meanwhile = {}, []  # the last two texts of a comment; what a person writes right before the next edits
 
     def request(self, method, path, body=None, **_kw):
         """GitHub: the comments and labels of pull request 7."""
@@ -39,14 +51,20 @@ class StatusComments(unittest.TestCase):
         self.sent.append(f"{method} {path}")
         if path == "user":
             return {"login": "chainbot"}
+        if path == "graphql":
+            nodes = [{"diff": text} for text in self.edits.get(body["variables"]["id"], [])]
+            return {"data": {"node": {"userContentEdits": {"nodes": nodes}}}}
         if path == "issues/7/comments":
             if method == "POST":
-                self.comments.append({"id": len(self.sent), "user": {"login": "chainbot"}, "body": body["body"]})
+                self.comments.append({"id": len(self.sent), "node_id": f"IC_{len(self.sent)}", "user": {"login": "chainbot"}, "body": body["body"]})
             return self.comments[-1] if method == "POST" else self.comments
         if method == "PATCH":
             row = next((c for c in self.comments if path == f"issues/comments/{c['id']}"), None)
             if row is None:
                 raise github.NotFound("gone", 404)
+            if self.meanwhile:
+                row["body"] = self.meanwhile.pop(0)(row["body"])
+            self.edits[row["node_id"]] = [body["body"], row["body"]]
             row["body"] = body["body"]
             if self.lose_reply:
                 raise ConnectionError("the reply was lost")
@@ -95,6 +113,32 @@ class StatusComments(unittest.TestCase):
         bodies = [row["body"] for row in self.comments]
         self.assertIn(note, bodies[0])
         self.assertTrue(any("worker heartbeat 1" in body for body in bodies))
+
+    def test_a_persons_edit_between_the_look_and_the_write_is_put_back(self):
+        """GitHub has no edit that fails when the comment changed, so the edit history shows what the write replaced."""
+        self.event("event-1", "starting review at abc123")
+        self.meanwhile = [lambda text: text + "\n\nPlease pause this run."]
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.assertIn("Please pause this run.", self.comments[0]["body"])
+        self.assertIn("starting review", self.comments[0]["body"])
+        self.assertEqual([("heartbeat 1" in row["body"]) for row in self.comments], [False, True])
+        self.event("event-3", "worker heartbeat 2 on pr #7")  # the run goes on in its own comment
+        self.assertEqual([("heartbeat 2" in row["body"]) for row in self.comments], [False, True])
+
+    def test_a_person_who_edits_again_while_the_text_is_put_back_keeps_the_newest_text(self):
+        self.event("event-1", "starting review at abc123")
+        self.meanwhile = [lambda text: "First thought.", lambda text: "Second thought."]
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.assertEqual(self.comments[0]["body"], "Second thought.")
+        self.assertIn("heartbeat 1", self.comments[1]["body"])
+
+    def test_an_edit_history_that_does_not_show_the_write_in_full_changes_nothing(self):
+        self.event("event-1", "starting review at abc123")
+        for shown in ([], ["cut short", "other"], [None]):
+            with self.subTest(shown=shown), patch.object(self, "edits", _Fixed(shown)):
+                self.event(f"event-{shown}", f"worker heartbeat {len(shown)} on pr #7")
+        self.assertEqual(len(self.comments), 1)
+        self.assertTrue(self.visibility.wrote(self.comments[0]["body"]))
 
     def test_what_a_person_has_to_see_is_a_comment_of_its_own(self):
         """An edit notifies nobody."""
