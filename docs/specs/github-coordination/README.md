@@ -4,7 +4,7 @@ The [manifest](proposed/config.example.json) links the workflow, settings, model
 
 ### What owns the work?
 
-[The proposed workflow](proposed/workflow.json) uses one operation to claim fresh work. Its key is the repository, the resource type (issue or PR), and its number. An open issue goes through the picker before acquisition. An eligible existing PR can go straight to acquisition. Both require the same ten-second ownership check before work starts.
+[The running workflow](proposed/workflow.json) uses one operation to claim fresh work. Its key is the repository, the resource type (issue or PR), and its number. An open issue goes through the picker before acquisition. An eligible existing PR can go straight to acquisition. Both require the same ten-second ownership check before work starts.
 
 Before recording a handoff, the controller reads the PR from GitHub again and verifies the issue link, author, head repository, open state and configured target branch. If Git cannot list the remote branches, issue reconciliation waits for a successful read before allowing a build.
 
