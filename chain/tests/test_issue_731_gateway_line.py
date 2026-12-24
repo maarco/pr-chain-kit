@@ -427,6 +427,15 @@ class Pace(unittest.TestCase):
         call = self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 1.0)
         self.assertIsNone(self.line.ask(call, None)[1])
 
+    def test_no_line_fixture_does_not_mutate_shared_gateway_defaults(self):
+        name, old = "gh_host_share", self.gh_line.SETTINGS["gh_host_share"]
+        self.gh_line.SETTINGS[name] = (0.37, *old[1:])
+        try:
+            fixture_config.no_line()
+            self.assertEqual(self.gh_line.SETTINGS[name][0], 0.37)
+        finally:
+            self.gh_line.SETTINGS[name] = old
+
 
 class Line(unittest.TestCase):
     def setUp(self):
