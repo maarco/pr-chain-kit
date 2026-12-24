@@ -37,6 +37,7 @@ class CutFindings(unittest.TestCase):
         loader = importlib.machinery.SourceFileLoader("pc758", str(ROOT / "bin/pr-chain"))
         self.pc = pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(pc)
+        pc.WORK = self.root / "work"
         pc.DRY = False
         pc.ledger = lambda **_: None
         pc.log = lambda *_: None
