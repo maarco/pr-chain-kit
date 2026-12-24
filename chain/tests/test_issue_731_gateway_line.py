@@ -456,6 +456,44 @@ class Line(unittest.TestCase):
             child.kill()
             child.wait()
 
+    def one_slot(self):
+        values = {"gh_parallel": 1, "gh_limit_concurrent": 1, "gh_host_share": 1.0, "gh_normal_part": 1.0}
+        setting = self.gh_line.setting
+        self.gh_line.setting = lambda name: values.get(name, setting(name))
+        self.addCleanup(lambda: setattr(self.gh_line, "setting", setting))
+        return self.line(), self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 5.0)
+
+    def test_a_caller_that_died_before_its_child_was_known_frees_the_slot_after_the_timeout(self):
+        line, call = self.one_slot()
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        line.set_owner(line.ask(call, None)[1], -gone.pid)
+        self.now += 2
+        me, ticket, _ = line.ask(call, None)
+        self.assertIsNone(ticket, "the unknown child may still run until its timeout")
+        self.now += 4
+        self.assertIsNotNone(line.ask(call, me)[1], "nothing else can ever free this slot")
+
+    def test_a_reused_process_number_cannot_hold_a_slot_for_more_than_an_hour(self):
+        line, call = self.one_slot()
+        line.set_owner(line.ask(call, None)[1], os.getpid())
+        self.now += self.gh_line.setting("gh_hour_seconds") + 6
+        self.assertIsNotNone(line.ask(call, None)[1])
+
+    def test_the_default_runner_reports_the_child_it_started(self):
+        import github
+        seen, started = [], github.child_started
+        github.child_started = seen.append
+        try:
+            code = "import os; print(os.getpid())"
+            done = github._default_spawn([sys.executable, "-c", code], timeout=30)
+            late = github._default_spawn([sys.executable, "-c", "import time; time.sleep(60)"], timeout=0.5)
+        finally:
+            github.child_started = started
+        self.assertEqual((done.returncode, seen[0]), (0, int(done.stdout)))
+        self.assertEqual((late.returncode, len(seen)), (124, 2))
+        self.assertFalse(self.gh_line._alive(seen[1]), "a timed out child is stopped")
+
     def test_a_line_that_cannot_be_written_stops_the_call(self):
         import github
         (self.root / "state").write_text("a file where the folder should be")
