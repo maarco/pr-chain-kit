@@ -230,7 +230,8 @@ def test_person_replying_just_before_the_resolve_reopens_the_thread():
             if name == "resolveReviewThread" and person_joins:  # after the last look, before GitHub resolves the thread
                 thread["comments"].append({"body": "Please keep this open.", "author": {"login": "reviewer", "__typename": "User"}})
             thread["isResolved"] = name == "resolveReviewThread"
-            return {"data": {name: {"thread": {"isResolved": thread["isResolved"], "comments": {"nodes": list(thread["comments"])}}}}}
+            return {"data": {name: {"thread": {"isResolved": thread["isResolved"], "comments": {
+                "totalCount": len(thread["comments"]), "nodes": list(thread["comments"])}}}}}
 
         def fix(pr, tag, _model, _seed, _head, _last_head):
             report = work / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
@@ -256,6 +257,51 @@ def test_person_replying_just_before_the_resolve_reopens_the_thread():
         f"a bot-only thread was not left resolved: result={result}, resolved={resolved}, sent={sent}"
     )
     print("a person's reply in the moment of the resolve reopens the thread")
+
+
+def test_person_reply_hidden_by_newer_bot_comments_stays_open():
+    def bot(body):
+        return {"body": body, "author": {"login": "scanner[bot]", "__typename": "Bot"}}
+
+    person = {"body": "Please keep this open.", "author": {"login": "reviewer", "__typename": "User"}}
+    thread = {"id": "PRRT_hidden", "isResolved": False, "path": "src/a.py", "line": 1, "originalLine": 1,
+              "comments": [bot("original bot note")]}
+    work = Path(tempfile.mkdtemp(prefix="hidden-person-", dir=SCRATCH))
+
+    def snapshot(_pr):
+        return [copy.deepcopy(thread)] if not thread["isResolved"] else []
+
+    def api(*args):
+        query = next(arg[6:] for arg in args if arg.startswith("query="))
+        if "addPullRequestReviewThreadReply" in query:
+            thread["comments"].append(bot("chain reply"))
+            return {"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "reply"}}}}
+        name = "resolveReviewThread" if "resolveReviewThread" in query else "unresolveReviewThread"
+        if name == "resolveReviewThread":
+            thread["comments"].extend([person, *[bot(f"new bot {i}") for i in range(100)]])
+        thread["isResolved"] = name == "resolveReviewThread"
+        comments = thread["comments"][-100:]
+        return {"data": {name: {"thread": {"isResolved": thread["isResolved"], "comments": {
+            "totalCount": len(thread["comments"]), "nodes": comments}}}}}
+
+    def fix(pr, tag, *_args):
+        report = work / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change.\nReview thread reply 1: Already covered.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work, pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False},
+        branch_head=lambda _info: "a" * 40, conversation_resolution_required=lambda _branch: True,
+        review_threads=snapshot, fix=fix, gh_json=api, reply_review_thread=original_reply,
+        resolve_review_thread=original_resolve,
+    ):
+        result = pc.review_thread_gate(1, "fix", "hidden-person")
+
+    assert result["state"] == "needs-person" and "@reviewer" in result["details"] and not thread["isResolved"], (
+        f"a human reply hidden behind newer bot comments was resolved: result={result}, resolved={thread['isResolved']}"
+    )
+    print("a human reply hidden behind newer bot comments stays open")
 
 
 def test_deleted_line_review_threads_map_to_removing_member():
@@ -317,5 +363,6 @@ if __name__ == "__main__":
     test_all_bot_comments_are_paginated_before_resolution()
     test_human_reply_on_later_thread_during_resolution_stays_open()
     test_person_replying_just_before_the_resolve_reopens_the_thread()
+    test_person_reply_hidden_by_newer_bot_comments_stays_open()
     test_deleted_line_review_threads_map_to_removing_member()
     test_dry_run_skips_review_thread_processing()
