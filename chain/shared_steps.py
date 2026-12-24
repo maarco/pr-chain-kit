@@ -1387,6 +1387,20 @@ def _park_released(ctx, number, snapshot):
     return bool(events) and events[-1][0] == "unlabeled" and events[-1][1] > parked
 
 
+def _checks_finished_here(ctx, pr):
+    """Whether this host's resume pass saw every check of this exact head finish and left the review to a free thread (#772)."""
+    try:
+        state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (
+        isinstance(state, dict)
+        and (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review")
+        and bool(pr.get("headRefOid"))
+        and state.get("ci_settled") == pr["headRefOid"]
+    )
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1444,10 +1458,11 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
-        # These are resume-owned states; only the resume entry is allowed to reclaim them.
+        # These are resume-owned states; only the resume entry is allowed to reclaim them. One it left to a thread is free.
         return (
             ctx.external_entry == "resume"
             or ctx.external_context.get("resume_saved_state") == n
+            or _checks_finished_here(ctx, pr)
         )
     return True
 
@@ -2187,8 +2202,6 @@ def _wake_satisfied(ctx, selected, snapshot):
         except Exception:  # noqa: BLE001 -- a human signal transport error cannot wake parked work
             return True, False
     if status == "WAITING-CI":
-        if state.get("ci_wait") == "review" and state.get("ci_settled"):
-            return True, True
         if state.get("ci_wait") == "review":
             head = state.get("head") or state.get("gate_head")
         else:
@@ -2280,7 +2293,12 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (condition not in wakes and condition != "NEEDS-PERSON" and not config_park)
+        or (
+            condition not in wakes
+            and condition != "NEEDS-PERSON"
+            and not config_park
+            and not (condition == "WAITING-CI" and _checks_finished_here(ctx, selected.get("pr")))
+        )
         or _record_value(snapshot, "pending_effect")
     ):
         return False

@@ -177,7 +177,7 @@ class SettledHandover(unittest.TestCase):
             (root / "home").mkdir()
             result = subprocess.run(
                 [sys.executable, "-B", __file__, "--child", name, *map(str, (root, bare, checkout, config, ssh)), json.dumps(heads)],
-                cwd=ROOT, env=env, text=True, capture_output=True, timeout=600)
+                cwd=ROOT, env=env, text=True, capture_output=True, timeout=600, check=False)
             self.assertIn("SCENARIO PASSED", result.stdout, result.stdout[-3000:] + "\n" + result.stderr[-3000:])
 
     def test_resume_marks_it_and_a_free_thread_runs_the_review(self):
