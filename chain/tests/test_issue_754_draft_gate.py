@@ -47,7 +47,7 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
     probe(CHECK.format(items=[f"- {DRAFT}", f"- {ISSUE}"], later=False))
 
 
-def land_with_required_draft_dod(tmp_path, after, approve_only=False):
+def land_with_required_draft_dod(tmp_path, after, approve_only=False, fresh_dod_failure=False):
     root = Path(__file__).resolve().parents[2]
     head = "a" * 40
     before = {"state": "OPEN", "isDraft": True, "author": {"login": "owner"}, "headRefOid": head,
@@ -63,6 +63,10 @@ def land_with_required_draft_dod(tmp_path, after, approve_only=False):
         "else printf '%s\\n' '" + json.dumps(before) + "'; fi; exit 0 ;;\n"
         "esac\n"
         "if [ \"$1\" = api ]; then case \"$2\" in\n"
+        "  *check-runs*) now=$(date -u +%Y-%m-%dT%H:%M:%SZ); "
+        "if [ \"$PROBE_FRESH_DOD_FAILURE\" = 1 ]; then "
+        "printf '{\"check_runs\":[{\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}}]}\\n' \"$now\" \"$now\"; "
+        "else printf '{\"check_runs\":[]}\\n'; fi; exit 0 ;;\n"
         "  repos/example/repo/rules/branches/main) printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]' ;;\n"
         "  repos/example/repo/branches/main/protection/required_status_checks) printf '%s\\n' '{\"contexts\":[],\"checks\":[]}' ;;\n"
         "  *) printf '{}\\n' ;; esac; exit 0; fi\n"
@@ -75,6 +79,7 @@ def land_with_required_draft_dod(tmp_path, after, approve_only=False):
         "KIT_MERGER": "bot",
         "KIT_WORK": str(tmp_path / "work"),
         "PROBE_READY": str(tmp_path / "ready"),
+        "PROBE_FRESH_DOD_FAILURE": "1" if fresh_dod_failure else "0",
     }
     env.pop("PR_CHAIN_CONFIG", None)
     env.pop("PR_CHAIN_LANDING_OWNERS", None)
@@ -87,6 +92,7 @@ def land_with_required_draft_dod(tmp_path, after, approve_only=False):
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
     return result, tmp_path / "ready"
 
@@ -114,6 +120,18 @@ def test_approve_only_does_not_reject_the_pre_ready_dod_result(tmp_path):
     assert ready.exists()
 
 
+def test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "UNSTABLE", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
+                                     "detailsUrl": "https://example.test/runs/2"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True, fresh_dod_failure=True)
+    assert ready.exists()
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
+
+
 if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
     test_a_draft_alone_is_no_finding_before_the_review()
     test_another_failure_beside_the_draft_is_still_a_finding()
@@ -123,4 +141,6 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_land_marks_a_draft_ready_before_requiring_its_dod_check(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_does_not_reject_the_pre_ready_dod_result(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(Path(d))
     print("draft gate: PASS")
