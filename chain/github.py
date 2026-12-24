@@ -464,6 +464,15 @@ def trip_from_answer(resource, status, headers, text, env=None):
 
 
 _WAIT = threading.local()
+_ACTIVE_CALL = threading.local()
+
+
+def child_started(pid):
+    """Bind a spawned child to its call so an orphan still owns the slot until it exits."""
+    active = getattr(_ACTIVE_CALL, "current", None)
+    if active:
+        line, ticket = active
+        _save("the child of a call", line.set_owner, ticket, pid)
 
 
 @contextmanager
@@ -547,8 +556,15 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
                 time.sleep(min(gh_line.setting("gh_poll_seconds"), remaining))
                 continue
             refused = False
+            previous = getattr(_ACTIVE_CALL, "current", None)
+            _ACTIVE_CALL.current = (line, ticket)
             try:
+                try:
+                    line.set_owner(ticket, -os.getpid())  # unknown child until the process runner reports its pid
+                except (sqlite3.Error, OSError) as exc:
+                    raise _unusable(line.path.name, exc) from exc
                 p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
+                _save("the end of a child call", line.set_owner, ticket, 0)
                 status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
                 text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
                 refused = bool(p.returncode and status != 304 and _limit_answer(status, headers, text))
@@ -556,6 +572,7 @@ def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeou
                     return p, status, headers, None
                 lim = _refusal(resource, status, headers, p, text, env)
             finally:  # a refused call keeps its turn until the block is noted, so nobody starts in between
+                _ACTIVE_CALL.current = previous
                 _save("the end of a call", line.done, ticket, refused)
         if lim.until <= deadline and not (p and _MADE.search(p.stdout or "")):
             time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))

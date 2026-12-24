@@ -239,14 +239,15 @@ class Line:
     def _ask(self, db, call, me, now):
         db.execute("UPDATE calls SET until = until - started + ?, started = ?, ended = min(ended, ?) WHERE started > ?",
                    (now,) * 4)  # written while the clock ran ahead
-        db.execute("UPDATE calls SET ended = until WHERE ended IS NULL AND until <= ?", (now,))  # its end was never noted
+        for ticket_id, pid, until in db.execute("SELECT id, pid, until FROM calls WHERE ended IS NULL").fetchall():
+            if pid > 0 and not _alive(pid):
+                db.execute("UPDATE calls SET pid = 0 WHERE id = ? AND ended IS NULL", (ticket_id,))
+            elif pid < 0 and until <= now and _alive(-pid):
+                # The live caller's runner enforces the timeout; after caller death an unreported child may still run.
+                db.execute("UPDATE calls SET pid = 0 WHERE id = ? AND ended IS NULL", (ticket_id,))
+        db.execute("UPDATE calls SET ended = until WHERE ended IS NULL AND pid = 0 AND until <= ?", (now,))
         db.execute("DELETE FROM calls WHERE ended IS NOT NULL AND ended < ? AND started < ?",
                    (now - setting("gh_hour_seconds"),) * 2)
-        for pid, in db.execute("SELECT DISTINCT pid FROM calls WHERE ended IS NULL").fetchall():
-            if pid and not _alive(pid):
-                # github.run starts gh in its own session, so the child can outlive this process. Keep its slot until
-                # the call's maximum run time expires; there is no way to know that the detached request has ended.
-                db.execute("UPDATE calls SET pid = 0 WHERE ended IS NULL AND pid = ?", (pid,))
         stale = setting("gh_line_stale_seconds")
         db.execute("DELETE FROM waiting WHERE (seen < ? OR seen > ?) AND id != ?", (now - stale, now + stale, me or 0))
         mine = me or 1 << 62
