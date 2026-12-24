@@ -153,8 +153,11 @@ def not_passing(s, required):
     return {name: found.get(name) for name in required if found.get(name) not in PASSING}
 
 
-def require_green(s):
+def require_green(s, defer_dod=False):
     required = required_checks(s)
+    if s["isDraft"] or defer_dod:
+        # GitHub reruns this check on the ready PR; the stale draft result is not merge evidence.
+        required.discard("dod/ready-for-review")
     missing = not_passing(s, required)
     if missing:
         sys.exit(f"STOP: required checks not green on {head[:8]}: {missing}")
@@ -223,7 +226,8 @@ elif not approved:
 print("already approved by" if approved else "approved as", approver)
 if APPROVE_ONLY and (now := state()["headRefOid"]) != head:  # the caller must not record this PR as approved at `head`
     sys.exit(f"STOP: head moved to {now}")
-if s["isDraft"]:  # approve-only too: a live batch landed PRs that were ready and approved
+was_draft = s["isDraft"]
+if was_draft:  # approve-only too: a live batch landed PRs that were ready and approved
     gh(kit.MERGER, "pr", "ready", number, "-R", REPO)
     print("marked ready")
 def record(**row):
@@ -236,7 +240,7 @@ if APPROVE_ONLY:
     s = state()
     if s["state"] != "OPEN" or s["headRefOid"] != head:
         sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
-    ci_runs = check_urls(s, require_green(s))
+    ci_runs = check_urls(s, require_green(s, defer_dod=was_draft))
     record(base=s.get("baseRefOid"), state=s["state"], approve_only=True,
            optional_red_checks=reported_optional)
     sys.exit(0)
