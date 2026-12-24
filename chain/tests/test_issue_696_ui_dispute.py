@@ -121,6 +121,8 @@ class UIDisputeTest(unittest.TestCase):
         self.assertEqual(chain_steps.agent_ui_review(next_run, {}), "pass")
         self.assertEqual(len(self.agent_calls), 1)
         self.assertIn(DISPUTE_EVIDENCE, self.agent_calls[0])
+        prompt = (ROOT / "chain/prompts/ui-review.md").read_text(encoding="utf-8")
+        self.assertIn("{{FIXER_EVIDENCE}}", prompt)
 
 
 if __name__ == "__main__":
