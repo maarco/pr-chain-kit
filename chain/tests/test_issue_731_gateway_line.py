@@ -285,7 +285,7 @@ class Storm(unittest.TestCase):
             code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import config, github; config.configure_standalone(); "
                     "github.run(['pr', 'view', '1', '--json', 'labels'], check=True); "
                     "d = github.guard_for()._read('graphql'); print(json.dumps([d['limited'], d['kind']]))")
-            p = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "chain")], env=env, capture_output=True, text=True,
+            p = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "chain")], env=env, capture_output=True, text=True, check=False,
                                timeout=60)
             self.assertEqual((p.returncode, p.stdout.strip()), (0, '[1, "secondary"]'), p.stderr[-800:])
 
