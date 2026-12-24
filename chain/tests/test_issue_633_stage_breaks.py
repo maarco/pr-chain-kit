@@ -392,6 +392,17 @@ class StageBreakTest(unittest.TestCase):
                     pc.LEDGER.write_text("".join(json.dumps(row) + "\n" for row in rows))
                     self.assertEqual(pc.agent_run_count(733), 2)
 
+    def test_agent_ledger_row_records_its_workflow_stage(self):
+        scope = getattr(pc, "workflow_stage_scope", None)
+        if scope is None:
+            pc.ledger(stage="agent", pr=734, role="fix")
+        else:
+            with scope("land_fix"):
+                pc.ledger(stage="agent", pr=734, role="fix")
+
+        row = json.loads(pc.LEDGER.read_text())
+        self.assertEqual(row.get("workflow_stage"), "land_fix")
+
 
 if __name__ == "__main__":
     unittest.main()
