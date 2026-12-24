@@ -1,0 +1,370 @@
+"""#721: stale and finished shared claims do not permanently consume build capacity."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_capacity
+import shared_steps
+from shared_authority import (
+    GitPushRefStore,
+    ResourceIdentity,
+    ResourceKind,
+    SharedAuthority,
+)
+
+REPOSITORY = "sample/example"
+
+
+class Clock:
+    def __init__(self, value: int = 1_700_000_000_000):
+        self.value = value
+
+    def __call__(self) -> int:
+        return self.value
+
+
+class Issue721CapacityTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        subprocess.run(["git", "init", "--bare", "-q", str(root / "origin")], check=True)
+        checkout = root / "worker"
+        subprocess.run(["git", "clone", "-q", str(root / "origin"), str(checkout)], check=True)
+        self.clock = Clock()
+        self.authority = SharedAuthority(
+            GitPushRefStore(checkout),
+            heartbeat_interval_seconds=10,
+            missed_heartbeat_count=3,
+            verify_delay_seconds=0,
+            utc_ms_clock=self.clock,
+        )
+        self.open_prs: set[int] = set()
+
+    def claim(self, number: int):
+        self.open_prs.add(number)
+        return self.authority.acquire(
+            ResourceIdentity(REPOSITORY, ResourceKind.PR, number),
+            "worker-a",
+            f"run-{number}",
+        )
+
+    def reserve(self, snapshot, limit: int, *, track_open: bool = False):
+        options = {}
+        if track_open:
+            options["open_pr_numbers"] = lambda: set(self.open_prs)
+        return shared_capacity.reserve(
+            self.authority,
+            snapshot,
+            max_focus=limit,
+            max_open_prs=-1,
+            open_pr_count=lambda: set(self.open_prs),
+            **options,
+        )
+
+    def test_old_heartbeats_free_capacity_without_deleting_claims(self):
+        holders = [self.claim(number) for number in range(1, 13)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 12))
+
+        self.clock.value += 30_001
+        pickup = self.claim(99)
+        self.assertTrue(self.reserve(pickup, 12))
+        for holder in holders:
+            current = self.authority.read(holder.record.resource)
+            self.assertEqual(current.record.generation, holder.record.generation)
+
+    def test_recent_heartbeats_still_fill_capacity(self):
+        holders = [self.claim(number) for number in range(1, 13)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 12))
+
+        pickup = self.claim(99)
+        self.assertFalse(self.reserve(pickup, 12))
+
+    def test_returning_claim_is_kept_and_recounted_after_its_slot_is_reused(self):
+        holder = self.claim(1)
+        self.assertTrue(self.reserve(holder, 1))
+        self.clock.value += 30_001
+        replacement = self.claim(2)
+        self.assertTrue(self.reserve(replacement, 1))
+
+        resumed = self.authority.heartbeat(
+            holder.record.resource, holder.record.generation, holder.record.run_id
+        )
+        self.assertTrue(self.reserve(resumed, 1))
+        pickup = self.claim(3)
+        self.assertFalse(self.reserve(pickup, 1))
+        current = self.authority.read(holder.record.resource)
+        self.assertEqual(current.record.generation, holder.record.generation)
+
+    def test_multiple_returning_claims_overbook_by_at_most_one(self):
+        holders = [self.claim(number) for number in (1, 2)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 2))
+        self.clock.value += 30_001
+        replacements = [self.claim(number) for number in (3, 4)]
+        for replacement in replacements:
+            self.assertTrue(self.reserve(replacement, 2))
+
+        resumed = [
+            self.authority.heartbeat(holder.record.resource, holder.record.generation, holder.record.run_id)
+            for holder in holders
+        ]
+        results = []
+        for snapshot in resumed:
+            accepted = self.reserve(snapshot, 2)
+            results.append(accepted)
+            if not accepted:
+                self.authority.release(
+                    snapshot.record.resource,
+                    snapshot.record.generation,
+                    snapshot.record.run_id,
+                    stage="capacity-full",
+                )
+        self.assertEqual(sorted(results), [False, True])
+
+        claims = holders + replacements
+        current = [self.authority.read(claim.record.resource).record for claim in claims]
+        active = sum(record.lifecycle.value in {"claimed", "working", "transferring"} for record in current)
+        self.assertLessEqual(active, 3)
+        for claim, record in zip(claims, current):
+            self.assertEqual(record.generation, claim.record.generation)
+
+    def test_closed_pull_request_claim_ends_on_the_next_capacity_pass(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 1, track_open=True))
+        self.open_prs.remove(1)
+        next_pickup = self.claim(2)
+
+        self.assertTrue(self.reserve(next_pickup, 1, track_open=True))
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.lifecycle.value, "released")
+        reopened = self.authority.acquire(
+            current.record.resource,
+            "worker-b",
+            "run-reopened",
+            expected_oid=current.oid,
+            allow_released=True,
+        )
+        self.assertNotEqual(reopened.record.generation, current.record.generation)
+
+    def test_closed_claim_ends_on_a_lap_without_a_new_pickup(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 1, track_open=True))
+        self.open_prs.remove(1)
+
+        shared_capacity.reconcile_closed_claims(
+            self.authority, open_pr_numbers=set(self.open_prs)
+        )
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.lifecycle.value, "released")
+
+    def test_empty_lap_keeps_reopened_generation_after_close_snapshot(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        release = self.authority.release_closed_pull_request
+        reopened = []
+
+        def release_after_reopen(snapshot):
+            ended = self.authority.release(
+                closed.record.resource, closed.record.generation, closed.record.run_id
+            )
+            reopened.append(
+                self.authority.acquire(
+                    closed.record.resource,
+                    "worker-b",
+                    "run-reopened",
+                    expected_oid=ended.oid,
+                    allow_released=True,
+                )
+            )
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = release_after_reopen
+        shared_capacity.reconcile_closed_claims(
+            self.authority, open_pr_numbers=set(self.open_prs)
+        )
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.generation, reopened[0].record.generation)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+
+    def test_capacity_pass_keeps_reopened_generation_after_close_snapshot(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        next_pickup = self.claim(2)
+        release = self.authority.release_closed_pull_request
+        reopened = []
+
+        def release_after_reopen(snapshot):
+            ended = self.authority.release(
+                closed.record.resource, closed.record.generation, closed.record.run_id
+            )
+            reopened.append(
+                self.authority.acquire(
+                    closed.record.resource,
+                    "worker-b",
+                    "run-reopened",
+                    expected_oid=ended.oid,
+                    allow_released=True,
+                )
+            )
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = release_after_reopen
+        self.assertTrue(self.reserve(next_pickup, 2, track_open=True))
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.generation, reopened[0].record.generation)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+
+    def test_failed_pending_reconciliation_does_not_release_a_reopened_generation(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.authority.begin_effect(closed, "effect-1", "stage-comment", {"message": "started"})
+        self.open_prs.remove(1)
+        reopened = []
+
+        def reconcile_then_reopen(snapshot):
+            self.authority.finish_effect(snapshot, "effect-1", {"confirmed": True})
+            released = self.authority.release(
+                closed.record.resource, snapshot.record.generation, snapshot.record.run_id
+            )
+            reopened.append(
+                self.authority.acquire(
+                    closed.record.resource,
+                    "worker-b",
+                    "run-reopened",
+                    expected_oid=released.oid,
+                    allow_released=True,
+                )
+            )
+            return False
+
+        next_pickup = self.claim(2)
+        self.assertTrue(
+            shared_capacity.reserve(
+                self.authority,
+                next_pickup,
+                max_focus=2,
+                max_open_prs=-1,
+                open_pr_count=lambda: set(self.open_prs),
+                open_pr_numbers=lambda: set(self.open_prs),
+                reconcile_pending=reconcile_then_reopen,
+            )
+        )
+        final = self.authority.read(closed.record.resource)
+        self.assertEqual(final.record.generation, reopened[0].record.generation)
+        self.assertEqual(final.record.lifecycle.value, "claimed")
+        registry_ref = self.authority.store.read_ref(shared_capacity.REF)
+        registry = self.authority.store.read_json(registry_ref, shared_capacity.FILE)
+        reservation = next(
+            (
+                entry
+                for entry in registry["slots"]
+                if entry["resource"]["number"] == closed.record.resource.number
+            ),
+            None,
+        )
+        self.assertIsNotNone(reservation)
+        self.assertEqual(reservation["generation"], reopened[0].record.generation)
+
+    def test_automatic_selection_does_not_initialize_authority_without_shared_config(self):
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, STOPFILE=self.authority.store.repo_path / "STOP"),
+            external_entry="auto",
+            external_context={},
+            shared=SimpleNamespace(config={}, workflow={}, authority=None),
+            why="",
+        )
+        with (
+            patch("shared_steps._register_environment"),
+            patch("shared_steps._choose", return_value=None),
+            patch(
+                "shared_steps._authority",
+                side_effect=RuntimeError("authority is not configured"),
+            ) as authority,
+        ):
+            self.assertEqual(shared_steps.shared_select(ctx, {}), "none")
+            authority.assert_not_called()
+
+    def test_doctor_does_not_report_capacity_unavailable_without_shared_mode(self):
+        root = Path(__file__).resolve().parents[2]
+        script = """import importlib.machinery
+import importlib.util
+import os
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+root = Path.cwd()
+sys.path.insert(0, str(root / "chain" / "tests"))
+import fixture_config
+
+with tempfile.TemporaryDirectory() as temporary:
+    scratch = Path(temporary)
+    os.environ.update(
+        PR_CHAIN_CONFIG=fixture_config.path(),
+        KIT_WORK=str(scratch / "work"),
+        PR_CHAIN_WT_ROOT=str(scratch / "wt"),
+    )
+    sys.path.insert(0, str(root / "chain"))
+    loader = importlib.machinery.SourceFileLoader("doctor_capacity_test", str(root / "bin" / "pr-chain"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("doctor_capacity_test", loader))
+    loader.exec_module(module)
+    module.config.SHARED_CONFIG = None
+    module.WORK.mkdir(parents=True, exist_ok=True)
+    module.system_temp_warning = lambda: None
+    module.github_lines = lambda: []
+    module.gh_client = lambda: SimpleNamespace(prs=lambda **_kwargs: [])
+    module.pr_state_files = lambda: []
+    module.pr_leftovers = lambda _number: False
+    module.run_janitor = lambda: None
+    module.build_history = lambda: []
+    module.loop_alive = lambda: True
+    rows = module.doctor()
+    assert not any(row.get("kind") == "capacity-unavailable" for row in rows), rows
+"""
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
+        holder = self.claim(1)
+        self.assertTrue(self.reserve(holder, 1))
+        self.authority.begin_effect(
+            holder, "write-1", "stage-comment", {"message": "started"}
+        )
+        self.clock.value += 30_001
+        pickup = self.claim(2)
+
+        self.assertFalse(self.reserve(pickup, 1))
+        problem = shared_capacity.stale_worker_hold_problem(self.authority, max_focus=1)
+        self.assertIsNotNone(problem)
+        self.assertIn("pending effect", problem["what"])
+        self.assertIn("stage-comment", problem["what"])
+        self.assertEqual(
+            self.authority.read(holder.record.resource).record.pending_effect["kind"], "stage-comment"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
