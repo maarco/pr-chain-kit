@@ -271,6 +271,24 @@ class Storm(unittest.TestCase):
             first_ok = min(r["at"] for r in github.rows)
             self.assertGreaterEqual(first_ok - github.refused_at[0], 0.9)  # nobody went out during the block
 
+    def test_eight_refusals_at_once_lose_no_call(self):
+        with FakeGitHub(refuse_first=8) as github:
+            env = environment(github, gh_block_min_seconds=1, gh_block_first_seconds=1, gh_block_max_seconds=2)
+            self.assertEqual(run_loops(env, loops=3, prs=4), [0] * 36)
+            self.assertEqual(sorted(d for d in github.done if d != "read"),
+                             sorted(f"loop{i}-{n}-{w}" for i in range(3) for n in range(4) for w in ("comment", "label")))
+            self.assertEqual(len(github.refused), 8)
+
+    def test_one_refusal_is_counted_once(self):
+        with FakeGitHub(refuse_first=1) as github:
+            env = environment(github, gh_block_min_seconds=1, gh_block_first_seconds=1, gh_block_max_seconds=2)
+            code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import config, github; config.configure_standalone(); "
+                    "github.run(['pr', 'view', '1', '--json', 'labels'], check=True); "
+                    "d = github.guard_for()._read('graphql'); print(json.dumps([d['limited'], d['kind']]))")
+            p = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "chain")], env=env, capture_output=True, text=True,
+                               timeout=60)
+            self.assertEqual((p.returncode, p.stdout.strip()), (0, '[1, "secondary"]'), p.stderr[-800:])
+
 
 def api(method, path):
     return ["api", "--method", method, f"repos/o/r/{path}", *(["-f", "x=y"] if method == "POST" else [])]
