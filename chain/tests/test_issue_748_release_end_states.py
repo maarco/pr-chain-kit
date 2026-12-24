@@ -85,6 +85,17 @@ class ReleaseEndStates(unittest.TestCase):
                 saved["end_states"], saved["limits"] = TEMPLATE["end_states"], STOCK["limits"]
                 self.assertEqual([r for r in pc.doctor() if r["kind"] == "workflow-differs"], [])
 
+    def test_doctor_reports_missing_release_states_and_limits(self):
+        saved = json.loads(json.dumps(STOCK))
+        del saved["end_states"]["RECOVERY-RETRY"]
+        missing_limit = next(iter(saved["limits"]))
+        del saved["limits"][missing_limit]
+
+        differences = engine.workflow_differences(saved)
+
+        self.assertTrue(any("RECOVERY-RETRY" in item for item in differences))
+        self.assertTrue(any(f"limit {missing_limit}" in item for item in differences))
+
 
 if __name__ == "__main__":
     unittest.main()
