@@ -1738,8 +1738,8 @@ def _has_repro(ctx, issue):
     return False
 
 
-def _first_available(ctx, kind, rows, preferred_numbers=None):
-    """Return the first available row, preferring ranked rows with one of these numbers."""
+def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=False):
+    """Return the first available row, preferring ranked rows with one of these numbers or a satisfied CI wake."""
     fallback = None
     for row in rows:
         if kind == "issue" and not _has_repro(ctx, row):
@@ -1749,6 +1749,12 @@ def _first_available(ctx, kind, rows, preferred_numbers=None):
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
         if state not in ("ready", "stale"):
             continue
+        waiting_ci = bool(
+            kind == "pr"
+            and snapshot
+            and _claim_lifecycle(snapshot) == "waiting"
+            and _record_value(snapshot, "wake_condition") == "WAITING-CI"
+        )
         if snapshot and _claim_lifecycle(snapshot) == "waiting":
             if kind == "pr":
                 selected = {
@@ -1772,9 +1778,11 @@ def _first_available(ctx, kind, rows, preferred_numbers=None):
             for link in snapshot.record.linked_resources
         ):
             continue
-        if not preferred_numbers:
+        if not preferred_numbers and not prefer_waiting_ci:
             return row
-        if row["number"] in preferred_numbers:
+        if row["number"] in (preferred_numbers or ()) or (prefer_waiting_ci and waiting_ci):
+            if waiting_ci and prefer_waiting_ci:
+                ctx.shared.settled_pr_number = row["number"]
             return row
         if fallback is None:
             fallback = row
@@ -1835,6 +1843,7 @@ def _choose(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
     ctx.shared.candidate_prs = []
+    ctx.shared.settled_pr_number = None
     if entry in ("run", "land"):
         number = requested.get("requested_pr", ctx.pr)
         return (
@@ -1867,9 +1876,14 @@ def _choose(ctx):
     _rank_open_prs(ctx, prs, issues, order)
     ctx.shared.candidate_prs = prs
     settled_prs = {pr["number"] for pr in prs if _checks_finished_here(ctx, pr)}
-    selected_pr = _first_available(ctx, "pr", prs, preferred_numbers=settled_prs)
+    selected_pr = _first_available(
+        ctx, "pr", prs, preferred_numbers=settled_prs, prefer_waiting_ci=bool(issues)
+    )
     ctx.shared.candidate_pr = selected_pr
-    if selected_pr and selected_pr["number"] in settled_prs:
+    if selected_pr and (
+        selected_pr["number"] in settled_prs
+        or selected_pr["number"] == ctx.shared.settled_pr_number
+    ):
         return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
     selected_issue = None
     if not ctx.pc.NO_BUILD.exists():
@@ -2304,10 +2318,8 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
         or (
-            condition not in wakes
-            and condition != "NEEDS-PERSON"
+            condition not in (*wakes, "NEEDS-PERSON", "WAITING-CI")
             and not config_park
-            and not (condition == "WAITING-CI" and _checks_finished_here(ctx, selected.get("pr")))
         )
         or _record_value(snapshot, "pending_effect")
     ):
