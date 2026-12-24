@@ -690,7 +690,10 @@ def _commit_upgrade_request_locked(
 
 
 def _config_repo_slug(config_path: Path | None) -> str | None:
-    """Read the requesting repository from either supported user config format."""
+    """Read the effective requesting repo from the environment or supported config formats."""
+    override = os.environ.get("KIT_REPO")
+    if override and override.strip():
+        return override.strip()
     if config_path is None:
         return None
     path = Path(config_path).expanduser()
