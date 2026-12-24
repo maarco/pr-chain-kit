@@ -393,13 +393,21 @@ def _register_environment(ctx):
 
     authority = _authority(ctx)
     environment_id, _run_id = _run_identity(ctx)
+    heartbeat_config = (
+        ((ctx.shared.workflow or {}).get("parallel_services") or {}).get("heartbeat") or {}
+    )
+    heartbeat = float(heartbeat_config.get("interval_seconds", config.TUNING["environment_refresh_seconds"][0]))
+    missed = int(heartbeat_config.get("missed_before_stale", 3))
+    tuning = getattr(config.CFG, "tuning", {})
+    refresh_seconds = config.tune("environment_refresh_seconds") if "environment_refresh_seconds" in tuning else heartbeat
+    stale_after_seconds = config.tune("environment_stale_seconds") if "environment_stale_seconds" in tuning else heartbeat * missed
     register(
         authority.store,
         ctx.pc.REPO,
         environment_id,
         env_path,
-        refresh_seconds=config.tune("environment_refresh_seconds"),
-        stale_after_seconds=config.tune("environment_stale_seconds"),
+        refresh_seconds=refresh_seconds,
+        stale_after_seconds=stale_after_seconds,
         policy_sha256=checkpoint_config_version(ctx.shared.config),
     )
 
