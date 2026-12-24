@@ -133,6 +133,13 @@ def text_of(p):
     return out.strip() if getattr(p, "returncode", 1) == 0 and isinstance(out, str) else ""
 
 
+def init_path(value, label):
+    try:
+        return Path(value).expanduser()
+    except RuntimeError:
+        sys.exit(f"{label} refers to an unknown home directory: {value}")
+
+
 def gh_run(*argv, env=None):
     """One gh call through the kit's runner (the rate-limit guard); None when it cannot start."""
     import github  # chain/ is on sys.path by the time init calls this
@@ -169,7 +176,7 @@ def parse_init(args):
 def detect(opts):
     """What this machine already knows. Every value may be empty; nothing is written."""
     checkout = opts.checkout or output("git", "rev-parse", "--show-toplevel")
-    git = ("git", "-C", str(Path(checkout).expanduser())) if checkout else None
+    git = ("git", "-C", str(init_path(checkout, "--checkout"))) if checkout else None
     remote = output(*git, "remote", "get-url", "origin") if git else ""
     found = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", remote)
     slug = opts.repo or (found[1] if found else "")
@@ -228,7 +235,7 @@ def init(args):
     if opts.detect:
         print(json.dumps(detect(opts), indent=2))
         return
-    shared = (Path(opts.directory).expanduser() if opts.directory else config.user_manifest_path().parent).resolve()
+    shared = (init_path(opts.directory, "DIR") if opts.directory else config.user_manifest_path().parent).resolve()
     if shared.exists() and not dry_run:
         sys.exit(f"{shared} already exists; edit the files in it, or pass a new folder: pr-chain init DIR")
     if shared.exists() and dry_run:
@@ -287,8 +294,9 @@ def init(args):
         sys.exit("repo, checkout and both accounts are required")
     if author.casefold() == merger.casefold():
         sys.exit("the approver must be a different account: GitHub does not let an author approve their own PR")
-    if not Path(checkout).expanduser().is_absolute():
-        checkout = str(Path(checkout).absolute())
+    checkout_path = init_path(checkout, "--checkout")
+    if not checkout_path.is_absolute():
+        checkout = str(checkout_path.absolute())
     text = (KIT / "pr-chain.toml").read_text()
     def q(xs):
         return "[" + ", ".join(json.dumps(x.strip(), ensure_ascii=False) for x in xs if x.strip()) + "]"
@@ -325,10 +333,10 @@ def init(args):
                                       capture_output=True).returncode]
     if not (shutil.which("claude") or shutil.which("codex")):
         missing.append("claude or codex CLI (install an agent CLI)")
-    if not Path(checkout).expanduser().is_dir():
+    if not init_path(checkout, "--checkout").is_dir():
         clone_url = shlex.quote(f"https://github.com/{slug}.git")
         clone_path = ("~/" + shlex.quote(checkout[2:]) if checkout.startswith("~/")
-                      else shlex.quote(str(Path(checkout).expanduser())))
+                      else shlex.quote(str(init_path(checkout, "--checkout"))))
         missing.append(f"local checkout (git clone {clone_url} {clone_path})")
     print("missing: " + "; ".join(missing) if missing else "Python, GitHub CLI login, git, agent CLI, and checkout found")
     if dry_run:
