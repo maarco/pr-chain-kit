@@ -27,7 +27,9 @@ const shown = async (cache, name, reply) => {   // the message while the request
   return texts };
 (async () => {
   const cache = tab(), list = kind + ':list:open', detail = one + ':7';
-  assert.deepEqual((await shown(cache, 'loadList'))[0], 'Showing cached list while updating…', 'no known time: as before');
+  assert.deepEqual((await shown(cache, 'loadList'))[0], 'Showing cached list from today while updating…', 'unknown list time: today');
+  const missing = {load: async () => { throw Error('request failed') }};
+  assert.equal((await shown(tab(), 'loadDet', missing)).at(-1), 'Showing cached details from today · refresh failed');
 
   cache.write(list, {state: 'open', [kind]: [], age: 420});   // GitHub was read 7 minutes before the server answered
   cache.write(detail, {n: 7});
