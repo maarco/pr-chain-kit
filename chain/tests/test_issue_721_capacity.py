@@ -1,0 +1,132 @@
+"""#721: stale and finished shared claims do not permanently consume build capacity."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_capacity
+from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
+
+
+REPOSITORY = "sample/example"
+
+
+class Clock:
+    def __init__(self, value: int = 1_700_000_000_000):
+        self.value = value
+
+    def __call__(self) -> int:
+        return self.value
+
+
+class Issue721CapacityTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        subprocess.run(["git", "init", "--bare", "-q", str(root / "origin")], check=True)
+        checkout = root / "worker"
+        subprocess.run(["git", "clone", "-q", str(root / "origin"), str(checkout)], check=True)
+        self.clock = Clock()
+        self.authority = SharedAuthority(
+            GitPushRefStore(checkout),
+            heartbeat_interval_seconds=10,
+            missed_heartbeat_count=3,
+            verify_delay_seconds=0,
+            utc_ms_clock=self.clock,
+        )
+        self.open_prs: set[int] = set()
+
+    def claim(self, number: int):
+        self.open_prs.add(number)
+        return self.authority.acquire(
+            ResourceIdentity(REPOSITORY, ResourceKind.PR, number),
+            "worker-a",
+            f"run-{number}",
+        )
+
+    def reserve(self, snapshot, limit: int, *, track_open: bool = False):
+        options = {}
+        if track_open:
+            options["open_pr_numbers"] = lambda: set(self.open_prs)
+        return shared_capacity.reserve(
+            self.authority,
+            snapshot,
+            max_focus=limit,
+            max_open_prs=-1,
+            open_pr_count=lambda: set(self.open_prs),
+            **options,
+        )
+
+    def test_old_heartbeats_free_capacity_without_deleting_claims(self):
+        holders = [self.claim(number) for number in range(1, 13)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 12))
+
+        self.clock.value += 30_001
+        pickup = self.claim(99)
+        self.assertTrue(self.reserve(pickup, 12))
+        for holder in holders:
+            current = self.authority.read(holder.record.resource)
+            self.assertEqual(current.record.generation, holder.record.generation)
+
+    def test_recent_heartbeats_still_fill_capacity(self):
+        holders = [self.claim(number) for number in range(1, 13)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 12))
+
+        pickup = self.claim(99)
+        self.assertFalse(self.reserve(pickup, 12))
+
+    def test_returning_claim_is_kept_and_recounted_after_its_slot_is_reused(self):
+        holder = self.claim(1)
+        self.assertTrue(self.reserve(holder, 1))
+        self.clock.value += 30_001
+        replacement = self.claim(2)
+        self.assertTrue(self.reserve(replacement, 1))
+
+        resumed = self.authority.heartbeat(
+            holder.record.resource, holder.record.generation, holder.record.run_id
+        )
+        self.assertTrue(self.reserve(resumed, 1))
+        pickup = self.claim(3)
+        self.assertFalse(self.reserve(pickup, 1))
+        current = self.authority.read(holder.record.resource)
+        self.assertEqual(current.record.generation, holder.record.generation)
+
+    def test_closed_pull_request_claim_ends_on_the_next_capacity_pass(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 1, track_open=True))
+        self.open_prs.remove(1)
+        next_pickup = self.claim(2)
+
+        self.assertTrue(self.reserve(next_pickup, 1, track_open=True))
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.lifecycle.value, "complete")
+
+    def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
+        holder = self.claim(1)
+        self.assertTrue(self.reserve(holder, 1))
+        self.authority.begin_effect(
+            holder, "write-1", "stage-comment", {"message": "started"}
+        )
+        self.clock.value += 30_001
+        pickup = self.claim(2)
+
+        self.assertFalse(self.reserve(pickup, 1))
+        problem = shared_capacity.stale_worker_hold_problem(self.authority, max_focus=1)
+        self.assertIsNotNone(problem)
+        self.assertIn("pending effect", problem["what"])
+        self.assertIn("stage-comment", problem["what"])
+        self.assertEqual(
+            self.authority.read(holder.record.resource).record.pending_effect["kind"], "stage-comment"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
