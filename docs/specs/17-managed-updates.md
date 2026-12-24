@@ -18,13 +18,15 @@ The source archive is size-bounded and extracted into a private temporary direct
 
 All loops for an installation serialize check, stage, drain, and activation with one OS file lock (`state/update.lock`). Every running launcher resolves its script path to the selected immutable release directory before it starts; child chain commands use that same resolved tree. A pointer switch cannot change code under an active chain or loop.
 
-Each managed `pr-chain-loop` writes a heartbeat under `state/loops/<pid>.json` recording its repo slug, release, active chain count, and drain flag (dead PIDs are pruned automatically). When an upgrade is requested — either automatically by a loop when `[updates] enabled = true` for a non-breaking release, from the board's **OK, Drain & Upgrade** dialog, or via `pr-chain updates upgrade` — `state/upgrade-request.json` is written with `state = "draining"`.
+Each managed `pr-chain-loop` writes a heartbeat under `state/loops/<pid>.json` recording its repo slug, release, active chain count, and drain flag (dead PIDs are pruned automatically). When an upgrade is requested — either automatically by a loop when `[updates] enabled = true` for a non-breaking release, from the board's **OK, Drain & Upgrade** dialog, or via `pr-chain updates upgrade` — `state/upgrade-request.json` is written with `state = "draining"` and the requesting repo slug.
 
 While `draining` is active:
-- Every loop sharing the managed root stops launching new PR runs, issue builds, or `resume` passes and only reaps in-flight chains.
+- Loops for the requesting repo stop launching new PR runs and issue builds. Loops for other repos sharing the managed root continue their normal work.
+- The requesting repo's `resume` pass keeps running so approved PRs can land during the drain.
 - The operator may cancel the drain before activation begins (`POST /api/updates/cancel` or `pr-chain updates cancel`).
-- Once every live loop sharing the root reaches `active_chains == 0` (or immediately when no loops are running), `complete_upgrade_if_drained()` re-probes the config against the staged release, atomically replaces `current`, runs post-activation validation (rolling back on error), and marks the request `done`.
+- Once every live loop for the requesting repo reaches `active_chains == 0` (or immediately when that repo has no active loops), `complete_upgrade_if_drained()` re-probes the config against the staged release, atomically replaces `current`, runs post-activation validation (rolling back on error), and marks the request `done`.
 - Idle loops `os.execv` themselves onto the new `current` release. Managed `pr-chain-board` processes watch `current` in the background, cleanly close their listening socket once the new version is active, and `os.execv` onto the new release with the same port arguments.
+- The board drain banner identifies the requesting repo's active-chain count and elapsed drain time.
 
 Old release directories are retained for manual rollback and are never garbage-collected automatically.
 
@@ -51,4 +53,4 @@ Manual recovery: run `pr-chain updates status`; if needed, select a retained `<r
 
 ## Validation coverage
 
-Isolated fixtures cover initial managed installation, default-off behavior, check-only staging, no release, successful non-breaking drain-and-upgrade, multi-loop active-chain tracking and dead-PID pruning, drain cancellation, breaking-change detection (manifest, multi-hop, major bump, and staged `config.py` probe), comment-preserving TOML diff preview and backup-backed migration, failed release verification and rollback, network failure, interrupted pointer replacement, simultaneous updater processes, board `/api/updates*` same-origin endpoints and restart hooks, and `<dialog>` / banner UI behavior. No production service or installation is modified by the feature tests.
+Isolated fixtures cover initial managed installation, default-off behavior, check-only staging, no release, successful non-breaking drain-and-upgrade, repo-scoped multi-loop drain tracking and dead-PID pruning, resume during a drain, drain cancellation, breaking-change detection (manifest, multi-hop, major bump, and staged `config.py` probe), comment-preserving TOML diff preview and backup-backed migration, failed release verification and rollback, network failure, interrupted pointer replacement, simultaneous updater processes, board `/api/updates*` same-origin endpoints and restart hooks, and `<dialog>` / banner UI behavior. No production service or installation is modified by the feature tests.

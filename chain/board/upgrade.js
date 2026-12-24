@@ -127,9 +127,21 @@
     }
     if (st === 'draining') {
       const n = Number(d.active_chains || 0);
-      const countTxt = n === 1 ? '1 active chain remaining' : `${n} active chains remaining`;
+      const request = d.upgrade_request || {};
+      const repoSlug = typeof request.repo_slug === 'string' ? request.repo_slug : '';
+      const loops = (Array.isArray(d.loops) ? d.loops : []).filter(loop =>
+        !repoSlug || String(loop.slug || '').toLowerCase() === repoSlug.toLowerCase());
+      const waiting = loops.map(loop => {
+        const count = Math.max(0, Number(loop.active_chains || 0));
+        return `${loop.slug || repoSlug || 'loop'} (${count} active chain${count === 1 ? '' : 's'})`;
+      });
+      const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - Number(request.requested_at || Date.now() / 1000)));
+      const minutes = Math.floor(elapsed / 60);
+      const elapsedTxt = minutes ? `${minutes} min elapsed` : 'less than 1 min elapsed';
+      const detail = waiting.length ? `Waiting on ${waiting.join(', ')}`
+        : `Waiting on ${repoSlug || 'managed loops'} (${n} active chain${n === 1 ? '' : 's'})`;
       banner.className = 'show warn';
-      banner.innerHTML = `<div class="ub-txt"><span class="ub-tag">Draining</span><span>Upgrade to ${esc(ver)} queued</span><span class="ub-sub">${esc(countTxt)}</span></div>`
+      banner.innerHTML = `<div class="ub-txt"><span class="ub-tag">Draining</span><span>Upgrade to ${esc(ver)} queued</span><span class="ub-sub">${esc(detail)} · ${esc(elapsedTxt)}</span></div>`
         + `<div class="ub-act"><button type="button" id="ub-cancel">Cancel Drain</button></div>`;
       const cbtn = banner.querySelector('#ub-cancel');
       if (cbtn) cbtn.addEventListener('click', () => cancelDrain());
@@ -207,7 +219,7 @@
         + `<p class="ud-sub">${esc(cur)} → ${esc(ver)}${d.summary ? ` · ${esc(d.summary)}` : ''}</p></div>`
         + `<button type="button" id="ud-close" aria-label="Close">Close</button></div>`
         + `<div class="ud-body">`
-        + `<p class="ud-note">Existing configuration will stay intact. Active chains will finish draining before the upgrade activates and restarts the loop and board.</p>`
+        + `<p class="ud-note">Existing configuration will stay intact. This repository's active chains will finish before the upgrade restarts the loop and board. Approved PRs can still land while the upgrade waits.</p>`
         + (notes.length ? `<div class="ud-sec"><h2>Release Notes</h2><ul class="ud-list">${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : '')
         + (features.length ? `<div class="ud-sec"><h2>New Optional Features</h2>${features.map(f => `<div class="ud-item"><div class="ud-it">${esc(f.title)}</div><div class="ud-id">${esc(f.description || '')}</div>${f.key ? `<div class="ud-meta">${esc(f.key)} (default: ${esc(JSON.stringify(f.default))})</div>` : ''}</div>`).join('')}</div>` : '')
         + (submitError ? `<div class="ud-errbox">${esc(submitError)}</div>` : '')

@@ -351,10 +351,11 @@ def main():
                     if (config.updates_enabled() and st_now.get("status") == "available"
                             and not st_now.get("breaking") and st_now.get("staged_version")):
                         UPDATE_MODULE.request_upgrade(
-                            UPDATE_ROOT, st_now["staged_version"], requested_by="auto", config_path=config.CFG_PATH
+                            UPDATE_ROOT, st_now["staged_version"], requested_by="auto", config_path=config.CFG_PATH,
+                            repo_slug=CONF.slug,
                         )
                         say(f"auto-update requested drain for {st_now['staged_version']}")
-                    draining = UPDATE_MODULE.is_draining(UPDATE_ROOT)
+                    draining = UPDATE_MODULE.is_draining(UPDATE_ROOT, repo_slug=CONF.slug)
                 except (OSError, ValueError, RuntimeError) as exc:
                     say(f"release update check failed safely: {exc}")
             for pr in [n for n, v in running.items() if v[0].poll() is not None]:
@@ -389,16 +390,17 @@ def main():
                         say(f"draining for upgrade to {draining.get('target_version')} ({active_now} active chain(s) here)")
                         last_drain_note = note
                     if active_now == 0:
-                        done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=config.CFG_PATH)
+                        done = UPDATE_MODULE.complete_upgrade_if_drained(
+                            UPDATE_ROOT, config_path=config.CFG_PATH, repo_slug=CONF.slug
+                        )
                         if done and done.get("state") == "done":
                             say(f"upgrade activated: {done.get('installed_version')}")
                         elif done and done.get("state") == "failed":
                             say(f"upgrade activation failed: {done.get('error')}")
                     _reexec_if_selected(idle=active_now == 0)
-                    nap(5)
-                    continue
-                last_drain_note = ""
-                _reexec_if_selected(idle=active_now == 0)
+                else:
+                    last_drain_note = ""
+                    _reexec_if_selected(idle=active_now == 0)
             if STOP.exists():
                 break
             until = start_pause()
@@ -418,6 +420,9 @@ def main():
                     p, pos = launched
                     running[free_resume] = [p, log, pos]
                     last_resume = time.time()
+            if draining is not None:
+                nap(5)
+                continue
             # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
             # available slot so its configured ordering applies before any PR is started, including at threads=1.
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.

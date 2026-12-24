@@ -566,10 +566,11 @@ Even when `[updates] enabled = false`, managed loops and boards still perform ch
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
 Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactive and pruned during managed update checks.
 
-- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain across all
-  loops sharing the managed installation, waits until in-flight chains finish (`active_chains == 0`), activates and
-  validates the release (rolling back automatically on validation failure), and restarts both loops and boards onto the
-  new version while keeping existing `pr-chain.toml` intact. When `[updates] enabled = false`, the board shows an
+- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain for
+  its repository, waits until that repository's in-flight chains finish (`active_chains == 0`), activates and validates
+  the release (rolling back automatically on validation failure), and restarts idle loops and boards onto the new version
+  while keeping existing `pr-chain.toml` intact. Other repositories sharing the installation keep running, and `resume`
+  continues landing approved PRs while a drain waits. When `[updates] enabled = false`, the board shows an
   **Update Available** banner with an **OK, Drain & Upgrade** confirmation modal (and `/config` provides an **Updates**
   card to check on demand or toggle auto-updates).
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release
