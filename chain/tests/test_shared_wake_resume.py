@@ -378,6 +378,7 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.ctx.external_entry = "resume"
         self.ctx.pr = PR
         self.ctx.info = dict(self.info)
+        self.ctx.counts = {"rounds": 4}  # what the run before the approval used up
         self.ctx.shared = SimpleNamespace(
             pr_snapshot=parked,
             verified=True,
@@ -403,6 +404,7 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.assertEqual(route, "pr")
         self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), "new_pr")
         self.assertEqual(self.ctx.head, NEW_HEAD)
+        self.assertEqual(self.ctx.counts, {})  # new code gets its own rounds (#804)
         self.assertIn("restarting review on the current head", self.ctx.why)
 
     def test_resume_intake_keeps_human_gate_parked_on_same_head(self):
