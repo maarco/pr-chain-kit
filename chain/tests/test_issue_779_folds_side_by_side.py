@@ -1,5 +1,5 @@
 """A long fold of one PR does not hold up the fold of another; two folds of the same PR still take turns (#779)."""
-import fixture_config  # noqa: E402,I001
+import fixture_config
 import concurrent.futures
 import importlib.machinery
 import importlib.util
