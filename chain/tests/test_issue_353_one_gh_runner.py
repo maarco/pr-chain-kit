@@ -91,6 +91,7 @@ def selftest():
     assert gh_starts('subprocess.run(["ghost", "x"])') == []
     assert gh_starts('sh("gh", "pr", "view")') == [(1, [])]  # a helper that takes the command first (bin/pr-chain)
     assert gh_starts('shutil.which("gh") or "gh"') == []
+    assert WRAPPER_CALLS.get("chain/shared_steps.py") == 'ctx.pc.sh(\n            "gh"'
 
 
 def scan():
