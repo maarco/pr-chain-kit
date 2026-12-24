@@ -28,9 +28,10 @@ def reserve(
 ):
     """Atomically place the verified owner in the finite-capacity set.
 
-    Both GitHub callbacks must perform uncached reads. Open claim generations
-    remain registered while their old heartbeats stop counting against capacity,
-    so a returning owner can be counted again. Closed PR claims are released.
+    ``open_pr_count`` performs an uncached read; ``open_pr_numbers`` does too
+    when supplied. Open claim generations remain registered while their old
+    heartbeats stop counting against capacity, so a returning owner can be counted again.
+    Closed PR claims are released.
     """
     owner = snapshot.record
     is_issue = owner.resource.kind == ResourceKind.ISSUE
@@ -182,7 +183,7 @@ def _reserve(
 
 
 def stale_worker_hold_problem(authority, *, max_focus):
-    """Explain when stale pending effects are the only claims filling focus capacity."""
+    """Report stale pending effects that hold capacity and whether they fill all focus slots."""
     if max_focus == -1 or max_focus == inf or max_focus < 1:
         return None
     ref = authority.store.read_ref(REF)

@@ -1213,7 +1213,7 @@ class SharedAuthority:
         """Release a PR claim after an uncached GitHub read confirmed it is closed."""
         resource = snapshot.record.resource
         if resource.kind != ResourceKind.PR:
-            raise ValueError("only pull-request claims can be completed as closed")
+            raise ValueError("only pull-request claims can be released after closure")
         operation_id = _new_id()
         current = self.read(resource)
         for _ in range(self._max_state_retries):
