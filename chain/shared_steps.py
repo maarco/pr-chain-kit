@@ -3853,8 +3853,8 @@ def finish(ctx, status, end):
                 if over:
                     owner.authority.release(owner.resource, owner.generation, owner.run_id, stage=ctx.node)
                 _deactivate(ctx)
-                _note_place(ctx, owner, place_log.STILL_HELD,
-                            "the run ended but its saved progress could not be confirmed")
+                event = place_log.GAVE_BACK if over else place_log.STILL_HELD
+                _note_place(ctx, owner, event, "the run ended but its saved progress could not be confirmed")
                 return "RECOVERY-RETRY"
             # Stop heartbeats/checkpoints before establishing the final
             # provider-update watermark. A checkpoint projection can itself
