@@ -63,6 +63,7 @@ def issue(number, *labels, assignee=None):
 def stands_for_gh(gh, **values):
     """`gh` as the gh program, an own state folder, and these [tuning] values."""
     stock, folder, setting = dict(gh_line.SETTINGS), os.environ["PR_CHAIN_STATE_DIR"], gh_line.setting
+    values = {"gh_wait_max_seconds": 3600, **values}
     os.environ["PR_CHAIN_STATE_DIR"] = tempfile.mkdtemp(prefix="gh731-state-", dir=HOME)
     gh_line.SETTINGS.update({name: (value, *stock.get(name, (0, 0, 0, "", ""))[1:]) for name, value in values.items()})
     gh_line.setting = lambda name: gh_line.SETTINGS[name][0]
