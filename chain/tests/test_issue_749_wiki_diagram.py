@@ -31,6 +31,15 @@ def test_every_model_role_is_on_a_card():
     roles = set(models.get("role_models", models))
     shown = set(re.findall(r"\brole:'(\w+)'", STEPS)) | {r for m in re.findall(r"\balso:\[([^\]]*)\]", STEPS) for r in re.findall(r"'(\w+)'", m)}
     assert not roles - shown, f"model roles that no Wiki card names: {sorted(roles - shown)}"
+    owners = {}
+    for card, body in CARDS.items():
+        assigned = re.findall(r"\brole:'(\w+)'", body)
+        for group in re.findall(r"\balso:\[([^\]]*)\]", body):
+            assigned.extend(re.findall(r"'(\w+)'", group))
+        for role in assigned:
+            owners.setdefault(role, []).append(card)
+    incorrect = {role: owners.get(role, []) for role in roles if len(owners.get(role, [])) != 1}
+    assert not incorrect, f"model roles must appear on exactly one Wiki card: {incorrect}"
 
 
 def test_each_card_links_to_its_program_rows():
