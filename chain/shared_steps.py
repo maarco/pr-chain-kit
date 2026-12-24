@@ -1346,7 +1346,11 @@ def _person_park(ctx, number, snapshot):
             ours = end.get("stage") == "end"
         else:
             generation = _record_value(snapshot, "generation")
-            ours = bool(generation) and end.get("generation") == generation
+            # A capacity reservation can claim a new generation without doing work or replacing the prior park.
+            ours = (
+                _record_value(snapshot, "stage") == "capacity-full"
+                or (bool(generation) and end.get("generation") == generation)
+            )
         return (str(end.get("why") or ""), end["at"]) if ours and end.get("status") == "NEEDS-PERSON" else None
     if lifecycle != "waiting":
         return None
@@ -1813,6 +1817,19 @@ def preview_prs(pc):
         reason = None
         if not _pr_is_candidate(ctx, row):
             reason = "excluded by PR eligibility or saved workflow state"
+            number = row.get("number")
+            label = getattr(pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
+            if (
+                isinstance(row.get("labels"), list)
+                and label in _label_names(row)
+            ):
+                try:
+                    state_path = pc.state_path(number) if type(number) is int else None
+                    state = json.loads(state_path.read_text()) if state_path and state_path.exists() else {}
+                except (OSError, ValueError):
+                    state = {}
+                if state.get("status") == "NEEDS-PERSON":
+                    reason = f"{label} label is still applied"
         else:
             state, snap, _ = _read_candidate_claim(ctx, "pr", row["number"])
             if snap and state not in ("ready", "stale"):
@@ -3124,6 +3141,18 @@ def shared_pr_reconcile(ctx, args):
     return shared_reconcile(ctx, args)
 
 
+def _saved_issue_reason(ctx, number, status):
+    """Why `build_issue` stopped, as it saved it. finish() writes ctx.why over that reason, and a retry reads it."""
+    work = getattr(ctx.pc, "WORK", None)
+    if work is None:
+        return ""
+    try:
+        state = json.loads((Path(work) / "issues" / str(number) / "STATE.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    return str(state.get("why") or "") if state.get("status") == status else ""
+
+
 def shared_build(ctx, args):
     owner = ctx.shared.owner
     if not ctx.shared.verified or owner is None or owner.kind != "issue":
@@ -3148,7 +3177,8 @@ def shared_build(ctx, args):
         return "closed"
     if result == "BUILD-ERROR":
         ctx.shared.build_error_retry_at = int(time.time()) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
-        ctx.why = "issue review or builder could not start; retry after the cooldown"
+        ctx.why = (_saved_issue_reason(ctx, owner.number, result)
+                   or "issue review or builder could not start; retry after the cooldown")
         return "build_error"
     if isinstance(result, dict) and type(result.get("wait_pr")) is int:
         ctx.shared.preflight_wait_pr = result["wait_pr"]
@@ -3175,7 +3205,7 @@ def shared_build(ctx, args):
         }
         ctx.shared.pr_number = number
         return "pr_opened"
-    ctx.why = str(result or "issue builder did not open a PR")
+    ctx.why = _saved_issue_reason(ctx, owner.number, result) or str(result or "issue builder did not open a PR")
     return "failed"
 
 
