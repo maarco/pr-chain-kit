@@ -297,9 +297,9 @@ class ChangedValuesReachTheCode(unittest.TestCase):
               patch.object(pc, "needs_main", return_value=True),
               patch.object(pc, "sh", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")),
               patch.object(pc, "pr_info", return_value=info), patch.object(pc, "ledger"),
-              patch.object(pc.time, "sleep", waits.append), patch.object(pc, "DRY", False)):
-            with self.assertRaises(RuntimeError) as raised:
-                pc.fold(1, info)
+              patch.object(pc.time, "sleep", waits.append), patch.object(pc, "DRY", False),
+              self.assertRaises(RuntimeError) as raised):
+            pc.fold(1, info)
         self.assertEqual(waits, [5, 1])
         self.assertIn("within 6 s", str(raised.exception))
 
