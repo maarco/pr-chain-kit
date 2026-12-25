@@ -14,9 +14,9 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import shared_config
-import shared_publisher
-import shared_steps
+import shared_config  # noqa: E402
+import shared_publisher  # noqa: E402
+import shared_steps  # noqa: E402
 
 REPO = "fixture/example"
 OWNERS = {
@@ -93,6 +93,42 @@ class StackedBaseMerged(unittest.TestCase):
         self.assertTrue(shared_steps._retarget_stacked(self.ctx, 8, row(8, "feature-merged")))
         self.pc.sh.assert_called_once_with("gh", "pr", "edit", "8", "-R", self.pc.REPO, "--base", "main")
         self.assertIn("#7", self.pc.log.call_args.args[0])
+
+    def test_batch_landed_base_wakes_its_stacked_dependent(self):
+        head = "b" * 40
+        saved = {"status": "BATCH-READY", "head": head, "gate_head": head}
+        owner = {"number": 7, "state": "MERGED", "baseRefName": "main"}
+        dependent = row(8, "feature-batched", state="OPEN")
+        planned, started = [], []
+
+        def plan(_batch, live, ready, skip, stacked, _rows, _chains):
+            planned.append((live, ready, set(skip), set(stacked)))
+
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(self.pc, "BATCH", Path(scratch) / "batch.json"),
+            patch.object(self.pc, "STOPFILE", Path(scratch) / "STOP"),
+            patch.object(self.pc, "SHARED_BATCH_VERIFIED", None),
+            patch.object(self.pc, "batch_ready", return_value={8: saved}),
+            patch.object(self.pc, "pr_info", return_value=dependent),
+            patch.object(self.pc, "branch_head", return_value=head),
+            patch.object(self.pc, "base_branch_prs", return_value=[owner]),
+            patch.object(self.pc, "batch_plan", side_effect=plan),
+            patch.object(self.pc, "_shared_batch_finish_claims"),
+            patch.object(self.pc, "drop_shared_owner"),
+            patch.object(
+                self.pc,
+                "run_chain",
+                side_effect=lambda number, _args, **kwargs: started.append((number, kwargs)) or "CHAINED",
+            ),
+        ):
+            self.pc._batch_step_body(SimpleNamespace())
+
+        self.assertEqual(len(planned), 1)
+        self.assertIn(8, planned[0][2], "the resumed dependent must stay out of a new batch")
+        self.assertEqual([number for number, _kwargs in started], [8])
+        self.assertEqual(started[0][1]["entry"], "resume")
+        self.assertEqual(started[0][1]["context"], {"resume_candidates": [(8, saved)]})
 
     def test_a_waiting_base_is_not_moved(self):
         for base in ("feature-open", "feature-closed", "feature-nobody"):
