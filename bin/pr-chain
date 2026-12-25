@@ -5870,6 +5870,7 @@ def shared_resume_all(a, workers=None):
     # a parked continuation that exists only in remote refs.
     claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
     dry_stale = set()  # a dry run writes nothing, so a stale local BATCH-READY it cannot replace is not resumed
+    confirmed_resume_numbers = set()
     try:
         from types import SimpleNamespace
 
@@ -5881,6 +5882,7 @@ def shared_resume_all(a, workers=None):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
+            confirmed_resume_numbers.add(number)
             if state.get("status") == "BATCH-READY":
                 claimed_ready.add(number)
             else:
@@ -5938,13 +5940,15 @@ def shared_resume_all(a, workers=None):
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
-            note_not_tried(number, "the STOP file is present")
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, "the STOP file is present")
             return None
         slot = None
         try:
             slot = acquire_resume_worker_slot(worker_limit)
             if slot is None or STOPFILE.exists():
-                note_not_tried(number, "the STOP file is present" if STOPFILE.exists() else "all resume workers are busy")
+                if number in confirmed_resume_numbers:
+                    note_not_tried(number, "the STOP file is present" if STOPFILE.exists() else "all resume workers are busy")
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
@@ -5997,7 +6001,8 @@ def shared_resume_all(a, workers=None):
     candidates = sorted(by_number.items())
     if count is not None:
         for number, _state in candidates[count:]:
-            note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
