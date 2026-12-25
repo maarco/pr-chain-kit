@@ -3488,16 +3488,19 @@ def shared_release_issue(ctx, args):
         or not ctx.shared.verified
     ):
         ctx.why = "issue claim release refused before verified PR handoff"
+        if owner is not None and owner.kind == "issue":
+            place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
         return "error"
     pr_owner = ctx.shared.pr_snapshot
-    authority = _authority(ctx)
     try:
+        authority = _authority(ctx)
         if not authority.verify(
             pr_owner.record.resource,
             _generation(pr_owner),
             _record_value(pr_owner, "run_id"),
         ):
             ctx.why = "PR ownership changed before issue release"
+            place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
             return "error"
         completed = authority.complete_handoff(
             owner.resource,
@@ -3510,10 +3513,15 @@ def shared_release_issue(ctx, args):
                 or f"handoff:{owner.generation}:{ctx.shared.pr_number}"
             ),
         )
+    except Exception as exc:  # noqa: BLE001 -- handoff failure leaves the issue claim held
+        ctx.why = f"issue claim release after handoff failed: {str(exc)[:160]}"
+        place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
+        return "error"
+    place_log.note(ctx.pc, "issue", owner.number, place_log.GAVE_BACK,
+                   f"the work continues on PR #{ctx.shared.pr_number}")
+    try:
         _deactivate(ctx)
         ctx.shared.issue_owner = None
-        place_log.note(ctx.pc, "issue", owner.number, place_log.GAVE_BACK,
-                       f"the work continues on PR #{ctx.shared.pr_number}")
         verified_pr = (
             completed.pull_request
             if hasattr(completed, "pull_request")
@@ -3530,8 +3538,7 @@ def shared_release_issue(ctx, args):
         }
         return "released"
     except Exception as exc:  # noqa: BLE001 -- release and receipt verification use remote authority transports
-        ctx.why = f"issue claim release after handoff failed: {str(exc)[:160]}"
-        place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
+        ctx.why = f"issue claim released but PR activation after handoff failed: {str(exc)[:160]}"
         return "error"
 
 
