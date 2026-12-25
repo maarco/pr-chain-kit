@@ -158,12 +158,15 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
             if current.record.pending_effect:
                 authority.finish_effect(current, "heartbeat:2", {"url": "comment"})
 
+        real_monotonic = shared_steps.time.monotonic
         with patch.object(shared_steps, "_verify_final_pr_head", return_value=({}, head)), \
                 patch.object(shared_steps, "_checkpoint_workflow_state", return_value={"head": head}), \
                 patch.object(shared_steps, "_read_remote_checkpoint", side_effect=remote_checkpoint), \
                 patch.object(shared_steps, "_publish_checkpoint_from_worktree", side_effect=publish), \
-                patch.object(shared_steps.time, "sleep", side_effect=finish_on_poll), \
+                patch.object(shared_steps, "time") as time_mock, \
                 patch.object(shared_checkpoint, "OWNERSHIP_WAIT", 1):
+            time_mock.monotonic.side_effect = real_monotonic
+            time_mock.sleep.side_effect = finish_on_poll
             result = shared_steps._final_parked_checkpoint(ctx, owner)
 
         self.assertEqual(result.status, "confirmed", getattr(result, "detail", None))
