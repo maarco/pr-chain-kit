@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -346,6 +349,111 @@ with tempfile.TemporaryDirectory() as temporary:
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_empty_automatic_lap_releases_a_closed_claim(self):
+        closed = self.claim(31)
+        self.assertTrue(self.reserve(closed, 2))
+        self.open_prs.remove(31)
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, STOPFILE=self.authority.store.repo_path / "STOP"),
+            external_entry="auto",
+            external_context={},
+            shared=SimpleNamespace(config={"github": {}}, open_pr_numbers=set(), owner=None),
+            why="",
+        )
+        with (
+            patch("shared_steps._register_environment"),
+            patch("shared_steps._choose", return_value=None),
+            patch("shared_steps._authority", return_value=self.authority),
+            patch("shared_steps._read_only_observer", return_value=True),
+        ):
+            self.assertEqual(shared_steps.shared_select(ctx, {}), "none")
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.lifecycle.value, "released")
+
+    def test_closed_cleanup_keeps_automatic_selection_alive_if_effect_starts(self):
+        closed = self.claim(32)
+        self.assertTrue(self.reserve(closed, 2))
+        self.open_prs.remove(32)
+        release = self.authority.release_closed_pull_request
+
+        def start_effect_before_release(snapshot):
+            self.authority.begin_effect(
+                snapshot, "write-32", "stage-comment", {"message": "started"}
+            )
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = start_effect_before_release
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, STOPFILE=self.authority.store.repo_path / "STOP"),
+            external_entry="auto",
+            external_context={},
+            shared=SimpleNamespace(config={"github": {}}, open_pr_numbers=set(), owner=None),
+            why="",
+        )
+        with (
+            patch("shared_steps._register_environment"),
+            patch("shared_steps._choose", return_value=None),
+            patch("shared_steps._authority", return_value=self.authority),
+            patch("shared_steps._read_only_observer", return_value=True),
+        ):
+            self.assertEqual(shared_steps.shared_select(ctx, {}), "none")
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.pending_effect["kind"], "stage-comment")
+
+    def test_doctor_reports_when_every_focus_slot_has_a_stale_pending_effect(self):
+        holder = self.claim(33)
+        self.assertTrue(self.reserve(holder, 1))
+        self.authority.begin_effect(
+            holder, "write-33", "stage-comment", {"message": "started"}
+        )
+        self.clock.value += 30_001
+        fixture_loader = importlib.machinery.SourceFileLoader(
+            "issue721_fixture_config", str(Path(__file__).with_name("fixture_config.py"))
+        )
+        fixture_spec = importlib.util.spec_from_loader(fixture_loader.name, fixture_loader)
+        fixture_config = importlib.util.module_from_spec(fixture_spec)
+        fixture_loader.exec_module(fixture_config)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            with patch.dict(
+                os.environ,
+                {
+                    "PR_CHAIN_CONFIG": fixture_config.path(),
+                    "KIT_WORK": str(scratch / "work"),
+                    "PR_CHAIN_WT_ROOT": str(scratch / "wt"),
+                },
+            ):
+                doctor_loader = importlib.machinery.SourceFileLoader(
+                    "issue721_doctor_test", str(Path(__file__).resolve().parents[2] / "bin" / "pr-chain")
+                )
+                doctor_spec = importlib.util.spec_from_loader(doctor_loader.name, doctor_loader)
+                module = importlib.util.module_from_spec(doctor_spec)
+                doctor_loader.exec_module(module)
+
+            work = scratch / "work"
+            work.mkdir(parents=True, exist_ok=True)
+            module.WORK = work
+            module.DOCTOR = work / "doctor.json"
+            module.LIM = {"prs_at_once": 1}
+            module.system_temp_warning = lambda: None
+            module.github_lines = lambda: []
+            module.gh_client = lambda: SimpleNamespace(prs=lambda **_kwargs: [])
+            module.pr_state_files = lambda: []
+            module.pr_leftovers = lambda _number: False
+            module.run_janitor = lambda: None
+            module.build_history = lambda: []
+            module.loop_alive = lambda: True
+            with (
+                patch.object(module.config, "SHARED_CONFIG", {"github": {}}),
+                patch.object(SharedAuthority, "from_config", return_value=self.authority),
+            ):
+                rows = module.doctor()
+
+        held = next(row for row in rows if row.get("kind") == "capacity-held")
+        self.assertIn("All 1 focus slots", held["what"])
+        self.assertIn("stage-comment", held["what"])
 
     def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
         holder = self.claim(1)
