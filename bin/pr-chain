@@ -3673,6 +3673,92 @@ def foreign_platform_ci_failures(bad):
     return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found))
 
 
+def lost_runner_ci_failures(bad):
+    """Names of failed jobs only when every underlying failed job has GitHub's lost-runner annotation."""
+    if DRY or not bad:
+        return []
+    runs = {}
+    failures = []
+    real_failures = ("failure", "timed_out", "cancelled", "action_required", "startup_failure")
+    marker = "self-hosted runner lost communication with the server"
+    for check in bad:
+        match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or "")
+        if not match:
+            return []
+        run_id, job_id = match.groups()
+        if run_id not in runs:
+            jobs, page, total = [], 1, None
+            while True:
+                suffix = "?per_page=100" if page == 1 else f"?per_page=100&page={page}"
+                try:
+                    payload = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs{suffix}")
+                except (RuntimeError, OSError, ValueError, TypeError):
+                    return []
+                if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+                    return []
+                page_jobs = payload["jobs"]
+                jobs.extend(page_jobs)
+                if type(payload.get("total_count")) is int:
+                    total = payload["total_count"]
+                if not page_jobs or len(page_jobs) < 100:
+                    break
+                page += 1
+            if total is not None and len(jobs) < total:
+                return []
+            runs[run_id] = jobs
+        jobs = runs[run_id]
+        if job_id:
+            selected = [job for job in jobs if str(job.get("id", job.get("databaseId"))) == job_id]
+            if len(selected) != 1:
+                return []
+        else:
+            selected = []
+            for job in jobs:
+                conclusion = str(job.get("conclusion") or "").casefold()
+                if conclusion not in real_failures:
+                    continue
+                failed_steps = [str(step.get("name") or "").strip().casefold() for step in job.get("steps") or []
+                                if str(step.get("conclusion") or "").casefold() == "failure"]
+                aggregate = (str(job.get("name") or "").casefold() == "ci/tests" and bool(failed_steps)
+                             and all(step in {"fail unless every required test job passed", "require ci jobs to pass"}
+                                     for step in failed_steps))
+                if not aggregate:
+                    selected.append(job)
+        if not selected:
+            return []
+        for job in selected:
+            if str(job.get("conclusion") or "").casefold() not in real_failures:
+                return []
+            check_run = re.search(r"/check-runs/(\d+)(?:/|$)", job.get("check_run_url") or "")
+            if not check_run:
+                return []
+            annotated = False
+            page = 1
+            while True:
+                suffix = "?per_page=100" if page == 1 else f"?per_page=100&page={page}"
+                try:
+                    annotations = gh_json(
+                        "api", f"repos/{REPO}/check-runs/{check_run.group(1)}/annotations{suffix}"
+                    )
+                except (RuntimeError, OSError, ValueError, TypeError):
+                    return []
+                if not isinstance(annotations, list):
+                    return []
+                annotated = any(
+                    marker in " ".join(str(annotation.get(key) or "") for key in ("title", "message")).casefold()
+                    for annotation in annotations if isinstance(annotation, dict)
+                )
+                if annotated or not annotations or len(annotations) < 100:
+                    break
+                page += 1
+            if not annotated:
+                return []
+            name = str(job.get("name") or check.get("name") or "CI job")
+            platform = _runner_platform(job)
+            failures.append(f"{name} ({platform})" if platform else name)
+    return list(dict.fromkeys(failures))
+
+
 def foreign_ci_hold(pr, head, bad, foreign):
     """Hold unreadable foreign failures or failures still red after a foreign CI fix."""
     state = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
@@ -3694,8 +3780,7 @@ def foreign_ci_hold(pr, head, bad, foreign):
 
 
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
-    """The fixer said a red check is flaky (does not reproduce, not in the PR's diff): rerun the failed jobs once per head and
-    wait for the result. False when this head was already rerun or nothing could be rerun, so the chain ends NEEDS-HUMAN."""
+    """Rerun failed jobs once per head and wait for the result. False when this head was already rerun or nothing could be rerun."""
     cur = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
     done = cur.get("ci_reruns") or {}
     if DRY or done.get(head):
@@ -3703,7 +3788,7 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     runs = sorted({m.group(1) for c in bad if (m := re.search(r"/runs/(\d+)/", c.get("detailsUrl") or ""))})
     ok = [r for r in runs if sh("gh", "run", "rerun", r, "-R", REPO, "--failed").returncode == 0]
     set_state(pr, ci_reruns={**done, head: len(ok)})
-    ledger(pr=pr, stage="ci-rerun", head=head, runs=ok)
+    ledger(pr=pr, stage="ci-rerun", head=head, runs=ok, why=why)
     if not ok:
         return False
     log(f"#{pr} {why}; reran failed jobs of run(s) {', '.join(ok)}; waiting")
@@ -6696,7 +6781,8 @@ def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
         failed_steps = [str(step.get("name") or "").strip().casefold() for step in steps
                         if str(step.get("conclusion") or "").casefold() == "failure"]
         aggregate = (name.casefold() == "ci/tests" and conclusion in real_failures and bool(failed_steps)
-                     and all(step == "fail unless every required test job passed" for step in failed_steps))
+                     and all(step in {"fail unless every required test job passed", "require ci jobs to pass"}
+                             for step in failed_steps))
         if aggregate:
             aggregate_failed = True
             continue

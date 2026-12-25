@@ -145,6 +145,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
    When a required Actions check is red, the fixer receives failure lines and error annotations from failed jobs
    in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line.
+   If every failed required job carries GitHub's self-hosted runner lost communication annotation, the chain reruns
+   the failed jobs once for that head and waits. A second lost-runner failure parks the PR with that reason; a readable
+   test failure after the retry keeps the existing fixer route.
 
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
