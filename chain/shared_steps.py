@@ -3499,6 +3499,7 @@ def shared_release_issue(ctx, args):
         return "released"
     except Exception as exc:  # noqa: BLE001 -- release and receipt verification use remote authority transports
         ctx.why = f"issue claim release after handoff failed: {str(exc)[:160]}"
+        place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
         return "error"
 
 
