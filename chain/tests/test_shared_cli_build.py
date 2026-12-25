@@ -395,8 +395,6 @@ class SharedBuildCLI(unittest.TestCase):
             settings["paths"].update(work=str(work), lane_root=str(root / "lanes"), worktree_root=str(root / "wt"))
             settings["tools"]["gh"] = str(gh)
             settings["accounts"].update(authors=["fixture"], trusted=["fixture"])
-            # The fake GitHub has no limits, so no call waits for its turn: the time limits below only catch a hang.
-            settings["tuning"] = json.loads((ROOT / "chain/tests/test-settings.json").read_text())["tuning"]
             write("settings", settings)
             workflow = read("workflow")
             workflow["ownership_verification"]["wait_seconds"] = 0
