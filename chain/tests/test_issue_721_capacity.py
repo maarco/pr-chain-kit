@@ -22,6 +22,7 @@ import shared_steps
 from shared_authority import (
     ClaimLifecycle,
     GitPushRefStore,
+    LostOwnership,
     ResourceIdentity,
     ResourceKind,
     SharedAuthority,
@@ -96,6 +97,18 @@ class Issue721CapacityTests(unittest.TestCase):
 
         pickup = self.claim(99)
         self.assertFalse(self.reserve(pickup, 12))
+
+    def test_released_owner_loses_capacity_without_name_error(self):
+        snapshot = self.claim(1)
+        self.authority.release(
+            snapshot.record.resource,
+            snapshot.record.generation,
+            snapshot.record.run_id,
+            stage="released-before-reserve",
+        )
+
+        with self.assertRaises(LostOwnership):
+            self.reserve(snapshot, 1)
 
     def test_returning_claim_is_kept_and_recounted_after_its_slot_is_reused(self):
         holder = self.claim(1)
