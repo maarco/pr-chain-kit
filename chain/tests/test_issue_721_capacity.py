@@ -300,6 +300,41 @@ class Issue721CapacityTests(unittest.TestCase):
         current = self.authority.read(closed.record.resource)
         self.assertEqual(current.record.lifecycle.value, "released")
 
+    def test_empty_lap_keeps_claim_when_pull_request_reopens_before_release(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        release = self.authority.release_closed_pull_request
+
+        def reopen_before_release(snapshot):
+            self.open_prs.add(1)
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = reopen_before_release
+        shared_capacity.reconcile_closed_claims(
+            self.authority, open_pr_numbers=lambda: set(self.open_prs)
+        )
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+
+    def test_capacity_pass_keeps_claim_when_pull_request_reopens_before_release(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        pickup = self.claim(2)
+        release = self.authority.release_closed_pull_request
+
+        def reopen_before_release(snapshot):
+            self.open_prs.add(1)
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = reopen_before_release
+        self.assertTrue(self.reserve(pickup, 2, track_open=True))
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+
     def test_empty_lap_keeps_reopened_generation_after_close_snapshot(self):
         closed = self.claim(1)
         self.assertTrue(self.reserve(closed, 2, track_open=True))
