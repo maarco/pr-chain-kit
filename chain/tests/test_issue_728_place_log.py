@@ -46,11 +46,11 @@ class Case(unittest.TestCase):
         path = self.work / "places.log"
         return path.read_text().splitlines() if path.exists() else []
 
-    def seed_waiting_place(self, number):
+    def seed_waiting_place(self, number, why="waiting for CI checks"):
         path = self.work / "places-state.json"
         path.write_text(
             f'{{"last":{{"PR #{number}":["parked and keeps its place","waiting for CI checks"]}},'
-            f'"held":{{"PR #{number}":"waiting for CI checks"}},"limit":2}}'
+            f'"held":{{"PR #{number}":"{why}"}},"limit":2}}'
         )
 
 
@@ -148,53 +148,42 @@ class RetryPassTests(Case):
         self.assertIn("PR #77 | not tried by the retry pass", line)
         self.assertIn("manually excluded", line)
 
-    def test_b_closed_waiting_ci_pr_gives_back_its_place(self):
+    def closed_during_resume(self, state="CLOSED"):
+        """A resume pass that finds the parked PR #12 closed. Reading the shared claim only to log is a failure."""
         pc = load_pc_module()
-        state = self.work / "prs" / "12" / "STATE.json"
-        state.parent.mkdir(parents=True)
-        state.write_text('{"status": "WAITING-CI"}')
-        self.seed_waiting_place(12)
+        path = self.work / "prs" / "12" / "STATE.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"status": "WAITING-CI"}')
         shared = pc.chain_engine.shared_steps
-        read_calls = []
-        snapshot = NS(record=NS(lifecycle=ClaimLifecycle.WAITING, wake_condition="status:WAITING-CI",
-                                pending_effect=None, generation="g12", run_id="run-12"))
-        authority = NS(read=lambda resource: read_calls.append(resource) or snapshot)
+        reads = []
         with patch.object(pc, "WORK", self.work), patch.object(pc, "DRY", False), \
                 patch.object(pc.CFG, "land_mode", "pr"), \
-                patch.object(pc, "pr_info", return_value={"state": "CLOSED"}), \
-                patch.object(pc, "die", return_value="CLOSED") as die, \
-                patch.object(shared, "init"), patch.object(shared, "_authority", return_value=authority), \
-                patch.object(shared, "_resource", return_value="resource"), \
+                patch.object(pc, "pr_info", return_value={"state": state}), \
+                patch.object(pc, "die", return_value=state) as die, \
+                patch.object(shared, "init"), \
+                patch.object(shared, "_authority", return_value=NS(read=reads.append)), \
                 patch.object(shared, "_open_prs", return_value=[]):
-            pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
-        lines = self.lines()
-        self.assertTrue(any("PR #12 | gave its place back" in line for line in lines), lines)
-        self.assertTrue(any("PR is CLOSED" in line for line in lines), lines)
-        self.assertEqual(read_calls, ["resource"])
-        die.assert_called_once_with(12, "CLOSED", "PR is CLOSED")
+            results = pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
+        die.assert_called_once_with(12, state, f"PR is {state}")
+        self.assertEqual((results, reads), ([(12, state)], []))
+        return self.lines()
 
-    def test_f_closed_waiting_ci_active_claim_preserves_local_state(self):
-        pc = load_pc_module()
-        state = self.work / "prs" / "12" / "STATE.json"
-        state.parent.mkdir(parents=True)
-        state.write_text('{"status": "WAITING-CI"}')
+    def test_b_closed_waiting_ci_pr_gives_back_its_place(self):
         self.seed_waiting_place(12)
-        shared = pc.chain_engine.shared_steps
-        active = NS(record=NS(lifecycle=ClaimLifecycle.WORKING, wake_condition="status:WAITING-CI",
-                              pending_effect=None, generation="g12", run_id="run-12"))
-        read_calls = []
-        authority = NS(read=lambda resource: read_calls.append(resource) or active)
-        with patch.object(pc, "WORK", self.work), patch.object(pc, "DRY", False), \
-                patch.object(pc.CFG, "land_mode", "pr"), \
-                patch.object(pc, "pr_info", return_value={"state": "CLOSED"}), \
-                patch.object(pc, "die") as die, \
-                patch.object(shared, "init"), patch.object(shared, "_authority", return_value=authority), \
-                patch.object(shared, "_resource", return_value="resource"), \
-                patch.object(shared, "_open_prs", return_value=[]):
-            pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
-        die.assert_not_called()
-        self.assertEqual(read_calls, ["resource"])
-        self.assertFalse(any("PR #12 | gave its place back" in line for line in self.lines()))
+        (line,) = self.closed_during_resume()
+        self.assertIn("PR #12 | gave its place back | PR is CLOSED | places 0 of 2", line)
+
+    def test_b_merged_waiting_ci_pr_gives_back_its_place(self):
+        self.seed_waiting_place(12)
+        (line,) = self.closed_during_resume("MERGED")
+        self.assertIn("PR #12 | gave its place back | PR is MERGED | places 0 of 2", line)
+
+    def test_f_closed_pr_that_a_run_works_on_says_nothing(self):
+        self.seed_waiting_place(12, "being worked on")
+        self.assertEqual(self.closed_during_resume(), [])
+
+    def test_f_closed_pr_without_a_known_place_says_nothing(self):
+        self.assertEqual(self.closed_during_resume(), [])
 
     def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
         pc = self.pc(
