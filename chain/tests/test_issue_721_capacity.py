@@ -321,6 +321,30 @@ class Issue721CapacityTests(unittest.TestCase):
         self.assertEqual(release_attempted, [True])
         self.assertEqual(current.record.lifecycle.value, "claimed")
 
+    def test_empty_lap_keeps_claim_when_pr_reopens_before_release_cas(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        store = self.authority.store
+        real_cas = store.compare_and_swap
+        reopened = False
+
+        def reopen_before_cas(changes):
+            nonlocal reopened
+            if not reopened and closed.record.resource.ref in changes:
+                self.open_prs.add(1)
+                reopened = True
+            return real_cas(changes)
+
+        store.compare_and_swap = reopen_before_cas
+        shared_capacity.reconcile_closed_claims(
+            self.authority, open_pr_numbers=lambda: set(self.open_prs)
+        )
+
+        current = self.authority.read(closed.record.resource)
+        self.assertTrue(reopened)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+
     def test_capacity_pass_keeps_claim_when_pull_request_reopens_before_release(self):
         closed = self.claim(1)
         self.assertTrue(self.reserve(closed, 2, track_open=True))
