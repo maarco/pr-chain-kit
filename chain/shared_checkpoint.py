@@ -1680,9 +1680,8 @@ def _authority_has_checkpoint(
     return _snapshot_confirms(current, ref, snapshot)
 
 
-# Seconds a run waits for its own heartbeat: for the next try after a failed call (30 s later) and for GitHub's answer to it, or
-# for a comment that the heartbeat is still writing when the run ends.
-OWNERSHIP_WAIT = 90.0
+# Seconds a run waits for its next ownership heartbeat or its own in-flight comment before reconciliation.
+OWNERSHIP_WAIT = 60.0
 
 
 class WorkerSupervisor:

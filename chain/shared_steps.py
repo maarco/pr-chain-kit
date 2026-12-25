@@ -730,10 +730,18 @@ def _final_parked_checkpoint(ctx, owner):
         import shared_checkpoint
 
         if owner.supervisor is not None:
-            owner.supervisor.assert_owned()
-            stop = getattr(owner.supervisor, "stop", None)
+            supervisor = owner.supervisor
+            if getattr(supervisor, "stopped", False) or getattr(supervisor, "ownership_lost", False):
+                raise SharedStepError("shared ownership is not currently verified")
+            verified = getattr(supervisor, "ownership_verified", None)
+            thread = getattr(supervisor, "_thread", None)
+            if verified is False and (thread is None or not thread.is_alive()):
+                raise SharedStepError("shared ownership is not currently verified")
+            stop = getattr(supervisor, "stop", None)
             if callable(stop):
                 stop(timeout=0)
+            else:
+                supervisor.assert_owned()
         info, head = _verify_final_pr_head(ctx, owner)
         ctx.info = info
         workflow_head = _checkpoint_workflow_state(ctx).get("head")
