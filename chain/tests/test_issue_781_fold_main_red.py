@@ -156,12 +156,14 @@ with open({str(slot_dir / "slot-1.lock")!r}, "a+") as slot:
         time.sleep(0.01)
 """])
         results = []
+        output_path = self.tmp / "fold-output"
         only_after_release = "sys.exit(7 if os.path.exists(os.environ['HOLDER_RELEASE']) else 8)"
 
         def run_fold():
             with mock.patch.dict(os.environ, PATH=f"{wrapper}:{os.environ['PATH']}"):
                 results.append(self.fold({"tests/test_a.py": script("main", only_after_release)},
-                                         {"tests/test_a.py": script("feature", "sys.exit(7)")}, timeout=HANG))
+                                         {"tests/test_a.py": script("feature", "sys.exit(7)")}, timeout=HANG,
+                                         output_path=output_path))
 
         fold_thread = threading.Thread(target=run_fold)
 
@@ -173,7 +175,7 @@ with open({str(slot_dir / "slot-1.lock")!r}, "a+") as slot:
         self.addCleanup(cleanup)
         fold_thread.start()
         waiting, deadline = "python-suite: waiting for host check slot(s) 1/1", time.monotonic() + HANG
-        while not (self.out.exists() and waiting in self.out.read_text()):
+        while not (output_path.exists() and waiting in output_path.read_text()):
             self.assertTrue(fold_thread.is_alive(), f"the fold ended without waiting for the slot: {results}")
             self.assertLess(time.monotonic(), deadline, "the fold neither waited for the slot nor ended")
             time.sleep(0.01)
