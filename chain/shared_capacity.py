@@ -243,7 +243,7 @@ def _reserve(
         overflow = registry.get("overflow_owner")
         overflow_key = None
         if overflow is not None:
-            if not isinstance(overflow, dict) or type(overflow.get("generation")) is not int:
+            if not isinstance(overflow, dict) or "resource" not in overflow or "generation" not in overflow:
                 raise ValueError("invalid repository capacity overflow owner")
             overflow_resource = ResourceIdentity.from_dict(overflow["resource"])
             overflow_key = (overflow_resource.ref, overflow["generation"])
