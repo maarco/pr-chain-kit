@@ -28,9 +28,10 @@ def reserve(
 ):
     """Atomically place the verified owner in the finite-capacity set.
 
-    ``open_pr_count`` performs an uncached read; ``open_pr_numbers`` does too
-    when supplied. Open claim generations remain registered while their old
-    heartbeats stop counting against capacity, so a returning owner can be counted again.
+    ``open_pr_count`` performs an uncached read; a callable ``open_pr_numbers``
+    is re-read before any closed-claim release. Open claim generations remain
+    registered while their old heartbeats stop counting against capacity, so a
+    returning owner can be counted again.
     Closed PR claims are released.
     """
     owner = snapshot.record
@@ -41,6 +42,8 @@ def reserve(
     max_open_prs = inf if max_open_prs == -1 else max_open_prs
     if max_focus == inf and (not is_issue or max_open_prs == inf):
         return True
+    if callable(open_pr_numbers):
+        authority._open_pr_numbers_provider = open_pr_numbers
     return _reserve(
         authority,
         snapshot,
@@ -59,8 +62,14 @@ def _heartbeat_is_stale(authority, record):
 
 
 def reconcile_closed_claims(authority, *, open_pr_numbers, reconcile_pending=None):
-    """Release closed PR claims from the reservation registry, even when no pickup is ready."""
-    open_numbers = open_pr_numbers() if callable(open_pr_numbers) else open_pr_numbers
+    """Release closed PR claims only after a live open-number read, even without a pickup."""
+    open_pr_numbers_reader = (
+        open_pr_numbers
+        if callable(open_pr_numbers)
+        else getattr(authority, "_open_pr_numbers_provider", None)
+    )
+    authority._open_pr_numbers_provider = None
+    open_numbers = open_pr_numbers_reader() if callable(open_pr_numbers_reader) else open_pr_numbers
     before = authority.store.read_ref(REF)
     if before is None:
         return 0
@@ -88,10 +97,12 @@ def reconcile_closed_claims(authority, *, open_pr_numbers, reconcile_pending=Non
             continue
         if current.record.lifecycle in (ClaimLifecycle.COMPLETE, ClaimLifecycle.RELEASED):
             continue
-        if not callable(open_pr_numbers):
+        if not callable(open_pr_numbers_reader):
             continue
         try:
-            authority.release_closed_pull_request(replace(current, open_pr_numbers=open_pr_numbers))
+            authority.release_closed_pull_request(
+                replace(current, open_pr_numbers=open_pr_numbers_reader)
+            )
         except ClaimConflict:
             continue
         released += 1

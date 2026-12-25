@@ -822,6 +822,7 @@ class SharedAuthority:
         self._utc_ms_clock = utc_ms_clock
         self._sleep = sleeper
         self._max_state_retries = max(1, int(max_state_retries))
+        self._open_pr_numbers_provider: Callable[[], set[int]] | None = None
         self._observations: dict[ResourceIdentity, StaleObservation] = {}
         self._lock = threading.RLock()
         self._observation_store = observation_store or (
