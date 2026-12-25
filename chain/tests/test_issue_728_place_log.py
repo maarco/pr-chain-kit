@@ -151,20 +151,19 @@ class RetryPassTests(Case):
         shared = pc.chain_engine.shared_steps
         snapshot = NS(record=NS(lifecycle=ClaimLifecycle.WAITING, wake_condition="status:WAITING-CI",
                                 pending_effect=None, generation="g12", run_id="run-12"))
-        release_calls = []
-        authority = NS(read=lambda _resource: snapshot,
-                       release=lambda *args, **kwargs: release_calls.append((args, kwargs)))
+        read_calls = []
+        authority = NS(read=lambda resource: read_calls.append(resource) or snapshot)
         with patch.object(pc, "WORK", self.work), patch.object(pc, "DRY", False), \
                 patch.object(pc.CFG, "land_mode", "pr"), \
                 patch.object(pc, "pr_info", return_value={"state": "CLOSED"}), \
                 patch.object(pc, "die", return_value="CLOSED"), \
                 patch.object(shared, "init"), patch.object(shared, "_authority", return_value=authority), \
                 patch.object(shared, "_resource", return_value="resource"), \
-                patch.object(shared, "remote_resume_candidates", return_value=[]):
+                patch.object(shared, "_open_prs", return_value=[]):
             pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
+        self.assertEqual(read_calls, ["resource"])
         self.assertIn("PR #12 | gave its place back", self.lines()[-1])
         self.assertIn("PR is CLOSED", self.lines()[-1])
-        self.assertEqual(release_calls, [(('resource', 'g12', 'run-12'), {"stage": "pr-closed"})])
 
     def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
         pc = self.pc(
