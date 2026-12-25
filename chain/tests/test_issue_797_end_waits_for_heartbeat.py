@@ -1,0 +1,139 @@
+"""The end of a run waits for its own heartbeat instead of losing its approval to it (#797)."""
+
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_checkpoint  # noqa: E402
+import shared_steps  # noqa: E402
+from shared_checkpoint import OwnershipLost, WorkerSupervisor  # noqa: E402
+from test_shared_checkpoint import make_finish_context, make_pr_claim_fixture  # noqa: E402
+
+WAITS = {"group": "waiting", "means": "waits"}
+
+
+def waits(seconds):
+    return patch.object(shared_checkpoint, "OWNERSHIP_WAIT", seconds, create=True)
+
+
+class OneFailedHeartbeatTest(unittest.TestCase):
+    def supervisor(self, heartbeat, *, background=True):
+        made = WorkerSupervisor(heartbeat=heartbeat, heartbeat_interval=0.02, heartbeat_retry_interval=0.02, poll_interval=0.005)
+        self.addCleanup(made.stop)
+        return made.start(background=background)
+
+    def test_the_next_heartbeat_answers(self):
+        answers, asked = iter([TimeoutError("no answer from the host")]), threading.Event()
+
+        def heartbeat():
+            failure = next(answers, None)
+            if failure:
+                raise failure
+            asked.wait(5)  # the second one is still under way when the run asks
+            return True
+
+        made = self.supervisor(heartbeat)
+        self.assertFalse(made.ownership_verified)
+        threading.Timer(0.05, asked.set).start()
+        made.assert_owned()
+        self.assertTrue(made.ownership_verified)
+
+    def test_a_lost_claim_is_refused_at_once(self):
+        answers = iter([True])
+        made = self.supervisor(lambda: next(answers, False))
+        made._thread.join(5)
+        with waits(60), self.assertRaises(OwnershipLost):
+            made.assert_owned()
+
+    def test_no_answer_in_time_is_refused(self):
+        def heartbeat():
+            raise TimeoutError("no answer from the host")
+
+        made = self.supervisor(heartbeat)
+        with waits(0.1), self.assertRaises(OwnershipLost):
+            made.assert_owned()
+
+    def test_nothing_to_wait_for_without_a_heartbeat_thread(self):
+        def heartbeat():
+            raise TimeoutError("no answer from the host")
+
+        made = self.supervisor(heartbeat, background=False)
+        with waits(60), self.assertRaises(OwnershipLost):
+            made.assert_owned()
+
+
+class OpenWriteAtTheEndTest(unittest.TestCase):
+    """The run ends BATCH-READY while its own heartbeat writes a comment."""
+
+    def end(self, *, wait, reads_until_done=None, settles=False, run_id="run-a"):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root, self.logs, self.reads, self.settled = Path(folder.name), [], 0, 0
+        _, repo, resource, head, _, policy, _, authority, info = make_pr_claim_fixture(root / "remote", 797)
+        ctx, _ = make_finish_context(root / "host", repo, authority, resource, policy, info, head, "run-a", {"head": head})
+        ctx.pc.log, ctx.pc.RETRYABLE = self.logs.append, ("RECOVERY-RETRY",)
+        ctx.head = ctx.first_head = head
+        real_read, real_verify = authority.read, shared_steps._verify_final_pr_head
+
+        def finish_write():
+            current = real_read(resource)
+            if current.record.pending_effect:
+                authority.finish_effect(current, "heartbeat:6", {"url": "comment"})
+
+        def read(target):
+            if self.begun:
+                self.reads += 1
+                if self.reads == reads_until_done:
+                    finish_write()
+            return real_read(target)
+
+        def verify(*args, **more):  # the heartbeat starts its comment just before the last step reads the claim
+            if not self.begun:
+                authority.begin_effect(real_read(resource), "heartbeat:6", "github-comment", {})
+                self.begun = True
+            return real_verify(*args, **more)
+
+        def settle(_ctx, _snapshot):
+            self.settled += 1
+            if settles:
+                finish_write()
+            return settles
+
+        self.begun = False
+        with patch.object(shared_steps, "_visibility", lambda *_args, **_more: None), \
+                patch.object(shared_steps, "_reconcile_pending_effect", settle), \
+                waits(wait), \
+                patch.object(authority, "read", read), patch.object(shared_steps, "_verify_final_pr_head", verify):
+            shared_steps._publish_checkpoint_from_worktree(ctx, ctx.shared.owner, repo)
+            ended = shared_steps.finish(ctx, "BATCH-READY", WAITS)
+        claim = real_read(resource).record
+        return ended, claim.lifecycle.value, claim.wake_condition
+
+    def test_a_write_that_finishes_soon(self):
+        self.assertEqual(self.end(wait=60, reads_until_done=3), ("BATCH-READY", "waiting", "status:BATCH-READY"), self.logs)
+        self.assertEqual(self.settled, 0)
+
+    def test_a_write_that_stays_open_is_settled(self):
+        self.assertEqual(self.end(wait=0, settles=True), ("BATCH-READY", "waiting", "status:BATCH-READY"), self.logs)
+        self.assertEqual(self.settled, 1)
+
+    def test_a_write_that_cannot_be_settled_keeps_the_claim(self):
+        ended, lifecycle, _ = self.end(wait=0)
+        self.assertEqual((ended, lifecycle), ("RECOVERY-RETRY", "working"))
+        self.assertIn("leaving the claim recoverable: claim is missing or has an unresolved provider effect", "\n".join(self.logs))
+
+    def test_the_write_of_another_run_is_left_alone(self):
+        claim = SimpleNamespace(record=SimpleNamespace(generation="g", run_id="run-b", pending_effect={"kind": "github-comment"}))
+        owner = SimpleNamespace(authority=SimpleNamespace(read=lambda _resource: claim), resource=None, generation="g", run_id="run-a")
+        with patch.object(shared_steps, "_reconcile_pending_effect", side_effect=AssertionError("settled another run's write")), \
+                patch.object(shared_steps.time, "sleep", side_effect=AssertionError("waited for another run's write")):
+            self.assertFalse(shared_steps._own_write_is_finished(None, owner, 60))
+
+
+if __name__ == "__main__":
+    unittest.main()
