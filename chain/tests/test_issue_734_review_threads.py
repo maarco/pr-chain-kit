@@ -26,6 +26,7 @@ loader = importlib.machinery.SourceFileLoader("prchain_issue_734", str(ROOT / "b
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue_734", loader))
 loader.exec_module(pc)
 original_sh = pc.sh
+original_land = pc.land
 original_reply = getattr(pc, "reply_review_thread", None)
 original_resolve = getattr(pc, "resolve_review_thread", None)
 
@@ -458,7 +459,7 @@ def test_person_reply_during_approve_only_stays_out_of_batch_ready():
                 pc, DRY=False, WORK=work, pr_info=lambda _pr: info,
                 conversation_resolution_required=lambda _branch: True,
                 review_threads=lambda _pr: copy.deepcopy(threads), branch_head=lambda _info: "a" * 40,
-                sh=helper, ledger=lambda **_kwargs: None, current_shared_owner=lambda: None,
+                land=original_land, sh=helper, ledger=lambda **_kwargs: None, current_shared_owner=lambda: None,
                 batch_pr_reason=lambda _pr: False, fix=fix, reply_review_thread=reply,
                 resolve_review_thread=lambda *_args, **_kwargs: resolved.append(True),
                 set_state=lambda *_args, **_kwargs: state_updates.append(_kwargs), log=lambda _message: None,
