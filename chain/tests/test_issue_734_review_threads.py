@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 from pathlib import Path
 from unittest.mock import patch
@@ -500,6 +501,58 @@ def test_late_batch_thread_refusal_is_reported_after_helper():
     assert all(value in result for value in ("unresolved review comment", "PR #900", "src.py:9", "@reviewer")), result
 
 
+def test_concurrent_gates_post_only_one_marker_reply():
+    thread = {"id": "PRRT_parallel", "isResolved": False, "path": "src.py", "line": 3,
+              "originalLine": 3, "comments": {"nodes": [{"id": "bot-1", "body": "review",
+              "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    work = Path(tempfile.mkdtemp(prefix="parallel-gate-", dir=SCRATCH))
+    report = work / "prs" / "1" / "rparallel-fix" / "fix-report.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("Review thread reply 1: Addressed in the existing code.\nFIXED\n")
+    snapshot_barrier = threading.Barrier(2)
+    snapshot_count = threading.local()
+    state_lock = threading.Lock()
+
+    def snapshot(_pr):
+        count = getattr(snapshot_count, "calls", 0) + 1
+        snapshot_count.calls = count
+        with state_lock:
+            copied = [copy.deepcopy(thread)] if not thread["isResolved"] else []
+        if count == 2:
+            snapshot_barrier.wait(timeout=5)
+        return copied
+
+    def reply(_pr, _thread_id, body):
+        with state_lock:
+            thread["comments"]["nodes"].append({
+                "id": f"reply-{len(thread['comments']['nodes'])}", "body": body,
+                "author": {"login": "chain[bot]", "__typename": "Bot"},
+            })
+        return True
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work,
+        pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda _info: "a" * 40,
+        conversation_resolution_required=lambda _branch: True,
+        review_threads=snapshot,
+        fix=lambda *_args: ("b" * 40, "pushed"),
+        reply_review_thread=reply,
+        resolve_review_thread=lambda *_args, **_kwargs: True,
+    ):
+        results = []
+        callers = [threading.Thread(target=lambda: results.append(pc.review_thread_gate(1, "fix", "parallel")))
+                   for _ in range(2)]
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join(timeout=8)
+        assert not any(caller.is_alive() for caller in callers), "parallel gate calls did not finish"
+
+    replies = [comment for comment in thread["comments"]["nodes"] if "<!-- pr-chain-review-thread:" in comment["body"]]
+    assert len(replies) == 1, f"expected one idempotent reply, found {len(replies)}; gate states={[r['state'] for r in results]}"
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -512,3 +565,4 @@ if __name__ == "__main__":
     test_dry_run_skips_review_thread_processing()
     test_person_reply_during_approve_only_stays_out_of_batch_ready()
     test_late_batch_thread_refusal_is_reported_after_helper()
+    test_concurrent_gates_post_only_one_marker_reply()
