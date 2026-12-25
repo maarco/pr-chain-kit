@@ -22,6 +22,20 @@ class SandboxTestsInCI(unittest.TestCase):
         self.assertIn("test_sandbox_profiles", needs)
         self.assertEqual([name for name in needs if not re.search(rf"\b{name}\b", job)], [])
 
+    def test_shared_build_cases_run_in_separate_processes(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"\n  recovery:\n(.*?)\n  \w[\w-]*:\n", workflow, re.DOTALL).group(1)
+        cases = (
+            "test_crashed_builder_resumes_on_another_controller_and_opens_one_draft",
+            "test_failed_preflight_parks_shared_retry_without_building",
+            "test_preflight_closes_resolved_issue_before_starting_builder",
+            "test_registry_outage_and_cli_restart_reset_stale_observation_interval",
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertIn(case, job)
+        self.assertIn('"chain/tests/$file.py" -v -k "$test_name"', job)
+
 
 if __name__ == "__main__":
     unittest.main()
