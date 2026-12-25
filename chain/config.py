@@ -231,7 +231,10 @@ class Cfg:
         self.import_guard = repo.get("import_guard", "")            # module whose import must resolve inside a worktree
         self.src_globs = tuple(repo.get("src_globs", ("packages/*/src", "src")))
         self.rules_doc = repo.get("rules_doc", "CONTRIBUTING.md")   # the repo rules every agent skims
-        self.run_prefix = list(repo.get("run_prefix", []))           # merge-check command prefix, {wt} = worktree; empty = python
+        run_prefix = repo.get("run_prefix", [])
+        if not isinstance(run_prefix, list) or any(not isinstance(arg, str) for arg in run_prefix):
+            raise SystemExit("settings [repo] run_prefix must be an array of strings")
+        self.run_prefix = list(run_prefix)           # merge-check command prefix, {wt} = worktree; empty = python
         self.checkout = Path(env.get("KIT_CHECKOUT") or _p(repo.get("checkout") or ("~/dev/repo" if standalone else str(UNSET)), near, fallback))
         self.python = Path(env.get("KIT_PYTHON") or _p(repo.get("python") or str(self.checkout / ".venv/bin/python"), near, fallback))
 
