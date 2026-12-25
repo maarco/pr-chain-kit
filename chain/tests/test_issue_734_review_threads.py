@@ -129,7 +129,7 @@ def test_all_bot_comments_are_paginated_before_resolution():
     pc.gh_json = api
     pc.fix = fix
     pc.reply_review_thread = lambda *_args: True
-    pc.resolve_review_thread = lambda _pr, thread_id: resolved.append(thread_id)
+    pc.resolve_review_thread = lambda _pr, thread_id, **_kwargs: resolved.append(thread_id)
     context = types.SimpleNamespace(
         pc=pc,
         pr=1,
@@ -665,6 +665,86 @@ def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
     assert result["state"] == "clear" and thread["isResolved"]
 
 
+def test_bot_comment_arriving_during_reply_is_reprocessed_before_resolve():
+    thread = {"id": "PRRT_bot_during_reply", "isResolved": False, "path": "src.py", "line": 3,
+              "originalLine": 3, "comments": {"nodes": [{
+                  "id": "bot-original", "body": "Original review",
+                  "author": {"login": "scanner[bot]", "__typename": "Bot"},
+              }]}}
+    work = SCRATCH / "bot-during-reply-work"
+    report = work / "prs" / "1" / "rbot-reply-fix" / "fix-report.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("Review thread reply 1: The original comment is covered.\nFIXED\n")
+    posted, resolved = [], []
+
+    def reply(_pr, _thread_id, body):
+        posted.append(body)
+        thread["comments"]["nodes"].extend([
+            {"id": "chain-reply", "body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}},
+            {"id": "bot-new-followup", "body": "Follow-up arrived during the reply",
+             "author": {"login": "scanner[bot]", "__typename": "Bot"}},
+        ])
+        return True
+
+    def resolve(_pr, thread_id, **_kwargs):
+        resolved.append(thread_id)
+        thread["isResolved"] = True
+        return True
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work,
+        pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda _info: "a" * 40,
+        conversation_resolution_required=lambda _branch: True,
+        review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
+        fix=lambda *_args: (None, "fixer made no commit"),
+        reply_review_thread=reply,
+        resolve_review_thread=resolve,
+    ):
+        result = pc.review_thread_gate(1, "fix", "bot-reply")
+
+    assert len(posted) == 1 and not resolved and result["state"] == "changed" and not thread["isResolved"], (
+        f"new bot comment was not reprocessed: replies={len(posted)} resolves={resolved} state={result['state']}"
+    )
+
+
+def test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hold():
+    thread = {"id": "PRRT_bot_before_resolve", "isResolved": False, "path": "src.py", "line": 3,
+              "originalLine": 3, "comments": {"nodes": [{
+                  "id": "bot-original", "body": "Original review",
+                  "author": {"login": "scanner[bot]", "__typename": "Bot"},
+              }]}}
+    work = SCRATCH / "bot-before-resolve-work"
+    report = work / "prs" / "1" / "rbot-resolve-fix" / "fix-report.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("Review thread reply 1: The original comment is covered.\nFIXED\n")
+    resolved = []
+
+    def resolve(_pr, thread_id, **_kwargs):
+        thread["comments"]["nodes"].append({
+            "id": "bot-new-followup", "body": "Follow-up arrived before resolve",
+            "author": {"login": "scanner[bot]", "__typename": "Bot"},
+        })
+        resolved.append(thread_id)
+        return False
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work,
+        pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda _info: "a" * 40,
+        conversation_resolution_required=lambda _branch: True,
+        review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
+        fix=lambda *_args: (None, "fixer made no commit"),
+        reply_review_thread=lambda _pr, _thread_id, _body: True,
+        resolve_review_thread=resolve,
+    ):
+        result = pc.review_thread_gate(1, "fix", "bot-resolve")
+
+    assert resolved == [thread["id"]] and result["state"] == "changed", (
+        f"new bot comment during resolve was treated as a person hold: resolves={resolved} state={result['state']}"
+    )
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -680,3 +760,5 @@ if __name__ == "__main__":
     test_concurrent_gates_post_only_one_marker_reply()
     test_concurrent_gates_with_distinct_work_roots_post_only_one_reply()
     test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply()
+    test_bot_comment_arriving_during_reply_is_reprocessed_before_resolve()
+    test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hold()

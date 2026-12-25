@@ -711,7 +711,7 @@ with section("issue 734: bot comment arrives on a green open batch"):
 
     pc.fix = fix_member
     pc.reply_review_thread = lambda pr, thread_id, body: replies.append((pr, thread_id, body))
-    pc.resolve_review_thread = lambda pr, thread_id: resolved.append((pr, thread_id))
+    pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolved.append((pr, thread_id))
     pc.batch_step(ARGS)
     check("issue 734: comment file and line identify member #1",
           (fixed, replies[0][:2] if replies else None, resolved), ([1], (900, "PRRT_bot"), [(900, "PRRT_bot")]))
@@ -740,7 +740,7 @@ with section("issue 734: a person-authored batch thread stays unresolved"):
 
     pc.fix = answer_member
     pc.reply_review_thread = lambda pr, thread_id, body: replies.append((pr, thread_id, body))
-    pc.resolve_review_thread = lambda pr, thread_id: resolved.append((pr, thread_id))
+    pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolved.append((pr, thread_id))
     pc.batch_step(ARGS)
     reasons = closes(w)
     check("issue 734: a human comment gets a reply but is never resolved",
@@ -799,7 +799,7 @@ with section("issue 734: retry after a thread reply does not duplicate it"):
         replies.append(body)
         thread["comments"]["nodes"].append({"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}})
 
-    def resolve_retry(pr, thread_id):
+    def resolve_retry(pr, thread_id, **_kwargs):
         resolves.append(thread_id)
         if len(resolves) == 1:
             raise RuntimeError("response lost")
@@ -847,7 +847,7 @@ with section("issue 734: a person joining a bot thread during its reply is not r
 
     pc.fix = answer_late_person
     pc.reply_review_thread = post_late_person
-    pc.resolve_review_thread = lambda pr, thread_id: resolves.append(thread_id)
+    pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolves.append(thread_id)
     result = pc.review_thread_gate(1, "fix", "late-person")
     check("issue 734: a late human comment keeps the thread open",
           (len(replies), resolves, result["state"], "@reviewer" in result.get("details", "")), (1, [], "needs-person", True))
