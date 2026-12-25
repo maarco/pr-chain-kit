@@ -376,6 +376,29 @@ class TakeoverTests(Case):
 
 
 class HandoffTests(Case):
+    def test_failed_pr_owner_verification_says_issue_place_is_still_held(self):
+        issue = NS(kind="issue", number=5, resource="issue", generation="g-i", run_id="i")
+        pr_owner = NS(record=NS(resource="pr", generation="g-p", run_id="i"))
+        authority = NS(verify=lambda *_: False)
+        ctx = NS(pc=self.pc(), why="", shared=NS(owner=NS(kind="pr"), issue_owner=issue, handoff=True,
+                                                  verified=True, pr_snapshot=pr_owner, pr_number=88))
+        with patch.object(shared_steps, "_authority", return_value=authority):
+            self.assertEqual(shared_steps.shared_release_issue(ctx, {}), "error")
+        self.assertTrue(any("issue #5 | still holds its place" in line for line in self.lines()), self.lines())
+
+    def test_error_after_handoff_release_does_not_say_issue_place_is_still_held(self):
+        issue = NS(kind="issue", number=5, resource="issue", generation="g-i", run_id="i")
+        pr_owner = NS(record=NS(resource="pr", generation="g-p", run_id="i", handoff_operation_id=None))
+        authority = NS(verify=lambda *_: True, complete_handoff=lambda *_args, **_kwargs: pr_owner)
+        ctx = NS(pc=self.pc(), why="", shared=NS(owner=NS(kind="pr"), issue_owner=issue, handoff=True,
+                                                  verified=True, pr_snapshot=pr_owner, pr_number=88))
+        with patch.object(shared_steps, "_authority", return_value=authority), \
+                patch.object(shared_steps, "_deactivate", side_effect=RuntimeError("local owner cleanup failed")):
+            self.assertEqual(shared_steps.shared_release_issue(ctx, {}), "error")
+        lines = self.lines()
+        self.assertTrue(any("issue #5 | gave its place back" in line for line in lines), lines)
+        self.assertFalse(any("issue #5 | still holds its place" in line for line in lines), lines)
+
     def test_failed_issue_handoff_release_says_the_place_is_still_held(self):
         issue = NS(kind="issue", number=5, resource="issue", generation="g-i", run_id="i")
         pr_owner = NS(record=NS(resource="pr", generation="g-p", run_id="i"))
