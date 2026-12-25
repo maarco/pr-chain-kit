@@ -31,7 +31,8 @@ LOADING_GONE = r"""() => {
     };
     const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (text.nextNode()) {
-        if (/\b(?:loading|cargando|carregando|chargement|caricamento)\b/i.test(text.currentNode.nodeValue || "") &&
+        const message = (text.currentNode.nodeValue || "").trim();
+        if (/^(?:loading|cargando|carregando|chargement|caricamento)(?:\s+[^.!?\r\n]{1,80})?\s*(?:…|\.{3})?$/i.test(message) &&
             visible(text.currentNode.parentElement)) return false;
     }
     const selectors = '[aria-busy="true"],[role="progressbar"],[aria-label*="loading" i],' +
