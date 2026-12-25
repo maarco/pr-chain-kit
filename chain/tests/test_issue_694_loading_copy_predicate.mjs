@@ -36,6 +36,7 @@ function isReady(textValue) {
 }
 
 assert.equal(isReady("Loading folders…"), false, "a visible loading message must block capture");
+assert.equal(isReady("Loading… 42%"), false, "loading progress text must block capture");
 assert.equal(
   isReady("Loading files into a project starts with choosing a folder."),
   true,
