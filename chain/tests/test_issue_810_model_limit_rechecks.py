@@ -105,6 +105,21 @@ def test_unavailable_command_schedules_another_check_without_starting_the_stage(
     assert pc.model_limits()["solo"]["next_check"] == clock[0] + 10 * 60
 
 
+def test_in_flight_quota_failures_keep_the_original_pause_start(monkeypatch, tmp_path):
+    limits_path = tmp_path / "model-limits.json"
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    now = [clock[0]]
+    monkeypatch.setattr(pc, "limit_now", lambda: now[0])
+    for elapsed in (0, 120):
+        now[0] = clock[0] + elapsed
+        outdir = tmp_path / f"failure-{elapsed}"
+        outdir.mkdir()
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        with pytest.raises(pc.ModelLimit):
+            pc.model_limit_stop(SimpleNamespace(name="solo"), "review", 811, outdir)
+    assert pc.model_limits()["solo"]["since"] == clock[0]
+
+
 def test_concurrent_quota_pauses_keep_distinct_commands(monkeypatch, tmp_path):
     limits_path = tmp_path / "model-limits.json"
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
