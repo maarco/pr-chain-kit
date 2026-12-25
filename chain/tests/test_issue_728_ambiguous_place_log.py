@@ -176,6 +176,25 @@ def test_capacity_reservation_response_lost_is_unconfirmed(tmp_path):
     assert not any("PR #9 | could not start" in line for line in lines(tmp_path))
 
 
+def test_unconfirmed_new_reservation_keeps_last_confirmed_place_count(tmp_path):
+    seed_place(tmp_path, "PR #8")
+    state_path = tmp_path / "places-state.json"
+    state = json.loads(state_path.read_text())
+    state["limit"] = 3
+    state_path.write_text(json.dumps(state))
+    resource = ResourceIdentity("o/r", ResourceKind.PR, 9)
+    snapshot = NS(record=NS(resource=resource, generation="g", run_id="r"))
+    authority = NS(verify=lambda *_args: True)
+    ctx = NS(pc=pc(tmp_path), limits={"prs_at_once": 3, "max_open_prs": -1}, why="",
+             shared=NS(pr_snapshot=snapshot, pr_number=9, handoff=False))
+
+    with patch.object(shared_steps, "_authority", return_value=authority), \
+            patch("shared_capacity.reserve", side_effect=OSError("response lost before reservation was confirmed")):
+        assert shared_steps._verify(ctx, "pr", delay=False) is None
+    line = next(line for line in lines(tmp_path) if "PR #9 | place outcome unconfirmed" in line)
+    assert "places 1 of 3" in line, line
+
+
 def test_closed_ci_wait_release_is_logged_when_reservation_response_is_lost(tmp_path):
     seed_place(tmp_path, "PR #1")
     resource = ResourceIdentity("o/r", ResourceKind.PR, 9)
