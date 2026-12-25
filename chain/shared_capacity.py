@@ -90,7 +90,7 @@ def reconcile_closed_claims(authority, *, open_pr_numbers, reconcile_pending=Non
             continue
         try:
             authority.release_closed_pull_request(current)
-        except LostOwnership:
+        except ClaimConflict:
             continue
         released += 1
     return released
