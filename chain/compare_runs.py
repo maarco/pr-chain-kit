@@ -49,7 +49,7 @@ def _result(output: str) -> dict:
     for line in reversed(output.splitlines()):
         try:
             record = json.loads(line)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError):
             continue
         if not isinstance(record, dict):
             continue
@@ -94,7 +94,7 @@ def run(*, repo: Path, worktree_root: Path, work: Path, issue: int, brief: Path,
             raise TypeError("comparison command file must contain a JSON object")
         if isinstance(templates.get("commands"), dict) and "role_models" in templates:
             templates = templates["commands"]
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read command definitions: {exc}") from exc
     missing = [name for name in commands if name not in templates]
     if missing:
