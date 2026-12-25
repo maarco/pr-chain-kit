@@ -424,7 +424,7 @@ def ci_pending_review(ctx, args):
     if not pending:
         return "settled"
     ctx.head = h = h or _head(ctx)  # Pin the checkpoint to the head reported to the CI check.
-    pc.set_state(ctx.pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (ctx.st0.get("ci_wait_at") or {}).get(h) or pc.time.time()},
+    pc.set_state(ctx.pr, ci_wait="review", ci_settled=False, ci_wait_long=False, head=h, ci_wait_at={h: (ctx.st0.get("ci_wait_at") or {}).get(h) or pc.time.time()},
                  ci_wait_round=_rnd(ctx), ci_wait_key=ctx.prev_key)  # the next run goes on from this round
     ctx.why = ("required CI status is unreadable; resume retries the read" if unreadable
                else "required checks still running; the review starts once none is pending")
