@@ -13,6 +13,7 @@ def pc(work):
         WORK=work,
         DRY=False,
         LIM={"prs_at_once": 2},
+        STOPFILE=NS(exists=lambda: False),
         log=lambda _line: None,
         set_shared_owner=lambda _owner: None,
         set_state=lambda *_args, **_kwargs: None,
