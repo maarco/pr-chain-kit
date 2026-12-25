@@ -364,6 +364,34 @@ def test_surviving_context_line_maps_to_member_that_edits_nearby_line():
         assert member == 1, f"surviving context line should map to member 1, got {member!r}"
 
 
+def test_unrelated_base_context_line_is_not_attributed_to_file_editor():
+    with tempfile.TemporaryDirectory(prefix="unrelated-context-line-", dir=SCRATCH) as name:
+        repo = Path(name)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "probe"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "probe@example.invalid"], cwd=repo, check=True)
+        (repo / "src.py").write_text("".join(f"line {n}\n" for n in range(1, 12)))
+        subprocess.run(["git", "add", "src.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        (repo / "src.py").write_text("".join(
+            "edited member line\n" if n == 10 else f"line {n}\n" for n in range(1, 12)
+        ))
+        subprocess.run(["git", "commit", "-qam", "member edits distant line"], cwd=repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        previous_checkout, previous_sh = pc.CHECKOUT, pc.sh
+        try:
+            pc.CHECKOUT = repo
+            pc.sh = original_sh
+            member = pc.batch_review_thread_member(
+                {"commit": head, "base": base, "heads": {"1": head}},
+                {"path": "src.py", "line": 2, "originalLine": 2},
+            )
+        finally:
+            pc.CHECKOUT, pc.sh = previous_checkout, previous_sh
+        assert member is None, f"unrelated base-owned line was attributed to member {member}"
+
+
 def test_dry_run_skips_review_thread_processing():
     calls = []
     info = {"state": "OPEN", "isCrossRepository": False, "headRefOid": "a" * 40}
