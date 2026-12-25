@@ -23,6 +23,10 @@ sys.dont_write_bytecode = True
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader)); loader.exec_module(pc)
 __import__("gh_legacy").legacy(pc)  # its gh_json stubs answer the GitHub client too (#353)
 assert str(pc.WORK).startswith(str(tmp)), pc.WORK
+if "--collect-only" in sys.argv:
+    importlib.import_module("pytest").skip(
+        "batch landing scenarios run as a standalone test script", allow_module_level=True
+    )
 import config, merge_flow  # noqa: E402,E401  on sys.path once pr-chain is loaded
 import shared_authority, shared_batch, shared_checkpoint, shared_steps  # noqa: E402,E401  a BATCH-READY PR is a shared claim
 fixture_config.start_at_pr_steps()  # runs begin at the per-PR steps, not at the GitHub pick steps
