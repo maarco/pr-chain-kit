@@ -16,7 +16,7 @@ tests_job = re.search(r"(?ms)^  tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)", ci)
 assert tests_job, "ci.yml has no tests job"
 checkout = re.search(r"(?ms)^      - uses: actions/checkout@v4\n(.*?)(?=^      - |^      #|\Z)", tests_job.group(1))
 assert checkout, "tests job has no checkout step"
-assert re.search(r"(?m)^          set-safe-directory: false\s*$", checkout.group(1)), (
+assert re.search(r"(?m)^          set-safe-directory: false(?:\s+#.*)?$", checkout.group(1)), (
     "the tests checkout must not write a global safe.directory entry on the shared macOS runner"
 )
 env = re.search(r"(?m)^    env:\n((?:^      .*\n)+)", tests_job.group(1))
