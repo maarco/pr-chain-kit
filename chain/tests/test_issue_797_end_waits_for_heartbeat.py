@@ -118,6 +118,56 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
         self.assertEqual(self.end(wait=60, reads_until_done=3), ("BATCH-READY", "waiting", "status:BATCH-READY"), self.logs)
         self.assertEqual(self.settled, 0)
 
+    def test_a_heartbeat_cannot_open_a_write_after_the_final_empty_read(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        _, repo, resource, head, _, policy, _, authority, _info = make_pr_claim_fixture(root / "remote", 797)
+        ctx, _ = make_finish_context(root / "host", repo, authority, resource, policy, {}, head, "run-a", {"head": head})
+        owner = ctx.shared.owner
+        heartbeat_started, remote_read, effect_started = threading.Event(), threading.Event(), threading.Event()
+        calls = 0
+
+        def heartbeat():
+            nonlocal calls
+            calls += 1
+            if calls == 1 or calls > 2:
+                return True
+            heartbeat_started.set()
+            while not owner.supervisor.stopped and not remote_read.is_set():
+                remote_read.wait(0.005)
+            authority.begin_effect(authority.read(resource), "heartbeat:2", "stage-comment", {})
+            effect_started.set()
+            return True
+
+        owner.supervisor = WorkerSupervisor(heartbeat=heartbeat, heartbeat_interval=0.01, poll_interval=0.001).start()
+        self.addCleanup(owner.supervisor.release)
+        self.assertTrue(heartbeat_started.wait(1))
+
+        def remote_checkpoint(_ctx, _resource):
+            remote_read.set()
+            self.assertTrue(effect_started.wait(1))
+            return None
+
+        def publish(_ctx, _owner, _path, *, pinned_head=None):
+            pending = authority.read(resource).record.pending_effect
+            return SimpleNamespace(status="pending" if pending else "confirmed")
+
+        def finish_on_poll(_seconds):
+            current = authority.read(resource)
+            if current.record.pending_effect:
+                authority.finish_effect(current, "heartbeat:2", {"url": "comment"})
+
+        with patch.object(shared_steps, "_verify_final_pr_head", return_value=({}, head)), \
+                patch.object(shared_steps, "_checkpoint_workflow_state", return_value={"head": head}), \
+                patch.object(shared_steps, "_read_remote_checkpoint", side_effect=remote_checkpoint), \
+                patch.object(shared_steps, "_publish_checkpoint_from_worktree", side_effect=publish), \
+                patch.object(shared_steps.time, "sleep", side_effect=finish_on_poll), \
+                patch.object(shared_checkpoint, "OWNERSHIP_WAIT", 1):
+            result = shared_steps._final_parked_checkpoint(ctx, owner)
+
+        self.assertEqual(result.status, "confirmed", getattr(result, "detail", None))
+
     def test_a_write_that_stays_open_is_settled(self):
         self.assertEqual(self.end(wait=0, settles=True), ("BATCH-READY", "waiting", "status:BATCH-READY"), self.logs)
         self.assertEqual(self.settled, 1)
