@@ -674,6 +674,16 @@ def _commit_upgrade_request_locked(
     config_migrated: bool,
     repo_slug: str | None,
 ) -> dict:
+    existing = _read_json(_request_path(root))
+    if existing and existing.get("state") == "draining":
+        if existing.get("target_version") != target:
+            raise ValueError(f"an upgrade drain to {existing.get('target_version')} is already in progress")
+        return {
+            **cur_status,
+            "status": "draining",
+            "upgrade_request": existing,
+            "active_chains": total_active_chains(root, repo_slug=existing.get("repo_slug")),
+        }
     req = {
         "target_version": target,
         "requested_at": int(time.time()),
