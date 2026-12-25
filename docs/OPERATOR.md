@@ -757,8 +757,8 @@ every limit GitHub documents has room for it. Landing and people go first, then 
 If GitHub still says stop, callers wait until the pause ends and then go on. A refused call is sent again. A caller hears
 of a limit only after `gh_wait_max_seconds`.
 
-`pr-chain status` shows the line: calls running and waiting, calls and writes of the last hour, the longest wait and the
-busiest callers.
+`pr-chain status` shows the line: calls running and waiting, the calls of the last hour, how many of them create content, the
+longest wait and the busiest callers.
 
 - **Two computers on one account:** set `gh_host_share` on each so that the sum stays under 1, for example 0.7 on the
   host that runs the loops and 0.2 on the other. The stock value is safe for two, but a host with four busy loops runs at
