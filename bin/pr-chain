@@ -308,14 +308,24 @@ SHARED_ACTIVE_AGENT_PID = None
 SHARED_ACTIVE_LOCK = threading.RLock()
 SHARED_ACTIVE_WORKER = (None, None)
 MARK = "<!-- pr-chain:"                     # every comment the chain posts starts with this, so it is never read as human feedback
+EVENT_MARK = "<!-- pr-chain-event:"          # shared_visibility ends each status comment of the shared workflow with this
 
 
 def chain_wrote(body):
     """True for text the chain or one of its agents posted: never a person's feedback (#484)."""
     if MARK in body or "<!-- agent-note -->" in body:
         return True
-    import shared_visibility
-    return shared_visibility.wrote(body)
+    event_status = (
+        r"(?:confirmed checkpoint for (?:issue|pr) #\d+|"
+        r"verified shared ownership for (?:issue|pr) #\d+|"
+        r"worker heartbeat \d+ on (?:issue|pr) #\d+|"
+        r"starting .+ at \S+|"
+        r"shared run ended with [A-Z0-9-]+: .+)\n\n"
+        r"Environment `[^`\n]+` · run `[^`\n]+`(?: · checkpoint `[^`\n]+`)?\n\n"
+        + re.escape(EVENT_MARK)
+        + r"[0-9a-f]{64} -->"
+    )
+    return re.fullmatch(event_status, body, re.DOTALL) is not None
 
 
 HUMAN_LABEL = CFG.human_label

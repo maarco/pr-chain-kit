@@ -768,11 +768,10 @@ longest wait and the busiest callers.
   about two thirds of its speed with it.
 - **Fewer calls:** a pass that looks for work uses lists up to `gh_shared_read_seconds` old. When they hold no work, it asks
   GitHub nothing. What it finds is decided on fresh lists, so new work is taken up at most that much later.
-- **Status comments:** a run keeps one status comment on its pull request or issue and edits it, because GitHub allows 500
-  new comments an hour for the whole account. When a run waits for a person, it posts a new comment: an edit notifies nobody.
-  Text that a person added to the status comment in the same moment is put back from the comment's edit history. A run edits
-  its first comment once right away to see that GitHub shows that history. Where it does not, nothing more is edited and
-  every event is a new comment. If the history disappears later, the run says so in a comment of its own.
+- **Status comments:** a run comments on its pull request or issue when it takes it, when a checkpoint is saved, every
+  `github.progress_update_interval_seconds` while it works, and when it ends. The stage that is running is shown by its label
+  only, because GitHub allows 500 new comments an hour for the whole account. A comment is never edited: GitHub cannot refuse
+  an edit when a person changed the comment in the same moment, so an edit could remove their text.
 - **Not covered yet:** hand-typed `gh` commands, your own scripts and scheduled jobs. They do not wait in the line, so
   leave room for them.
 - **If the line's files cannot be used,** a call fails at once with an error that names the file. It never goes out

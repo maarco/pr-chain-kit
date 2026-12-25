@@ -4178,8 +4178,7 @@ def before_node(ctx, node):
                 owner,
                 event_id,
                 stage=stage,
-                message=f"starting {stage} at {str(head)[:12]}",
-            )
+            )  # the stage's label shows it: a comment for each stage was nearly half of all comments (#742)
         return True
     except Exception as exc:  # noqa: BLE001 -- visibility verification includes authority and GitHub transports
         ctx.why = f"shared owner or stage visibility check failed before {ctx.node}: {str(exc)[:160]}"

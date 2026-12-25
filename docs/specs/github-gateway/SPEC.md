@@ -173,8 +173,8 @@ that started them. The existing test already fails on any new `gh` start outside
 | `ls-remote` for the base branch | 1 per old failure, 131 per pass in project A | 1 per pass | 2 |
 | `issue view` for the text of a failed build | 1 per failed build that kept its text, on every pass | 0; 1 after the issue was updated | 2 |
 | `ls-remote` for claims while a pass looks for work | 1 per candidate | 1 per look | 2 |
-| Requests of one state change | 6 | 4 | 2 |
-| New comments of one run | 1 per event | 1, and 1 more when a person is needed | 2 |
+| Requests of one stage start | 6 | 3 | 2 |
+| New comments of two projects in 19 hours | 4,204 | about 2,250 | 2 |
 
 "After" is worked out from the sample and the code. Each step measures it again on the chain host.
 
@@ -193,7 +193,12 @@ at 99% of their speed and wait at most 1 s. At the stock share of 0.45 they run 
 at 33%, because it counted labels and edits as content.
 
 **What comes next is content.** One project alone posted 1,759 status comments in a day, up to 156 in an hour, for about 110
-claims. GitHub allows 500 new comments an hour for the whole account. Step 2 edits one comment per run instead.
+claims. GitHub allows 500 new comments an hour for the whole account. Step 2 posts none when a stage starts, because the
+label shows the stage. Those were 1,952 of the 4,204 comments that two projects got in 19 hours.
+
+**No comment is edited.** One comment per run that is edited would need fewer new ones. But GitHub cannot refuse an edit when a
+person changed the comment in the same moment, and its edit history only shows afterwards what was lost, so text could go
+missing. Each edit would also need three requests where a new comment needs one.
 
 **Labels stay one request each.** They are not content, so they hold nothing up. One request that replaces the whole list
 could drop a label a person adds in between.
@@ -205,7 +210,7 @@ Each is one pull request that works alone.
 1. **The line, and the read that caused this.** `chain/gh_line.py`; `github.run()` takes a turn, waits out a block and
    sends a refused call again; the issue list hands over its date; `pr-chain status` shows the counts. Test: 5 loops start
    20 pull requests at once against a fake GitHub that enforces every documented limit. No refusal, no lost call.
-2. **Fewer calls.** One shared list read per project, one `ls-remote` per pass, one edited comment per run. A decision never
+2. **Fewer calls.** One shared list read per project, one `ls-remote` per pass, no comment when a stage starts. A decision never
    rests on a shared list: what a look finds is chosen again on fresh answers. Test: requests per idle pass and per state
    change, counted by a fake GitHub.
 3. **The `gh` stand-in** with `pr-chain gateway install`, the bypass check, and the updater behind the line. Test: a
