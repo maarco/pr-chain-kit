@@ -10,6 +10,8 @@ import shutil
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
 from types import SimpleNamespace
 
 import fixture_config
@@ -25,7 +27,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain810rechecks", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps
+import shared_steps  # noqa: E402
 
 board_loader = importlib.machinery.SourceFileLoader("board810rechecks", str(ROOT / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader(board_loader.name, board_loader))
@@ -101,6 +103,88 @@ def test_unavailable_command_schedules_another_check_without_starting_the_stage(
     assert len(probe_calls) == 1
     assert not agent_calls
     assert pc.model_limits()["solo"]["next_check"] == clock[0] + 10 * 60
+
+
+def test_concurrent_quota_pauses_keep_distinct_commands(monkeypatch, tmp_path):
+    limits_path = tmp_path / "model-limits.json"
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "limit_now", lambda: clock[0])
+    real_write = pc.write_json_atomic
+    gate, write_lock = Event(), Lock()
+    entered = 0
+
+    def delayed_write(path, rows, **kwargs):
+        nonlocal entered
+        with write_lock:
+            entered += 1
+            if entered == 2:
+                gate.set()
+        gate.wait(timeout=0.2)
+        real_write(path, rows, **kwargs)
+
+    monkeypatch.setattr(pc, "write_json_atomic", delayed_write)
+
+    def pause(name):
+        outdir = tmp_path / name
+        outdir.mkdir()
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        with pytest.raises(pc.ModelLimit):
+            pc.model_limit_stop(SimpleNamespace(name=name), "review", f"probe-{name}", outdir)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(pause, ("alpha", "beta")))
+    assert set(json.loads(limits_path.read_text())) == {"alpha", "beta"}
+
+
+def test_issue_build_preflight_uses_model_pause_retry_time(monkeypatch, tmp_path):
+    now = time.time()
+    stop = pc.ModelLimit("model command solo is out of usage")
+    stop.until = now + 600
+    owner = SimpleNamespace(
+        kind="issue", number=921, supervisor=None,
+        snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref="refs/heads/fix/issue-921-test")),
+    )
+    monkeypatch.setattr(pc, "current_shared_owner", lambda: owner)
+    monkeypatch.setattr(pc, "STOPFILE", tmp_path / "STOP")
+    monkeypatch.setattr(pc, "NO_BUILD", tmp_path / "NO_BUILD")
+    monkeypatch.setattr(pc, "issue_dir", lambda _number: tmp_path / "issue")
+    worktree = tmp_path / "worktree"
+    monkeypatch.setattr(pc, "wt_for", lambda _directory: worktree)
+    monkeypatch.setattr(pc, "issue_retry_allowed", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(pc, "main_red_infra_reason", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pc, "ledger", lambda **_kwargs: None)
+    monkeypatch.setattr(pc, "issue_set", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pc, "drop_wt", lambda _worktree: None)
+    monkeypatch.setitem(pc.CFG.budgets, "enabled", False)
+    monkeypatch.setattr(pc.config, "SHARED_CONFIG", {
+        "workflow": {"nodes": {"shared_build": {"settings": {"preflight": {"enabled": True}}}}},
+    })
+
+    def gh_json(*args, **_kwargs):
+        if args[:2] == ("pr", "list"):
+            return []
+        return {"number": 921, "title": "test issue", "body": "body", "state": "OPEN",
+                "updatedAt": "2026-12-24T00:00:00Z"}
+
+    monkeypatch.setattr(pc, "gh_json", gh_json)
+    monkeypatch.setattr(pc, "is_our_author", lambda _login: False)
+
+    def fake_sh(*args, **_kwargs):
+        output = "a" * 40 if "rev-parse" in args and any(str(arg).startswith("origin/") for arg in args) else ""
+        return SimpleNamespace(stdout=output, returncode=1 if "show-ref" in args else 0)
+
+    monkeypatch.setattr(pc, "sh", fake_sh)
+    monkeypatch.setattr(pc, "make_wt", lambda path, *_args, **_kwargs: pathlib.Path(path).mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(pc, "preflight_issue", lambda *_args, **_kwargs: (_ for _ in ()).throw(stop))
+    ended = {}
+
+    def issue_end(_number, status, why, **kwargs):
+        ended.update(status=status, why=why, **kwargs)
+        return status
+
+    monkeypatch.setattr(pc, "issue_end", issue_end)
+    assert pc.build_issue(921, SimpleNamespace(build_model="cmd:solo")) == "BUILD-ERROR"
+    assert ended["retry_at"] == stop.until
 
 
 def test_shared_scout_propagates_model_limit(monkeypatch):

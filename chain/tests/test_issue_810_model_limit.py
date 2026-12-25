@@ -27,9 +27,9 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain810", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain810", loader))
 loader.exec_module(pc)
-import chain_engine
-import chain_steps
-import shared_steps
+import chain_engine  # noqa: E402
+import chain_steps  # noqa: E402
+import shared_steps  # noqa: E402
 
 pc.PROVIDERS_FILE.write_text(json.dumps({}))  # no provider, so no fallback
 models = json.loads(pc.COMMANDS_FILE.read_text())
