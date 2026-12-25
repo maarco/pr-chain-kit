@@ -474,6 +474,22 @@ class Line(unittest.TestCase):
             self.assertLessEqual(most, limit)
         self.assertLess(sent[-1] - sent[0], 1.25 * 3600)  # 191 a host fit in the first hour: the room there is gets used
 
+    def test_the_rest_primary_quota_of_an_hour_is_counted_here(self):
+        line = self.line()
+        self.addCleanup(line.close)
+        budget = 5000 * self.gh_line.setting("gh_host_share") * self.gh_line.setting("gh_normal_part")
+        count = int(budget) + 1
+        batches = ((513, self.now - 260), (700, self.now - 190), (700, self.now - 120))
+        rows = [(started, started + 1, started + 1) for number, started in batches for _ in range(number)]
+        self.assertEqual(len(rows), count)
+        line.open().executemany(
+            "INSERT INTO calls(pid,resource,caller,points,quota,wrote,content,started,until,ended,waited) "
+            "VALUES(0,'core','prior',1,1,0,0,?,?,?,0)", rows)
+        call = self.gh_line.describe(["pr", "view", "7"], "core", "pr-chain", "run")
+        _, ticket, wait = line.ask(call)
+        self.assertIsNone(ticket, "the host's normal REST primary share is already used")
+        self.assertGreater(wait, 0)
+
     def test_landing_finds_room_when_background_reads_fill_the_line(self):
         line, taken = self.line(), 0
         while line.ask(self.call("pr", "list", command="auto"), None)[1] is not None:
