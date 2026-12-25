@@ -181,6 +181,18 @@ def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path)
     assert "dod/ready-for-review still red and not re-run since ready" in stale.stdout + stale.stderr
 
 
+def test_normal_landing_stops_on_fresh_failure_with_stale_green_rollup(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS",
+                                     "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(tmp_path, after, fresh_dod_failure=True, pause_seconds=10)
+    assert ready.exists()
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
+
+
 if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
     test_a_draft_alone_is_no_finding_before_the_review()
     test_another_failure_beside_the_draft_is_still_a_finding()
@@ -194,4 +206,6 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_normal_landing_stops_on_fresh_failure_with_stale_green_rollup(Path(d))
     print("draft gate: PASS")
