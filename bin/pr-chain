@@ -4215,6 +4215,11 @@ def land(pr, head, reviewer, approve_only=False):
     limited = re.search(r"^RESULT: LIMITED until=(\d+)$", p.stdout, re.MULTILINE)
     if p.returncode == github.EX_LIMITED and limited:  # GitHub paused us: end LIMITED and land after the block (#513)
         raise github.Limited("land", int(limited.group(1)))
+    # A review thread can arrive after the preflight read but before the landing helper acts.
+    if info.get("baseRefName") and conversation_resolution_required(info["baseRefName"]):
+        threads = review_threads(pr)
+        if threads:
+            return "LAND-FAILED: " + review_thread_description(pr, threads[0])
     if p.returncode:
         return "LAND-FAILED: " + (p.stdout + p.stderr)[-200:]
     if approve_only:
