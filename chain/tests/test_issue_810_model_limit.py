@@ -4,7 +4,7 @@ A `cmd:` model with no fallback ended every agent in two seconds with the accoun
 agent counted as a stage with no verdict, so every pull request lost its retries and ended with chain/needs-person.
 The run must end MODEL-LIMIT, no other pull request may start an agent with that command before its next one-word check,
 and another command keeps running."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import atexit
 import importlib.machinery
 import importlib.util
@@ -27,9 +27,9 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain810", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain810", loader))
 loader.exec_module(pc)
-import chain_engine  # noqa: E402
-import chain_steps  # noqa: E402
-import shared_steps  # noqa: E402
+import chain_engine
+import chain_steps
+import shared_steps
 
 pc.PROVIDERS_FILE.write_text(json.dumps({}))  # no provider, so no fallback
 models = json.loads(pc.COMMANDS_FILE.read_text())
@@ -100,7 +100,7 @@ assert calls[-1] == ("other", 18), calls
 # 4. pick holds the stopped pull request while the pause lasts, and says why.
 head = "a" * 40
 pc.set_state(17, status="MODEL-LIMIT", head=head, why=why)
-view = dict(number=17, headRefOid=head, author={"login": "owner"})
+view = {"number": 17, "headRefOid": head, "author": {"login": "owner"}}
 held = pc.owner_reason(view, "")
 assert held and "solo" in held and "out of usage" in held, held
 

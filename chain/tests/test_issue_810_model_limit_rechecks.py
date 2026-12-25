@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain810rechecks", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps  # noqa: E402
+import shared_steps
 
 board_loader = importlib.machinery.SourceFileLoader("board810rechecks", str(ROOT / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader(board_loader.name, board_loader))
@@ -146,14 +146,14 @@ def test_board_state_exposes_active_model_limit(monkeypatch):
     monkeypatch.setattr(board, "WORK", work)
     monkeypatch.setattr(board, "refresh_pick", lambda: None)
     monkeypatch.setattr(board.shared_activity, "live_runs", lambda _work: [])
-    monkeypatch.setattr(board, "_procs", lambda: [])
+    monkeypatch.setattr(board, "_procs", list)
     monkeypatch.setattr(board.procs, "proc_cwds", lambda own_only=True: {})
     monkeypatch.setattr(board.github, "paused_until", lambda: None)
     monkeypatch.setattr(board, "spend", lambda *_args: {
         "today": 0, "today_usd": None, "today_runs": 0, "today_missing": 0,
         "by_end": {}, "by_end_usd": {},
     })
-    monkeypatch.setattr(board, "ledger_rows", lambda: [])
+    monkeypatch.setattr(board, "ledger_rows", list)
     monkeypatch.setattr(board, "read_threads", lambda: 1)
     state = board.state()
     assert state["model_limits"] == [{
@@ -162,3 +162,7 @@ def test_board_state_exposes_active_model_limit(monkeypatch):
         "next_check": pc.limit_clock(clock[0] + 600),
     }]
     assert "model_limits" in board.PAGE
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
