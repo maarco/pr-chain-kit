@@ -133,6 +133,31 @@ class RetryPassTests(Case):
         self.assertIn("PR #77 | not tried by the retry pass", line)
         self.assertIn("manually excluded", line)
 
+    def test_b_closed_waiting_ci_pr_gives_back_its_place(self):
+        pc = load_pc_module()
+        state = self.work / "prs" / "12" / "STATE.json"
+        state.parent.mkdir(parents=True)
+        state.write_text('{"status": "WAITING-CI"}')
+        logger = self.pc()
+        pc.place_log.note(
+            logger,
+            "pr",
+            12,
+            pc.place_log.TOOK,
+            "a run started work on it",
+            report={"limit": 2, "holders": [("pr", 12, "being worked on")]},
+        )
+        pc.place_log.note(logger, "pr", 12, pc.place_log.PARKED_KEEPS, "waiting for CI checks")
+        shared = pc.chain_engine.shared_steps
+        with patch.object(pc, "WORK", self.work), patch.object(pc, "DRY", False), \
+                patch.object(pc.CFG, "land_mode", "pr"), \
+                patch.object(pc, "pr_info", return_value={"state": "CLOSED"}), \
+                patch.object(pc, "die", return_value="CLOSED"), \
+                patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]):
+            pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
+        self.assertIn("PR #12 | gave its place back", self.lines()[-1])
+        self.assertIn("PR is CLOSED", self.lines()[-1])
+
     def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
         pc = self.pc(
             REPO="o/r",
