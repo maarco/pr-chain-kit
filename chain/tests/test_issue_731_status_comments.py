@@ -41,7 +41,9 @@ class StatusComments(unittest.TestCase):
         self.pr = shared_authority.ResourceIdentity("o/r", shared_authority.ResourceKind.PR, 7)
         self.claim = self.authority.acquire(self.pr, "machine-a", "run-a")
         self.comments, self.labels, self.sent, self.lose_reply, self.not_sent = [], {"bug"}, [], False, False
-        self.edits, self.meanwhile = {}, []  # the last two texts of a comment; what a person writes right before the next edits
+        self.edits, self.meanwhile = {}, []  # the texts of a comment, newest first; what a person writes right before the next edits
+        self.after, self.late = None, 0  # what a person writes right after the next edit; answers without an edit history
+        self.refuse_notes = False
 
     def request(self, method, path, body=None, **_kw):
         """GitHub: the comments and labels of pull request 7."""
@@ -52,9 +54,12 @@ class StatusComments(unittest.TestCase):
         if path == "user":
             return {"login": "chainbot"}
         if path == "graphql":
-            nodes = [{"diff": text} for text in self.edits.get(body["variables"]["id"], [])]
+            self.late, hidden = max(0, self.late - 1), self.late
+            nodes = [] if hidden else [{"diff": text} for text in self.edits.get(body["variables"]["id"], [])]
             return {"data": {"node": {"userContentEdits": {"nodes": nodes}}}}
         if path == "issues/7/comments":
+            if self.refuse_notes and method == "POST":
+                raise github.GitHubError("refused")
             if method == "POST":
                 self.comments.append({"id": len(self.sent), "node_id": f"IC_{len(self.sent)}", "user": {"login": "chainbot"}, "body": body["body"]})
             return self.comments[-1] if method == "POST" else self.comments
@@ -66,6 +71,10 @@ class StatusComments(unittest.TestCase):
                 row["body"] = self.meanwhile.pop(0)(row["body"])
             self.edits[row["node_id"]] = [body["body"], row["body"]]
             row["body"] = body["body"]
+            if self.after:
+                row["body"], self.after = self.after(row["body"]), None
+                self.edits[row["node_id"]].insert(0, row["body"])
+                return {**row, "body": body["body"]}
             if self.lose_reply:
                 raise ConnectionError("the reply was lost")
             return row
@@ -132,13 +141,48 @@ class StatusComments(unittest.TestCase):
         self.assertEqual(self.comments[0]["body"], "Second thought.")
         self.assertIn("heartbeat 1", self.comments[1]["body"])
 
-    def test_an_edit_history_that_does_not_show_the_write_in_full_changes_nothing(self):
+    def notes(self):
+        return [row["body"] for row in self.comments if "edit history" in row["body"]]
+
+    def test_an_edit_history_that_github_does_not_show_is_said_openly(self):
+        """What the write replaced is unknown then, so a person's text may be hidden. A person hears of it once for each status comment."""
+        for number, shown in enumerate(([], ["cut short", "other"], [None])):
+            with self.subTest(shown=shown):
+                self.comments.clear()
+                self.visibility._STATUS.clear()
+                self.event(f"event-{number}-1", "starting review at abc123")
+                self.meanwhile = [lambda text: text + "\n\nPlease pause this run."]
+                with patch.object(self, "edits", _Fixed(shown)):
+                    self.event(f"event-{number}-2", "worker heartbeat 1 on pr #7")
+                    self.event(f"event-{number}-3", "worker heartbeat 2 on pr #7")
+                self.assertEqual((len(self.comments), len(self.notes())), (2, 1))
+                self.assertIn(f"#issuecomment-{self.comments[0]['id']}", self.notes()[0])
+                self.assertIn("<!-- agent-note -->", self.notes()[0])  # never read as a person's feedback
+                self.assertIn("heartbeat 2", self.comments[0]["body"])
+
+    def test_a_note_that_github_refuses_is_posted_after_the_next_update(self):
         self.event("event-1", "starting review at abc123")
-        for shown in ([], ["cut short", "other"], [None]):
-            with self.subTest(shown=shown), patch.object(self, "edits", _Fixed(shown)):
-                self.event(f"event-{shown}", f"worker heartbeat {len(shown)} on pr #7")
-        self.assertEqual(len(self.comments), 1)
-        self.assertTrue(self.visibility.wrote(self.comments[0]["body"]))
+        with patch.object(self, "edits", _Fixed([])):
+            self.refuse_notes = True
+            self.event("event-2", "worker heartbeat 1 on pr #7")
+            self.refuse_notes = False
+            self.event("event-3", "worker heartbeat 2 on pr #7")
+        self.assertEqual((len(self.comments), len(self.notes())), (2, 1))
+        self.assertEqual([self.comments[0]["body"].count(f"heartbeat {n}") for n in (1, 2)], [1, 1])
+
+    def test_an_edit_history_that_shows_up_late_is_read_again(self):
+        self.event("event-1", "starting review at abc123")
+        self.meanwhile, self.late = [lambda text: text + "\n\nPlease pause this run."], 1
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.assertIn("Please pause this run.", self.comments[0]["body"])
+        self.assertEqual(self.notes(), [])
+
+    def test_a_persons_edit_right_after_the_write_is_left_alone(self):
+        self.event("event-1", "starting review at abc123")
+        self.after = lambda text: text + "\n\nThanks."
+        self.event("event-2", "worker heartbeat 1 on pr #7")
+        self.assertTrue(self.comments[0]["body"].endswith("Thanks."))
+        self.assertEqual(self.notes(), [])
 
     def test_what_a_person_has_to_see_is_a_comment_of_its_own(self):
         """An edit notifies nobody."""
