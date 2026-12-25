@@ -7077,10 +7077,11 @@ def _batch_step_body(a):
                     live[n] = branch_head(info)
                     if info.get("baseRefName", CFG.branch) != CFG.branch:
                         stacked.add(n)  # its head carries the base branch's commits, which nobody approved for main
-                        _, merged_owner = chain_engine.shared_steps._stacked_state(
-                            SimpleNamespace(pc=chain_engine.Live(globals())), info
-                        )
-                        merged_stacked_base = merged_owner is not None
+                        if info.get("isCrossRepository") is False:
+                            _, merged_owner = chain_engine.shared_steps._stacked_state(
+                                SimpleNamespace(pc=chain_engine.Live(globals())), info
+                            )
+                            merged_stacked_base = merged_owner is not None
             except RuntimeError as e:
                 if in_batch:  # nothing is decided about an open batch on a guess: the next lap looks again
                     raise
