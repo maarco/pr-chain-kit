@@ -652,7 +652,7 @@ class SharedTransportCliTests(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=90,
+                timeout=600,  # only a hang reaches it, also on a busy computer (#837)
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
