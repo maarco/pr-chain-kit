@@ -1,12 +1,13 @@
 """Split workflow templates must preserve machine failure retries (#612)."""
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from template_config import copy_template
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
@@ -63,7 +64,7 @@ class MachineFailureWorkflowTest(unittest.TestCase):
     def check_config(self, directory, route):
         """Run the config check on a copy of the template whose agent nodes have this machine_failure route (None: no route)."""
         config_dir = Path(directory) / "config"
-        shutil.copytree(TEMPLATE_DIR, config_dir)
+        copy_template(config_dir)
         path = config_dir / "workflow.json"
         workflow = json.loads(path.read_text(encoding="utf-8"))
         for name in AGENT_NODES:
