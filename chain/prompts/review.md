@@ -8,6 +8,9 @@ tells you to, and only after the verdict is written.
 Pinned head: {{HEAD}}
 Current base branch {{BASE_BRANCH}}: {{MAIN}}
 Worktree, detached at the head: {{WT}}
+{{CI_EVIDENCE}}
+
+Required CI gate policy: Flag any change that makes a required check accept more results than before, or removes or skips a required test job, as P1 unless the linked issue explicitly asks for that exact change. Cancelled, skipped, or missing required test jobs are not successful results.
 PR text: {{DIR}}/pr.md    Linked issues: {{DIR}}/issues.md
 Your scratch folder for probes and notes: {{DIR}}/probes (create it; never put a probe inside the worktree)
 {{EXTRA}}

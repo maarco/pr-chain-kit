@@ -458,7 +458,7 @@ class SharedCheckpointTest(unittest.TestCase):
     def test_secret_like_content_oversize_file_and_escaping_symlink_are_rejected(self):
         repo = make_repo(self.tmp / "repo")
         (repo / "plain.txt").write_text(
-            "github_pat_" + "x" * 45 + "\n", encoding="utf-8"
+            "github_pat_" + "xY2" * 15 + "\n", encoding="utf-8"
         )
         with self.assertRaisesRegex(CheckpointPolicyError, "secret-like"):
             capture(repo, self.resource)
@@ -576,6 +576,88 @@ class SharedCheckpointTest(unittest.TestCase):
             publish_checkpoint(authority, self.resource, snapshot, checkpoint_ref=ref, expected_checkpoint_oid=None)
         self.assertIsNone(authority.store.read_ref(ref))
         self.assertIsNone(authority.read(self.resource).record.checkpoint_oid)
+
+    def test_changed_prompt_filenames_do_not_prevent_checkpoint_resume(self):
+        repo = make_repo(self.tmp / "prompt-change")
+        resource = self.resource
+        old_prompt = self.tmp / "old-prompt.md"
+        new_prompt = self.tmp / "renamed-prompt.md"
+        old_prompt.write_text("old instructions\n", encoding="utf-8")
+        new_prompt.write_text("current instructions\n", encoding="utf-8")
+        manifest = {
+            "prompts": {"templates": {"old-prompt": "prompts/old-prompt.md"}},
+            "settings": {},
+        }
+        with patch.object(
+            shared_steps.config, "SHARED_PROMPTS", {"old-prompt.md": old_prompt}
+        ), patch.object(shared_steps.config.CFG, "field_guide", None):
+            saved_version = shared_steps.checkpoint_config_version(manifest)
+        (repo / "mixed.txt").write_text("saved work\n", encoding="utf-8")
+        checkpoint = capture_checkpoint(
+            repo,
+            repository=resource.repository,
+            resource=resource,
+            generation="generation-1",
+            run_id="run-1",
+            stage="BUILD",
+            config_version=saved_version,
+        )
+        owner = SimpleNamespace(
+            snapshot=object(),
+            authority=object(),
+            resource=resource,
+            number=resource.number,
+            kind="issue",
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                DRY=False,
+                WORK=self.tmp,
+                WT_ROOT=self.tmp / "worktrees",
+            ),
+            shared=SimpleNamespace(
+                verified=True,
+                owner=owner,
+                workflow={},
+                config=manifest,
+            ),
+            counts={},
+        )
+
+        def restore_saved_checkpoint(
+            _authority, _owner_snapshot, _resource, _destination, *, worktree_root, **_kwargs
+        ):
+            return restore_checkpoint(
+                repo,
+                checkpoint.commit_oid,
+                Path(worktree_root) / "prompt-change",
+                repository=resource.repository,
+                resource=resource,
+                generation="generation-1",
+                run_id="run-1",
+            )
+
+        with patch.object(
+            shared_steps.config,
+            "SHARED_PROMPTS",
+            {"renamed-prompt.md": new_prompt},
+        ), patch.object(
+            shared_checkpoint,
+            "restore_for_resource",
+            side_effect=restore_saved_checkpoint,
+        ):
+            current_version = shared_steps.checkpoint_config_version(manifest)
+            self.assertNotEqual(current_version, saved_version)
+            result = shared_steps._restore(ctx, "issue")
+
+        self.assertEqual(result, "restored", ctx.why if hasattr(ctx, "why") else "")
+        self.assertEqual(ctx.shared.restored_stage, "BUILD")
+        self.assertEqual(
+            (ctx.shared.restored_checkpoint.worktree / "mixed.txt").read_text(
+                encoding="utf-8"
+            ),
+            "saved work\n",
+        )
 
     def test_changed_required_checks_do_not_strand_a_checkpoint(self):
         repo = make_repo(self.tmp / "required-check-change")
@@ -1126,7 +1208,7 @@ class SharedCheckpointTest(unittest.TestCase):
             )
 
         current = authority.read(resource)
-        self.assertEqual(current.record.lifecycle.value, "working")
+        self.assertEqual(current.record.lifecycle.value, "released")  # not parked, and no place is held (#763)
         self.assertIsNone(current.record.checkpoint_oid)
 
     def test_final_park_survives_a_configuration_change(self):
@@ -1215,7 +1297,7 @@ class SharedCheckpointTest(unittest.TestCase):
             )
 
         current = authority.read(resource)
-        self.assertEqual(current.record.lifecycle.value, "working")
+        self.assertEqual(current.record.lifecycle.value, "released")  # not parked, and no place is held (#763)
         self.assertIsNone(current.record.checkpoint_oid)
         self.assertTrue(any("PR head changed" in message for message in logs), logs)
         self.assertEqual(
