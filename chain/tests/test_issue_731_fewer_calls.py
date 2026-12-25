@@ -139,7 +139,7 @@ class Passes(unittest.TestCase):
                 def read():
                     try:
                         got.append(client.pr_links(max_age=0, allow_stale=False))
-                    except Exception as exc:  # the configured block is cleared below
+                    except Exception as exc:  # noqa: BLE001 -- capture the worker failure for the assertion below
                         got.append(exc)
 
                 reader = threading.Thread(target=read, daemon=True)

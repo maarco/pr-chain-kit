@@ -782,6 +782,7 @@ gh_wait_max_seconds = 3600
 | `gh_host_share` | 0.45 | 0.01 to 1 | part | part of the account's limits this host may use; keep the sum of all hosts under 1 |
 | `gh_limit_concurrent` | 100 | 1 to 10000 | calls | GitHub's limit: calls at once |
 | `gh_limit_rest_points` | 900 | 1 to 100000 | points | GitHub's limit: REST points a minute |
+| `gh_limit_rest_hour` | 5000 | 1 to 1000000 | calls | GitHub's primary REST request limit an hour for this account |
 | `gh_limit_graphql_points` | 2000 | 1 to 100000 | points | GitHub's limit: GraphQL points a minute |
 | `gh_limit_run_seconds` | 90 | 0.1 to 10000 | seconds | GitHub's limit: CPU time a minute, estimated from run time less the start |
 | `gh_limit_graphql_run_seconds` | 60 | 0.1 to 10000 | seconds | GitHub's limit: the part of that for GraphQL |

@@ -20,6 +20,7 @@ SETTINGS = {
     "gh_host_share": (0.45, 0.01, 1.0, "part", "part of the account's limits this host may use; keep the sum of all hosts under 1"),
     "gh_limit_concurrent": (100, 1, 10000, "calls", "GitHub's limit: calls at once"),
     "gh_limit_rest_points": (900, 1, 100000, "points", "GitHub's limit: REST points a minute"),
+    "gh_limit_rest_hour": (5000, 1, 1000000, "calls", "GitHub's primary REST request limit an hour for this account"),
     "gh_limit_graphql_points": (2000, 1, 100000, "points", "GitHub's limit: GraphQL points a minute"),
     "gh_limit_run_seconds": (90.0, 0.1, 10000, "seconds", "GitHub's limit: CPU time a minute, estimated from run time less the start"),
     "gh_limit_graphql_run_seconds": (60.0, 0.1, 10000, "seconds", "GitHub's limit: the part of that for GraphQL"),
@@ -319,6 +320,8 @@ class Line:
         expected, most = setting("gh_expected_seconds"), setting("gh_run_seconds_most")
         if call.resource in ("", "core") and call.points > setting("gh_limit_rest_points") * part:
             return math.inf
+        if call.resource in ("", "core") and 1 > setting("gh_limit_rest_hour") * part:
+            return math.inf
         if call.resource in ("", "graphql") and call.points > setting("gh_limit_graphql_points") * part:
             return math.inf
         if expected > setting("gh_limit_run_seconds") * part:
@@ -363,6 +366,11 @@ class Line:
             waits.append(_until([m for m in made if m[0] > now - minute], new,
                                 setting("gh_limit_content_minute") * part, minute, now))
             waits.append(_until(made, new, setting("gh_limit_content_hour") * part, hour, now))
+        if call.resource in ("", "core"):
+            rest = [(s, 1) for s, in db.execute(
+                "SELECT started FROM calls WHERE resource IN ('', 'core') AND started > ? ORDER BY started",
+                (now - hour,))]
+            waits.append(_until(rest, 1, setting("gh_limit_rest_hour") * part, hour, now))
         return max(waits)
 
     def take(self, call, deadline):
