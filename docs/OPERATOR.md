@@ -314,7 +314,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
   are shown as unknown. These estimates cover agent runtime and allocated storage only; they do not represent a bill.
 - A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
-- Project exports use only ledger data. An issue-builder agent row with an `i<n>` key inherits the PR and final outcome when a build row links that same attempt to a PR. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; malformed issue keys remain unassociated. CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. `--since` limits the exported agent runs; older ledger rows still provide issue, outcome and rework context for those runs. An issue-builder agent row with an `i<n>` key inherits the PR and final outcome when a build row links that same attempt to a PR. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; malformed issue keys remain unassociated. CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. `--count 0` returns without starting an auto cycle. A `NO-BUILD` file in the work folder switches
   issue building off.
