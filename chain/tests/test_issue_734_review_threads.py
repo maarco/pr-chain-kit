@@ -471,6 +471,34 @@ def test_person_reply_during_approve_only_stays_out_of_batch_ready():
     )
 
 
+def test_late_batch_thread_refusal_is_reported_after_helper():
+    import shared_landing
+
+    threads = []
+    info = {"baseRefName": "main", "author": {"login": "owner"}}
+    thread = {"id": "PRRT_batch_race", "isResolved": False, "path": "src.py", "line": 9,
+              "originalLine": 9, "comments": {"nodes": [
+                  {"body": "Please review this change.",
+                   "author": {"login": "reviewer", "__typename": "User"}},
+              ]}}
+
+    def helper(*_args, **_kwargs):
+        threads.append(thread)
+        return types.SimpleNamespace(returncode=1, stdout="STOP: BLOCKED", stderr="")
+
+    with patch.object(shared_landing, "worker_context", lambda *_args: "test"), \
+            patch.multiple(
+                pc, DRY=False, pr_info=lambda _pr: info,
+                conversation_resolution_required=lambda _branch: True,
+                review_threads=lambda _pr: copy.deepcopy(threads), sh=helper,
+                ledger=lambda **_kwargs: None, current_shared_owner=lambda: None,
+                batch_pr_reason=lambda _pr: False,
+            ):
+        result = pc.land(900, "a" * 40, "reviewer")
+
+    assert all(value in result for value in ("unresolved review comment", "PR #900", "src.py:9", "@reviewer")), result
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -481,3 +509,4 @@ if __name__ == "__main__":
     test_surviving_context_line_maps_to_member_that_edits_nearby_line()
     test_dry_run_skips_review_thread_processing()
     test_person_reply_during_approve_only_stays_out_of_batch_ready()
+    test_late_batch_thread_refusal_is_reported_after_helper()
