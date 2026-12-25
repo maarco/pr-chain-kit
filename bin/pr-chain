@@ -4675,7 +4675,7 @@ def worktree_untouched(path, base):
     """Whether this folder still is exactly `base`: no commit on it, no changed or new file. False when it is no worktree."""
     return (path / ".git").exists() and (
         sh("git", "-C", str(path), "rev-parse", "HEAD", check=True).stdout.strip() == base
-        and not sh("git", "-C", str(path), "status", "--porcelain", check=True).stdout.strip())
+        and not sh("git", "-C", str(path), "status", "--porcelain", "--ignored", check=True).stdout.strip())
 
 
 def build_issue(n, a, *, restore_worktree=None, restore_state=None):
