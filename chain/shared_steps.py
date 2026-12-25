@@ -1444,7 +1444,7 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
-        if status == "AWAIT-HUMAN" and ctx.external_entry == "pick":
+        if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
             saved_head = state.get("gate_head") or state.get("head")
             return (
                 isinstance(saved_head, str)
@@ -2364,7 +2364,7 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
     wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
-    if ctx.external_entry == "pick":
+    if ctx.external_entry in ("auto", "pick"):
         wakes = (*wakes, "AWAIT-HUMAN")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
