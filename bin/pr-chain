@@ -299,6 +299,7 @@ _NO_THREAD_OWNER = object()        # this thread installed no owner (or cleared 
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
+SHARED_BATCH_QUEUED = frozenset()  # numbers the current batch scan left alone: a resume pass takes them from the fix queue
 SHARED_OPERATION_SCOPE = "startup"  # process default; a thread that set its own scope uses that one instead
 SHARED_OPERATION_CONTEXT = threading.local()
 SHARED_ACTIVE_WORKTREE = None
@@ -6128,12 +6129,15 @@ def _shared_batch_discover_open(authority):
     return windows[0] if windows else None
 
 
-def _shared_batch_open_members(authority, batch):
-    """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest."""
-    global SHARED_BATCH_VERIFIED
+def _shared_batch_open_members(authority, batch, leave_queued=False):
+    """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest. `leave_queued`: without those that wait in
+    the fix queue at their current head. This lap has nothing to do for them, and a claim it took would send away the resume
+    pass that comes for one (#831)."""
+    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
     from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
-    SHARED_BATCH_VERIFIED = set()
+    SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED = set(), set()
+    queued = {int(f["pr"]): f["head"] for f in batch.get("fix") or []} if leave_queued else {}
     local_ready = batch_ready()
     # Open PRs only: every row costs a remote claim read, and stored batch members are read below either way (#526).
     open_rows = gh_client().prs(state="open", max_pages=10, max_age=0, limit=500)
@@ -6203,6 +6207,9 @@ def _shared_batch_open_members(authority, batch):
             waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
                              and snapshot.record.wake_condition == "status:BATCH-READY")
             active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
+            if waiting_ready and not batch_member and number in queued and queued[number] == row.get("headRefOid"):
+                SHARED_BATCH_QUEUED.add(number)
+                continue
             if not waiting_ready and not (batch_member and active_recovery):
                 if number in local_ready:
                     local_path = state_path(number)
@@ -6394,7 +6401,7 @@ def _shared_batch_step(a, run_chains=True):
         if discovered:
             b = discovered
             batch_opened(b)  # local cache rebuilt from the remote PR's validated marker
-    members = _shared_batch_open_members(authority, b)
+    members = _shared_batch_open_members(authority, b, leave_queued=not run_chains)
     if not members:
         return _batch_step_body(a, run_chains=run_chains)
     _shared_batch_activate(authority, members)
@@ -7128,9 +7135,9 @@ def approval_withdrawn(info, st=None):
 def _batch_step_body(a, run_chains=True):
     """One lap of batch landing. Returns resume's (pr, outcome) rows. A normal resume may run queued chains after this
     step; the loop's dedicated batch turn leaves them queued so its lock never covers a long chain."""
-    global SHARED_BATCH_VERIFIED
-    verified = SHARED_BATCH_VERIFIED
-    SHARED_BATCH_VERIFIED = None
+    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
+    verified, left_queued = SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
+    SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED = None, frozenset()
 
     def ready_batch_members():
         ready = batch_ready()
@@ -7215,6 +7222,9 @@ def _batch_step_body(a, run_chains=True):
         for f in fixes:  # kept in batch.json until its chain starts, so no lap loses it
             n = f["pr"]
             if batch_fix_done(n, f):
+                continue
+            if n in left_queued:
+                keep_fixes.append(f)
                 continue
             if n in waiting and n not in skip and live.get(n) == f["head"] == waiting[n].get("gate_head"):
                 if run_chains:
