@@ -241,15 +241,17 @@ if policy is not None:
             documented_backends.add("post-run clean-worktree check")
         check("README sandbox backends match READ_ONLY_POLICY",
               sorted(set(backends) ^ documented_backends) == [] and reviewer_sentence == expected_reviewer_sentence, True)
-    sandbox_assignment = assigned_value(cfg_load, "require_sandbox") if cfg_load else None
+    sandbox_assignment = next((statement.value for statement in cfg_load.body if isinstance(statement, ast.Assign)
+                               and any(isinstance(target, ast.Attribute) and target.attr == "require_sandbox"
+                                       for target in statement.targets)), None) if cfg_load else None
     sandbox_default = None
-    if (isinstance(sandbox_assignment, ast.Call) and isinstance(sandbox_assignment.func, ast.Name)
-            and sandbox_assignment.func.id == "bool" and sandbox_assignment.args
-            and isinstance(sandbox_assignment.args[0], ast.Call)
-            and isinstance(sandbox_assignment.args[0].func, ast.Attribute)
-            and sandbox_assignment.args[0].func.attr == "get" and len(sandbox_assignment.args[0].args) > 1):
+    sandbox_get = next((node for node in ast.walk(cfg_load) if isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+                        and len(node.args) > 1 and isinstance(node.args[0], ast.Constant)
+                        and node.args[0].value == "require_sandbox"), None) if cfg_load else None
+    if sandbox_get is not None:
         try:
-            sandbox_default = ast.literal_eval(sandbox_assignment.args[0].args[1])
+            sandbox_default = ast.literal_eval(sandbox_get.args[1])
         except (ValueError, TypeError):
             pass
     readonly_function = next((node for node in cli_tree.body

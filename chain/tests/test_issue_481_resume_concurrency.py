@@ -55,6 +55,8 @@ class SharedResumeConcurrency(unittest.TestCase):
             return "MERGED"
 
         patches = [
+            patch.object(pc, "WORK", WORK),
+            patch.dict(os.environ, {"PR_CHAIN_BOARD_CONFIG": str(WORK / "board-config.json")}),
             patch.object(pc, "pr_state_files", return_value=[]),
             patch.object(pc, "STOPFILE", TMP / "no-stop"),
             patch.object(pc, "log"),
@@ -106,6 +108,8 @@ class SharedResumeConcurrency(unittest.TestCase):
             return "MERGED"
 
         patches = [
+            patch.object(pc, "WORK", WORK),
+            patch.dict(os.environ, {"PR_CHAIN_BOARD_CONFIG": str(WORK / "board-config.json")}),
             patch.object(pc, "pr_state_files", return_value=[]),
             patch.object(pc, "STOPFILE", TMP / "no-stop"),
             patch.object(pc, "log"),

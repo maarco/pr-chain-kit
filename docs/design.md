@@ -83,8 +83,8 @@ costs 10-20 minutes, an addendum 3.
 
 - Two UI reviewers of one diff shoot different states; the per-PR brief block narrows this, but nothing
   enforces a shot list.
-- A UI fixer that ends DISPUTE puts the PR in RESTING; its evidence is not handed to the next UI reviewer
-  the way a code fixer's dispute is.
+- A UI fixer that ends DISPUTE puts the PR in RESTING; the next UI review at that head bypasses the
+  cached FAIL and receives the fixer's evidence. Unanswered UI FAIL verdicts remain reusable.
 - Nothing checks the "Not shot:" list in a UI verdict.
 - Spend dollars on the board are an API-rate estimate, not a bill; subscription runs cost nothing per
   token and long-context surcharges are not modelled.

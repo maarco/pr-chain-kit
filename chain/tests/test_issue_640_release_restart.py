@@ -159,6 +159,32 @@ class ReleaseRestartTest(unittest.TestCase):
                 mock.patch.object(shared, "_register_environment", return_value=None):
             return shared.shared_select(self.ctx, {})
 
+    def pick_pr(self, head=HEAD):
+        """Run the normal picker against one open PR and its saved workflow state."""
+        ctx = self.ctx_for("auto")
+        row = self.gh.row(head=head)
+        with mock.patch.object(shared, "_open_prs", return_value=[row]), \
+                mock.patch.object(shared, "_open_issues", return_value=[]), \
+                mock.patch.object(shared, "_rank_open_prs"), \
+                mock.patch.object(shared, "_first_available", side_effect=lambda _ctx, _kind, rows, **_kw: rows[0] if rows else None), \
+                mock.patch.object(shared, "_eligible_issues", return_value=[]), \
+                mock.patch.object(shared, "_handoff_retry_candidates", return_value=[]):
+            return shared._choose(ctx)
+
+    def pick_waiting_claim(self, status, reason, head):
+        """Run the normal picker, including its shared-claim wake gate."""
+        ctx = self.ctx_for("auto")
+        row = self.gh.row(head=head)
+        claim = snapshot(f"status:{status}", reason)
+        with mock.patch.object(shared, "_open_prs", return_value=[row]), \
+                mock.patch.object(shared, "_open_issues", return_value=[]), \
+                mock.patch.object(shared, "_rank_open_prs"), \
+                mock.patch.object(shared, "_eligible_issues", return_value=[]), \
+                mock.patch.object(shared, "_handoff_retry_candidates", return_value=[]), \
+                mock.patch.object(shared, "_read_candidate_claim", return_value=("ready", claim, None)), \
+                mock.patch.object(pc, "pr_info", return_value=row):
+            return shared._choose(ctx)
+
     def test_scheduled_lap_claims_and_starts_a_released_park(self):
         save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
         self.gh.applied(PARKED - 600)
@@ -243,6 +269,13 @@ class ReleaseRestartTest(unittest.TestCase):
         self.assertNotEqual(self.select("resume", held), "pr", "resume does not restart it")
         self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "selection skips a POLICY-HOLD park")
 
+    def test_policy_hold_restarts_after_a_new_push(self):
+        save_state(status="POLICY-HOLD", why=POLICY_WHY, head=HEAD, chain_label=LABEL)
+        self.assertIsNone(self.pick_pr(HEAD), "the saved head stays parked")
+        selected = self.pick_pr(NEW_HEAD)
+        self.assertIsNotNone(selected, "the picker releases the new head")
+        self.assertEqual(selected["number"], 7, "the picker takes the new head without the needs-person label")
+
     def test_cap_park_restarts_after_allow_more_runs(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD, retries={HEAD: 1}, rest_total=2)
         write_ledger(*agent_rows(24))
@@ -321,6 +354,41 @@ class ReleaseRestartTest(unittest.TestCase):
                 write_ledger(dict(end, why=PLATFORM_WHY, ts=stamp(PARKED + 120)))
                 self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "it stopped again: a new park")
 
+    def test_capacity_full_claim_preserves_the_older_released_park(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED - 600)
+        capacity_full = snapshot("status:NEEDS-PERSON", PLATFORM_WHY)
+        capacity_full.record.lifecycle = ClaimLifecycle.RELEASED
+        capacity_full.record.generation = "gen-2"
+        capacity_full.record.stage = "capacity-full"
+        self.claim = capacity_full
+        write_ledger({
+            "pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "ts": stamp(PARKED),
+            "generation": "gen-1", "why": PLATFORM_WHY,
+        })
+
+        self.assertIsNone(self.pick_pr(), "capacity-full does not release the still-labelled park")
+        self.assertIsNone(self.pick_pr(), "a second pass still leaves the label-held park alone")
+        self.gh.removed(PARKED + 60)
+        selected = self.pick_pr()
+        self.assertEqual((selected["kind"], selected["number"]), ("pr", 7),
+                         "a no-work capacity claim leaves the earlier human release intact")
+
+    def test_pick_explains_a_needs_person_park_that_still_has_its_label(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED - 60)
+        row = self.gh.row()
+        row.update(additions=1, deletions=1, files=[])
+        with mock.patch.object(shared, "_open_prs", return_value=[row]), \
+                mock.patch.object(shared, "_open_issues", return_value=[]), \
+                mock.patch.object(shared, "_rank_open_prs"), \
+                mock.patch.object(shared, "_settings", return_value={"priority_order": []}), \
+                mock.patch.object(shared, "init"), \
+                mock.patch.object(pc, "UI_RE", mock.Mock(search=mock.Mock(return_value=None))):
+            picked = shared.preview_prs(pc)
+
+        self.assertEqual(picked[0]["owner"], "chain/needs-person label is still applied")
+
     def test_a_cap_park_whose_claim_is_released_needs_a_grant(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
         self.gh.applied(PARKED + 5)
@@ -361,10 +429,24 @@ class ReleaseRestartTest(unittest.TestCase):
             (WORK / "ledger.jsonl").unlink()
             self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "no ledger")
 
-    @unittest.expectedFailure  # known gap, tracked in #576: remove this decorator when a new push lifts STUCK in claims mode
     def test_stuck_restarts_after_a_new_push(self):
         save_state(status="STUCK", why="same area failed", head=HEAD, chain_label="", stuck_head=HEAD)
-        self.assertTrue(shared._pr_is_candidate(self.ctx, self.gh.row(head=NEW_HEAD)))
+        self.assertIsNone(self.pick_pr(HEAD), "the saved head stays parked")
+        selected = self.pick_pr(NEW_HEAD)
+        self.assertIsNotNone(selected, "the picker releases the new head")
+        self.assertEqual(selected["number"], 7, "the picker takes the new head")
+
+    def test_waiting_policy_and_stuck_claims_release_after_a_new_push(self):
+        for status, reason in (("POLICY-HOLD", POLICY_WHY), ("STUCK", "same area failed")):
+            with self.subTest(status=status):
+                save_state(status=status, why=reason, head=HEAD, stuck_head=HEAD)
+                self.assertIsNone(
+                    self.pick_waiting_claim(status, reason, HEAD),
+                    "the shared claim keeps the saved head parked",
+                )
+                selected = self.pick_waiting_claim(status, reason, NEW_HEAD)
+                self.assertIsNotNone(selected, "the normal picker releases the new head")
+                self.assertEqual(selected["number"], 7)
 
     def test_allow_more_runs_does_not_promise_the_next_lap(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
