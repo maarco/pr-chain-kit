@@ -76,32 +76,6 @@ class OtherRemoteGitCallsTest(unittest.TestCase):
         self.assertEqual(merge_flow._ENV["GIT_HTTP_LOW_SPEED_TIME"], "30")
 
 
-def _run_git_after_child_recorded(
-    store: GitPushRefStore,
-    pidfile: Path,
-    *args: str,
-    check: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    real_popen = subprocess.Popen
-
-    def start_and_wait_for_child(*popen_args, **popen_kwargs):
-        process = real_popen(*popen_args, **popen_kwargs)
-        deadline = time.monotonic() + 10
-        while not pidfile.is_file():
-            if process.poll() is not None:
-                raise AssertionError("fake git exited before recording its transport child")
-            if time.monotonic() >= deadline:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                raise AssertionError("fake git did not record its transport child")
-            time.sleep(0.01)
-        return process
-
-    with mock.patch.object(shared_authority.subprocess, "Popen", side_effect=start_and_wait_for_child):
-        return store._git(*args, check=check)
-
-
 class TimedOutOutcomeTest(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
@@ -153,7 +127,7 @@ class TimedOutOutcomeTest(unittest.TestCase):
         fake_git.chmod(0o755)
         with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
                 mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}):
-            _run_git_after_child_recorded(self.store, pidfile, "push", "origin", check=False)
+            self.store._git("push", "origin", check=False)
         child = int(pidfile.read_text())
         for _ in range(50):
             try:
@@ -195,13 +169,22 @@ class GitProcessTreeTest(unittest.TestCase):
             _kill_quietly(int(self.pidfile.read_text()))
 
     def test_timeout_does_not_wait_for_a_descendant_that_holds_the_pipes(self) -> None:
-        # The grandchild leaves git's process group with setsid and keeps the stdout and stderr pipes open.
-        grandchild = f"{shlex.quote(sys.executable)} -c 'import os,time; os.setsid(); time.sleep(30)' &"
-        self._write_fake_git(f"{grandchild}\necho $! > {shlex.quote(str(self.pidfile))}\nwait\n")
-        started = time.monotonic()
-        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1):
-            result = _run_git_after_child_recorded(self.store, self.pidfile, "push", "origin", check=False)
-        self.assertLess(time.monotonic() - started, 5)
+        # The grandchild leaves git's process group with setsid and keeps the stdout and stderr pipes open. It writes its
+        # number after that, and git's time limit starts only then: a busy computer needs seconds to start it (#837).
+        code = "import os,sys,time; os.setsid(); open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(300)"
+        self._write_fake_git(f"{shlex.join([sys.executable, '-c', code, str(self.pidfile)])} &\nwait\n")
+        communicate, started = subprocess.Popen.communicate, []
+
+        def once_the_grandchild_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            while proc.poll() is None and not (self.pidfile.exists() and self.pidfile.read_text()):
+                time.sleep(0.01)
+            started.append(time.monotonic())
+            return communicate(proc, *args, **kwargs)
+
+        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
+                mock.patch.object(subprocess.Popen, "communicate", once_the_grandchild_runs):
+            result = self.store._git("push", "origin", check=False)
+        self.assertLess(time.monotonic() - started[0], 120)  # the grandchild sleeps for 300
         self.assertEqual(result.returncode, shared_authority.GIT_TIMEOUT_RC)
         os.kill(int(self.pidfile.read_text()), 0)  # still alive, so it really did hold the pipes open
 

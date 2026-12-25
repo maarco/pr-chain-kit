@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 
@@ -192,6 +193,7 @@ class LoopTurns(unittest.TestCase):
 
             def __init__(self, seconds):
                 self.end = now[0] + seconds
+                self.command = None
                 live.append(self)
 
             def poll(self):
@@ -202,10 +204,12 @@ class LoopTurns(unittest.TestCase):
             peak = [0]
 
             def spawn(_log, command, *_args, **_kwargs):
-                takes = resume_takes(sum(kind == "resume" for _, kind in started)) if command == "resume" else auto_takes
+                takes = (resume_takes(sum(kind == "resume" for _, kind in started)) if command == "resume"
+                         else 1 if command == "batch-step" else auto_takes)
                 started.append((now[0] - 1000, command))
                 child = Child(takes)
-                peak[0] = max(peak[0], sum(c.poll() is None for c in live))
+                child.command = command
+                peak[0] = max(peak[0], sum(c.command != "batch-step" and c.poll() is None for c in live))
                 return child, 0
 
             def nap(seconds):
@@ -238,6 +242,9 @@ class LoopTurns(unittest.TestCase):
                 started = self.starts(threads, lambda _: 600)
                 self.assertGreater(self.count(started, "auto"), 15, started)
                 self.assertGreater(self.count(started, "resume"), 15, started)
+                batch_starts = [when for when, kind in started if kind == "batch-step"]
+                self.assertGreater(len(batch_starts), 15, started)
+                self.assertLessEqual(max(b - a for a, b in pairwise(batch_starts)), 180, started)
 
     def test_a_stuck_resume_leaves_room_for_a_second_one_and_for_new_work(self):
         started = self.starts(3, lambda n: 10**9 if n == 0 else 60)
@@ -267,7 +274,7 @@ class LoopTurns(unittest.TestCase):
                 during(work, number)
                 return "IDLE"
 
-            def step(_a):
+            def step(_a, **_kwargs):
                 order.append("batch")
                 return batch_step(order) or []
 

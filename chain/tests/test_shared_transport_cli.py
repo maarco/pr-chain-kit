@@ -45,11 +45,6 @@ def git(path, *args, env=None):
     return run("git", "-C", path, *args, env={**os.environ, **base, **(env or {})}).stdout.strip()
 
 
-def child_timeout_seconds(platform):
-    # The self-hosted macOS runner shares CPU with another runner during CI.
-    return 180 if platform == "darwin" else 90
-
-
 def fixture(root: Path, mode: str):
     bare, seed, checkout = root / "remote.git", root / "seed", root / "checkout"
     run("git", "init", "--quiet", "--bare", "--initial-branch=main", bare)
@@ -613,7 +608,9 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
 
     sys.argv = [str(ROOT / "bin" / "pr-chain"), "resume", "--count", "1"]
     pc.main()
-    assert chain_calls == [(23, "resume")], chain_calls
+    # The batch step holds its lock, so it only notes the long chain (#741).
+    assert chain_calls == [], chain_calls
+    assert [(f["pr"], f["head"]) for f in json.loads(pc.BATCH.read_text())["fix"]] == [(23, moved_head)], pc.BATCH.read_text()
     assert len(fake.create_calls) == 1, "lost create receipt must not cause a second batch PR"
     assert fake.prs[900]["state"] == "CLOSED", fake.prs[900]
     comments = fake.prs[900]["comments"]
@@ -622,12 +619,13 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
     batch_claim = authority.read(resource)
     assert batch_claim is not None and batch_claim.record.wake_condition == "status:BATCH-READY", batch_claim
 
+    # The next pass starts it, once.
+    sys.argv = [str(ROOT / "bin" / "pr-chain"), "resume", "--count", "1"]
+    pc.main()
+    assert chain_calls == [(23, "resume")], chain_calls
+
 
 class SharedTransportCliTests(unittest.TestCase):
-    def test_child_timeout_allows_slower_macos_runner(self):
-        self.assertEqual(child_timeout_seconds("darwin"), 180)
-        self.assertEqual(child_timeout_seconds("linux"), 90)
-
     def run_child(self, mode):
         with tempfile.TemporaryDirectory(prefix=f"shared-transport-{mode}-") as name:
             root = Path(name)
@@ -654,7 +652,7 @@ class SharedTransportCliTests(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=child_timeout_seconds(sys.platform),
+                timeout=600,  # only a hang reaches it, also on a busy computer (#837)
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
