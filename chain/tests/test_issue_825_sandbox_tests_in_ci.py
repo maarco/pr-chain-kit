@@ -37,6 +37,12 @@ class SandboxTestsInCI(unittest.TestCase):
         self.assertIn("for case_id in $cases; do", job)
         self.assertIn('"chain/tests/$file.py" -v -k "$test_name"', job)
 
+    def test_recovery_rejects_unexpected_skips_but_allows_docker_image_skip(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"\n  recovery:\n(.*?)\n  \w[\w-]*:\n", workflow, re.DOTALL).group(1)
+        self.assertRegex(job, r'(?m)^\s*skipped=.*grep -v "shared worker image".*$')
+        self.assertRegex(job, r'(?m)^\s*if .*\[ -n "\$skipped" \].*; then$')
+
 
 if __name__ == "__main__":
     unittest.main()
