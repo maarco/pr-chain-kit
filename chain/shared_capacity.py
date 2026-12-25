@@ -6,6 +6,7 @@ from uuid import uuid4
 from shared_authority import (
     ClaimConflict,
     ClaimLifecycle,
+    LostOwnership,
     ResourceIdentity,
     ResourceKind,
 )
