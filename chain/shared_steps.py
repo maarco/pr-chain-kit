@@ -21,6 +21,7 @@ import time
 import uuid
 from copy import copy, deepcopy
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,6 +80,7 @@ def init(ctx):
         resume_status=None,
         candidate_pr=None,
         candidate_prs=[],
+        approved_prs=set(),  # approved PRs this host saw while it filtered the list
         candidate_issue=None,
         issue_snapshot=None,
         pr_snapshot=None,
@@ -824,6 +826,32 @@ def _deactivate(ctx):
         setter(None)
 
 
+def _approved_landing(ctx, snapshot):
+    """Whether only the landing is left: a person approved this exact head after its screenshots (#835).
+
+    A moved head needs a review again, and READY needs its audit first, so neither passes. Unreadable is never approved.
+    """
+    number = snapshot.record.resource.number
+    try:
+        path = ctx.pc.state_path(number)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if not state:  # another computer parked it: only the shared save knows
+            remote = _read_remote_checkpoint(ctx, snapshot.record.resource)
+            state = ((remote.manifest.get("workflow_state") or {}).get("saved_state") if remote else None) or {}
+        landing = state.get("status") in ("AWAIT-HUMAN", "LAND-STOPPED") or (
+            state.get("status") == "WAITING-CI" and state.get("ci_wait") != "review")
+        return bool(
+            landing
+            and state.get("gate_at")
+            and state.get("gate_head")
+            and state["gate_head"] == ctx.pc.branch_head(ctx.pc.pr_info(number, fresh=True))
+            and ctx.pc.human_signal(number, state)[0] == "approved"
+        )
+    except Exception as exc:  # noqa: BLE001 -- an unreadable save or approval gives no extra place
+        ctx.pc.log(f"#{number} gets no place beyond the limit, its approval could not be read: {str(exc)[:140]}")
+        return False
+
+
 def _verify(ctx, kind, *, delay=True):
     snapshot = ctx.shared.issue_snapshot if kind == "issue" else ctx.shared.pr_snapshot
     number = ctx.shared.issue_number if kind == "issue" else ctx.shared.pr_number
@@ -865,13 +893,18 @@ def _verify(ctx, kind, *, delay=True):
                         and ctx.pc.is_our_author((row.get("author") or {}).get("login"))
                     }
 
-                capacity = shared_capacity.reserve(
+                reserve = partial(
+                    shared_capacity.reserve,
                     authority,
                     snapshot,
                     max_focus=limit_focus,
                     max_open_prs=limit_open,
                     open_pr_count=open_chain_prs,
                 )
+                capacity = reserve()
+                if not capacity and kind == "pr" and _approved_landing(ctx, snapshot):
+                    ctx.pc.log(f"#{number} every place is taken, but a person approved this head: its landing goes on without one")
+                    capacity = reserve(over_limit=True)
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
                 return None
@@ -1401,6 +1434,30 @@ def _checks_finished_here(ctx, pr):
     )
 
 
+def _has_approval_label(ctx, pr):
+    """The cheap look at the list row; human_signal decides whether the label is an approval."""
+    return (
+        isinstance(pr, dict)
+        and isinstance(pr.get("labels"), list)
+        and getattr(ctx.pc, "HUMAN_LABEL", None) in _label_names(pr)
+    )
+
+
+def _approved_here(ctx, pr):
+    """Whether this host's save waits for a person and that person has approved it: any free thread may go on with it (#835)."""
+    if not _has_approval_label(ctx, pr):
+        return False
+    try:
+        state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
+        if state.get("status") != "AWAIT-HUMAN" or ctx.pc.human_signal(pr["number"], state)[0] != "approved":
+            return False
+        ctx.shared.approved_prs.add(pr["number"])
+        return True
+    except Exception as exc:  # noqa: BLE001 -- an unreadable approval leaves it to the next look
+        ctx.pc.log(f"#{pr['number']} keeps waiting, its approval could not be read: {str(exc)[:140]}")
+        return False
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1463,6 +1520,7 @@ def _pr_is_candidate(ctx, pr):
             ctx.external_entry == "resume"
             or ctx.external_context.get("resume_saved_state") == n
             or _checks_finished_here(ctx, pr)
+            or _approved_here(ctx, pr)
         )
     return True
 
@@ -1774,8 +1832,8 @@ def _has_repro(ctx, issue):
     return False
 
 
-def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=False):
-    """Return the first available row, preferring ranked rows with one of these numbers or a satisfied CI wake."""
+def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False):
+    """Return the first available row, preferring ranked rows with one of these numbers, finished checks or an approval."""
     fallback = None
     for row in rows:
         if kind == "issue" and not _has_repro(ctx, row):
@@ -1785,11 +1843,11 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
         if state not in ("ready", "stale"):
             continue
-        waiting_ci = bool(
+        woken = bool(
             kind == "pr"
             and snapshot
             and _claim_lifecycle(snapshot) == "waiting"
-            and _record_value(snapshot, "wake_condition") == "WAITING-CI"
+            and (_record_value(snapshot, "wake_condition") or "").removeprefix("status:") in ("WAITING-CI", "AWAIT-HUMAN")
         )
         if snapshot and _claim_lifecycle(snapshot) == "waiting":
             if kind == "pr":
@@ -1814,10 +1872,10 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=
             for link in snapshot.record.linked_resources
         ):
             continue
-        if not preferred_numbers and not prefer_waiting_ci:
+        if not preferred_numbers and not prefer_woken:
             return row
-        if row["number"] in (preferred_numbers or ()) or (prefer_waiting_ci and waiting_ci):
-            if waiting_ci and prefer_waiting_ci:
+        if row["number"] in (preferred_numbers or ()) or (prefer_woken and woken):
+            if woken and prefer_woken:
                 ctx.shared.settled_pr_number = row["number"]
             return row
         if fallback is None:
@@ -1905,15 +1963,16 @@ def _choose(ctx):
         return None
 
     all_prs = _open_prs(ctx)
+    ctx.shared.approved_prs = set()
     prs = [row for row in all_prs if _pr_is_candidate(ctx, row)]
     policy = _settings(ctx, "shared_select")
     order = _settings(ctx, "shared_pick_issue").get("priority_order", [f"priority/p{i}" for i in range(4)])
     issues = _open_issues(ctx) if prs or not ctx.pc.NO_BUILD.exists() else []
     _rank_open_prs(ctx, prs, issues, order)
     ctx.shared.candidate_prs = prs
-    settled_prs = {pr["number"] for pr in prs if _checks_finished_here(ctx, pr)}
+    settled_prs = ctx.shared.approved_prs | {pr["number"] for pr in prs if _checks_finished_here(ctx, pr)}
     selected_pr = _first_available(
-        ctx, "pr", prs, preferred_numbers=settled_prs, prefer_waiting_ci=bool(issues)
+        ctx, "pr", prs, preferred_numbers=settled_prs, prefer_woken=bool(issues)
     )
     ctx.shared.candidate_pr = selected_pr
     if selected_pr and (
@@ -2396,6 +2455,7 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         or (
             condition not in (*wakes, "NEEDS-PERSON", "WAITING-CI")
             and not config_park
+            and not (condition == "AWAIT-HUMAN" and _has_approval_label(ctx, selected.get("pr")))
         )
         or _record_value(snapshot, "pending_effect")
     ):
