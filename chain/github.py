@@ -413,7 +413,7 @@ def trip_from_answer(resource, status, headers, text, env=None):
     return out
 
 
-def run(args, env=None, cwd=None, check=False, timeout=None, input=None):
+def run(args, env=None, cwd=None, check=False, timeout=None, input=None, rate_guard=True):
     """Run `gh <args>`. While the account's budget for this command is blocked, gh is not started: check=True raises
     Limited, check=False returns a CompletedProcess with return code 75. A limit answer trips the guard and is
     reported the same way. Other failures: check=True raises GitHubError with a scrubbed message. Set rate_guard=False
