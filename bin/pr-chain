@@ -2116,6 +2116,8 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
                 break
             log(f"#{pr} {role} quota fallback: {provider_name} -> {fallback}")
             visited.add(fallback)
+            if not DRY:
+                model_limit_stop(selected, role, pr, cwd=cwd)
             result = one_attempt(selected, check_cap=True)
             provider_name, provider = fallback, candidate
             result["provider"] = fallback
