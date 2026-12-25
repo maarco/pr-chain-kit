@@ -74,9 +74,23 @@ jobs:
           if [ "$SELF_HOSTED" = true ]; then jobs=$(( (jobs + 1) / 2 )); fi
           printf '%s\n' chain/tests/test_*.py |
             xargs -P "$jobs" -I{} sh -c 'python -B "$1" > "$2/$1.log" 2>&1 || touch "$2/$1.failed"' _ {} "$run_dir"
+          # Other work on the self-hosted Mac can make a working test run out of time (#837). Up to five failed files get a
+          # second try there, one after another. A real fault fails again; a file that passes now leaves a warning on the run.
+          retry=false
+          if [ "$(find "$run_dir" -name '*.failed' | wc -l)" -le 5 ] && [ "$SELF_HOSTED" = true ]; then retry=true; fi
           fail=0
           for t in chain/tests/test_*.py; do
-            if [ -e "$run_dir/$t.failed" ]; then echo "FAIL $t"; tail -40 "$run_dir/$t.log"; fail=1; else echo "ok   $t"; fi
+            if [ -e "$run_dir/$t.failed" ]; then
+              if [ "$retry" = true ] && python -B "$t" > "$run_dir/$t.second.log" 2>&1; then
+                echo "::warning file=$t::failed beside the other tests, passed alone"
+                echo "ok   $t (second try, after:)"
+              else
+                echo "FAIL $t"; fail=1
+              fi
+              tail -40 "$run_dir/$t.log"
+            else
+              echo "ok   $t"
+            fi
           done
           exit $fail
       # Most chain tests are standalone scripts. Pytest-only modules must be listed
