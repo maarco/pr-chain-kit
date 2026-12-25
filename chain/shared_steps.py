@@ -1444,6 +1444,15 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
+        if status == "AWAIT-HUMAN" and ctx.external_entry == "pick":
+            saved_head = state.get("gate_head") or state.get("head")
+            return (
+                isinstance(saved_head, str)
+                and bool(saved_head)
+                and isinstance(current_head, str)
+                and bool(current_head)
+                and current_head != saved_head
+            )
         # These are resume-owned states; only the resume entry is allowed to reclaim them.
         return (
             ctx.external_entry == "resume"
@@ -2355,6 +2364,8 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
     wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
+    if ctx.external_entry == "pick":
+        wakes = (*wakes, "AWAIT-HUMAN")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )
