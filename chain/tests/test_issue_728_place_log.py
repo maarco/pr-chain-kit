@@ -306,6 +306,24 @@ class TakeoverTests(Case):
         self.assertIn("PR #4 | taken over from a dead run", line)
 
 
+class HandoffTests(Case):
+    def test_failed_issue_handoff_release_says_the_place_is_still_held(self):
+        issue = NS(kind="issue", number=5, resource="issue", generation="g-i", run_id="i")
+        pr_owner = NS(record=NS(resource="pr", generation="g-p", run_id="i"))
+
+        def fail_handoff(*_args, **_kwargs):
+            raise RuntimeError("handoff receipt unavailable")
+
+        authority = NS(verify=lambda *_: True, complete_handoff=fail_handoff)
+        ctx = NS(pc=self.pc(), why="", shared=NS(owner=NS(kind="pr"), issue_owner=issue, handoff=True,
+                                                  verified=True, pr_snapshot=pr_owner, pr_number=88))
+        with patch.object(shared_steps, "_authority", return_value=authority):
+            self.assertEqual(shared_steps.shared_release_issue(ctx, {}), "error")
+        (line,) = self.lines()
+        self.assertIn("issue #5 | still holds its place", line)
+        self.assertIn("handoff receipt unavailable", line)
+
+
 class LineTests(Case):
     def note(self, *args, **kwargs):
         import place_log
