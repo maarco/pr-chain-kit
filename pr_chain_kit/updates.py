@@ -47,7 +47,7 @@ def latest_release() -> tuple[str, bytes]:
         if exc.code == 404:
             return "", b""  # no published stable release is an ordinary idle state
         raise RuntimeError(f"GitHub releases API returned HTTP {exc.code}") from exc
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise RuntimeError(f"could not check GitHub releases (network/API error): {exc}") from exc
     tag = data.get("tag_name", "")
     if data.get("draft") or data.get("prerelease") or not TAG_RE.fullmatch(tag):

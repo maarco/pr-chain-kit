@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from template_config import copy_template
+
 ROOT = Path(__file__).resolve().parents[2]
-PROPOSED = ROOT / "docs" / "specs" / "github-coordination" / "proposed"
 CLI = "from pr_chain_kit.cli import main; main()"
 
 
@@ -33,7 +33,7 @@ class ValidateConfigGithubTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.config_dir = self.root / "config"
-        shutil.copytree(PROPOSED, self.config_dir)
+        copy_template(self.config_dir)
         self.manifest = self.config_dir / "config.example.json"
         self.settings_path = self.config_dir / "settings.json"
         self.github_path = self.config_dir / "github.json"
