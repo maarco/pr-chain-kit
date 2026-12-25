@@ -699,6 +699,35 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
                 with patch.object(shared_steps, "_register_environment"):
                     self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
 
+    def test_automatic_selector_wakes_changed_human_gate(self):
+        number = 476
+        old_head, new_head = "a" * 40, "b" * 40
+        self.add_pr(number, "low")
+        self.prs[0].update(state="OPEN", headRefOid=new_head)
+        saved_state = {"status": "AWAIT-HUMAN", "gate_head": old_head, "gate_at": "gate-time"}
+        self.pc.state_path(number).write_text(json.dumps(saved_state), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="human-gate-generation",
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="human-gate-oid",
+        )
+        self.claims[resource] = snapshot
+        self.pc.pr_info = Mock(return_value={"state": "OPEN", "headRefOid": new_head})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+
+        self.assertEqual(self.ctx.shared.selected["number"], number)
+
     def test_automatic_selector_rechecks_config_park_after_capability_is_configured(self):
         number = 578
         head = "f" * 40
@@ -1039,6 +1068,37 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             "shared working on other-host", None, "shared working on other-host"
         ])
         self.authority.observe_staleness.assert_not_called()
+
+    def test_pick_preview_shows_changed_await_human_head_as_available(self):
+        self.add_pr(41, "low")
+        saved = {"status": "AWAIT-HUMAN", "gate_head": "a" * 40, "gate_at": "gate-time"}
+        self.prs[0].update(state="OPEN", headRefOid="b" * 40, additions=2, deletions=1, files=[])
+        self.pc.state_path(41).write_text(json.dumps(saved), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 41)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                generation="parked-generation",
+                lifecycle=ClaimLifecycle.WAITING,
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="parked-oid",
+        )
+        self.claims[resource] = snapshot
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": saved}},
+        )
+        self.pc.pr_info = Mock(return_value={"headRefOid": "b" * 40})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps.config, "SHARED_CONFIG", {"workflow": self.ctx.shared.workflow}), \
+                patch.object(shared_steps, "_new_authority", return_value=self.authority), \
+                patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            rows = shared_steps.preview_prs(self.pc)
+
+        self.assertIsNone(rows[0]["owner"])
 
     def test_paused_explicit_issue_never_writes_a_claim(self):
         self.ctx.external_entry = "issue"

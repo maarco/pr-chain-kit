@@ -759,12 +759,34 @@ def _final_parked_checkpoint(ctx, owner):
                     check=False,
                     capture_output=True,
                 )
-                shared_history = ancestor.returncode == 1 and subprocess.run(
-                    ["git", "-C", str(repo), "merge-base", base, head], check=False, capture_output=True
-                ).returncode == 0
-                if shared_history:  # a fixer's commits lost to another push; the run just finished at this head (#662)
-                    commits = _checkpoint_git(repo, "log", "--format=%h %s", "-5", f"{head}..{base}")
-                    ctx.pc.log(f"replacing diverged checkpoint; old-only commits: {commits or '(none)'}")
+                if ancestor.returncode == 1:
+                    merge_base = subprocess.run(
+                        ["git", "-C", str(repo), "merge-base", base, head],
+                        check=False,
+                        capture_output=True,
+                    )
+                    if merge_base.returncode == 0:
+                        commits = _checkpoint_git(
+                            repo, "log", "--format=%H %s", f"{head}..{base}"
+                        )
+                    elif merge_base.returncode == 1:
+                        commits = _checkpoint_git(
+                            repo, "rev-list", base, "--not", head
+                        )
+                    else:
+                        raise SharedStepError(
+                            "prior checkpoint cannot be advanced to the current PR head"
+                        )
+                    log = getattr(ctx.pc, "log", None)
+                    if not commits or not callable(log):
+                        raise SharedStepError(
+                            "diverged prior checkpoint cannot be logged before replacement"
+                        )
+                    log(
+                        "final parked checkpoint replacing divergent checkpoint; "
+                        "old-only commits: "
+                        + commits
+                    )
                 elif ancestor.returncode:
                     raise SharedStepError("prior checkpoint cannot be advanced to the current PR head")
 
@@ -1493,6 +1515,15 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
+        if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
+            saved_head = state.get("gate_head") or state.get("head")
+            return (
+                isinstance(saved_head, str)
+                and bool(saved_head)
+                and isinstance(current_head, str)
+                and bool(current_head)
+                and current_head != saved_head
+            )
         # These are resume-owned states; only the resume entry is allowed to reclaim them. One it left to a thread is free.
         return (
             ctx.external_entry == "resume"
@@ -2365,6 +2396,15 @@ def _wake_satisfied(ctx, selected, snapshot):
             selected.get("requested")
         )
     if status == "AWAIT-HUMAN":
+        saved_head = state.get("gate_head") or state.get("head")
+        if isinstance(saved_head, str) and saved_head:
+            try:
+                info = ctx.pc.pr_info(selected["number"], fresh=True)
+                current_head = ctx.pc.branch_head(info)
+            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed gate head
+                current_head = None
+            if isinstance(current_head, str) and current_head and current_head != saved_head:
+                return True, True
         try:
             return True, ctx.pc.human_signal(selected["number"], state)[0] in (
                 "approved",
@@ -2454,6 +2494,8 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
     wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
+    if ctx.external_entry in ("auto", "pick"):
+        wakes = (*wakes, "AWAIT-HUMAN")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )

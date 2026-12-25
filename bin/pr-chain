@@ -4706,6 +4706,13 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
 
+def worktree_untouched(path, base):
+    """Whether this folder still is exactly `base`: no commit on it, no changed or new file. False when it is no worktree."""
+    return (path / ".git").exists() and (
+        sh("git", "-C", str(path), "rev-parse", "HEAD", check=True).stdout.strip() == base
+        and not sh("git", "-C", str(path), "status", "--porcelain", "--ignored", check=True).stdout.strip())
+
+
 def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     """One fresh builder turns an issue into commits in its own worktree; this script checks, pushes and opens the DRAFT PR."""
     portable = restore_state if isinstance(restore_state, dict) else {}
@@ -4742,6 +4749,15 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         "git", "-C", str(CHECKOUT), "cat-file", "-e", f"{main}^{{commit}}"
     ).returncode:
         main = remote_main
+    owned_ref = str(getattr(owner.snapshot.record, "owned_branch_ref", None) or "")
+    remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin",
+                       owned_ref.removeprefix("refs/heads/")).stdout.strip() if owned_ref else ""
+    if main != remote_main and not remote_branch and (restored_path is None or worktree_untouched(restored_path, main)):
+        # Nothing was built on the saved base, so nothing ties the build to it. Kept, it made every later try fail (#840).
+        if restored_path is not None:
+            drop_wt(restored_path)
+            restored_path = None
+        main = remote_main
     sp = d / "STATE.json"
     previous = json.loads(sp.read_text()) if sp.exists() else {}
     fingerprint = issue_fingerprint(info)
@@ -4770,7 +4786,6 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         run_agent("build", a.build_model, d / "brief.md", d, d, f"i{n}")
         release(f"i{n}")
         return "DRY"
-    remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin", branch).stdout.strip()
     if remote_branch and not (restored_path is not None or portable_issue.get("branch")):
         return issue_end(n, "BUILD-FAILED", f"branch {branch} already exists on origin")
     if infra_reason:
@@ -4815,18 +4830,15 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         issue_set(n, budget=selected)
         if not state_existed and not ledger_existed:
             ledger(stage="budget-plan", pr=f"i{n}")
-    restored_work = restored_path is not None and (
-        sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip() != main
-        or bool(sh("git", "-C", str(wt), "status", "--porcelain", check=True).stdout.strip())
-    )
+    restored_work = restored_path is not None and not worktree_untouched(wt, main)
     preflight_settings = (config.SHARED_CONFIG.get("workflow", {}).get("nodes", {})
                           .get("shared_build", {}).get("settings", {}).get("preflight", {}))
     if not restored_work and preflight_settings.get("enabled", True):
         try:
             if preflight_settings:
-                outcome = preflight_issue(n, a, d, main, model_role=preflight_settings.get("model_role", "review"))
+                outcome = preflight_issue(n, a, d, remote_main, model_role=preflight_settings.get("model_role", "review"))
             else:
-                outcome = preflight_issue(n, a, d, main)
+                outcome = preflight_issue(n, a, d, remote_main)
         except Exception as exc:  # noqa: BLE001 -- review failures must remain retryable
             drop_wt(wt)
             return issue_end(n, "BUILD-ERROR", f"pre-build review failed: {str(exc)[:160]}",
@@ -5450,22 +5462,11 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
-    # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
     old = prev.get("gate_head")
     same = stale and bool(prev.get("gate_at") and old) and (head == old or main_only_move(old, head))
-    # an audit PASS must cover the new head: a --no-gate run reaches this gate with none (review of kit #23)
-    ui_same = stale and bool(prev.get("gate_at") and old) and not same and ui_unchanged(old, head) \
-        and carried_pass(pr, head) == head  # this exact head: an older head's audit misses a main merge no addendum judged
-    if (same or ui_same) and human_signal(pr, prev)[0] == "approved":
-        if ui_same:
-            sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body",
-               f"{MARK}approval-stands old={old} head={head} -->\nThe `{HUMAN_LABEL}` label of {old[:12]} still approves "
-               f"{head[:12]}: no UI file changed between them, and the new head passed review, audit and UI review.", check=True)
-            set_state(pr, gate_head=head)
-            ledger(pr=pr, stage="approval-stands", old=old, head=head, why="no UI file changed")
+    if same and human_signal(pr, prev)[0] == "approved":
         return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
     if old == head and prev.get("gate_comment"):
         cid = prev["gate_comment"]
