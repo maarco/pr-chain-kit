@@ -1387,6 +1387,20 @@ def _park_released(ctx, number, snapshot):
     return bool(events) and events[-1][0] == "unlabeled" and events[-1][1] > parked
 
 
+def _checks_finished_here(ctx, pr):
+    """Whether this host's resume pass saw every check of this exact head finish and left the review to a free thread (#772)."""
+    try:
+        state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (
+        isinstance(state, dict)
+        and (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review")
+        and bool(pr.get("headRefOid"))
+        and state.get("ci_settled") == pr["headRefOid"]
+    )
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1444,10 +1458,20 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
-        # These are resume-owned states; only the resume entry is allowed to reclaim them.
+        if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
+            saved_head = state.get("gate_head") or state.get("head")
+            return (
+                isinstance(saved_head, str)
+                and bool(saved_head)
+                and isinstance(current_head, str)
+                and bool(current_head)
+                and current_head != saved_head
+            )
+        # These are resume-owned states; only the resume entry is allowed to reclaim them. One it left to a thread is free.
         return (
             ctx.external_entry == "resume"
             or ctx.external_context.get("resume_saved_state") == n
+            or _checks_finished_here(ctx, pr)
         )
     return True
 
@@ -1609,6 +1633,9 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     preliminary = []
     for issue in rows:
         n, names = issue.get("number"), _label_names(issue)
+        if _REPRO_REQUIRED_LABEL in names and not _has_repro(ctx, issue):
+            continue
+        names = _label_names(issue)
         managed = managed_label in names
         held = names & blocked
         if managed and not dependency_blocked_is_general_hold:
@@ -1705,25 +1732,60 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
 _REPRO = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:#{1,6}[ \t]*|\*\*)?(?:exact |minimal )?"
                     r"(?:steps to reproduce|how to reproduce|reproduce|reproduction|repro|(?:root )?cause)\b"
                     r"|^<!-- main-red:[0-9a-f]{40} -->")
+_REPRO_REQUIRED_LABEL = "status/needs-repro"
+
+
+def _change_repro_mark(ctx, issue, *, add):
+    """Change the visible missing-reproduction label and keep this issue snapshot current."""
+    if getattr(ctx.pc, "DRY", False):
+        return False
+    number = issue["number"]
+    option = "--add-label" if add else "--remove-label"
+    try:
+        ctx.pc.sh(
+            "gh", "issue", "edit", str(number), "-R", ctx.pc.REPO, option, _REPRO_REQUIRED_LABEL, check=True
+        )
+    except Exception as exc:  # noqa: BLE001 -- a failed mark must not let an incomplete bug start
+        action = "add" if add else "remove"
+        ctx.pc.log(f"issue #{number} not picked: could not {action} {_REPRO_REQUIRED_LABEL}: {str(exc)[:140]}")
+        return False
+
+    labels = list(issue.get("labels") or [])
+    names = {label["name"] if isinstance(label, dict) else label for label in labels}
+    if add and _REPRO_REQUIRED_LABEL not in names:
+        label = {"name": _REPRO_REQUIRED_LABEL} if any(isinstance(value, dict) for value in labels) \
+            else _REPRO_REQUIRED_LABEL
+        labels.append(label)
+    elif not add:
+        labels = [label for label in labels
+                  if (label.get("name") if isinstance(label, dict) else label) != _REPRO_REQUIRED_LABEL]
+    issue["labels"] = labels
+    return True
 
 
 def _has_repro(ctx, issue):
-    """Whether the automatic selector may build this issue: a bug needs reproduction steps or a named cause in its description.
-
-    Nothing is claimed or labelled, so the issue is picked up by itself once the steps are added.
-    """
-    if "bug" not in _label_names(issue):
+    """Whether the automatic selector may build a bug, with a label explaining missing details."""
+    names = _label_names(issue)
+    is_bug = "bug" in names
+    is_marked = _REPRO_REQUIRED_LABEL in names
+    if not is_bug and not is_marked:
         return True
     number = issue["number"]
     body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
                                   project=lambda data: {"body": data.get("body")})["body"]
     if _REPRO.search(body or ""):
-        return True
+        return not is_marked or _change_repro_mark(ctx, issue, add=False)
+    if not is_bug:
+        return _change_repro_mark(ctx, issue, add=False)
     ctx.pc.log(f"issue #{number} not picked: its description has no reproduction steps and names no cause")
+    if not is_marked:
+        _change_repro_mark(ctx, issue, add=True)
     return False
 
 
-def _first_available(ctx, kind, rows):
+def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=False):
+    """Return the first available row, preferring ranked rows with one of these numbers or a satisfied CI wake."""
+    fallback = None
     for row in rows:
         if kind == "issue" and not _has_repro(ctx, row):
             continue
@@ -1732,6 +1794,12 @@ def _first_available(ctx, kind, rows):
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
         if state not in ("ready", "stale"):
             continue
+        waiting_ci = bool(
+            kind == "pr"
+            and snapshot
+            and _claim_lifecycle(snapshot) == "waiting"
+            and _record_value(snapshot, "wake_condition") == "WAITING-CI"
+        )
         if snapshot and _claim_lifecycle(snapshot) == "waiting":
             if kind == "pr":
                 selected = {
@@ -1755,8 +1823,15 @@ def _first_available(ctx, kind, rows):
             for link in snapshot.record.linked_resources
         ):
             continue
-        return row
-    return None
+        if not preferred_numbers and not prefer_waiting_ci:
+            return row
+        if row["number"] in (preferred_numbers or ()) or (prefer_waiting_ci and waiting_ci):
+            if waiting_ci and prefer_waiting_ci:
+                ctx.shared.settled_pr_number = row["number"]
+            return row
+        if fallback is None:
+            fallback = row
+    return fallback
 
 
 def _rank_open_prs(ctx, prs, issues, order):
@@ -1813,6 +1888,7 @@ def _choose(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
     ctx.shared.candidate_prs = []
+    ctx.shared.settled_pr_number = None
     if entry in ("run", "land"):
         number = requested.get("requested_pr", ctx.pr)
         return (
@@ -1844,8 +1920,16 @@ def _choose(ctx):
     issues = _open_issues(ctx) if prs or not ctx.pc.NO_BUILD.exists() else []
     _rank_open_prs(ctx, prs, issues, order)
     ctx.shared.candidate_prs = prs
-    selected_pr = _first_available(ctx, "pr", prs)
+    settled_prs = {pr["number"] for pr in prs if _checks_finished_here(ctx, pr)}
+    selected_pr = _first_available(
+        ctx, "pr", prs, preferred_numbers=settled_prs, prefer_waiting_ci=bool(issues)
+    )
     ctx.shared.candidate_pr = selected_pr
+    if selected_pr and (
+        selected_pr["number"] in settled_prs
+        or selected_pr["number"] == ctx.shared.settled_pr_number
+    ):
+        return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
     selected_issue = None
     if not ctx.pc.NO_BUILD.exists():
         candidates = _eligible_issues(ctx, all_prs, issues)
@@ -2228,6 +2312,15 @@ def _wake_satisfied(ctx, selected, snapshot):
             selected.get("requested")
         )
     if status == "AWAIT-HUMAN":
+        saved_head = state.get("gate_head") or state.get("head")
+        if isinstance(saved_head, str) and saved_head:
+            try:
+                info = ctx.pc.pr_info(selected["number"], fresh=True)
+                current_head = ctx.pc.branch_head(info)
+            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed gate head
+                current_head = None
+            if isinstance(current_head, str) and current_head and current_head != saved_head:
+                return True, True
         try:
             return True, ctx.pc.human_signal(selected["number"], state)[0] in (
                 "approved",
@@ -2236,8 +2329,6 @@ def _wake_satisfied(ctx, selected, snapshot):
         except Exception:  # noqa: BLE001 -- a human signal transport error cannot wake parked work
             return True, False
     if status == "WAITING-CI":
-        if state.get("ci_wait") == "review" and state.get("ci_settled"):
-            return True, True
         if state.get("ci_wait") == "review":
             head = state.get("head") or state.get("gate_head")
         else:
@@ -2319,6 +2410,8 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
     wakes = ("RESTING", "POLICY-HOLD", "STUCK", "MODEL-LIMIT", *getattr(ctx.pc, "RETRYABLE", ()))
+    if ctx.external_entry in ("auto", "pick"):
+        wakes = (*wakes, "AWAIT-HUMAN")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )
@@ -2329,7 +2422,10 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (condition not in wakes and condition != "NEEDS-PERSON" and not config_park)
+        or (
+            condition not in (*wakes, "NEEDS-PERSON", "WAITING-CI")
+            and not config_park
+        )
         or _record_value(snapshot, "pending_effect")
     ):
         return False
@@ -3645,12 +3741,14 @@ def shared_resume_dispatch(ctx, args):
     if state.get("status") in gate_statuses and (
         not checkpoint_head or checkpoint_head != current_head
     ):
+        ctx.counts.clear()
         ctx.why = "saved gate/CI state belongs to a different PR head; restarting review on the current head"
         ctx.prev = {}
         ctx.shared.resume_status = None
         return "new_pr"
     if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unapproved"):
         # The resume pass found no shared claim waiting at BATCH-READY for this head: the local save alone is no approval (#497).
+        ctx.counts.clear()
         ctx.why = "saved BATCH-READY is not backed by a shared claim for this head; restarting review on the current head"
         ctx.prev = {}
         ctx.shared.resume_status = None
@@ -3664,6 +3762,8 @@ def shared_resume_dispatch(ctx, args):
     ctx.prev = state
     ctx.shared.resume_status = state.get("status")
     status = state.get("status")
+    if status == "RECOVERY-RETRY":
+        ctx.counts.clear()
     if status in restart_statuses:
         ctx.counts.clear()
         ctx.pc.set_state(ctx.pr, **state)

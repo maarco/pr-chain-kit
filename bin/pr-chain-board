@@ -2513,10 +2513,12 @@ def _drain_watcher_worker():
             if selected is not None:
                 _trigger_board_restart(selected)
                 return
-            draining = UPDATE_MODULE.is_draining(UPDATE_ROOT)
+            draining = UPDATE_MODULE.is_draining(UPDATE_ROOT, repo_slug=CONF.slug)
             if draining is None:
                 return
-            done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+            done = UPDATE_MODULE.complete_upgrade_if_drained(
+                UPDATE_ROOT, config_path=cfg_path, repo_slug=CONF.slug
+            )
             if done and done.get("state") == "done":
                 selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
                 if selected is not None:
@@ -2550,8 +2552,10 @@ def _board_update_background_loop():
             if selected is not None:
                 _trigger_board_restart(selected)
                 return
-            if UPDATE_MODULE.is_draining(UPDATE_ROOT) is not None:
-                done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+            if UPDATE_MODULE.is_draining(UPDATE_ROOT, repo_slug=CONF.slug) is not None:
+                done = UPDATE_MODULE.complete_upgrade_if_drained(
+                    UPDATE_ROOT, config_path=cfg_path, repo_slug=CONF.slug
+                )
                 if done and done.get("state") == "done":
                     selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
                     if selected is not None:
@@ -2643,6 +2647,7 @@ def handle_updates_post(route: str, body: dict):
                 requested_by="board",
                 config_path=cfg_path,
                 config_migrated=False,
+                repo_slug=CONF.slug,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             return 400, {"error": str(exc)}
@@ -2683,6 +2688,7 @@ def handle_updates_post(route: str, body: dict):
                 config_path=cfg_path,
                 answers=answers or {},
                 requested_by="board-migration",
+                repo_slug=CONF.slug,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             return 400, {"error": str(exc)}

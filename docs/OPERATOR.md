@@ -99,7 +99,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    one merge-only addendum (~3 minutes) covers the new head. No earlier PASS: the full review runs.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
    required check sends the failing log lines to the fixer and no reviewer runs on that head. Red checks outside
-   `[ci] checks` do not trigger a fixer or a rerun. If all red required
+   `[ci] checks` do not trigger a fixer or a rerun. Before a red required check reaches a fixer, the chain
+   folds in newer base commits and checks the resulting head again; the finding names the base commit included
+   in that checked head. If all red required
    checks are confined to a platform the chain host does not run, a readable test failure and traceback go
    to a fixer with the log and an instruction to explain the platform difference. If the log has no readable
    test failure, or the same platform job is still red after the fixer pushes, it stops as `NEEDS-PERSON`.
@@ -111,6 +113,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Its brief includes the configured required checks and the CI results and run IDs reported for that head. Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
 3. FAIL → FIX (new agent, red-first, commits locally; its brief includes the same head-pinned CI evidence, then the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
+   Per-run workflow counts reset when a fresh chain starts after `RESTING` or another retryable park, `RECOVERY-RETRY`, an older-head gate/CI state, or an unclaimed `BATCH-READY` save. A same-head `WAITING-CI` continuation and recovery from a saved `running` checkpoint keep their counts. The PR-wide agent-run cap continues across runs.
    When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
    the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
    content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
@@ -150,7 +153,9 @@ For a check named `python-suite`, fold runs only changed `test_*.py` scripts, on
 changes defer the full suite to required CI after the merge is pushed. A nonzero result or timeout is rerun
 once by itself with a fresh check timeout. If that retry passes after the suite budget is used, remaining
 changed test scripts defer to required CI. A passing retry is recorded as `fold-flake` in the ledger and filed
-or appended to an existing issue for that file. A persistent timeout or failure names its test in the finding,
+or appended to an existing issue for that file. A test that keeps failing also runs once on the merged main alone; a
+timeout is compared with main before the rerun. When main fails it on this host too, the fold records `fold-main-red`
+in the ledger, pushes the merge and leaves the test to required CI. A persistent timeout or failure names its test in the finding,
 so a different test or failure type does not count as the same finding on the next round. Required CI remains
 responsible for the full test suite.
 
@@ -196,7 +201,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
-| `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
+| `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
 | `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it on the next scheduled lap with fresh per-run counters, once GitHub's issue timeline shows the label removed after the park (a park whose label never landed, or whose timeline cannot be read, stays parked). A pass that cannot reserve PR capacity leaves the existing park intact, so a later pass can pick it when capacity is free. A cap park also needs runs under the cap: Allow More Runs gives that. A park whose reason names a missing capability or configuration is reconsidered after that configuration or the chain version changes. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
@@ -231,6 +236,8 @@ current working directory and saved as an absolute path.
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
 pr-chain init --dry-run       # preview setup without writing files
+pr-chain init --detect        # print the detected repo, accounts and checks as JSON; writes nothing
+pr-chain init --yes --approver NAME --ui off  # never asks; fails naming what is missing (see init --help)
 pr-chain init DIR             # write the configuration folder somewhere else; select it with PR_CHAIN_CONFIG=DIR/config.json
 pr-chain migrate-config OLD.toml NEW_DIR   # one-time: turn a pr-chain.toml from an older release into a configuration folder
 pr-chain pick                 # which PR is next and who owns the rest (--all shows skipped rows); requires an existing work folder
@@ -257,10 +264,12 @@ pr-chain path                 # where the kit's own files live
 ```
 
 `resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
+A PR parked before its review (also `WAITING-CI`) is not reviewed inside the pass: `resume` looks at its checks once, marks the head whose checks have
+finished, and the next free `auto` thread takes it. With one thread, or with `--count`, `resume` runs the review itself.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
-The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It does not label or comment on the issue, and picks it up once one of these is added. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
+The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It adds `status/needs-repro` so the issue board shows why it was skipped, then removes the label and picks the issue up on a later pass once one of these headings is added. The bug report form asks for reproduction steps or a cause under `Steps to reproduce or root cause`. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
 
 Automatic issue selection also checks GitHub's native **Blocked by** relationships. An open blocker keeps an issue out of automatic selection even when it has an eligible label. Selection reads a bounded dependency summary for the configured repository, using the existing issue-list limit of up to 1,000 pages; it includes cross-repository blockers visible to the controller. A missing count skips that issue; an unreadable or incomplete summary skips candidates in that scan. The selector logs the reason and retries on a later lap. A blocker counts as satisfied only when its native issue state is closed; a ready label or a newly opened PR is not evidence that it closed or merged.
 
@@ -449,6 +458,7 @@ is missing from this page or the README.
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
+| | `drain_resume_minutes` | `20` | how long a waiting upgrade still starts new `resume` passes; `0` starts none |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
 | | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major or unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
@@ -569,10 +579,12 @@ Even when `[updates] enabled = false`, managed loops and boards still perform ch
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
 Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactive and pruned during managed update checks.
 
-- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain across all
-  loops sharing the managed installation, waits until in-flight chains finish (`active_chains == 0`), activates and
-  validates the release (rolling back automatically on validation failure), and restarts both loops and boards onto the
-  new version while keeping existing `pr-chain.toml` intact. When `[updates] enabled = false`, the board shows an
+- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain for
+  its repository, waits until that repository's in-flight chains finish (`active_chains == 0`), activates and validates
+  the release (rolling back automatically on validation failure), and restarts idle loops and boards onto the new version
+  while keeping existing `pr-chain.toml` intact. Other repositories sharing the installation keep running, and `resume`
+  and `batch-step` continue landing approved PRs while a drain waits. A `resume` pass ends between two PRs then, and no new
+  pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a busy repository comes to an end. When `[updates] enabled = false`, the board shows an
   **Update Available** banner with an **OK, Drain & Upgrade** confirmation modal (and `/config` provides an **Updates**
   card to check on demand or toggle auto-updates).
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release

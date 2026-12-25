@@ -1483,7 +1483,7 @@ def owner_reason(p, ps_text):
             return "approved; waits for a merge-flow batch" if CFG.land_mode == "batch" else "approved; resume lands it"
         if st.get("status") == "AWAIT-HUMAN":  # at any head: `pr-chain resume` owns it and reruns the chain itself when the PR's own code moved
             return "waiting for the human gate (approve with the human-approved label, or comment)"
-        if st.get("status") == "WAITING-CI" and not st.get("ci_settled"):  # settled: resume handed it to the next free thread
+        if st.get("status") == "WAITING-CI" and st.get("ci_settled") != p["headRefOid"]:  # settled: resume left this head to a free thread
             if st.get("ci_wait") == "review" and st.get("ci_wait_long"):
                 return "long CI wait; inspect checks while resume keeps watching"
             return ("waiting for CI before its review; resume starts the chain when the checks finish" if st.get("ci_wait") == "review"
@@ -2945,7 +2945,7 @@ def fold_timeout():
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
-    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+    return max(900, sum(max(0, int(c.get("timeout", 900))) * (3 if c.get("name") == "python-suite" else 1)
                         for c in checks) + 120)
 
 
@@ -2963,6 +2963,9 @@ def record_fold_flakes(pr, output):
         try:
             row = json.loads(line)
         except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") == "fold-main-red":  # main fails it too: required CI judges it
+            ledger(pr=pr, stage="fold-main-red", **{key: str(row.get(key)) for key in ("test", "first", "main")})
             continue
         if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
                 or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
@@ -2989,11 +2992,14 @@ def record_fold_flakes(pr, output):
             log(f"#{pr} could not record fold flake issue: {exc}")
 
 
-def fold(pr, info):
+def fold(pr, info, *, force=False):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
     head = branch_head(info)
-    if not needs_main(head, main):
+    if force:
+        if contains_main(head, main):
+            return head
+    elif not needs_main(head, main):
         return head
     if info["isCrossRepository"]:  # a fork branch: GitHub's own ordinary merge of main, allowed when maintainers can edit
         old = info["headRefOid"]
@@ -3044,9 +3050,10 @@ def fold(pr, info):
     raise RuntimeError(f"fold.py failed rc={p.returncode}: {(p.stdout + p.stderr)[-300:]}")
 
 
-def fold_or_red(pr):
+def fold_or_red(pr, *, force=False, fresh=False):
     try:
-        return fold(pr, pr_info(pr))
+        info = pr_info(pr, fresh=True) if fresh else pr_info(pr)
+        return fold(pr, info, force=True) if force else fold(pr, info)
     except FoldRed as e:
         return FoldResource(str(e)) if fold_resource_error(str(e)) else e
     except OSError as e:
@@ -3890,9 +3897,11 @@ def brief_findings(path, folder):
     return f"{text[:int(limit)]}\n\n(cut: the first {int(limit)} of {len(text)} characters are above; read the rest in {whole})"
 
 
-def ci_findings(pr, rnd, head, bad, foreign=None):
+def ci_findings(pr, rnd, head, bad, foreign=None, main=None):
     """Red CI becomes a findings file for the fixer, so no reviewer or vision model runs on a head whose tests fail."""
     out, whole_logs = ["FAIL", f"head {head}", "Findings:"], []
+    if isinstance(main, str) and re.fullmatch(r"[0-9a-f]{40}", main):
+        out.insert(2, f"main {main}")
     for c in bad:
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
@@ -5538,22 +5547,11 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
-    # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
     old = prev.get("gate_head")
     same = stale and bool(prev.get("gate_at") and old) and (head == old or main_only_move(old, head))
-    # an audit PASS must cover the new head: a --no-gate run reaches this gate with none (review of kit #23)
-    ui_same = stale and bool(prev.get("gate_at") and old) and not same and ui_unchanged(old, head) \
-        and carried_pass(pr, head) == head  # this exact head: an older head's audit misses a main merge no addendum judged
-    if (same or ui_same) and human_signal(pr, prev)[0] == "approved":
-        if ui_same:
-            sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body",
-               f"{MARK}approval-stands old={old} head={head} -->\nThe `{HUMAN_LABEL}` label of {old[:12]} still approves "
-               f"{head[:12]}: no UI file changed between them, and the new head passed review, audit and UI review.", check=True)
-            set_state(pr, gate_head=head)
-            ledger(pr=pr, stage="approval-stands", old=old, head=head, why="no UI file changed")
+    if same and human_signal(pr, prev)[0] == "approved":
         return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
     if old == head and prev.get("gate_comment"):
         cid = prev["gate_comment"]
@@ -5932,6 +5930,41 @@ def drop_shared_owner():
         set_shared_owner(None)
 
 
+def leave_settled_to_a_thread(number, state):
+    """A PR parked before its review: one look at its checks. Once none is pending, mark this head, so the next free thread
+    takes it. Returns resume's outcome, or None when this host's save says something else and the shared run decides (#772)."""
+    try:
+        path = state_path(number)
+        local = json.loads(path.read_text()) if path.exists() else None  # a host that never saw the PR keeps the shared save
+        if local is not None and (local.get("status"), local.get("ci_wait")) != ("WAITING-CI", "review"):
+            return None
+        head = branch_head(pr_info(number))
+        settled = (local if local is not None else state).get("ci_settled")
+        if ci_pending(number, head):
+            if settled == head:
+                set_state(number, **{**(state if local is None else {}), "ci_settled": False})
+            return "IDLE"
+        if settled != head:
+            set_state(number, **{**(state if local is None else {}), "ci_settled": head})
+            log(f"#{number} checks finished before the review; the next free thread runs it")
+        return "checks finished: free for the next thread"
+    except Exception as exc:  # noqa: BLE001 -- an unreadable status is no evidence: it stays parked for the next pass
+        log(f"#{number} stays parked, its checks could not be read: {str(exc)[:160]}")
+        return "IDLE"
+
+
+def upgrade_waits():
+    """True while a managed upgrade waits for this repository's runs: a pass that sees it ends between two PRs (#363)."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.append(str(ROOT))
+        from pr_chain_kit import updates
+        return updates.upgrade_waits(ROOT / "pr_chain_kit", repo_slug=CFG.slug)
+    except Exception as exc:  # noqa: BLE001 -- unreadable update state: the pass goes on as without an upgrade
+        log(f"could not read the upgrade state: {str(exc)[:160]}")
+        return False
+
+
 def shared_resume_all(a, workers=None):
     """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
     limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
@@ -6053,6 +6086,13 @@ def shared_resume_all(a, workers=None):
             by_number[number] = state
     a.land = True
     worker_limit = resume_worker_limit()
+    if count is None and worker_limit > 1 and not DRY:  # with one thread, or by hand with --count, the review runs here
+        for number, state in sorted(by_number.items()):
+            if (state.get("status"), state.get("ci_wait")) != ("WAITING-CI", "review") or STOPFILE.exists():
+                continue
+            if (outcome := leave_settled_to_a_thread(number, state)) is not None:
+                results.append((number, outcome))
+                del by_number[number]
 
     def resume_candidate(candidate):
         number, state = candidate
@@ -6122,6 +6162,9 @@ def shared_resume_all(a, workers=None):
     step, batch_at = workers or len(candidates) or 1, time.monotonic()
     with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
         for at in range(0, len(candidates), step):
+            if at and upgrade_waits():
+                log(f"an upgrade waits: this pass ends here, the next one takes the other {len(candidates) - at} PR(s)")
+                break
             if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
                 try:
                     results.extend(batch_step(a, run_chains=False))  # approved PRs land between long resumes, not only after the last one (#719)
