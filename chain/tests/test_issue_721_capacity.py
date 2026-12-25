@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_capacity
 import shared_steps
 from shared_authority import (
+    ClaimLifecycle,
     GitPushRefStore,
     ResourceIdentity,
     ResourceKind,
@@ -191,6 +193,69 @@ class Issue721CapacityTests(unittest.TestCase):
         states = [self.authority.read(holder.record.resource).record.lifecycle.value for holder in holders]
         self.assertEqual(results.count(True), 1, (results, states))
         self.assertEqual(states.count("released"), 1, states)
+
+    def test_capacity_pass_skips_a_concurrent_closed_release_conflict(self):
+        closed = self.claim(41)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(41)
+        pickup = self.claim(42)
+        store = self.authority.store
+        real_cas = store.compare_and_swap
+        raced = False
+
+        def competing_close(changes):
+            nonlocal raced
+            if not raced and closed.record.resource.ref in changes:
+                current = self.authority.read(closed.record.resource)
+                rival = replace(
+                    current.record,
+                    lifecycle=ClaimLifecycle.RELEASED,
+                    stage="closed",
+                    wake_condition=None,
+                    wake_updated_at_utc_ms=None,
+                    park_reason=None,
+                    operation_id="rival-release",
+                )
+                rival_oid = store.write_record(rival, current.oid)
+                self.assertTrue(real_cas({current.ref: (current.oid, rival_oid)}))
+                raced = True
+            return real_cas(changes)
+
+        store.compare_and_swap = competing_close
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                DRY=False,
+                LIM={"prs_at_once": 2, "max_open_prs": -1},
+                is_our_author=lambda _login: True,
+            ),
+            limits={},
+            shared=SimpleNamespace(
+                pr_snapshot=pickup,
+                pr_number=42,
+                issue_snapshot=None,
+                issue_number=None,
+                verification_delay=0,
+                handoff=False,
+                config={},
+                owner=None,
+                publisher_factory=lambda *_args: object(),
+                verified=False,
+            ),
+            why="",
+            pr=None,
+        )
+        with (
+            patch("shared_steps._authority", return_value=self.authority),
+            patch(
+                "shared_steps._open_prs",
+                return_value=[{"number": 42, "author": {"login": "owner"}}],
+            ),
+            patch("shared_steps._activate"),
+            patch("shared_steps._start_supervisor"),
+        ):
+            result = shared_steps._verify(ctx, "pr", delay=False)
+        self.assertTrue(raced)
+        self.assertIs(result, True, ctx.why)
 
     def test_closed_pull_request_claim_ends_on_the_next_capacity_pass(self):
         closed = self.claim(1)
