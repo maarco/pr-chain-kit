@@ -3227,7 +3227,7 @@ def shared_reconcile(ctx, args):
                     return "unknown"
                 if found.get("no_pr"):
                     ctx.shared.issue = {**issue, "branch": branch}
-                    state = dict(ctx.shared.restored_state or {})
+                    state = dict(getattr(ctx.shared, "restored_state", None) or {})
                     state.setdefault("issue", {})
                     state["issue"].update(number=owner.number, branch=branch)
                     ctx.shared.restored_state = state
