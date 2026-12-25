@@ -2,7 +2,8 @@
 import fixture_config  # noqa: E402,I001
 import atexit, contextlib, importlib.machinery, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, types
 
-if sys.platform == "darwin" and os.environ.get("PR_CHAIN_SLOW_TESTS") != "1":
+if (sys.platform == "darwin" and os.environ.get("PR_CHAIN_SLOW_TESTS") != "1"
+        and "--collect-only" not in sys.argv):
     # Every scenario makes real claims in a local git remote: about a minute on Linux, more than ten on macOS.
     print("skipped on macOS (slow: thousands of git processes); set PR_CHAIN_SLOW_TESTS=1 to run it")
     sys.exit(0)
