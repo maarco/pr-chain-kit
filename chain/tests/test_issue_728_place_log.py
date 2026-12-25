@@ -13,8 +13,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 
-import shared_steps  # noqa: E402
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind  # noqa: E402
+import shared_steps
+from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 NS = types.SimpleNamespace
 
