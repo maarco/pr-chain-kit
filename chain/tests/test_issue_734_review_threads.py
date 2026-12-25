@@ -647,6 +647,14 @@ def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
         thread["isResolved"] = True
         return True
 
+    def reply(_pr, _thread_id, body):
+        posted.append(body)
+        thread["comments"]["nodes"].append({
+            "id": "chain-new-reply", "body": body,
+            "author": {"login": "chain[bot]", "__typename": "Bot"},
+        })
+        return True
+
     with patch.multiple(
         pc, DRY=False, WORK=work,
         pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
@@ -654,7 +662,7 @@ def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
         conversation_resolution_required=lambda _branch: True,
         review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
         fix=lambda *_args: (None, "fixer made no commit"),
-        reply_review_thread=lambda _pr, _thread_id, body: posted.append(body) or True,
+        reply_review_thread=reply,
         resolve_review_thread=resolve,
     ):
         result = pc.review_thread_gate(1, "fix", "followup")
@@ -720,6 +728,13 @@ def test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hol
     report.write_text("Review thread reply 1: The original comment is covered.\nFIXED\n")
     resolved = []
 
+    def reply(_pr, _thread_id, body):
+        thread["comments"]["nodes"].append({
+            "id": "chain-reply", "body": body,
+            "author": {"login": "chain[bot]", "__typename": "Bot"},
+        })
+        return True
+
     def resolve(_pr, thread_id, **_kwargs):
         thread["comments"]["nodes"].append({
             "id": "bot-new-followup", "body": "Follow-up arrived before resolve",
@@ -735,7 +750,7 @@ def test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hol
         conversation_resolution_required=lambda _branch: True,
         review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
         fix=lambda *_args: (None, "fixer made no commit"),
-        reply_review_thread=lambda _pr, _thread_id, _body: True,
+        reply_review_thread=reply,
         resolve_review_thread=resolve,
     ):
         result = pc.review_thread_gate(1, "fix", "bot-resolve")
