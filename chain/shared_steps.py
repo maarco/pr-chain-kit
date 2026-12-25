@@ -1387,6 +1387,20 @@ def _park_released(ctx, number, snapshot):
     return bool(events) and events[-1][0] == "unlabeled" and events[-1][1] > parked
 
 
+def _checks_finished_here(ctx, pr):
+    """Whether this host's resume pass saw every check of this exact head finish and left the review to a free thread (#772)."""
+    try:
+        state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (
+        isinstance(state, dict)
+        and (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review")
+        and bool(pr.get("headRefOid"))
+        and state.get("ci_settled") == pr["headRefOid"]
+    )
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1444,10 +1458,11 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
-        # These are resume-owned states; only the resume entry is allowed to reclaim them.
+        # These are resume-owned states; only the resume entry is allowed to reclaim them. One it left to a thread is free.
         return (
             ctx.external_entry == "resume"
             or ctx.external_context.get("resume_saved_state") == n
+            or _checks_finished_here(ctx, pr)
         )
     return True
 
@@ -1759,7 +1774,9 @@ def _has_repro(ctx, issue):
     return False
 
 
-def _first_available(ctx, kind, rows):
+def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=False):
+    """Return the first available row, preferring ranked rows with one of these numbers or a satisfied CI wake."""
+    fallback = None
     for row in rows:
         if kind == "issue" and not _has_repro(ctx, row):
             continue
@@ -1768,6 +1785,12 @@ def _first_available(ctx, kind, rows):
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
         if state not in ("ready", "stale"):
             continue
+        waiting_ci = bool(
+            kind == "pr"
+            and snapshot
+            and _claim_lifecycle(snapshot) == "waiting"
+            and _record_value(snapshot, "wake_condition") == "WAITING-CI"
+        )
         if snapshot and _claim_lifecycle(snapshot) == "waiting":
             if kind == "pr":
                 selected = {
@@ -1791,8 +1814,15 @@ def _first_available(ctx, kind, rows):
             for link in snapshot.record.linked_resources
         ):
             continue
-        return row
-    return None
+        if not preferred_numbers and not prefer_waiting_ci:
+            return row
+        if row["number"] in (preferred_numbers or ()) or (prefer_waiting_ci and waiting_ci):
+            if waiting_ci and prefer_waiting_ci:
+                ctx.shared.settled_pr_number = row["number"]
+            return row
+        if fallback is None:
+            fallback = row
+    return fallback
 
 
 def _rank_open_prs(ctx, prs, issues, order):
@@ -1849,6 +1879,7 @@ def _choose(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
     ctx.shared.candidate_prs = []
+    ctx.shared.settled_pr_number = None
     if entry in ("run", "land"):
         number = requested.get("requested_pr", ctx.pr)
         return (
@@ -1880,8 +1911,16 @@ def _choose(ctx):
     issues = _open_issues(ctx) if prs or not ctx.pc.NO_BUILD.exists() else []
     _rank_open_prs(ctx, prs, issues, order)
     ctx.shared.candidate_prs = prs
-    selected_pr = _first_available(ctx, "pr", prs)
+    settled_prs = {pr["number"] for pr in prs if _checks_finished_here(ctx, pr)}
+    selected_pr = _first_available(
+        ctx, "pr", prs, preferred_numbers=settled_prs, prefer_waiting_ci=bool(issues)
+    )
     ctx.shared.candidate_pr = selected_pr
+    if selected_pr and (
+        selected_pr["number"] in settled_prs
+        or selected_pr["number"] == ctx.shared.settled_pr_number
+    ):
+        return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
     selected_issue = None
     if not ctx.pc.NO_BUILD.exists():
         candidates = _eligible_issues(ctx, all_prs, issues)
@@ -2263,8 +2302,6 @@ def _wake_satisfied(ctx, selected, snapshot):
         except Exception:  # noqa: BLE001 -- a human signal transport error cannot wake parked work
             return True, False
     if status == "WAITING-CI":
-        if state.get("ci_wait") == "review" and state.get("ci_settled"):
-            return True, True
         if state.get("ci_wait") == "review":
             head = state.get("head") or state.get("gate_head")
         else:
@@ -2356,7 +2393,10 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         not isinstance(selected, dict)
         or selected.get("kind") != "pr"
         or _claim_lifecycle(snapshot) != "waiting"
-        or (condition not in wakes and condition != "NEEDS-PERSON" and not config_park)
+        or (
+            condition not in (*wakes, "NEEDS-PERSON", "WAITING-CI")
+            and not config_park
+        )
         or _record_value(snapshot, "pending_effect")
     ):
         return False

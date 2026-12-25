@@ -264,6 +264,8 @@ pr-chain path                 # where the kit's own files live
 ```
 
 `resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
+A PR parked before its review (also `WAITING-CI`) is not reviewed inside the pass: `resume` looks at its checks once, marks the head whose checks have
+finished, and the next free `auto` thread takes it. With one thread, or with `--count`, `resume` runs the review itself.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
