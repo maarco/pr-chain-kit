@@ -258,6 +258,10 @@ while True:
         sys.exit(f"STOP: head moved to {s['headRefOid']}")
     if s["state"] == "MERGED":  # the bot merged it during this wait: landed (GitHub reports UNKNOWN, not CLEAN)
         break
+    if was_draft:
+        identity, conclusion, summary = latest_dod()
+        if identity != pre_ready_dod and conclusion == "failure":
+            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
     required = required_checks(s)
     report_optional_red(s, required, reported_optional)
     pending = not_passing(s, required)
@@ -265,9 +269,7 @@ while True:
     if red:
         if s["mergeStateStatus"] == "UNSTABLE" and set(red) == {"dod/ready-for-review"}:
             # The gate re-runs when the PR turns ready; a red result from before then is stale.
-            identity, conclusion, summary = latest_dod()
-            if identity != pre_ready_dod and conclusion == "failure":
-                sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+            _, _, summary = latest_dod()
             if time.time() > end:
                 sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
             time.sleep(15)
@@ -309,6 +311,10 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
     if s.get("isDraft") or s["mergeStateStatus"] not in ("CLEAN", "UNSTABLE") or review_blocked:
         sys.exit(f"STOP: #{number} is no longer ready to merge ({s['mergeStateStatus']}, {s.get('reviewDecision')})")
     ci_runs = check_urls(s, require_green(s))
+    if was_draft:
+        identity, conclusion, summary = latest_dod()
+        if identity != pre_ready_dod and conclusion == "failure":
+            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
     print("the merge bot did not merge within 4 min; merging directly")
     gh(kit.MERGER, "pr", "merge", number, "-R", REPO, "--merge", "--match-head-commit", head)
     time.sleep(3)
