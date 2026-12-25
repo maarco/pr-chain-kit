@@ -1,4 +1,5 @@
 """Issue #749: the Wiki's hand-written diagram names every step and every model role the program has, each once."""
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -59,6 +60,15 @@ def test_coordination_spec_calls_workflow_running():
     assert "[The running workflow]" in spec
 
 
+def test_checked_in_wiki_screenshot_matches_approved_digest():
+    image = ROOT / "docs" / "images" / "loop-wiki.png"
+    expected_path = image.with_suffix(".png.sha256")
+    assert expected_path.is_file(), "Wiki screenshot digest fixture is missing"
+    expected = expected_path.read_text(encoding="utf-8").strip()
+    actual = hashlib.sha256(image.read_bytes()).hexdigest()
+    assert actual == expected, "checked-in Wiki screenshot is stale"
+
+
 def test_every_card_is_in_one_lane():
     assert sorted(LANE_IDS) == sorted(CARDS), sorted(set(LANE_IDS) ^ set(CARDS))
 
@@ -69,5 +79,6 @@ if __name__ == "__main__":
     test_additional_model_roles_are_visible_on_the_card()
     test_each_card_links_to_its_program_rows()
     test_coordination_spec_calls_workflow_running()
+    test_checked_in_wiki_screenshot_matches_approved_digest()
     test_every_card_is_in_one_lane()
     print("the Wiki diagram covers the program")
