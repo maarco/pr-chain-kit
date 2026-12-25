@@ -52,6 +52,7 @@ class StackedBaseMerged(unittest.TestCase):
 
     def setUp(self):
         pc = self.pc
+        self.base_branch_prs_impl = pc.base_branch_prs
         for name, value in (("exclusion", lambda *a: None), ("batch_pr_reason", lambda *a: None),
                             ("base_branch_prs", lambda branch: OWNERS.get(branch, [])),
                             ("sh", Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))),
@@ -64,6 +65,22 @@ class StackedBaseMerged(unittest.TestCase):
 
     def candidate(self, base, **extra):
         return shared_steps._pr_is_candidate(self.ctx, row(8, base, **extra))
+
+    def test_owner_cache_key_distinguishes_branch_punctuation(self):
+        def owners(*args):
+            branch = args[args.index("--head") + 1]
+            number = 1 if branch == "feature/a" else 2
+            return [{"number": number, "state": "OPEN", "baseRefName": "main"}]
+
+        with tempfile.TemporaryDirectory() as scratch:
+            with (
+                patch.object(self.pc, "GH_CACHE", Path(scratch)),
+                patch.object(self.pc, "DRY", False),
+                patch.object(self.pc, "base_branch_prs", self.base_branch_prs_impl),
+                patch.object(self.pc, "gh_json", side_effect=owners),
+            ):
+                self.assertEqual(self.pc.base_branch_prs("feature/a")[0]["number"], 1)
+                self.assertEqual(self.pc.base_branch_prs("feature_a")[0]["number"], 2)
 
     def test_base_merged_into_main_is_taken_up(self):
         self.assertTrue(self.candidate("feature-merged"))
