@@ -99,7 +99,7 @@ class StatusComments(unittest.TestCase):
         for n, message in enumerate(messages):
             self.event(f"event-{n}", message)
         self.event("event-3", messages[3])  # the same event again changes nothing
-        self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 3))
+        self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 4))  # the first edit is the proof
         body = self.comments[0]["body"]
         self.assertEqual(sorted(messages, key=body.index), messages)
         self.assertEqual(body.count("<!-- pr-chain-event:"), 4)
@@ -111,8 +111,9 @@ class StatusComments(unittest.TestCase):
     def test_a_restarted_process_edits_the_same_run_status_comment(self):
         self.event("event-1", "starting review at abc123")
         self.visibility._STATUS.clear()
+        self.visibility._SHOWN.clear()
         self.event("event-2", "worker heartbeat 1 on pr #7")
-        self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 1))
+        self.assertEqual((len(self.comments), self.count("POST"), self.count("PATCH")), (1, 1, 2))
 
     def test_a_status_update_does_not_replace_a_persons_edit(self):
         note = "Please pause this run until I review it."
@@ -145,20 +146,36 @@ class StatusComments(unittest.TestCase):
         return [row["body"] for row in self.comments if "edit history" in row["body"]]
 
     def test_an_edit_history_that_github_does_not_show_is_said_openly(self):
-        """What the write replaced is unknown then, so a person's text may be hidden. A person hears of it once for each status comment."""
+        """The history was there and then is not: a person's text may be hidden. A person hears of it once, and no comment is edited again."""
         for number, shown in enumerate(([], ["cut short", "other"], [None])):
             with self.subTest(shown=shown):
                 self.comments.clear()
                 self.visibility._STATUS.clear()
+                self.visibility._SHOWN.clear()
                 self.event(f"event-{number}-1", "starting review at abc123")
                 self.meanwhile = [lambda text: text + "\n\nPlease pause this run."]
                 with patch.object(self, "edits", _Fixed(shown)):
                     self.event(f"event-{number}-2", "worker heartbeat 1 on pr #7")
                     self.event(f"event-{number}-3", "worker heartbeat 2 on pr #7")
-                self.assertEqual((len(self.comments), len(self.notes())), (2, 1))
+                self.assertEqual((len(self.comments), len(self.notes())), (3, 1))
                 self.assertIn(f"#issuecomment-{self.comments[0]['id']}", self.notes()[0])
                 self.assertIn("<!-- agent-note -->", self.notes()[0])  # never read as a person's feedback
-                self.assertIn("heartbeat 2", self.comments[0]["body"])
+                self.assertIn("heartbeat 1", self.comments[0]["body"])
+                self.assertIn("heartbeat 2", self.comments[2]["body"])
+
+    def test_nothing_is_edited_where_github_never_shows_an_edit_history(self):
+        """An edit there could remove a person's text for good, so every event is a comment of its own."""
+        with patch.object(self, "edits", _Fixed([])):
+            self.event("event-1", "starting review at abc123")
+            edits = self.count("PATCH")
+            self.meanwhile = [lambda text: text + "\n\nPlease pause this run."]
+            self.event("event-2", "worker heartbeat 1 on pr #7")
+            self.visibility._STATUS.clear()
+            self.visibility._SHOWN.clear()  # a new process
+            self.event("event-3", "worker heartbeat 2 on pr #7", stage="review")
+        self.assertEqual((edits, len(self.comments), self.notes()), (1, 3, []))
+        self.assertIn("starting review", self.comments[0]["body"])
+        self.assertNotIn("heartbeat", self.comments[0]["body"])
 
     def test_a_note_that_github_refuses_is_posted_after_the_next_update(self):
         self.event("event-1", "starting review at abc123")
@@ -167,8 +184,8 @@ class StatusComments(unittest.TestCase):
             self.event("event-2", "worker heartbeat 1 on pr #7")
             self.refuse_notes = False
             self.event("event-3", "worker heartbeat 2 on pr #7")
-        self.assertEqual((len(self.comments), len(self.notes())), (2, 1))
-        self.assertEqual([self.comments[0]["body"].count(f"heartbeat {n}") for n in (1, 2)], [1, 1])
+        self.assertEqual((len(self.comments), len(self.notes())), (3, 1))
+        self.assertEqual([sum(f"heartbeat {n}" in row["body"] for row in self.comments) for n in (1, 2)], [1, 1])
 
     def test_an_edit_history_that_shows_up_late_is_read_again(self):
         self.event("event-1", "starting review at abc123")
@@ -190,7 +207,7 @@ class StatusComments(unittest.TestCase):
         self.event("event-2", "shared run ended with STUCK: no way forward", stage="needs_person")
         self.event("event-3", "shared run ended with AWAIT-HUMAN: screenshots posted", stage="human_gate")
         self.event("event-4", "Screenshot approval for head abc: UNCERTAIN.")
-        self.assertEqual((len(self.comments), self.count("PATCH")), (4, 0))
+        self.assertEqual((len(self.comments), self.count("PATCH")), (4, 1))
 
     def test_an_edit_whose_reply_was_lost_is_neither_repeated_nor_written_over(self):
         self.event("event-1", "starting review at abc123")
@@ -228,7 +245,7 @@ class StatusComments(unittest.TestCase):
         released = self.authority.release(self.pr, self.claim.record.generation, "run-a")
         self.claim = self.authority.acquire(self.pr, "machine-a", "run-b", expected_oid=released.oid, allow_released=True)
         self.event("event-1", "starting review at abc123")
-        self.assertEqual((len(self.comments), self.count("PATCH")), (2, 0))
+        self.assertEqual((len(self.comments), self.count("PATCH")), (2, 1))  # the proof holds for both
 
     def test_a_state_change_asks_only_for_what_can_have_changed(self):
         self.event("event-1", "verified shared ownership for pr #7", stage="claim")
