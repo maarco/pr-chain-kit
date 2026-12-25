@@ -167,6 +167,8 @@ field_guide = ""
 # agent_runs_ceiling = 48 # at the run cap an escalation agent may allow more runs, never past this many
 # agent_timeout_minutes = 60 # minutes before an agent process group is stopped; -1 disables the timeout
 # daily_token_cap = 500000 # tokens per local calendar day; -1 disables the cap (usage must be present in ledger.jsonl)
+# brief_findings_chars = 6000 # characters of findings copied into a brief; the brief names the file with the rest; -1 never cuts
+# failure_context_lines = 40 # log lines kept after each failure of a check that this host cannot run
 
 [compute]
 enabled = false                    # opt in to per-agent instance and storage estimates on the Spend page
