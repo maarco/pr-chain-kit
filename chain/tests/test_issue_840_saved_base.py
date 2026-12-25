@@ -39,7 +39,8 @@ class SavedBase(unittest.TestCase):
             return "build"
 
         def agent(role, model, brief, wt, directory, key):
-            seen.update(started=git(wt, "rev-parse", "HEAD"), folder=wt, brief=brief.read_text())
+            seen.update(local_input=(wt / "local-only.txt").read_text() if (wt / "local-only.txt").exists() else None,
+                        started=git(wt, "rev-parse", "HEAD"), folder=wt, brief=brief.read_text())
             (directory / "build-report.md").write_text("BLOCKED needs a live device")
             return {"rc": 0, "secs": 100}
 
@@ -76,6 +77,15 @@ class SavedBase(unittest.TestCase):
         (folder / "half-done.py").write_text("x = 1\n")
         seen, base = self.build(folder)
         self.assertEqual((seen["folder"], seen["started"], base), (folder.resolve(), self.old, self.old))
+        self.assertNotIn("reviewed", seen)
+
+    def test_a_restored_ignored_file_keeps_its_base_and_content(self):
+        folder = self.restored()
+        exclude = self.checkout / ".git" / "info" / "exclude"
+        exclude.write_text(exclude.read_text() + "\nlocal-only.txt\n")
+        (folder / "local-only.txt").write_text("saved input\n")
+        seen, base = self.build(folder)
+        self.assertEqual((seen["local_input"], seen["started"], base), ("saved input\n", self.old, self.old))
         self.assertNotIn("reviewed", seen)
 
     def test_a_pushed_branch_keeps_its_base_and_is_reviewed_on_todays_main(self):
