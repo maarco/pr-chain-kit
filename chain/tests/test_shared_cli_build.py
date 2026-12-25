@@ -67,7 +67,12 @@ def fake_gh(args, state):
     if path == "graphql":
         rows = [{"number": pr["number"], "closingIssuesReferences": {"nodes": pr["closingIssuesReferences"]}}
                 for pr in state["pulls"]]
-        return {"data": {"repository": {"pullRequests": {"nodes": rows, "pageInfo": {"hasNextPage": False}}}}}
+        issues = ([{"number": ISSUE["number"], "issueDependenciesSummary": {"blockedBy": 0}}]
+                  if state.get("issue_state", "OPEN") == "OPEN" else [])
+        return {"data": {"repository": {
+            "pullRequests": {"nodes": rows, "pageInfo": {"hasNextPage": False}},
+            "issues": {"nodes": issues, "pageInfo": {"hasNextPage": False, "endCursor": None}},
+        }}}
     if path in {"pulls", "pulls/101"}:
         repo = {"full_name": SLUG}
         rows = [{"number": p["number"], "title": "fix recovery", "state": "open", "draft": p["isDraft"],
@@ -78,6 +83,8 @@ def fake_gh(args, state):
         return rows if path == "pulls" else rows[0]
     if path == "issues":
         return []
+    if path == f"issues/{ISSUE['number']}" and method == "GET":
+        return {**ISSUE, "state": state.get("issue_state", "OPEN")}
     if path.startswith("labels/"):
         return {"name": unquote(path.removeprefix("labels/"))}
     if path.startswith("issues/"):

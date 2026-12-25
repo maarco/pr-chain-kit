@@ -13,6 +13,7 @@ Automated dependency-update PRs (Dependabot, Renovate) carry no linked GitHub is
   - `"major_human"` (default): auto-land minor, patch, and digest bumps after review and audit pass; park major or unclassifiable bumps at `AWAIT-HUMAN`.
   - `"auto"`: auto-land all bumps unless `human_paths_regex` matches.
   - `"always_human"`: park every dependency PR at `AWAIT-HUMAN`.
+- Under `"major_human"`, semver-equivalent updates (such as `1.2.3` to `1.2.3` or `1.2` to `1.2.0`) are unclassifiable and held for human approval.
 - `human_paths_regex`: optional regex over changed paths (such as `.github/workflows/`, `Cargo.toml`, or `Dockerfile`) that always require human approval on dependency PRs.
 
 `[pr_gates.dod]` in `.github/pr-gates.toml` (`starter-pack/scripts/pr_gates_dod.py`) adds two fail-closed opt-in lists:

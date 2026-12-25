@@ -191,6 +191,54 @@ except github.GitHubError:
     pass
 assert github._shape_id(lambda b: [b, "x"]) != github._shape_id(lambda b: [b, "y"])
 
+# 4c. Native blocker counts use a bounded, paginated query and distinguish open from closed dependencies.
+fake = fresh()
+responses = iter((
+    {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
+                                             "nodes": [{"number": 671, "issueDependenciesSummary": {"blockedBy": 1}}]}}}},
+    {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                             "nodes": [{"number": 672, "issueDependenciesSummary": {"blockedBy": 0}}]}}}},
+))
+orig = fake.__call__
+def fake_dependencies(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, json.dumps(next(responses)), "") if "graphql" in argv \
+        else orig(argv, **kwargs)
+github.set_spawn(fake_dependencies)
+counts = github.Client(R, WORK).issue_dependency_counts(max_pages=2, max_age=0)
+assert counts == {671: 1, 672: 0}, counts
+assert "issueDependenciesSummary{blockedBy}" in github.Client.ISSUE_DEPENDENCIES_QUERY
+
+fake = fresh()
+orig = fake.__call__
+def failed_dependencies(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, json.dumps({"errors": [{"message": "schema unavailable"}]}), "") \
+        if "graphql" in argv else orig(argv, **kwargs)
+github.set_spawn(failed_dependencies)
+try:
+    github.Client(R, WORK).issue_dependency_counts(max_pages=2, max_age=0)
+    raise AssertionError("an unreadable dependency summary was treated as empty")
+except github.GitHubError as exc:
+    assert "dependency" in str(exc).lower(), exc
+
+fake = fresh()
+responses = iter(
+    {"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": page < 11, "endCursor": f"cursor-{page}" if page < 11 else None},
+        "nodes": [{"number": page, "issueDependenciesSummary": {"blockedBy": 0}}],
+    }}}}
+    for page in range(1, 12)
+)
+orig = fake.__call__
+
+def many_dependency_pages(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, json.dumps(next(responses)), "") if "graphql" in argv \
+        else orig(argv, **kwargs)
+
+
+github.set_spawn(many_dependency_pages)
+counts = github.Client(R, WORK).issue_dependency_counts(max_pages=11, max_age=0)
+assert len(counts) == 11, counts
+
 # 5. Primary limit from headers: blocked until GitHub's reset; later calls do not start gh.
 fake = fresh()
 reset = int(time.time()) + 900

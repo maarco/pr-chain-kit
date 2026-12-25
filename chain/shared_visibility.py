@@ -19,8 +19,14 @@ from shared_publisher import (
 )
 
 
-# How long a claim must be without a heartbeat before another controller sends its lost label again.
+# How long a claim must be without a heartbeat before another controller sends its lost label again, or drops its lost
+# comment or batch request.
 LABEL_RETRY_SECONDS = 3600
+
+
+def worker_gone(record):
+    """The worker has been silent long enough that none of its requests can still reach GitHub."""
+    return time.time() * 1000 - record.heartbeat_at_utc_ms >= LABEL_RETRY_SECONDS * 1000
 
 
 def _request(method, path, body=None, *, pages=False):
@@ -262,7 +268,8 @@ def _observe_comment(request, path, marker, intent):
 def reconcile_pending(authority, snapshot, github_config, *, request=_request, resend=False):
     """Confirm an interrupted projection on its resource or linked timeline by a read.
 
-    With ``resend``, a label change that GitHub does not show is sent again once its worker is gone. A dry run never asks.
+    With ``resend``, once its worker is gone, a label change that GitHub does not show is sent again and a comment it does
+    not have is dropped (#729). A dry run never asks.
     """
     pending = snapshot.record.pending_effect
     if not pending:
@@ -279,6 +286,8 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request, r
         return False
     elif kind == "stage-comment":
         outcome = _observe_comment(request, path, details["marker"], details)
+        if outcome is Unknown and resend and worker_gone(snapshot.record):
+            return authority.drop_effect(snapshot, pending["operation_id"], unchanged=True)
     elif kind == "stage-label":
         adding = details["action"] == "add"
 
@@ -286,7 +295,7 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request, r
             return details["label"].casefold() in {row["name"].casefold() for row in request("GET", path, pages=True)}
 
         shown = present() == adding
-        if resend and not shown and time.time() * 1000 - snapshot.record.heartbeat_at_utc_ms >= LABEL_RETRY_SECONDS * 1000:
+        if resend and not shown and worker_gone(snapshot.record):
             current = authority.read(resource)  # the worker may have moved on since this snapshot
             if current is not None and current.oid == snapshot.oid:
                 # Adding or removing one label twice has the same result as doing it once, unlike posting a comment.
