@@ -553,6 +553,77 @@ def test_concurrent_gates_post_only_one_marker_reply():
     assert len(replies) == 1, f"expected one idempotent reply, found {len(replies)}; gate states={[r['state'] for r in results]}"
 
 
+def test_concurrent_gates_with_distinct_work_roots_post_only_one_reply():
+    second_loader = importlib.machinery.SourceFileLoader("prchain_issue_734_second", str(ROOT / "bin/pr-chain"))
+    second = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue_734_second", second_loader))
+    second_loader.exec_module(second)
+    workers = [pc, second]
+    thread = {"id": "PRRT_separate_work", "isResolved": False, "path": "src.py", "line": 3,
+              "originalLine": 3, "comments": {"nodes": [{"id": "bot-1", "body": "review",
+              "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    state_lock = threading.Lock()
+    snapshots = [threading.Barrier(2), threading.Barrier(2), threading.Barrier(2, timeout=0.2)]
+    results, errors = [], []
+
+    def configure(module, work):
+        local = threading.local()
+
+        def snapshot(_pr):
+            local.calls = getattr(local, "calls", 0) + 1
+            with state_lock:
+                copied = [copy.deepcopy(thread)] if not thread["isResolved"] else []
+            if local.calls <= 3:
+                try:
+                    snapshots[local.calls - 1].wait(timeout=2 if local.calls < 3 else 0.2)
+                except threading.BrokenBarrierError:
+                    pass
+            return copied
+
+        def fix(pr, tag, *_args):
+            report = work / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text("No code change.\nReview thread reply 1: Already covered.\nFIXED\n")
+            return None, "fixer made no commit"
+
+        def reply(_pr, _thread_id, body):
+            with state_lock:
+                thread["comments"]["nodes"].append({
+                    "id": f"reply-{len(thread['comments']['nodes'])}", "body": body,
+                    "author": {"login": "chain[bot]", "__typename": "Bot"},
+                })
+            return True
+
+        module.WORK = work
+        module.DRY = False
+        module.pr_info = lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"}
+        module.branch_head = lambda _info: "a" * 40
+        module.conversation_resolution_required = lambda _branch: True
+        module.review_threads = snapshot
+        module.fix = fix
+        module.reply_review_thread = reply
+        module.resolve_review_thread = lambda *_args, **_kwargs: True
+
+    for index, worker in enumerate(workers):
+        configure(worker, SCRATCH / f"separate-work-{index}")
+
+    def process(worker):
+        try:
+            results.append(worker.review_thread_gate(1, "fix", "separate-work", required=True))
+        except BaseException as error:
+            errors.append(repr(error))
+
+    callers = [threading.Thread(target=process, args=(worker,)) for worker in workers]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(timeout=5)
+    assert not any(caller.is_alive() for caller in callers), "separate-work gates did not finish"
+    assert not errors, f"separate-work gate errors: {errors}"
+    replies = [comment for comment in thread["comments"]["nodes"]
+               if "<!-- pr-chain-review-thread:" in comment["body"]]
+    assert len(replies) == 1, f"expected one idempotent reply, found {len(replies)}; gate states={[r['state'] for r in results]}"
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -566,3 +637,4 @@ if __name__ == "__main__":
     test_person_reply_during_approve_only_stays_out_of_batch_ready()
     test_late_batch_thread_refusal_is_reported_after_helper()
     test_concurrent_gates_post_only_one_marker_reply()
+    test_concurrent_gates_with_distinct_work_roots_post_only_one_reply()
