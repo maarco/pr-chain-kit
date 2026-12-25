@@ -53,7 +53,7 @@ class BatchLap(unittest.TestCase):
                 _shared_batch_manifest=lambda *_args: {"saved_state": {"gate_head": approved}},
                 _shared_batch_activate=lambda _authority, members: taken.extend(m[0] for m in members),
                 _shared_batch_finish_claims=lambda: None,
-                batch_open_step=lambda b, *_rest: (b, False), batch_plan=lambda *_args: None,
+                batch_open_step=lambda b, *_rest, **_kw: (b, False), batch_plan=lambda *_args: None,
                 run_chain=lambda number, *_args, **_kw: started.append(number) or "RESTING"):
             pc._shared_batch_step(types.SimpleNamespace(), run_chains=run_chains)
         return taken, started, json.loads(self.batch.read_text()).get("fix") or []

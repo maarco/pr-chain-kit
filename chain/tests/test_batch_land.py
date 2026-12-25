@@ -710,7 +710,13 @@ with section("issue 734: bot comment arrives on a green open batch"):
         return new_head, "pushed"
 
     pc.fix = fix_member
-    pc.reply_review_thread = lambda pr, thread_id, body: replies.append((pr, thread_id, body))
+
+    def reply_review_thread(pr, thread_id, body):  # GitHub shows the reply in the thread, under the account that wrote it
+        replies.append((pr, thread_id, body))
+        thread["comments"]["nodes"].append({"id": "own", "body": body, "viewerDidAuthor": True,
+                                            "author": {"login": "maintainer", "__typename": "User"}})
+
+    pc.reply_review_thread = reply_review_thread
     pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolved.append((pr, thread_id))
     pc.batch_step(ARGS)
     check("issue 734: comment file and line identify member #1",
@@ -797,7 +803,7 @@ with section("issue 734: retry after a thread reply does not duplicate it"):
 
     def post_retry(pr, thread_id, body):
         replies.append(body)
-        thread["comments"]["nodes"].append({"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}})
+        thread["comments"]["nodes"].append({"body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}})
 
     def resolve_retry(pr, thread_id, **_kwargs):
         resolves.append(thread_id)
@@ -841,7 +847,7 @@ with section("issue 734: a person joining a bot thread during its reply is not r
     def post_late_person(pr, thread_id, body):
         replies.append(body)
         thread["comments"]["nodes"].extend([
-            {"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}},
+            {"body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}},
             {"body": "Please leave this open for review.", "author": {"login": "reviewer", "__typename": "User"}},
         ])
 

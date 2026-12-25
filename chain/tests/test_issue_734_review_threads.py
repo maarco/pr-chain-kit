@@ -132,7 +132,7 @@ def test_all_bot_comments_are_paginated_before_resolution():
 
     def post_reply(_pr, _thread_id, body):
         comments.append({"id": f"chain-reply-{len(comments)}", "body": body,
-                         "author": {"login": "chain[bot]", "__typename": "Bot"}})
+                         "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}})
         return True
 
     pc.reply_review_thread = post_reply
@@ -185,7 +185,7 @@ def test_human_reply_on_later_thread_during_resolution_stays_open():
     def reply(_pr, thread_id, body):
         replies.append(thread_id)
         next(thread for thread in threads if thread["id"] == thread_id)["comments"]["nodes"].append(
-            {"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}}
+            {"body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}}
         )
 
     def resolve(_pr, thread_id, *, expected_snapshot_ids=None, **_kwargs):
@@ -240,7 +240,8 @@ def test_person_replying_just_before_the_resolve_reopens_the_thread():
             name = next(name for name in ("unresolveReviewThread", "resolveReviewThread", "addPullRequestReviewThreadReply") if name in query)
             sent.append(name)
             if name == "addPullRequestReviewThreadReply":
-                thread["comments"].append(bot(next(arg[5:] for arg in args if arg.startswith("body="))))
+                thread["comments"].append({**bot(next(arg[5:] for arg in args if arg.startswith("body="))),
+                                           "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}})
                 return {"data": {name: {"comment": {"id": "reply"}}}}
             if name == "resolveReviewThread" and person_joins:  # after the last look, before GitHub resolves the thread
                 thread["comments"].append({"id": "person-reply", "body": "Please keep this open.",
@@ -294,7 +295,7 @@ def test_person_reply_hidden_by_newer_bot_comments_stays_open():
         if "addPullRequestReviewThreadReply" in query:
             body = next(arg[5:] for arg in args if arg.startswith("body="))
             thread["comments"].append({"id": "reply", "body": body,
-                                       "author": {"login": "chain[bot]", "__typename": "Bot"}})
+                                       "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}})
             return {"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "reply"}}}}
         name = "unresolveReviewThread" if "unresolveReviewThread" in query else "resolveReviewThread"
         if name == "resolveReviewThread":
@@ -460,7 +461,7 @@ def test_person_reply_during_approve_only_stays_out_of_batch_ready():
     def reply(_pr, _thread_id, body):
         bot_replies.append(body)
         threads[0]["comments"]["nodes"].append(
-            {"id": "chain-reply", "body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}}
+            {"id": "chain-reply", "body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}}
         )
 
     context = types.SimpleNamespace(
@@ -539,7 +540,7 @@ def test_concurrent_gates_post_only_one_marker_reply():
         with state_lock:
             thread["comments"]["nodes"].append({
                 "id": f"reply-{len(thread['comments']['nodes'])}", "body": body,
-                "author": {"login": "chain[bot]", "__typename": "Bot"},
+                "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
             })
         return True
 
@@ -602,7 +603,7 @@ def test_concurrent_gates_with_distinct_work_roots_post_only_one_reply():
             with state_lock:
                 thread["comments"]["nodes"].append({
                     "id": f"reply-{len(thread['comments']['nodes'])}", "body": body,
-                    "author": {"login": "chain[bot]", "__typename": "Bot"},
+                    "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
                 })
             return True
 
@@ -645,7 +646,7 @@ def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
                   {"id": "bot-original", "body": "Original review",
                    "author": {"login": "scanner[bot]", "__typename": "Bot"}},
                   {"id": "chain-old-reply", "body": "Old explanation\n\n" + old_marker,
-                   "author": {"login": "chain[bot]", "__typename": "Bot"}},
+                   "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}},
                   {"id": "bot-followup", "body": "New follow-up review",
                    "author": {"login": "scanner[bot]", "__typename": "Bot"}},
               ]}}
@@ -663,7 +664,7 @@ def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
         posted.append(body)
         thread["comments"]["nodes"].append({
             "id": "chain-new-reply", "body": body,
-            "author": {"login": "chain[bot]", "__typename": "Bot"},
+            "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
         })
         return True
 
@@ -700,7 +701,7 @@ def test_bot_comment_arriving_during_reply_is_reprocessed_before_resolve():
     def reply(_pr, _thread_id, body):
         posted.append(body)
         thread["comments"]["nodes"].extend([
-            {"id": "chain-reply", "body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}},
+            {"id": "chain-reply", "body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}},
             {"id": "bot-new-followup", "body": "Follow-up arrived during the reply",
              "author": {"login": "scanner[bot]", "__typename": "Bot"}},
         ])
@@ -743,7 +744,7 @@ def test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hol
     def reply(_pr, _thread_id, body):
         thread["comments"]["nodes"].append({
             "id": "chain-reply", "body": body,
-            "author": {"login": "chain[bot]", "__typename": "Bot"},
+            "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
         })
         return True
 
