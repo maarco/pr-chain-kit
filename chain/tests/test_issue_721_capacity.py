@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -141,6 +143,54 @@ class Issue721CapacityTests(unittest.TestCase):
         self.assertLessEqual(active, 3)
         for claim, record in zip(claims, current):
             self.assertEqual(record.generation, claim.record.generation)
+
+    def test_concurrent_returners_keep_one_claim(self):
+        holders = [self.claim(number) for number in (1, 2)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 2))
+        self.clock.value += 30_001
+        replacements = [self.claim(number) for number in (3, 4)]
+        for replacement in replacements:
+            self.assertTrue(self.reserve(replacement, 2))
+
+        resumed = [
+            self.authority.heartbeat(holder.record.resource, holder.record.generation, holder.record.run_id)
+            for holder in holders
+        ]
+        barrier = Barrier(2)
+        rows = [{"number": number, "author": {"login": "owner"}} for number in (1, 2, 3, 4)]
+
+        def verify(snapshot):
+            ctx = SimpleNamespace(
+                pc=SimpleNamespace(
+                    DRY=False,
+                    LIM={"prs_at_once": 2, "max_open_prs": -1},
+                    is_our_author=lambda _login: True,
+                ),
+                limits={},
+                shared=SimpleNamespace(
+                    pr_snapshot=snapshot,
+                    pr_number=snapshot.record.resource.number,
+                    issue_snapshot=None,
+                    issue_number=None,
+                    verification_delay=0,
+                    handoff=False,
+                ),
+                why="",
+            )
+            barrier.wait()
+            return shared_steps._verify(ctx, "pr", delay=False)
+
+        with (
+            patch("shared_steps._authority", return_value=self.authority),
+            patch("shared_steps._open_prs", return_value=rows),
+            patch("shared_steps._activate"),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            results = list(pool.map(verify, resumed))
+        states = [self.authority.read(holder.record.resource).record.lifecycle.value for holder in holders]
+        self.assertEqual(results.count(True), 1, (results, states))
+        self.assertEqual(states.count("released"), 1, states)
 
     def test_closed_pull_request_claim_ends_on_the_next_capacity_pass(self):
         closed = self.claim(1)
