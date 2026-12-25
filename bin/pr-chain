@@ -7166,7 +7166,24 @@ def batch_review_thread_member(b, thread):
         return None
     blamed = match.group(1)
     if sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", blamed, b["base"], check=False).returncode == 0:
-        return None
+        changed_members, context_owners = [], []
+        for number, head in sorted((int(n), sha) for n, sha in b["heads"].items()):
+            changed = sh("git", "-C", str(CHECKOUT), "diff", "--unified=3", b["base"], head, "--", path,
+                         check=False)
+            if changed.returncode or not changed.stdout:
+                continue
+            changed_members.append(number)
+            for hunk in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", changed.stdout, re.MULTILINE):
+                new_start = int(hunk.group(1))
+                new_count = int(hunk.group(2) or "1")
+                if new_count and new_start <= line < new_start + new_count:
+                    context_owners.append(number)
+                    break
+        if len(context_owners) == 1:
+            return context_owners[0]
+        if context_owners:
+            return None
+        return changed_members[0] if len(changed_members) == 1 else None
     owners = []
     for number, head in sorted((int(n), sha) for n, sha in b["heads"].items()):
         ancestry = sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", blamed, head, check=False)
