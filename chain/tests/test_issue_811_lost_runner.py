@@ -140,6 +140,27 @@ class LostRunner(unittest.TestCase):
 
         self.assertEqual(self.pc.lost_runner_ci_failures([{"name": "ci/tests", "detailsUrl": run_url}]), [LOST])
 
+    def test_batch_runner_diagnosis_ignores_current_ci_summary_step(self):
+        run_url = "https://github.com/example/repo/actions/runs/811"
+        jobs = [
+            {"id": 23, "name": "ci/tests", "conclusion": "failure",
+             "steps": [{"name": "Require CI jobs to pass", "conclusion": "failure"}]},
+            {"id": 22, "name": "tests (macos-latest, 3.14)", "conclusion": "cancelled",
+             "runner_id": 0, "runner_name": "", "labels": ["macos-latest"], "steps": []},
+        ]
+        self.pc.REPO = "example/repo"
+        self.pc.gh_json = lambda _api, path: (
+            {"jobs": jobs} if path.endswith("/actions/runs/811/jobs?per_page=100")
+            else {"run_attempt": 1, "status": "completed"}
+        )
+
+        diagnosis = self.pc.batch_runner_diagnosis(
+            ["ci/tests"], [{"name": "ci/tests", "conclusion": "FAILURE", "detailsUrl": run_url}]
+        )
+
+        self.assertIsNotNone(diagnosis)
+        self.assertEqual(diagnosis["jobs"][0]["name"], "tests (macos-latest, 3.14)")
+
     def test_annotation_helper_reads_later_pages(self):
         job = {"id": 22, "name": "tests (macos-latest, 3.14)", "conclusion": "failure",
                "labels": ["macos-latest"],
