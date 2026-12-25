@@ -171,6 +171,24 @@ def test_capacity_reservation_response_lost_is_unconfirmed(tmp_path):
     assert not any("PR #9 | could not start" in line for line in lines(tmp_path))
 
 
+def test_closed_ci_wait_release_is_logged_when_reservation_response_is_lost(tmp_path):
+    seed_place(tmp_path, "PR #1")
+    resource = ResourceIdentity("o/r", ResourceKind.PR, 9)
+    snapshot = NS(record=NS(resource=resource, generation="g", run_id="r"))
+    authority = NS(verify=lambda *_args: True)
+    ctx = NS(pc=pc(tmp_path), limits={"prs_at_once": 2, "max_open_prs": -1}, why="",
+             shared=NS(pr_snapshot=snapshot, pr_number=9, handoff=False))
+
+    def reserve(*_args, **kwargs):
+        kwargs["report"].update(limit=2, holders=[], released=[("pr", 1)])
+        raise OSError("response lost after capacity reservation")
+
+    with patch.object(shared_steps, "_authority", return_value=authority), \
+            patch("shared_capacity.reserve", side_effect=reserve):
+        assert shared_steps._verify(ctx, "pr", delay=False) is None
+    assert any("PR #1 | gave its place back" in line for line in lines(tmp_path))
+
+
 def test_takeover_response_lost_is_unconfirmed(tmp_path):
     seed_place(tmp_path, "PR #4")
     current = NS(record=NS(generation="g", pending_effect=None, resource="resource"))
