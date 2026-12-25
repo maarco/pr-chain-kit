@@ -5864,7 +5864,8 @@ def shared_resume_all(a, workers=None):
             ended = "MERGED" if state == "MERGED" else "CLOSED"
             if not DRY and saved_status == "WAITING-CI" and state in ("CLOSED", "MERGED"):
                 closed_waiting.append((number, state))
-            results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
+            else:
+                results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -5910,6 +5911,9 @@ def shared_resume_all(a, workers=None):
                         except OSError as exc:
                             log(f"#{number} malformed local resume cache could not be restored: {str(exc)[:160]}")
             by_number[number] = {**by_number.get(number, {}), **state}
+        for number, provider_state in probe.external_context.get("closed_waiting_final", ()):
+            ended = "MERGED" if provider_state == "MERGED" else "CLOSED"
+            results.append((number, ended if DRY else die(number, ended, f"PR is {provider_state}")))
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     # Batch turns only queue work here; resume owns the long chain that fixes it.

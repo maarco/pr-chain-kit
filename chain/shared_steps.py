@@ -1496,6 +1496,11 @@ def remote_resume_candidates(ctx):
             continue
         if (
             snapshot is not None
+            and (_claim_lifecycle(snapshot) in _LIVE_CLAIM_LIFECYCLES or _record_value(snapshot, "pending_effect"))
+        ):
+            continue
+        if (
+            snapshot is not None
             and _claim_lifecycle(snapshot) == "waiting"
             and _record_value(snapshot, "wake_condition") == "status:WAITING-CI"
             and not _record_value(snapshot, "pending_effect")
@@ -1503,6 +1508,7 @@ def remote_resume_candidates(ctx):
             # The saved local state only nominates a possible waiter. The shared claim confirms that it had a place;
             # closed CI waits no longer occupy capacity, as in shared_capacity.reserve.
             place_log.note(ctx.pc, "pr", number, place_log.GAVE_BACK, f"PR is {provider_state}")
+        external_context.setdefault("closed_waiting_final", []).append((number, provider_state))
     for pr in _open_prs(ctx):
         number = pr.get("number")
         if type(number) is not int:
