@@ -294,7 +294,7 @@ class Issue721CapacityTests(unittest.TestCase):
         self.open_prs.remove(1)
 
         shared_capacity.reconcile_closed_claims(
-            self.authority, open_pr_numbers=set(self.open_prs)
+            self.authority, open_pr_numbers=lambda: set(self.open_prs)
         )
 
         current = self.authority.read(closed.record.resource)
@@ -359,7 +359,7 @@ class Issue721CapacityTests(unittest.TestCase):
 
         self.authority.release_closed_pull_request = release_after_reopen
         shared_capacity.reconcile_closed_claims(
-            self.authority, open_pr_numbers=set(self.open_prs)
+            self.authority, open_pr_numbers=lambda: set(self.open_prs)
         )
 
         current = self.authority.read(closed.record.resource)
@@ -571,7 +571,9 @@ with tempfile.TemporaryDirectory() as temporary:
             pc=SimpleNamespace(DRY=False, STOPFILE=self.authority.store.repo_path / "STOP"),
             external_entry="auto",
             external_context={},
-            shared=SimpleNamespace(config={"github": {}}, open_pr_numbers=set(), owner=None),
+            shared=SimpleNamespace(
+                config={"github": {}}, open_pr_numbers=lambda: set(self.open_prs), owner=None
+            ),
             why="",
         )
         with (
@@ -601,7 +603,9 @@ with tempfile.TemporaryDirectory() as temporary:
             pc=SimpleNamespace(DRY=False, STOPFILE=self.authority.store.repo_path / "STOP"),
             external_entry="auto",
             external_context={},
-            shared=SimpleNamespace(config={"github": {}}, open_pr_numbers=set(), owner=None),
+            shared=SimpleNamespace(
+                config={"github": {}}, open_pr_numbers=lambda: set(self.open_prs), owner=None
+            ),
             why="",
         )
         with (
