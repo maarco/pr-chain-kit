@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # test_docs_coverage diffs the PR against its base branch
-          set-safe-directory: false  # the self-hosted runners share a machine; checkout's global config write can collide
+          set-safe-directory: ${{ runner.environment == 'github-hosted' }}
       - uses: actions/setup-python@v5
         if: runner.environment == 'github-hosted'
         with:
