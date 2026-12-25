@@ -327,6 +327,13 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   the build. The shared workflow's `shared_build.settings.preflight` selects the model role and enables the check.
   Existing shared configurations need the `issue-preflight` prompt and the `shared_build` outcome routes from the
   current workflow before enabling new issue builds.
+- When a builder reports `BLOCKED cannot reproduce`, a separate review worker proposes a reproduction. The controller
+  repeats an explicitly named pytest target in a credential-free, network-disabled Linux bubblewrap worker; only its
+  observed results count. `shared_build.settings.reproduction.test_runs` defaults to 20 (1–100), and
+  `close_if_not_reproduced` defaults to false. Unsupported runners, commands, absent test targets, sensitive evidence,
+  missing output, or an unavailable isolation backend result in an inconclusive retry instead of a needs-repro label.
+  A positive reproduction returns to the builder once; an independently unconfirmed issue gets `status/needs-repro`.
+  The GitHub handoff and issue detail show bounded evidence and counts.
 - `simulate-spend` estimates a batch from local recorded agent runs. Model flags match exact ledger model names;
   without a flag, runs from any model are pooled. Each issue is modeled as one build, the chosen review rounds,
   one fix for each earlier review, and one gate. Low/high use the smallest/largest matching runs, and a metric

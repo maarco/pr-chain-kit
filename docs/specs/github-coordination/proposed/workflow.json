@@ -839,6 +839,10 @@
         "issue_claim_must_be_current_for_all_build_side_effects": true,
         "minimum_free_disk_gb": 5,
         "check_disk_space_before_build_and_worktree_creation": true,
+        "reproduction": {
+          "test_runs": 20,
+          "close_if_not_reproduced": false
+        },
         "preflight": {
           "enabled": true,
           "model_role": "review",

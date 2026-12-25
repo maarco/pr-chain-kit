@@ -2280,6 +2280,7 @@ def issue_chain(n):
             "updated": st.get("updated") or "",
             "branch": str(st.get("branch") or ""),
             "base": str(st.get("base") or ""),
+            "verification": st.get("verification") if isinstance(st.get("verification"), dict) else None,
             "handoff_event": st.get("handoff_event") if isinstance(st.get("handoff_event"), dict) else None,
             "retry": retry,
         }

@@ -295,6 +295,9 @@ def _safe_saved_state(ctx):
         "pr",
         "posted",
         "budget",
+        "verification",
+        "reproduction_report",
+        "verification_handoff_published",
     )
     return {key: state[key] for key in keep if key in state}
 

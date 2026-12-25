@@ -578,6 +578,14 @@ def validate_workflow(flow):
 
     scout = nodes.get("shared_scout", {}).get("settings", {})
     build = nodes.get("shared_build", {}).get("settings", {})
+    if isinstance(build, dict) and "reproduction" in build:
+        reproduction = build["reproduction"]
+        if (not isinstance(reproduction, dict)
+                or set(reproduction) - {"test_runs", "close_if_not_reproduced"}
+                or type(reproduction.get("test_runs", 20)) is not int
+                or not 1 <= reproduction.get("test_runs", 20) <= 100
+                or type(reproduction.get("close_if_not_reproduced", False)) is not bool):
+            errors.append("shared_build.reproduction requires test_runs from 1 to 100 and a boolean close_if_not_reproduced")
     if isinstance(build, dict) and "preflight" in build:
         preflight = build["preflight"]
         if (not isinstance(preflight, dict) or set(preflight) != {"enabled", "model_role", "prompt"}

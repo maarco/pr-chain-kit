@@ -4341,16 +4341,146 @@ def issue_set(n, **kw):
     write_json_atomic(p, cur, indent=1)
 
 
+def _issue_owner_checked(n):
+    owner = current_shared_owner()
+    if owner is None or owner.kind != "issue" or owner.number != n:
+        raise RuntimeError("issue verification requires the current issue owner")
+    if owner.supervisor is not None:
+        owner.supervisor.assert_owned()
+    return owner
+
+
+def verify_issue_reproduction(n, a, directory, main, builder_report, attempt):
+    """Run a fresh read-only reviewer on the pinned base and validate its report."""
+    import issue_reproduction
+    settings = (config.SHARED_CONFIG.get("workflow", {}).get("nodes", {})
+                .get("shared_build", {}).get("settings", {}).get("reproduction", {}))
+    runs = settings.get("test_runs", 20) if isinstance(settings, dict) else 20
+    if type(runs) is not int or not 1 <= runs <= 100:
+        raise ValueError("reproduction test_runs must be an integer from 1 to 100")
+    issue_text = (directory / "issue.md").read_text(encoding="utf-8")
+    if any(github.scrub(value) != value or scrub(value) != value for value in (issue_text, builder_report)):
+        return {"result": "INCONCLUSIVE", "commit": main}
+    out = directory / "verification" / str(attempt)
+    out.mkdir(parents=True, exist_ok=False)
+    (out / "issue.md").write_text(issue_text, encoding="utf-8")
+    (out / "builder-report.md").write_text(builder_report, encoding="utf-8")
+    brief = out / "brief.md"
+    brief.write_text(
+        f"Independently reproduce the issue in {out / 'issue.md'} on commit {main}. "
+        f"The prior builder report is {out / 'builder-report.md'}. Do not modify the checkout. "
+        f"If a test is named, run it {runs} separate times and count passes and failures. "
+        f"Write JSON to {out / 'decision.json'} with keys result (REPRODUCED, NOT REPRODUCED, "
+        "or INCONCLUSIVE), commit, test_named (boolean), test_argv (the test command as an argument array), "
+        "command, runs, passed, failed, output. The controller independently repeats test_argv. "
+        "Only report NOT REPRODUCED when the reproduction was fully attempted; "
+        "report INCONCLUSIVE for missing requirements or execution errors.\n", encoding="utf-8")
+    worktree = WT_ROOT / f"issue-{n}-verify-{uuid.uuid4().hex}"
+    prior = shared_active_worker()
+    created = False
+    try:
+        _issue_owner_checked(n)
+        sh("git", "-C", str(CHECKOUT), "worktree", "add", "--detach", str(worktree), main, check=True)
+        created = True
+        model = getattr(a, "review_model", None) or a.build_model
+        result = run_agent("review", model, brief, worktree, out, f"i{n}")
+        _issue_owner_checked(n)
+        if STOPFILE.exists() or NO_BUILD.exists() or result.get("rc") != 0:
+            return {"result": "INCONCLUSIVE", "commit": main}
+        try:
+            report = out / "decision.json"
+            if report.stat().st_size > 16000:
+                return {"result": "INCONCLUSIVE", "commit": main}
+            data = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"result": "INCONCLUSIVE", "commit": main}
+        if (not isinstance(data, dict) or type(data.get("test_named")) is not bool
+                or data.get("result") not in ("REPRODUCED", "NOT REPRODUCED")
+                or data.get("commit") != main
+                or any(not isinstance(data.get(key), str) or not data[key].strip()
+                       for key in ("command", "output"))):
+            return {"result": "INCONCLUSIVE", "commit": main}
+        if (github.scrub(json.dumps(data, ensure_ascii=False)) != json.dumps(data, ensure_ascii=False)
+                or scrub(json.dumps(data, ensure_ascii=False)) != json.dumps(data, ensure_ascii=False)):
+            return {"result": "INCONCLUSIVE", "commit": main}
+        argv = data.get("test_argv")
+        if not issue_reproduction.valid_pytest_command(argv, issue_text):
+            return {"result": "INCONCLUSIVE", "commit": main}
+        # Host workers do not provide an equivalent credential-free, network-disabled
+        # subprocess boundary. Never execute an agent-proposed command there.
+        if str((CFG.runner or {}).get("type", "local")) != "local":
+            return {"result": "INCONCLUSIVE", "commit": main}
+        from shared_worker import isolated_command
+
+        def run_once(command):
+            _issue_owner_checked(n)
+            if STOPFILE.exists() or NO_BUILD.exists():
+                raise RuntimeError("verification stopped")
+            with isolated_command(command, worktree, {"PATH": "/usr/local/bin:/usr/bin:/bin",
+                                  "PYTHONDONTWRITEBYTECODE": "1"}, cwd=worktree,
+                                  workspace_writable=False, network=False, backend="bwrap") as sandbox:
+                code, text = issue_reproduction.run_bounded(sandbox.argv, sandbox.cwd, sandbox.env)
+                if scrub(text) != text:
+                    raise RuntimeError("verification output contains a local path")
+                return code, text
+
+        observed = issue_reproduction.observe_runs(argv, runs, run_once)
+        if observed.get("result") != "OBSERVED":
+            return {"result": "INCONCLUSIVE", "commit": main}
+        _issue_owner_checked(n)
+        remote = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin",
+                    f"refs/heads/{CFG.branch}", check=True).stdout.split()
+        current_issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state")
+        current_text = f"# #{n}: {current_issue.get('title')}\n\n{current_issue.get('body') or ''}\n"
+        if (not remote or remote[0] != main or current_issue.get("number") != n
+                or current_issue.get("state") != "OPEN" or current_text != issue_text):
+            return {"result": "INCONCLUSIVE", "commit": main}
+        data.update({key: observed[key] for key in ("runs", "passed", "failed", "output")})
+        data["command"] = " ".join(argv)
+        data["test_named"] = True
+        return issue_reproduction.validate(data, main, runs, test_named=data["test_named"])
+    finally:
+        _set_shared_active_worker(*prior)
+        if created:
+            drop_wt(worktree)
+
+
+def handle_unreproduced_issue(n, a, directory, main, builder_report, attempt):
+    _issue_owner_checked(n)
+    try:
+        verification = verify_issue_reproduction(n, a, directory, main, builder_report, attempt)
+    except Exception as exc:  # noqa: BLE001 -- verifier failure must not become a negative verdict
+        verification = {"result": "INCONCLUSIVE", "error": github.scrub(str(exc))[:300]}
+    _issue_owner_checked(n)
+    verification = {key: value for key, value in verification.items()
+                    if key in ("result", "commit", "test_named", "command", "runs", "passed", "failed", "output", "error")}
+    for key in ("command", "output", "error"):
+        if isinstance(verification.get(key), str):
+            verification[key] = github.scrub(scrub(verification[key]))[:3000]
+    verification["attempt"] = attempt
+    verification.setdefault("commit", main)
+    issue_set(n, verification=verification, reproduction_report=github.scrub(scrub(builder_report))[:3000])
+    owner = _issue_owner_checked(n)
+    if owner.supervisor is not None:
+        checkpoint = owner.supervisor.checkpoint_now()
+        if getattr(checkpoint, "status", None) != "confirmed":
+            raise RuntimeError("verification checkpoint could not be confirmed")
+    return verification
+
+
 def post_issue_handoff_comment(n, prev_status, status, why, st):
     """Post one scrubbed, deduplicated explanation comment on GitHub when the issue builder stops."""
-    if DRY or status not in ("BUILD-FAILED", "BLOCKED"):
+    if DRY or (status not in ("BUILD-FAILED", "BLOCKED") and not
+               (status == "BUILD-ERROR" and isinstance(st.get("verification"), dict))):
         return
     clean_why = scrub(str(why or "no stop reason recorded")).strip()
-    why_sig = hashlib.sha1(clean_why.encode("utf-8", errors="replace")).hexdigest()[:10]
+    signature = (json.dumps([clean_why, st.get("verification"), st.get("reproduction_report")], sort_keys=True)
+                 if isinstance(st.get("verification"), dict) else clean_why)
+    why_sig = hashlib.sha1(signature.encode("utf-8", errors="replace")).hexdigest()[:10]
     key = f"issue-handoff@{status}@{why_sig}"
     posted = list(st.get("posted") or [])
     if key in posted:
-        return
+        return True
     branch = str(st.get("branch") or "")
     base = str(st.get("base") or "")
     transition = f"`{prev_status or 'none'}` -> `{status}`"
@@ -4364,12 +4494,24 @@ def post_issue_handoff_comment(n, prev_status, status, why, st):
     if branch:
         lines.append(f"- **Branch:** `{branch}`" + (f" (base `{base[:12]}`)" if base else ""))
     lines.append(f"- **Why:** {clean_why}")
+    verification = st.get("verification")
+    if isinstance(verification, dict):
+        lines.append(f"- **Verification:** {verification.get('result', 'INCONCLUSIVE')} "
+                     f"(attempt {verification.get('attempt', 0)}, commit {verification.get('commit', '')})")
+        lines.append(f"- **Runs:** {verification.get('runs', 0)} "
+                     f"({verification.get('passed', 0)} passed, {verification.get('failed', 0)} failed)")
+        for label, value in (("Builder reproduction", st.get("reproduction_report")),
+                             ("Verifier command", verification.get("command")),
+                             ("Verifier output", verification.get("output"))):
+            if value:
+                lines.extend(["", f"**{label}:**", "", github.scrub(scrub(str(value)))[:3000]])
     lines.append(f"- **Next step:** Address the blocker above (or clarify the issue), then clear the stopped state or run `pr-chain issue {n}` to retry.")
-    res = sh("gh", "issue", "comment", str(n), "-R", REPO, "--body", scrub("\n".join(lines) + "\n"))
+    res = sh("gh", "issue", "comment", str(n), "-R", REPO, "--body", github.scrub(scrub("\n".join(lines) + "\n")))
     if res.returncode == 0:
         posted.append(key)
         issue_set(n, posted=posted)
     ledger(issue=n, stage="issue-handoff-comment", ok=res.returncode == 0, status=status)
+    return res.returncode == 0
 
 
 def issue_end(n, status, why, **kw):
@@ -4378,7 +4520,8 @@ def issue_end(n, status, why, **kw):
     prev = json.loads(sp.read_text()) if sp.exists() else {}
     prev_status = str(prev.get("status") or "")
     extra = dict(kw)
-    if status in ("BUILD-FAILED", "BLOCKED"):
+    has_verification = isinstance(prev.get("verification"), dict)
+    if status in ("BUILD-FAILED", "BLOCKED") or (status == "BUILD-ERROR" and has_verification):
         extra["handoff_event"] = {
             "by": "pr-chain",
             "from": prev_status,
@@ -4389,12 +4532,23 @@ def issue_end(n, status, why, **kw):
             "at": now(),
         }
     issue_set(n, status=status, why=why, **extra)
-    if status in ("BUILD-FAILED", "BLOCKED"):
+    if status in ("BUILD-FAILED", "BLOCKED") or (status == "BUILD-ERROR" and has_verification):
         try:
             cur = json.loads(sp.read_text()) if sp.exists() else {}
-            post_issue_handoff_comment(n, prev_status, status, why, cur)
+            published = post_issue_handoff_comment(n, prev_status, status, why, cur)
+            if isinstance(cur.get("verification"), dict):
+                issue_set(n, verification_handoff_published=published is True)
         except Exception as e:  # noqa: BLE001 - a comment must never change how issue_end finishes
             log(f"issue #{n} handoff comment failed: {str(e)[:120]}")
+    if has_verification and status in ("BUILD-FAILED", "BLOCKED", "BUILD-ERROR"):
+        current = json.loads(sp.read_text())
+        if current.get("verification_handoff_published") is not True:
+            raise RuntimeError("verification handoff publication could not be confirmed")
+        owner = _issue_owner_checked(n)
+        if owner.supervisor is not None:
+            checkpoint = owner.supervisor.checkpoint_now()
+            if getattr(checkpoint, "status", None) != "confirmed":
+                raise RuntimeError("verification handoff checkpoint could not be confirmed")
     ledger(issue=n, stage="issue-end", status=status, why=why, **({"agent_error": kw["agent_error"]} if kw.get("agent_error") else {}))
     release(f"i{n}")
     return status
@@ -4836,7 +4990,10 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
             restored_path = None
         main = remote_main
     sp = d / "STATE.json"
-    previous = json.loads(sp.read_text()) if sp.exists() else {}
+    previous = json.loads(sp.read_text()) if sp.exists() else saved_state
+    prior_verification = previous.get("verification")
+    prior_attempt = prior_verification.get("attempt", 0) if isinstance(prior_verification, dict) else 0
+    prior_attempt = prior_attempt if type(prior_attempt) is int and prior_attempt >= 0 else 0
     fingerprint = issue_fingerprint(info)
     retries = previous.get("reconsiderations", 0)
     infra_reason = (main_red_infra_reason(info.get("body"), main)
@@ -4931,7 +5088,8 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
             return issue_end(n, "BUILD-ERROR", "pre-build review deferred the issue: " + outcome,
                              retry_at=time.time() + BUILD_ERROR_COOLDOWN)
     issue_set(n, status="building", branch=branch, base=main, issue_fingerprint=fingerprint,
-              reconsiderations=retries)
+              reconsiderations=retries, verification=None, reproduction_report=None,
+              verification_handoff_published=False)
     (d / "issue.md").write_text(f"# #{n}: {info['title']}\n\n{info['body'] or ''}\n")
     brief = d / "brief.md"
     brief_text = render("build.md", ISSUE=n, DIR=d, WT=wt, BRANCH=branch, MAIN=main, SCRATCH_HOME=SCRATCH_HOME, PY=PY,
@@ -4955,6 +5113,37 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     text = rep.read_text(errors="replace").strip() if rep.exists() else ""  # agent-written: never crash the build on bad bytes
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
     try:
+        if status.casefold() == "blocked cannot reproduce":
+            verification = handle_unreproduced_issue(n, a, d, main, text, prior_attempt + 1)
+            if verification["result"] == "REPRODUCED":
+                if STOPFILE.exists() or NO_BUILD.exists():
+                    return issue_end(n, "BUILD-ERROR", "building stopped after verification",
+                                     retry_at=time.time() + BUILD_ERROR_COOLDOWN)
+                _issue_owner_checked(n)
+                brief.write_text(brief_text + "\n\n## Independent reproduction\n\n" +
+                                 github.scrub(str(verification)) + "\n", encoding="utf-8")
+                rep.write_text("", encoding="utf-8")
+                res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
+                _issue_owner_checked(n)
+                text = rep.read_text(errors="replace").strip() if rep.exists() else ""
+                status = text.splitlines()[-1].strip() if text else "NO-REPORT"
+            elif verification["result"] == "NOT REPRODUCED":
+                _issue_owner_checked(n)
+                sh("gh", "issue", "edit", str(n), "-R", REPO, "--add-label", "status/needs-repro", check=True)
+                issue_set(n, verification_handoff_published=False)
+                outcome = issue_end(n, "BUILD-FAILED", "independent verification did not reproduce the issue")
+                settings = (config.SHARED_CONFIG.get("workflow", {}).get("nodes", {})
+                            .get("shared_build", {}).get("settings", {}).get("reproduction", {}))
+                state = json.loads((d / "STATE.json").read_text())
+                if (isinstance(settings, dict) and settings.get("close_if_not_reproduced") is True
+                        and state.get("verification_handoff_published") is True):
+                    _issue_owner_checked(n)
+                    sh("gh", "issue", "close", str(n), "-R", REPO, check=True)
+                    return "CLOSED"
+                return outcome
+            else:
+                return issue_end(n, "BUILD-ERROR", "independent reproduction verification was inconclusive",
+                                 retry_at=time.time() + BUILD_ERROR_COOLDOWN)
         if status != "BUILT":
             if status == "NO-REPORT":
                 head = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
