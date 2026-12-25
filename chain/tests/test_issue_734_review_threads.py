@@ -419,6 +419,58 @@ def test_dry_run_skips_review_thread_processing():
         )
 
 
+def test_person_reply_during_approve_only_stays_out_of_batch_ready():
+    import chain_steps
+    import shared_landing
+
+    threads = []
+    work = Path(tempfile.mkdtemp(prefix="approve-thread-race-", dir=SCRATCH))
+    info = {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main",
+            "author": {"login": "owner"}}
+    person = {"id": "person-race", "body": "Please keep this open.",
+              "author": {"login": "reviewer", "__typename": "User"}}
+    bot_replies, resolved, state_updates = [], [], []
+
+    def helper(*_args, **_kwargs):
+        threads.append({"id": "PRRT_approve_race", "isResolved": False, "path": "src.py", "line": 4,
+                        "originalLine": 4, "comments": {"nodes": [person]}})
+        return types.SimpleNamespace(returncode=0, stdout="approved", stderr="")
+
+    def fix(pr, tag, _model, _seed, _head, _last_head):
+        report = work / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change was needed.\nReview thread reply 1: Existing checks cover this.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    def reply(_pr, _thread_id, body):
+        bot_replies.append(body)
+        threads[0]["comments"]["nodes"].append(
+            {"id": "chain-reply", "body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}}
+        )
+
+    context = types.SimpleNamespace(
+        pc=pc, pr=1, head="a" * 40, reviewer="reviewer", counts={"land_laps": 0}, approved=None,
+        a=types.SimpleNamespace(fix_model="fix", vision_ok=False),
+    )
+    with patch.object(pc.CFG, "land_mode", "batch"), \
+            patch.object(shared_landing, "worker_context", lambda *_args: "test"), \
+            patch.multiple(
+                pc, DRY=False, WORK=work, pr_info=lambda _pr: info,
+                conversation_resolution_required=lambda _branch: True,
+                review_threads=lambda _pr: copy.deepcopy(threads), branch_head=lambda _info: "a" * 40,
+                sh=helper, ledger=lambda **_kwargs: None, current_shared_owner=lambda: None,
+                batch_pr_reason=lambda _pr: False, fix=fix, reply_review_thread=reply,
+                resolve_review_thread=lambda *_args, **_kwargs: resolved.append(True),
+                set_state=lambda *_args, **_kwargs: state_updates.append(_kwargs), log=lambda _message: None,
+            ):
+        outcome = chain_steps.land(context, {})
+
+    assert outcome == "threads_needs_person" and not resolved and bot_replies and not state_updates, (
+        f"a person reply during approval did not hold the PR: outcome={outcome}, resolved={resolved}, "
+        f"replies={len(bot_replies)}, state_updates={state_updates}"
+    )
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -428,3 +480,4 @@ if __name__ == "__main__":
     test_deleted_line_review_threads_map_to_removing_member()
     test_surviving_context_line_maps_to_member_that_edits_nearby_line()
     test_dry_run_skips_review_thread_processing()
+    test_person_reply_during_approve_only_stays_out_of_batch_ready()
