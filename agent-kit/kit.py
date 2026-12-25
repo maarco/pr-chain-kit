@@ -46,7 +46,7 @@ def _parse_checks(raw: str) -> tuple[str, ...]:
     if raw.startswith("json:"):
         try:
             parsed = json.loads(raw[5:])
-        except json.JSONDecodeError:
+        except ValueError:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
             return tuple(parsed)

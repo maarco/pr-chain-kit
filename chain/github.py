@@ -1,4 +1,4 @@
-"""How every pr-chain process talks to GitHub (#353, spec docs/specs/353-github-client.md).
+"""How every pr-chain process talks to GitHub (#353).
 
 `run()` is the only place a `gh` process starts. It checks a rate-limit guard first and trips it when GitHub answers
 with a limit, so one block stops every process on the host that uses the same account. `Client` reads through

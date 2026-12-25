@@ -82,7 +82,7 @@ def parse_required_checks(
     if raw.startswith("json:"):
         try:
             parsed = json.loads(raw[5:])
-        except json.JSONDecodeError:
+        except ValueError:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
             if any(not check.strip() for check in parsed):

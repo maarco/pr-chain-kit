@@ -262,8 +262,8 @@ def git_history(checkout, branch="main", since=None):
 
 
 # A PR's commit on main: a squash ("Title (#N)") or a merge commit ("Merge pull request #N from owner/branch").
-PR_COMMIT = re.compile(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+)\b")
-REVERT_PR = re.compile(r"#(\d+)\b")
+PR_COMMIT = re.compile(r"\(#(\d{1,18})(?!\d)\)\s*$|^Merge pull request #(\d{1,18})\b")
+REVERT_PR = re.compile(r"#(\d{1,18})\b")
 
 
 def followups(merged_prs, merged_ts, commits):
