@@ -17,9 +17,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import test_shared_transport_cli as bench
+from template_config import TEMPLATE
 
 ROOT = Path(__file__).resolve().parents[2]
-STOCK = json.loads((bench.PROPOSED / "workflow.json").read_text(encoding="utf-8"))
+STOCK = json.loads((TEMPLATE / "workflow.json").read_text(encoding="utf-8"))
 NUMBERS = (81, 82)
 
 
