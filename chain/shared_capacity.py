@@ -49,6 +49,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, repo
             raise ValueError("open PR count must be nonnegative")
         slots = []
         holders = []
+        released = []
         inherited = False
         for entry in registry["slots"]:
             resource = ResourceIdentity.from_dict(entry["resource"])
@@ -74,8 +75,12 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, repo
                 holders.append((resource.kind.value, resource.number,
                                 "being worked on" if rec.lifecycle in ACTIVE else
                                 "waiting for CI checks" if ci_wait else "an unconfirmed GitHub change is open"))
+            elif (resource.kind == ResourceKind.PR and rec.lifecycle == ClaimLifecycle.WAITING
+                  and rec.wake_condition == "status:WAITING-CI"
+                  and type(open_prs) is not int and resource.number not in open_prs):
+                released.append((resource.kind.value, resource.number))
         if report is not None:
-            report.update(limit=max_focus, holders=holders, open_prs=count,
+            report.update(limit=max_focus, holders=holders, released=released, open_prs=count,
                           full=None if len(slots) < max_focus else "all places are taken")
         if not inherited and (len(slots) >= max_focus or
                 (is_issue and count + sum(s["resource"]["kind"] == "issue" for s in slots) >= max_open_prs)):
