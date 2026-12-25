@@ -1534,7 +1534,8 @@ def list_prs():
 def base_branch_prs(branch):
     """Every pull request whose head is `branch`, in any state: who owns the base of a stacked pull request (#764).
     Shared for one list window, so a stacked pull request costs one read per window, not one per pick."""
-    return gh_cached(f"head-prs-{branch}", GH_LIST_TTL, "pr", "list", "-R", REPO, "--head", branch, "--state", "all",
+    key = hashlib.sha256(branch.encode("utf-8")).hexdigest()
+    return gh_cached(f"head-prs-{key}", GH_LIST_TTL, "pr", "list", "-R", REPO, "--head", branch, "--state", "all",
                      "--json", "number,state,baseRefName") or []
 
 
