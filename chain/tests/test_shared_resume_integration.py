@@ -20,6 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(fixture_config.path())
 TEST_FILE = Path(__file__).resolve()
+sys.path.insert(0, str(ROOT / "chain"))
+from atomic import write_text_atomic  # noqa: E402
 REPO_SLUG = "example-org/example-repo"
 ISSUE = 7
 PR = 99
@@ -44,7 +46,7 @@ def git(path: Path, *args: str) -> str:
 
 def write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
+    write_text_atomic(path, json.dumps(value, sort_keys=True))  # another process reads it, or ends this one, once it exists (#847)
 
 
 def read_json(path: Path, default=None):

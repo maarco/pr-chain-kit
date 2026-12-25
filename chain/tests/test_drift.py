@@ -157,7 +157,8 @@ lpd = tmp / ("lp" + os.urandom(4).hex()) / "bin"; lpd.mkdir(parents=True)
 (lpd / "pr-chain-loop").write_text(  # stands in for the loop: runs the check as its own child, then waits to be released
     "import os, subprocess, sys, time\n"
     "r = subprocess.run([sys.executable, '-B', sys.argv[1], sys.argv[2]], capture_output=True, text=True)\n"
-    "open(sys.argv[3], 'w').write(r.stdout.strip() or r.stderr.strip()[-300:])\n"
+    "open(sys.argv[3] + '.new', 'w').write(r.stdout.strip() or r.stderr.strip()[-300:])\n"
+    "os.replace(sys.argv[3] + '.new', sys.argv[3])\n"
     "t = time.time()\n"
     "while not os.path.exists(sys.argv[4]) and time.time() - t < 30: time.sleep(0.1)\n")
 pat = rf"^[^ ]*python[^ ]* -B {lpd}/pr-chain-loop"
