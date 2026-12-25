@@ -44,7 +44,9 @@ def git(path: Path, *args: str) -> str:
 
 def write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
+    whole = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # a reader waits only for the name, so it must never see half a file
+    whole.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
+    whole.replace(path)
 
 
 def read_json(path: Path, default=None):
