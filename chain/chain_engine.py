@@ -275,6 +275,8 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             ctx.counts[c] += 1
             if node.get("limit") and ctx.counts[c] > limit_of(ctx, node["limit"]):
                 ctx.why = node.get("why", f"{c} reached its limit").format(count=ctx.counts[c], limit=limit_of(ctx, node["limit"]))
+                # Every saved workflow carries this claim as fixed text; it holds only when the last fixer pushed (#824).
+                ctx.why = ctx.why.replace(chain_steps.FIX_PUSHED, ctx.last_fix)
                 at = node["on_limit"]
                 continue
         if node.get("kind") == "agent" and pc.STOPFILE.exists():
