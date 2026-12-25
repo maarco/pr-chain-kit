@@ -49,8 +49,8 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
 
 
 def land_with_required_draft_dod(
-    tmp_path, after, approve_only=False, fresh_dod_failure=False, pause_seconds=0, fresh_dod_offset=None,
-    stale_dod_offset=None,
+    tmp_path, after, approve_only=False, fresh_dod_failure=False, fresh_dod_pending=False, pause_seconds=0,
+    fresh_dod_offset=None, stale_dod_offset=None,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
@@ -69,11 +69,15 @@ def land_with_required_draft_dod(
         "#!/bin/sh\n"
         "case \"$1 $2\" in\n"
         "  'pr ready') : > \"$PROBE_READY\"; exit 0 ;;\n"
+        "  'pr merge') : > \"$PROBE_MERGE\"; exit 0 ;;\n"
         "  'pr view') if [ -f \"$PROBE_READY\" ]; then printf '%s\\n' '" + json.dumps(after) + "'; "
         "else printf '%s\\n' '" + json.dumps(before) + "'; fi; exit 0 ;;\n"
         "esac\n"
         "if [ \"$1\" = api ]; then case \"$2\" in\n"
-        "  *check-runs*) if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_FRESH_DOD_FAILURE\" = 1 ]; then "
+        "  *check-runs*) if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_FRESH_DOD_PENDING\" = 1 ]; then "
+        "now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
+        "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"status\":\"in_progress\",\"output\":{\"summary\":\"fresh pending\"}}]}\\n' \"$now\"; "
+        "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_FRESH_DOD_FAILURE\" = 1 ]; then "
         "now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$now\" \"$now\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
         "else printf '{\"check_runs\":[{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; fi; exit 0 ;;\n"
@@ -89,7 +93,9 @@ def land_with_required_draft_dod(
         "KIT_MERGER": "bot",
         "KIT_WORK": str(tmp_path / "work"),
         "PROBE_READY": str(tmp_path / "ready"),
+        "PROBE_MERGE": str(tmp_path / "merge-attempted"),
         "PROBE_FRESH_DOD_FAILURE": "1" if fresh_dod_failure else "0",
+        "PROBE_FRESH_DOD_PENDING": "1" if fresh_dod_pending else "0",
         "PROBE_DOD_COMPLETED_AT": fresh_dod_at,
         "PROBE_STALE_DOD_COMPLETED_AT": stale_dod_at,
         "PROBE_CLOCK_START": str(clock_start),
@@ -193,6 +199,18 @@ def test_normal_landing_stops_on_fresh_failure_with_stale_green_rollup(tmp_path)
     assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
 
 
+def test_normal_landing_waits_for_a_fresh_pending_dod_check(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS",
+                                     "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(tmp_path, after, fresh_dod_pending=True)
+    assert ready.exists()
+    assert not (ready.parent / "merge-attempted").exists(), result.stdout + result.stderr
+    assert "dod/ready-for-review" in result.stdout + result.stderr
+
+
 if __name__ == "__main__":  # the kit runs each test file as a script; the discovery guard wants every test called by name
     test_a_draft_alone_is_no_finding_before_the_review()
     test_another_failure_beside_the_draft_is_still_a_finding()
@@ -208,4 +226,6 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_normal_landing_stops_on_fresh_failure_with_stale_green_rollup(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_normal_landing_waits_for_a_fresh_pending_dod_check(Path(d))
     print("draft gate: PASS")
