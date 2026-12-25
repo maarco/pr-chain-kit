@@ -20,7 +20,10 @@ class SandboxTestsInCI(unittest.TestCase):
                  if path != Path(__file__).resolve() and NEEDS_SANDBOX.search(path.read_text())]
         self.assertIn("test_shared_cli_build", needs)
         self.assertIn("test_sandbox_profiles", needs)
-        self.assertEqual([name for name in needs if not re.search(rf"\b{name}\b", job)], [])
+        case_list = re.search(r'(?ms)^[ \t]+cases="\n(.*?)"[ \t]*(?=\n)', job)
+        self.assertIsNotNone(case_list, "recovery job has no sandbox case list")
+        case_files = {case.split(":", 1)[0] for case in case_list.group(1).split()}
+        self.assertEqual(set(needs), case_files)
 
     def test_sandbox_cases_run_serially_in_separate_processes(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
