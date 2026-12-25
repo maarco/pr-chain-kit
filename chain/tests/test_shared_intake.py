@@ -1304,6 +1304,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.pc.reconcile_issue_branch = Mock(return_value={"no_pr": True})
 
         self.assertFalse(hasattr(self.ctx.shared, "restored_state"))
+        self.ctx.why = ""
         self.assertEqual(
             shared_steps.shared_reconcile(self.ctx, {}),
             "issue_without_pr",
