@@ -32,18 +32,16 @@ def test_agent_env_collection_does_not_change_batch_workdir():
 
 
 def test_batch_land_collection_on_macos_skips_only_slow_scenarios():
-    code = "\n".join(
-        [
-            "import os, sys",
-            "os.environ.pop('PR_CHAIN_SLOW_TESTS', None)",
-            "sys.platform = 'darwin'",
-            "sys.argv = [",
-            "    'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider',",
-            "    'chain/tests/test_agent_env.py', 'chain/tests/test_batch_land.py',",
-            "]",
-            "import pytest",
-            "raise SystemExit(pytest.main())",
-        ]
+    code = (
+        "import os, sys\n"
+        "os.environ.pop('PR_CHAIN_SLOW_TESTS', None)\n"
+        "sys.platform = 'darwin'\n"
+        "sys.argv = [\n"
+        "    'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider',\n"
+        "    'chain/tests/test_agent_env.py', 'chain/tests/test_batch_land.py',\n"
+        "]\n"
+        "import pytest\n"
+        "raise SystemExit(pytest.main())\n"
     )
     result = subprocess.run(
         [sys.executable, "-B", "-c", code],
