@@ -938,7 +938,7 @@ def reply_review_thread(pr, thread_id, body):
         raise RuntimeError(f"GitHub did not confirm a reply on PR #{pr}") from exc
 
 
-def resolve_review_thread(pr, thread_id, *, resolved=True):
+def resolve_review_thread(pr, thread_id, *, resolved=True, expected_snapshot_ids=None):
     """Resolve one bot-only thread, returning True only after GitHub confirms the resolved state.
 
     GitHub cannot refuse the call when a person replies during resolution, so compare the mutation's comment count
@@ -955,8 +955,11 @@ def resolve_review_thread(pr, thread_id, *, resolved=True):
                        or not comment["id"] or (comment.get("author") or {}).get("__typename") != "Bot"
                        for comment in comments)):
             return False
+        before_ids = [comment["id"] for comment in comments]
+        if expected_snapshot_ids is not None and before_ids != expected_snapshot_ids:
+            return False
         expected_count = len(comments)
-        expected_ids = [comment["id"] for comment in comments]
+        expected_ids = before_ids
     name = "resolveReviewThread" if resolved else "unresolveReviewThread"
     query = (f"mutation($threadId: ID!) {{ {name}(input: {{threadId: $threadId}}) "
              "{ thread { isResolved comments(last: 100) { totalCount nodes { id author { __typename } } } } } }")
@@ -1017,6 +1020,35 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
     status = report.strip().splitlines()[-1].strip() if report.strip() else "NO-REPORT"
     replies = {int(match.group(1)): match.group(2).strip() for match in
                re.finditer(r"(?m)^Review thread reply (\d+):\s*(.+?)\s*$", report) if match.group(2).strip()}
+
+    def is_chain_reply(comment):
+        return (isinstance(comment, dict)
+                and (comment.get("author") or {}).get("__typename") == "Bot"
+                and "pr-chain-review-thread:" in str(comment.get("body") or ""))
+
+    def thread_reply_marker(thread_id, comments):
+        legacy_marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread_id.encode()).hexdigest()[:16] + " -->"
+        source = next(((index, comment) for index, comment in reversed(list(enumerate(comments)))
+                       if isinstance(comment, dict) and not is_chain_reply(comment)), (0, {}))
+        source_index, source_comment = source
+        source_id = str(source_comment.get("id") or "")
+        if not source_id:
+            source_body = str(source_comment.get("body") or "")
+            source_author = (source_comment.get("author") or {}).get("login") or "unknown"
+            source_id = hashlib.sha256(f"{source_index}\0{source_author}\0{source_body}".encode()).hexdigest()
+        marker_key = hashlib.sha256(f"{thread_id}\0{source_id}".encode()).hexdigest()[:16]
+        marker = f"<!-- pr-chain-review-thread:v2-{marker_key} -->"
+        already_replied = any(marker in str(comment.get("body") or "") for comment in comments
+                              if is_chain_reply(comment))
+        legacy_positions = [index for index, comment in enumerate(comments)
+                            if is_chain_reply(comment) and legacy_marker in str(comment.get("body") or "")]
+        if legacy_positions:
+            last_legacy = max(legacy_positions)
+            already_replied = already_replied or not any(
+                not is_chain_reply(comment) for comment in comments[last_legacy + 1:]
+            )
+        return marker, legacy_marker, already_replied
+
     fresh = {thread["id"]: thread for thread in review_threads(source_pr)}
     active = {index for index, thread in enumerate(threads, 1) if thread.get("id") in fresh}
     if (new_head is None and note == "fixer made no commit" and status == "FIXED"
@@ -1034,7 +1066,6 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
             reply = f"Addressed in commit {new_head[:8]}."
         if not reply:
             return {"state": "blocked", "details": f"fixer gave no reason for {review_thread_description(source_pr, thread, pr if source_pr != pr else None)}"}
-        marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread["id"].encode()).hexdigest()[:16] + " -->"
         reply_locks = config.state_home() / "locks" / "review-thread-replies"
         reply_locks.mkdir(parents=True, exist_ok=True)
         lock_path = reply_locks / hashlib.sha256(thread["id"].encode()).hexdigest()
@@ -1045,16 +1076,18 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
             if current is None:
                 continue
             comments = review_thread_comments(current)
-            if not any(marker in str(comment.get("body") or "") for comment in comments if isinstance(comment, dict)):
+            marker, legacy_marker, already_replied = thread_reply_marker(current["id"], comments)
+            if not already_replied:
                 clean_reply = scrub(reply)[:1000].rstrip()
                 if not clean_reply:
                     return {"state": "blocked", "details": f"fixer gave no usable reason for {review_thread_description(source_pr, current, pr if source_pr != pr else None)}"}
-                body = clean_reply + "\n\n" + marker
+                # The v1 suffix lets a still-running previous process recognize this reply as a duplicate.
+                body = clean_reply + "\n\n" + marker + "\n" + legacy_marker
                 if reply_review_thread(source_pr, current["id"], body) is False:
                     raise RuntimeError(f"GitHub did not confirm a reply on PR #{source_pr}")
 
     latest = {thread["id"]: thread for thread in review_threads(source_pr)}
-    human = []
+    human, bot_changed = [], False
     for original in threads:
         thread = latest.get(original.get("id"))
         if not thread:
@@ -1064,15 +1097,34 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
             (comment.get("author") or {}).get("__typename") == "Bot" for comment in comments
         )
         if bot_only:
-            reopened = resolve_review_thread(source_pr, thread["id"]) is False
-            latest = {thread["id"]: thread for thread in review_threads(source_pr)}
+            _, _, replied_to_latest = thread_reply_marker(thread["id"], comments)
+            if not replied_to_latest:
+                bot_changed = True
+                continue
+            snapshot_ids = [comment.get("id") for comment in comments]
+            reopened = resolve_review_thread(source_pr, thread["id"],
+                                             expected_snapshot_ids=snapshot_ids) is False
             if reopened:
-                human.append(review_thread_description(source_pr, latest.get(thread["id"], thread),
-                                                       pr if source_pr != pr else None))
+                latest = {candidate["id"]: candidate for candidate in review_threads(source_pr)}
+                current = latest.get(thread["id"])
+                if current:
+                    current_comments = review_thread_comments(current)
+                    current_bot_only = bool(current_comments) and current.get("commentsComplete", True) and all(
+                        isinstance(comment, dict)
+                        and (comment.get("author") or {}).get("__typename") == "Bot"
+                        for comment in current_comments
+                    )
+                    if current_bot_only:
+                        bot_changed = True
+                    else:
+                        human.append(review_thread_description(source_pr, current,
+                                                               pr if source_pr != pr else None))
         else:
             human.append(review_thread_description(source_pr, thread, pr if source_pr != pr else None))
     if human:
         return {"state": "needs-person", "head": new_head, "details": "; ".join(human)}
+    if bot_changed:
+        return {"state": "changed", "head": new_head or head}
     return {"state": "changed" if new_head != head else "clear", "head": new_head}
 
 
