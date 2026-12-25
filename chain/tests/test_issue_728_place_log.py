@@ -286,7 +286,7 @@ class VerifyTests(Case):
         other = claim(1, ClaimLifecycle.WAITING, wake="status:WAITING-CI")
         self.assertIs(self.verify([other], 3), True)
         released = next(line for line in self.lines() if "PR #1 | gave its place back" in line)
-        self.assertIn("no longer open", released)
+        self.assertIn("no longer counted as an open chain PR", released)
 
 
 class FinishTests(Case):
