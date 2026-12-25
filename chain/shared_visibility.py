@@ -38,11 +38,13 @@ _MARKER = re.compile(r"<!-- pr-chain-event:[0-9a-f]{64} -->(?:\n\n|\Z)")
 # What this process knows of GitHub and need not ask again (#731). Keyed by the function that asks.
 _LOGIN: dict = {}  # the account's name
 _DEFINED: set = set()  # labels the repository has
-_UNSHOWN: set = set()  # (function, comment): GitHub did not show its edit history, and a person was told
+_UNSHOWN: dict = {}  # (function, comments path) -> id of a comment whose edit history stayed hidden, until a person is told
+_SHOWN: dict = {}  # (function, repository) -> whether GitHub shows there what an edit of a comment replaced
+_DATE = re.compile(r" · \d{4}-\d\d-\d\d \d\d:\d\d UTC(?=\n\n<!-- pr-chain-event:)")
 UNSHOWN_NOTE = ("<!-- agent-note -->\nGitHub did not show the edit history of [the status comment](#issuecomment-{number}) after an "
                 "update. If you had just added text there and it is missing now, it is in that history: open the word \"edited\" at "
                 "the top of the comment.")
-_STATUS: dict = {}  # (function, path, generation, run) -> [id, text] of that run's status comment
+_STATUS: dict = {}  # (function, path, generation, run) -> [id, text, node id] of that run's status comment
 
 
 def wrote(body):
@@ -285,6 +287,7 @@ class Visibility:
             return _observe_comment(self.request, path, marker, intent)
 
         def post():
+            self._tell_unshown(path)
             known = None if alone else _STATUS.pop(run, None)  # kept only when the outcome is known: a lost edit is not written over
             checked = False
             if known and not alone:
@@ -294,17 +297,17 @@ class Visibility:
                 if not current or not isinstance(current.get("body"), str):
                     known = None
                 elif current["body"] != known[1]:
-                    known = [current["id"], current["body"]] if wrote(current["body"]) else None
+                    known = [current["id"], current["body"], current.get("node_id")] if wrote(current["body"]) else None
             if not known and not alone and not checked:
                 run_text = f"Environment `{self.record.environment_id}` · run `{self.record.run_id}`"
                 rows = self.request("GET", path, pages=True)
-                known = next(([row["id"], row["body"]] for row in rows
+                known = next(([row["id"], row["body"], row.get("node_id")] for row in rows
                               if matches_publisher(row, details) and isinstance(row.get("body"), str)
                               and run_text in row["body"] and wrote(row["body"])), None)
             if known and marker in known[1]:
                 _STATUS[run] = known
                 return known[0]
-            if known and len(known[1]) + len(text) < COMMENT_ROOM:
+            if known and len(known[1]) + len(text) < COMMENT_ROOM and self._shows_edits(known[2]):
                 body = known[1] + "\n\n" + text
                 try:
                     if self._edit(path, known[0], known[1], body):
@@ -313,45 +316,72 @@ class Visibility:
                         return known[0]
                 except github.NotFound:
                     pass  # someone deleted it
-            number = self.request("POST", path, {"body": text})["id"]
-            if not alone:
-                _STATUS[run] = [number, text]
-            return number
+            place = (self.request, self.record.resource.repository)
+            first = text if alone or place in _SHOWN else _DATE.sub("", text)
+            row = self.request("POST", path, {"body": first})
+            if first != text:  # one edit at once, before anybody can have added text, shows whether later ones are safe
+                try:
+                    edited = self.request("PATCH", f"repos/{self.record.resource.repository}/issues/comments/{row['id']}", {"body": text})
+                    _SHOWN[place] = _replaced_text(self.request, edited, text, first) is not None
+                except github.GitHubError:
+                    pass  # the event is told; the next comment tries again
+            if not alone and _SHOWN.get(place):
+                _STATUS[run] = [row["id"], text, row.get("node_id")]
+            return row["id"]
 
         self.pub.perform(operation_id, "stage-comment", details, post, observe)
+
+    def _shows_edits(self, node):
+        """Whether GitHub shows here what an edit replaces. A comment that was edited before proves it. Without that proof
+        nothing is edited, because a person's text could be lost; the event is posted anew."""
+        place = (self.request, self.record.resource.repository)
+        if place not in _SHOWN and _edit_texts(self.request, node):
+            _SHOWN[place] = True
+        return _SHOWN.get(place, False)
+
+    def _tell_unshown(self, comments):
+        """Say on the pull request that an update may have hidden a person's text. A refused note is sent with the next event."""
+        if number := _UNSHOWN.get((self.request, comments)):
+            try:
+                self.request("POST", comments, {"body": UNSHOWN_NOTE.format(number=number)})
+                del _UNSHOWN[self.request, comments]
+            except github.GitHubError:
+                pass
 
     def _edit(self, comments, number, before, body):
         """Write `body` over the text `before` of a comment. GitHub cannot refuse an edit because a person changed the comment
         since the last look, so the edit history shows what this one replaced: a person's text is put back, and the result
-        is False. When the history stays hidden, a person's text may be hidden too: a comment of its own says so."""
+        is False. When the history is suddenly hidden, a person's text may be hidden too: a comment of its own says so, and
+        this process edits no more comments."""
         path, kept = f"repos/{self.record.resource.repository}/issues/comments/{number}", True
         for _ in range(5):  # a person can edit again while their text is put back
             replaced = _replaced_text(self.request, self.request("PATCH", path, {"body": body}), body, before)
-            if replaced is None and (self.request, number) not in _UNSHOWN:
-                try:
-                    self.request("POST", comments, {"body": UNSHOWN_NOTE.format(number=number)})
-                    _UNSHOWN.add((self.request, number))
-                except github.GitHubError:
-                    pass  # the update itself was carried out; the next one says it
+            if replaced is None:
+                _SHOWN[self.request, self.record.resource.repository] = False
+                _UNSHOWN[self.request, comments] = number
+                self._tell_unshown(comments)
             if replaced in (None, before):
                 break
             before, body, kept = body, replaced, False
         return kept
 
 
+def _edit_texts(request, node):
+    """The newest three texts of a comment that was edited, newest first; nothing when GitHub does not show them."""
+    query = "query($id: ID!) { node(id: $id) { ... on IssueComment { userContentEdits(first: 3) { nodes { diff } } } } }"
+    try:
+        answer = request("POST", "graphql", {"query": query, "variables": {"id": node}}) if node else {}
+        return [edit["diff"] for edit in answer["data"]["node"]["userContentEdits"]["nodes"]]
+    except (github.GitHubError, KeyError, TypeError):
+        return []
+
+
 def _replaced_text(request, row, body, before):
     """The text that the edit which wrote `body` replaced. None when that is not known after three looks. `before` also when a
     person has edited the comment since: their text stands, and nothing was lost under it."""
     node = row.get("node_id") if isinstance(row, dict) else None
-    if not node:
-        return None
-    query = "query($id: ID!) { node(id: $id) { ... on IssueComment { userContentEdits(first: 3) { nodes { diff } } } } }"
-    for _ in range(3):
-        try:
-            answer = request("POST", "graphql", {"query": query, "variables": {"id": node}})
-            texts = [edit["diff"] for edit in answer["data"]["node"]["userContentEdits"]["nodes"]]
-        except (github.GitHubError, KeyError, TypeError):  # the edit itself was carried out, so the event counts as told
-            continue
+    for _ in range(3 if node else 0):
+        texts = _edit_texts(request, node)
         if texts[:1] == [body] and len(texts) > 1:
             return texts[1]
         if texts[1:] == [body, before]:

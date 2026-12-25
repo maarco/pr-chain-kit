@@ -770,8 +770,9 @@ longest wait and the busiest callers.
   GitHub nothing. What it finds is decided on fresh lists, so new work is taken up at most that much later.
 - **Status comments:** a run keeps one status comment on its pull request or issue and edits it, because GitHub allows 500
   new comments an hour for the whole account. When a run waits for a person, it posts a new comment: an edit notifies nobody.
-  Text that a person added to the status comment in the same moment is put back. If GitHub does not show the comment's edit
-  history, the run cannot know, and says so in a comment of its own.
+  Text that a person added to the status comment in the same moment is put back from the comment's edit history. A run edits
+  its first comment once right away to see that GitHub shows that history. Where it does not, nothing more is edited and
+  every event is a new comment. If the history disappears later, the run says so in a comment of its own.
 - **Not covered yet:** hand-typed `gh` commands, your own scripts and scheduled jobs. They do not wait in the line, so
   leave room for them.
 - **If the line's files cannot be used,** a call fails at once with an error that names the file. It never goes out
