@@ -33,8 +33,8 @@ class StatusLine(unittest.TestCase):
              ("land_pr.py land api", 0, now - 10, now - 9, now - 9, 0.0)])
         with patch.dict(os.environ, {"PR_CHAIN_STATE_DIR": str(state)}):
             rows = [row for row in pc.github_lines() if row.startswith("GitHub chainbot line:")]
-        self.assertEqual(rows, ["GitHub chainbot line: 0 running, 0 waiting; last hour 3 calls, 1 of them create content, "
-                                "longest wait 41 s; most: pr-chain run api 2, land_pr.py land api 1"])
+        self.assertEqual("|".join(rows), "GitHub chainbot line: 0 running, 0 waiting; last hour 3 calls, 1 of them create "
+                         "content, longest wait 41 s; most: pr-chain run api 2, land_pr.py land api 1")
 
 
 if __name__ == "__main__":
