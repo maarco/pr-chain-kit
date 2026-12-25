@@ -150,7 +150,7 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
         "author": {"login": "owner"}, "isCrossRepository": False, "headRefName": "fix-branch",
         "title": "t", "body": "",
     }
-    pc.pr_info = lambda _pr: info
+    pc.pr_info = lambda _pr, **_kwargs: info
     pc.branch_head = lambda _info: state["head"]
     pc.live_head = lambda _pr: state["head"]
     pc.fetch = lambda _info: "main0"
@@ -168,7 +168,7 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
 
     fold_flag = [fold_red]
 
-    def fake_fold(_pr, _info):
+    def fake_fold(_pr, _info, *, force=False):
         if fold_flag[0]:
             raise pc.FoldRed("FAIL chain/tests/test_recovery.py")
         return state["head"]
@@ -226,9 +226,9 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
         rerun_calls.append({"head": head, "bad": bad, "why": why})
         return bool(rerun_q.pop(0)) if rerun_q else False
 
-    def fake_ci_findings(_pr, rnd, head, bad):
+    def fake_ci_findings(_pr, rnd, head, bad, foreign=None, main=None):
         names = ", ".join(c.get("name") or c.get("context") or "ci" for c in bad)
-        return write_verdict("FAIL", f"- P1 ci:0 - required CI check `{names}` is red at this head - reproduce")
+        return write_verdict("FAIL", f"- P1 ci:0 - required CI check `{names}` is red at this head - main {main} - reproduce")
 
     pc.review = fake_review
     pc.fix = fake_fix
