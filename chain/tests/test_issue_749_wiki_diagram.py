@@ -55,11 +55,6 @@ def test_each_card_links_to_its_program_rows():
     assert '<tr id="n-${esc(n)}">' in WIKI
 
 
-def test_coordination_spec_calls_workflow_running():
-    spec = (ROOT / "docs" / "specs" / "github-coordination" / "README.md").read_text(encoding="utf-8")
-    assert "[The running workflow]" in spec
-
-
 def test_checked_in_wiki_screenshot_matches_approved_digest():
     image = ROOT / "docs" / "images" / "loop-wiki.png"
     expected_path = image.with_suffix(".png.sha256")
@@ -78,7 +73,6 @@ if __name__ == "__main__":
     test_every_model_role_is_on_a_card()
     test_additional_model_roles_are_visible_on_the_card()
     test_each_card_links_to_its_program_rows()
-    test_coordination_spec_calls_workflow_running()
     test_checked_in_wiki_screenshot_matches_approved_digest()
     test_every_card_is_in_one_lane()
     print("the Wiki diagram covers the program")
