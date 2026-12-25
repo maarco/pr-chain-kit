@@ -354,6 +354,41 @@ class ReleaseRestartTest(unittest.TestCase):
                 write_ledger(dict(end, why=PLATFORM_WHY, ts=stamp(PARKED + 120)))
                 self.assertFalse(shared._pr_is_candidate(self.ctx, self.gh.row()), "it stopped again: a new park")
 
+    def test_capacity_full_claim_preserves_the_older_released_park(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED - 600)
+        capacity_full = snapshot("status:NEEDS-PERSON", PLATFORM_WHY)
+        capacity_full.record.lifecycle = ClaimLifecycle.RELEASED
+        capacity_full.record.generation = "gen-2"
+        capacity_full.record.stage = "capacity-full"
+        self.claim = capacity_full
+        write_ledger({
+            "pr": 7, "stage": "shared-end", "status": "NEEDS-PERSON", "ts": stamp(PARKED),
+            "generation": "gen-1", "why": PLATFORM_WHY,
+        })
+
+        self.assertIsNone(self.pick_pr(), "capacity-full does not release the still-labelled park")
+        self.assertIsNone(self.pick_pr(), "a second pass still leaves the label-held park alone")
+        self.gh.removed(PARKED + 60)
+        selected = self.pick_pr()
+        self.assertEqual((selected["kind"], selected["number"]), ("pr", 7),
+                         "a no-work capacity claim leaves the earlier human release intact")
+
+    def test_pick_explains_a_needs_person_park_that_still_has_its_label(self):
+        save_state(status="NEEDS-PERSON", why=PLATFORM_WHY, head=HEAD)
+        self.gh.applied(PARKED - 60)
+        row = self.gh.row()
+        row.update(additions=1, deletions=1, files=[])
+        with mock.patch.object(shared, "_open_prs", return_value=[row]), \
+                mock.patch.object(shared, "_open_issues", return_value=[]), \
+                mock.patch.object(shared, "_rank_open_prs"), \
+                mock.patch.object(shared, "_settings", return_value={"priority_order": []}), \
+                mock.patch.object(shared, "init"), \
+                mock.patch.object(pc, "UI_RE", mock.Mock(search=mock.Mock(return_value=None))):
+            picked = shared.preview_prs(pc)
+
+        self.assertEqual(picked[0]["owner"], "chain/needs-person label is still applied")
+
     def test_a_cap_park_whose_claim_is_released_needs_a_grant(self):
         save_state(status="NEEDS-PERSON", why=CAP_WHY, head=HEAD)
         self.gh.applied(PARKED + 5)
