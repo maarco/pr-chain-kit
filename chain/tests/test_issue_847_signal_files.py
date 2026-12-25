@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_shared_resume_integration as takeover  # noqa: E402
+import test_shared_resume_integration as takeover
 
 
 class SignalFiles(unittest.TestCase):

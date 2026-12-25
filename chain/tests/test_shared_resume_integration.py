@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(fixture_config.path())
 TEST_FILE = Path(__file__).resolve()
 sys.path.insert(0, str(ROOT / "chain"))
-from atomic import write_text_atomic  # noqa: E402
+from atomic import write_text_atomic  # noqa: I001
 REPO_SLUG = "example-org/example-repo"
 ISSUE = 7
 PR = 99
