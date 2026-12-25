@@ -1034,15 +1034,24 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
             reply = f"Addressed in commit {new_head[:8]}."
         if not reply:
             return {"state": "blocked", "details": f"fixer gave no reason for {review_thread_description(source_pr, thread, pr if source_pr != pr else None)}"}
-        comments = review_thread_comments(thread)
         marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread["id"].encode()).hexdigest()[:16] + " -->"
-        if not any(marker in str(comment.get("body") or "") for comment in comments if isinstance(comment, dict)):
-            clean_reply = scrub(reply)[:1000].rstrip()
-            if not clean_reply:
-                return {"state": "blocked", "details": f"fixer gave no usable reason for {review_thread_description(source_pr, thread, pr if source_pr != pr else None)}"}
-            body = clean_reply + "\n\n" + marker
-            if reply_review_thread(source_pr, thread["id"], body) is False:
-                raise RuntimeError(f"GitHub did not confirm a reply on PR #{source_pr}")
+        reply_locks = WORK / "locks" / "review-thread-replies"
+        reply_locks.mkdir(parents=True, exist_ok=True)
+        lock_path = reply_locks / hashlib.sha256(thread["id"].encode()).hexdigest()
+        with lock_path.open("a") as reply_lock:
+            fcntl.flock(reply_lock, fcntl.LOCK_EX)
+            current = next((candidate for candidate in review_threads(source_pr)
+                            if candidate.get("id") == thread["id"]), None)
+            if current is None:
+                continue
+            comments = review_thread_comments(current)
+            if not any(marker in str(comment.get("body") or "") for comment in comments if isinstance(comment, dict)):
+                clean_reply = scrub(reply)[:1000].rstrip()
+                if not clean_reply:
+                    return {"state": "blocked", "details": f"fixer gave no usable reason for {review_thread_description(source_pr, current, pr if source_pr != pr else None)}"}
+                body = clean_reply + "\n\n" + marker
+                if reply_review_thread(source_pr, current["id"], body) is False:
+                    raise RuntimeError(f"GitHub did not confirm a reply on PR #{source_pr}")
 
     latest = {thread["id"]: thread for thread in review_threads(source_pr)}
     human = []
