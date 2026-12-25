@@ -16,6 +16,7 @@ TAKEN_OVER = "taken over from a dead run"
 REFUSED = "could not start"
 NOT_TRIED = "not tried by the retry pass"
 STILL_HELD = "still holds its place"
+UNCONFIRMED = "place outcome unconfirmed"
 WORKING = "being worked on"  # why a place is held while a run works on the number
 
 ENDED = {
@@ -90,7 +91,7 @@ def _write(pc, key, event, reason, report, echo):
         if held is not None:
             if event in (GAVE_BACK, PARKED_FREE):
                 held.pop(key, None)
-            elif event in (PARKED_KEEPS, STILL_HELD):
+            elif event in (PARKED_KEEPS, STILL_HELD, UNCONFIRMED):
                 held[key] = reason
             elif event in (TOOK, TAKEN_OVER):
                 held[key] = WORKING

@@ -238,7 +238,8 @@ A place is one of the `[limits] prs_at_once` slots. Open `<work>/places.log` and
 
 The parts are time, number, what happened, why, and places used of the limit. What happened is one of: took a place,
 gave its place back, parked and keeps its place, parked and gave its place back, taken over from a dead run, could not
-start, not tried by the retry pass, still holds its place.
+start, not tried by the retry pass, still holds its place, place outcome unconfirmed. The last wording means a shared-state
+write may have completed without its response reaching this run; the count remains the last one this host confirmed.
 
 - A line is written only when what happened or the reason changed for that number, so an old last line still applies.
 - The count is what this host saw at its last reservation, adjusted by its own changes since. Another host's changes show

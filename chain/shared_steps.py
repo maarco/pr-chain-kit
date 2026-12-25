@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import config
 import place_log
 from github import Limited
+from shared_authority import RefStoreError
 
 
 class SharedStepError(RuntimeError):
@@ -908,7 +909,13 @@ def _verify(ctx, kind, *, delay=True):
                     )
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
-                place_log.note(ctx.pc, kind, number, place_log.REFUSED, f"the places could not be counted: {str(exc)[:150]}")
+                place_log.note(
+                    ctx.pc,
+                    kind,
+                    number,
+                    place_log.UNCONFIRMED,
+                    f"the capacity reservation could not be confirmed: {str(exc)[:150]}",
+                )
                 return None
             if not capacity:
                 place_log.note(ctx.pc, kind, number, place_log.REFUSED, counted.get("full") or "all places are taken",
@@ -2984,7 +2991,8 @@ def _release_issue_after_intake_check(ctx, number, reason, outcome="lost"):
         owner.authority.release(owner.resource, owner.generation, owner.run_id, stage="dependency-intake")
     except Exception as exc:  # noqa: BLE001 -- a failed conditional release must not start issue work
         ctx.why = f"{reason}; shared issue claim could not be released: {str(exc)[:120]}"
-        place_log.note(ctx.pc, "issue", number, place_log.STILL_HELD, ctx.why)
+        event = place_log.UNCONFIRMED if isinstance(exc, (OSError, RefStoreError)) else place_log.STILL_HELD
+        place_log.note(ctx.pc, "issue", number, event, ctx.why)
         return "error"
     place_log.note(ctx.pc, "issue", number, place_log.GAVE_BACK, reason)
     _deactivate(ctx)
@@ -3553,14 +3561,20 @@ def shared_release_issue(ctx, args):
     pr_owner = ctx.shared.pr_snapshot
     try:
         authority = _authority(ctx)
-        if not authority.verify(
+        verified = authority.verify(
             pr_owner.record.resource,
             _generation(pr_owner),
             _record_value(pr_owner, "run_id"),
-        ):
-            ctx.why = "PR ownership changed before issue release"
-            place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
-            return "error"
+        )
+    except Exception as exc:  # noqa: BLE001 -- verification does not release the issue claim
+        ctx.why = f"PR ownership could not be verified before issue release: {str(exc)[:160]}"
+        place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
+        return "error"
+    if not verified:
+        ctx.why = "PR ownership changed before issue release"
+        place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
+        return "error"
+    try:
         completed = authority.complete_handoff(
             owner.resource,
             owner.generation,
@@ -3574,7 +3588,8 @@ def shared_release_issue(ctx, args):
         )
     except Exception as exc:  # noqa: BLE001 -- handoff failure leaves the issue claim held
         ctx.why = f"issue claim release after handoff failed: {str(exc)[:160]}"
-        place_log.note(ctx.pc, "issue", owner.number, place_log.STILL_HELD, ctx.why)
+        event = place_log.UNCONFIRMED if isinstance(exc, (OSError, RefStoreError)) else place_log.STILL_HELD
+        place_log.note(ctx.pc, "issue", owner.number, event, ctx.why)
         return "error"
     place_log.note(ctx.pc, "issue", owner.number, place_log.GAVE_BACK,
                    f"the work continues on PR #{ctx.shared.pr_number}")
@@ -3616,6 +3631,7 @@ def shared_recover(ctx, args):
         return "unsafe_or_unavailable"
     authority = _authority(ctx)
     environment_id, run_id = _run_identity(ctx)
+    takeover_started = False
     try:
         current = authority.read(_resource(ctx, kind, number))
         if current is None or _generation(current) != getattr(observation, "generation", None):
@@ -3631,6 +3647,7 @@ def shared_recover(ctx, args):
             return "unsafe_or_unavailable"
         if not _can_restore_claim(ctx, current):
             return "unsafe_or_unavailable"
+        takeover_started = True
         snapshot = authority.takeover(
             _resource(ctx, kind, number),
             observation,
@@ -3653,6 +3670,8 @@ def shared_recover(ctx, args):
         return kind
     except Exception as exc:  # noqa: BLE001 -- takeover CAS may fail ambiguously; retain the fail-closed outcome
         ctx.why = f"stale-owner takeover could not be confirmed: {str(exc)[:160]}"
+        if takeover_started and isinstance(exc, (OSError, RefStoreError)):
+            place_log.note(ctx.pc, kind, number, place_log.UNCONFIRMED, ctx.why)
         return "unsafe_or_unavailable"
 
 
@@ -3971,6 +3990,10 @@ def finish(ctx, status, end):
     if ctx.pc.DRY:
         _deactivate(ctx)
         return status
+    place_transition_attempted = False
+    place_transition_confirmed = False
+    place_transition_event = None
+    place_transition_reason = None
     why = ctx.why or end.get("means") or status
     try:
         if not owner.authority.verify(owner.resource, owner.generation, owner.run_id):
@@ -4074,10 +4097,19 @@ def finish(ctx, status, end):
                     + (f": {str(detail)[:160]}" if detail else "")
                 )
                 if over:
+                    place_transition_attempted = True
+                    place_transition_event = place_log.GAVE_BACK
+                    place_transition_reason = "the run ended but its saved progress could not be confirmed"
                     owner.authority.release(owner.resource, owner.generation, owner.run_id, stage=ctx.node)
+                    place_transition_confirmed = True
+                elif not failed and latest is None:
+                    place_transition_event = place_log.UNCONFIRMED
+                    place_transition_reason = "the claim could not be read after the final checkpoint failed"
+                else:
+                    place_transition_event = place_log.STILL_HELD
+                    place_transition_reason = "the run ended but its saved progress could not be confirmed"
                 _deactivate(ctx)
-                event = place_log.GAVE_BACK if over else place_log.STILL_HELD
-                _note_place(ctx, owner, event, "the run ended but its saved progress could not be confirmed")
+                _note_place(ctx, owner, place_transition_event, place_transition_reason)
                 return "RECOVERY-RETRY"
             # Stop heartbeats/checkpoints before establishing the final
             # provider-update watermark. A checkpoint projection can itself
@@ -4141,6 +4173,11 @@ def finish(ctx, status, end):
                                 "the run ended but GitHub did not confirm the pull request's last update")
                     return "RECOVERY-RETRY"
                 park_options["wake_updated_at_utc_ms"] = wake_updated_at_utc_ms
+            place_transition_event = (
+                place_log.PARKED_KEEPS if status == "WAITING-CI" else place_log.PARKED_FREE
+            )
+            place_transition_reason = place_log.ended(status, why)
+            place_transition_attempted = True
             owner.authority.park(
                 owner.resource,
                 owner.generation,
@@ -4153,14 +4190,15 @@ def finish(ctx, status, end):
                 stage=ctx.node,
                 **park_options,
             )
+            place_transition_confirmed = True
         else:
+            place_transition_event = place_log.GAVE_BACK
+            place_transition_reason = place_log.ended(status, why)
+            place_transition_attempted = True
             owner.authority.release(
                 owner.resource, owner.generation, owner.run_id, stage=ctx.node
             )
-        # Only a wait for CI keeps a parked place (shared_capacity.reserve).
-        event = (place_log.GAVE_BACK if not parked else
-                 place_log.PARKED_KEEPS if status == "WAITING-CI" else place_log.PARKED_FREE)
-        _note_place(ctx, owner, event, place_log.ended(status, why))
+            place_transition_confirmed = True
         try:
             if owner.kind != "repository":
                 ctx.pc.ledger(
@@ -4177,6 +4215,7 @@ def finish(ctx, status, end):
         except Exception:  # noqa: BLE001, S110 -- ledger receipts must not block authority finalization
             pass
         _deactivate(ctx)
+        _note_place(ctx, owner, place_transition_event, place_transition_reason)
         return status
     except (Exception, Limited) as exc:  # noqa: BLE001 -- finalization spans remote publication and authority transports
         if isinstance(exc, Limited):
@@ -4184,9 +4223,30 @@ def finish(ctx, status, end):
         ctx.pc.log(
             f"shared finalization failed for {owner.kind} #{owner.number}: {str(exc)[:160]}"
         )
+        if place_transition_confirmed:
+            event = place_transition_event
+            reason = place_transition_reason
+        elif place_transition_event == place_log.UNCONFIRMED:
+            event = place_log.UNCONFIRMED
+            reason = place_transition_reason
+        elif place_transition_attempted:
+            if isinstance(exc, (OSError, RefStoreError)):
+                event = place_log.UNCONFIRMED
+                reason = f"the place transition outcome could not be confirmed: {str(exc)[:160]}"
+            else:
+                event = place_log.STILL_HELD
+                reason = (
+                    f"the run could not be closed: {str(exc)[:160]} "
+                    f"(it was ending because: {place_log.ended(status, why)})"
+                )
+        else:
+            event = place_transition_event or place_log.STILL_HELD
+            reason = place_transition_reason or (
+                f"the run could not be closed: {str(exc)[:160]} "
+                f"(it was ending because: {place_log.ended(status, why)})"
+            )
+        _note_place(ctx, owner, event, reason)
         _deactivate(ctx)
-        _note_place(ctx, owner, place_log.STILL_HELD,
-                    f"the run could not be closed: {str(exc)[:160]} (it was ending because: {place_log.ended(status, why)})")
         try:
             if owner.authority.verify(owner.resource, owner.generation, owner.run_id):
                 owner.authority.observe_staleness(owner.resource)
