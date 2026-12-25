@@ -105,6 +105,12 @@ class BlockedFixerCommits(unittest.TestCase):
         self.assertEqual(self.end(BLOCKED), (None, f"fixer said {BLOCKED}"))
         self.assertEqual(self.remote(), self.head)
 
+    def test_untracked_changes_are_not_pushed(self):
+        self.commit("app.py", "one = 3\n", "fix the first finding")
+        (self.wt / "unfinished.py").write_text("unfinished = True\n")
+        self.assertEqual(self.end(BLOCKED), (None, f"fixer said {BLOCKED}"))
+        self.assertEqual(self.remote(), self.head)
+
     def test_a_failed_check_pushes_nothing_and_is_named(self):
         self.commit("app.py", "one = 3\n", "fix the first finding")
         self.pc.ruff_added = lambda *_args: ["app.py:1 E702 multiple statements"]
