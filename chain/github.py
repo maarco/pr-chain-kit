@@ -415,23 +415,25 @@ def trip_from_answer(resource, status, headers, text, env=None):
     return out
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None, rate_guard=True):
     """Run `gh <args>`. While the account's budget for this command is blocked, gh is not started: check=True raises
     Limited, check=False returns a CompletedProcess with return code 75. A limit answer trips the guard and is
-    reported the same way. Other failures: check=True raises GitHubError with a scrubbed message."""
+    reported the same way. Other failures: check=True raises GitHubError with a scrubbed message. Set rate_guard=False
+    for read-only detection that must not create or update local rate-limit state."""
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
-    guard = guard_for(env)
-    try:
-        guard.check(resource)
-    except Limited as lim:
-        if check:
-            raise
-        return subprocess.CompletedProcess(argv, EX_LIMITED, "", str(lim))
+    guard = guard_for(env) if rate_guard else None
+    if rate_guard:
+        try:
+            guard.check(resource)
+        except Limited as lim:
+            if check:
+                raise
+            return subprocess.CompletedProcess(argv, EX_LIMITED, "", str(lim))
     p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
     status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
     text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
-    if p.returncode and status != 304 and _limit_answer(status, headers, text):
+    if rate_guard and p.returncode and status != 304 and _limit_answer(status, headers, text):
         lim = trip_from_answer(resource, status, headers, text, env)
         if check:
             raise lim
@@ -439,7 +441,8 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
     cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
     cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
     caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
-    guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
+    if rate_guard:
+        guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
     if check and p.returncode:
         msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
         raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)
