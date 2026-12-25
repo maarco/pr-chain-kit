@@ -38,6 +38,10 @@ _MARKER = re.compile(r"<!-- pr-chain-event:[0-9a-f]{64} -->(?:\n\n|\Z)")
 # What this process knows of GitHub and need not ask again (#731). Keyed by the function that asks.
 _LOGIN: dict = {}  # the account's name
 _DEFINED: set = set()  # labels the repository has
+_UNSHOWN: set = set()  # (function, comment): GitHub did not show its edit history, and a person was told
+UNSHOWN_NOTE = ("<!-- agent-note -->\nGitHub did not show the edit history of [the status comment](#issuecomment-{number}) after an "
+                "update. If you had just added text there and it is missing now, it is in that history: open the word \"edited\" at "
+                "the top of the comment.")
 _STATUS: dict = {}  # (function, path, generation, run) -> [id, text] of that run's status comment
 
 
@@ -303,7 +307,7 @@ class Visibility:
             if known and len(known[1]) + len(text) < COMMENT_ROOM:
                 body = known[1] + "\n\n" + text
                 try:
-                    if self._edit(known[0], known[1], body):
+                    if self._edit(path, known[0], known[1], body):
                         known[1] = body
                         _STATUS[run] = known
                         return known[0]
@@ -316,32 +320,43 @@ class Visibility:
 
         self.pub.perform(operation_id, "stage-comment", details, post, observe)
 
-    def _edit(self, number, before, body):
+    def _edit(self, comments, number, before, body):
         """Write `body` over the text `before` of a comment. GitHub cannot refuse an edit because a person changed the comment
         since the last look, so the edit history shows what this one replaced: a person's text is put back, and the result
-        is False."""
+        is False. When the history stays hidden, a person's text may be hidden too: a comment of its own says so."""
         path, kept = f"repos/{self.record.resource.repository}/issues/comments/{number}", True
         for _ in range(5):  # a person can edit again while their text is put back
-            replaced = _replaced_text(self.request, self.request("PATCH", path, {"body": body}), body)
+            replaced = _replaced_text(self.request, self.request("PATCH", path, {"body": body}), body, before)
+            if replaced is None and (self.request, number) not in _UNSHOWN:
+                try:
+                    self.request("POST", comments, {"body": UNSHOWN_NOTE.format(number=number)})
+                    _UNSHOWN.add((self.request, number))
+                except github.GitHubError:
+                    pass  # the update itself was carried out; the next one says it
             if replaced in (None, before):
                 break
             before, body, kept = body, replaced, False
         return kept
 
 
-def _replaced_text(request, row, body):
-    """The text that the edit which wrote `body` replaced. None when the history does not show that edit as the newest one
-    and in full: then nothing is known to be lost."""
+def _replaced_text(request, row, body, before):
+    """The text that the edit which wrote `body` replaced. None when that is not known after three looks. `before` also when a
+    person has edited the comment since: their text stands, and nothing was lost under it."""
     node = row.get("node_id") if isinstance(row, dict) else None
     if not node:
         return None
-    query = "query($id: ID!) { node(id: $id) { ... on IssueComment { userContentEdits(first: 2) { nodes { diff } } } } }"
-    try:
-        answer = request("POST", "graphql", {"query": query, "variables": {"id": node}})
-        texts = [edit["diff"] for edit in answer["data"]["node"]["userContentEdits"]["nodes"]]
-    except (github.GitHubError, KeyError, TypeError):  # the edit itself was carried out, so the event counts as told
-        return None
-    return texts[1] if len(texts) > 1 and texts[0] == body else None
+    query = "query($id: ID!) { node(id: $id) { ... on IssueComment { userContentEdits(first: 3) { nodes { diff } } } } }"
+    for _ in range(3):
+        try:
+            answer = request("POST", "graphql", {"query": query, "variables": {"id": node}})
+            texts = [edit["diff"] for edit in answer["data"]["node"]["userContentEdits"]["nodes"]]
+        except (github.GitHubError, KeyError, TypeError):  # the edit itself was carried out, so the event counts as told
+            continue
+        if texts[:1] == [body] and len(texts) > 1:
+            return texts[1]
+        if texts[1:] == [body, before]:
+            return before
+    return None
 
 
 def _label_definition(request, path, name):
