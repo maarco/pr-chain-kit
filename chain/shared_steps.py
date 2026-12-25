@@ -709,11 +709,12 @@ def _own_write_is_finished(ctx, owner, seconds):
     supervisor = getattr(owner, "supervisor", None)
     thread = getattr(supervisor, "_thread", None)
     while True:
+        ended = thread is None or not thread.is_alive()  # asked before the read: a write opened during it is not in the answer
         latest = owner.authority.read(owner.resource)
         if latest is None:
             return False
         if not latest.record.pending_effect:
-            if thread is None or not thread.is_alive():
+            if ended:
                 return True
         elif (latest.record.generation, latest.record.run_id) != (owner.generation, owner.run_id):
             return False  # another run's claim: its open write is not ours to wait for or to settle
