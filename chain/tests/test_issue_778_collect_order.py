@@ -1,4 +1,5 @@
 """Collecting the standalone agent environment script must not contaminate batch landing."""
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,8 @@ def test_agent_env_collection_does_not_change_batch_workdir():
             "chain/tests/test_batch_land.py",
         ],
         cwd=ROOT,
+        # Without this the batch file exits at import on macOS; collecting it is fast there too.
+        env={**os.environ, "PR_CHAIN_SLOW_TESTS": "1"},
         capture_output=True,
         check=False,
         text=True,
