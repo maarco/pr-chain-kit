@@ -3693,7 +3693,8 @@ def lost_runner_ci_failures(bad):
                 failed_steps = [str(step.get("name") or "").strip().casefold() for step in job.get("steps") or []
                                 if str(step.get("conclusion") or "").casefold() == "failure"]
                 aggregate = (str(job.get("name") or "").casefold() == "ci/tests" and bool(failed_steps)
-                             and all(step == "fail unless every required test job passed" for step in failed_steps))
+                             and all(step in {"fail unless every required test job passed", "require ci jobs to pass"}
+                                     for step in failed_steps))
                 if not aggregate:
                     selected.append(job)
         if not selected:
@@ -6745,7 +6746,8 @@ def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
         failed_steps = [str(step.get("name") or "").strip().casefold() for step in steps
                         if str(step.get("conclusion") or "").casefold() == "failure"]
         aggregate = (name.casefold() == "ci/tests" and conclusion in real_failures and bool(failed_steps)
-                     and all(step == "fail unless every required test job passed" for step in failed_steps))
+                     and all(step in {"fail unless every required test job passed", "require ci jobs to pass"}
+                             for step in failed_steps))
         if aggregate:
             aggregate_failed = True
             continue
