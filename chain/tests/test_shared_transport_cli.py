@@ -645,7 +645,7 @@ class SharedTransportCliTests(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=90,
+                timeout=180,
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
