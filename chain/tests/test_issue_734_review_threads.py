@@ -26,7 +26,8 @@ loader = importlib.machinery.SourceFileLoader("prchain_issue_734", str(ROOT / "b
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue_734", loader))
 loader.exec_module(pc)
 original_sh = pc.sh
-original_reply, original_resolve = pc.reply_review_thread, pc.resolve_review_thread
+original_reply = getattr(pc, "reply_review_thread", None)
+original_resolve = getattr(pc, "resolve_review_thread", None)
 
 
 def test_classic_branch_protection_gates_landing():
@@ -336,6 +337,33 @@ def test_deleted_line_review_threads_map_to_removing_member():
     print("deleted review lines map to the member that removed them")
 
 
+def test_surviving_context_line_maps_to_member_that_edits_nearby_line():
+    with tempfile.TemporaryDirectory(prefix="context-review-line-", dir=SCRATCH) as name:
+        repo = Path(name)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "probe"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "probe@example.invalid"], cwd=repo, check=True)
+        (repo / "src.py").write_text("header\ncontext\nold\nfooter\n")
+        subprocess.run(["git", "add", "src.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        (repo / "src.py").write_text("header\ncontext\nnew\nfooter\n")
+        subprocess.run(["git", "commit", "-qam", "member edits next line"], cwd=repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        previous_checkout, previous_sh = pc.CHECKOUT, pc.sh
+        try:
+            pc.CHECKOUT = repo
+            pc.sh = original_sh
+            mapper = getattr(pc, "batch_review_thread_member", None)
+            member = mapper(
+                {"commit": head, "base": base, "heads": {"1": head}},
+                {"path": "src.py", "line": 2, "originalLine": 2},
+            ) if mapper else None
+        finally:
+            pc.CHECKOUT, pc.sh = previous_checkout, previous_sh
+        assert member == 1, f"surviving context line should map to member 1, got {member!r}"
+
+
 def test_dry_run_skips_review_thread_processing():
     calls = []
     info = {"state": "OPEN", "isCrossRepository": False, "headRefOid": "a" * 40}
@@ -370,4 +398,5 @@ if __name__ == "__main__":
     test_person_replying_just_before_the_resolve_reopens_the_thread()
     test_person_reply_hidden_by_newer_bot_comments_stays_open()
     test_deleted_line_review_threads_map_to_removing_member()
+    test_surviving_context_line_maps_to_member_that_edits_nearby_line()
     test_dry_run_skips_review_thread_processing()
