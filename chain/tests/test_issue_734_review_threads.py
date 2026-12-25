@@ -82,7 +82,8 @@ def test_all_bot_comments_are_paginated_before_resolution():
     import chain_steps
 
     comments = [
-        {"body": f"automated note {index}", "author": {"login": "scanner[bot]", "__typename": "Bot"}}
+        {"id": f"comment-{index}", "body": f"automated note {index}",
+         "author": {"login": "scanner[bot]", "__typename": "Bot"}}
         for index in range(101)
     ]
     thread = {
@@ -128,7 +129,13 @@ def test_all_bot_comments_are_paginated_before_resolution():
 
     pc.gh_json = api
     pc.fix = fix
-    pc.reply_review_thread = lambda *_args: True
+
+    def post_reply(_pr, _thread_id, body):
+        comments.append({"id": f"chain-reply-{len(comments)}", "body": body,
+                         "author": {"login": "chain[bot]", "__typename": "Bot"}})
+        return True
+
+    pc.reply_review_thread = post_reply
     pc.resolve_review_thread = lambda _pr, thread_id, **_kwargs: resolved.append(thread_id)
     context = types.SimpleNamespace(
         pc=pc,
@@ -181,8 +188,11 @@ def test_human_reply_on_later_thread_during_resolution_stays_open():
             {"body": body, "author": {"login": "chain[bot]", "__typename": "Bot"}}
         )
 
-    def resolve(_pr, thread_id):
+    def resolve(_pr, thread_id, *, expected_snapshot_ids=None, **_kwargs):
         thread = next(thread for thread in threads if thread["id"] == thread_id)
+        current_ids = [comment.get("id") for comment in thread["comments"]["nodes"]]
+        if expected_snapshot_ids is not None and current_ids != expected_snapshot_ids:
+            return False
         thread["isResolved"] = True
         if thread_id == "PRRT_first":
             threads[1]["comments"]["nodes"].append(
@@ -282,7 +292,9 @@ def test_person_reply_hidden_by_newer_bot_comments_stays_open():
     def api(*args):
         query = next(arg[6:] for arg in args if arg.startswith("query="))
         if "addPullRequestReviewThreadReply" in query:
-            thread["comments"].append(bot("chain reply"))
+            body = next(arg[5:] for arg in args if arg.startswith("body="))
+            thread["comments"].append({"id": "reply", "body": body,
+                                       "author": {"login": "chain[bot]", "__typename": "Bot"}})
             return {"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "reply"}}}}
         name = "unresolveReviewThread" if "unresolveReviewThread" in query else "resolveReviewThread"
         if name == "resolveReviewThread":
