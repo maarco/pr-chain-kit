@@ -422,6 +422,12 @@ class Pace(unittest.TestCase):
         self.assertGreater(len(calls), 100)
         self.assertLessEqual(max(sum(1 for s, _ in calls if at <= s < at + 3600) for at, _ in calls), 100)
 
+    def test_graphql_hourly_quota_uses_the_call_point_cost(self):
+        mutation = self.gh_line.describe(["api", "graphql", "-f", "query=mutation{x}"], "graphql", "pr-chain", "run")
+        ambiguous = self.gh_line.describe(["pr", "merge", "7"], None, "land_pr.py", "land")
+        self.assertEqual((mutation.points, mutation.quota), (5, 5))
+        self.assertEqual((ambiguous.points, ambiguous.quota), (7, 7))
+
     def test_a_call_larger_than_its_configured_quota_never_gets_a_ticket(self):
         self.set(gh_host_share=0.01, gh_normal_part=0.01, gh_limit_rest_points=1, gh_limit_run_seconds=10000)
         call = self.gh_line.Call("core", 1, 0, 0, 0, self.gh_line.NORMAL, "probe", 1.0)
@@ -507,6 +513,22 @@ class Line(unittest.TestCase):
         self.assertIsNotNone(line.ask(self.call("pr", "view", "1"), None)[1])
         report = line.report()
         self.assertEqual((report["running"], report["calls"], report["content"]), (2, 2, 1))
+
+    def test_report_includes_callers_and_longest_wait(self):
+        line = self.line()
+        self.addCleanup(line.close)
+        line.open().executemany(
+            "INSERT INTO calls(pid,resource,caller,points,quota,wrote,content,started,until,ended,waited) "
+            "VALUES(0,'core',?,1,0,0,0,?,?,?,?)",
+            [
+                ("pr-chain status api", self.now - 10, self.now - 9, self.now - 9, 2.5),
+                ("pr-chain status api", self.now - 8, self.now - 7, self.now - 7, 1.0),
+                ("land_pr.py land api", self.now - 6, self.now - 5, self.now - 5, 6.0),
+            ],
+        )
+        report = line.report()
+        self.assertEqual(report["top"], [("pr-chain status api", 2), ("land_pr.py land api", 1)])
+        self.assertEqual(report["waited"], 6.0)
 
     def test_a_dead_caller_keeps_its_slot_until_the_child_call_can_end(self):
         values = {"gh_parallel": 1, "gh_limit_concurrent": 1, "gh_host_share": 1.0, "gh_normal_part": 1.0}
