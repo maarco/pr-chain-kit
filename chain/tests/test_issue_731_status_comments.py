@@ -29,6 +29,7 @@ class StatusComments(unittest.TestCase):
         self.pr = shared_authority.ResourceIdentity("o/r", shared_authority.ResourceKind.PR, 7)
         self.claim = self.authority.acquire(self.pr, "machine-a", "run-a")
         self.comments, self.labels, self.sent, self.not_sent = [], {"bug"}, [], False
+        self.deleted = set()  # labels that somebody deleted in the repository
         self.config = {"stage_labels": {"claim": "chain/claim", "review": "chain/review", "needs_person": "chain/needs-person"}}
 
     def request(self, method, path, body=None, **_kw):
@@ -51,9 +52,16 @@ class StatusComments(unittest.TestCase):
             return row
         if method == "DELETE":
             self.labels.discard(path.rsplit("/", 1)[1].replace("%2F", "/"))
+        elif method == "POST" and path == "labels":
+            self.deleted.discard(body["name"])
+            return {"name": body["name"]}
         elif method == "POST":
+            if self.deleted & set(body["labels"]):
+                raise github.GitHubError("Validation Failed", 422)
             self.labels |= set(body["labels"])
         elif path.startswith("labels/"):
+            if path.removeprefix("labels/").replace("%2F", "/") in self.deleted:
+                raise github.NotFound("Not Found", 404)
             return {"name": path.removeprefix("labels/").replace("%2F", "/")}
         return [{"name": name} for name in sorted(self.labels)]
 
@@ -108,6 +116,42 @@ class StatusComments(unittest.TestCase):
         self.assertEqual(self.sent, ["GET issues/7/labels", "POST issues/7/labels", "DELETE issues/7/labels/chain%2Fclaim",
                                      "POST issues/7/comments"])
         self.assertEqual(self.labels, {"bug", "chain/review"})
+
+    def test_a_label_deleted_in_the_repository_is_made_again(self):
+        """This process has seen the label, so it does not ask for it again before it uses it."""
+        self.event("event-1", None, stage="review")
+        self.event("event-2", None, stage="claim")
+        self.deleted.add("chain/review")
+        self.event("event-3", None, stage="review")
+        self.assertEqual((self.labels, self.deleted), ({"bug", "chain/review"}, set()))
+        self.assertIsNone(self.authority.read(self.pr).record.pending_effect)
+
+    def test_a_label_change_that_is_sent_again_makes_a_deleted_label_too(self):
+        self.event("event-1", None, stage="claim")
+        claim = self.authority.read(self.pr)
+        self.authority.begin_effect(claim, "event-2/7/add/x", "stage-label",
+                                    {"path": "repos/o/r/issues/7/labels", "label": "chain/review", "action": "add"})
+        self.deleted.add("chain/review")
+        with patch.object(shared_visibility, "worker_gone", lambda _record: True):
+            self.assertTrue(shared_visibility.reconcile_pending(self.authority, self.authority.read(self.pr), self.config,
+                                                                request=self.request, resend=True))
+        self.assertIn("chain/review", self.labels)
+
+    def test_a_label_that_exists_is_not_made_again_when_github_refuses_the_change(self):
+        self.event("event-1", None, stage="claim")
+        real = self.request
+
+        def refused(method, path, body=None, **kw):
+            if (method, path) == ("POST", "repos/o/r/issues/7/labels"):
+                self.sent.append("refused")
+                raise github.GitHubError("Validation Failed", 422)
+            return real(method, path, body, **kw)
+
+        self.request = refused
+        self.sent.clear()
+        with self.assertRaises(shared_visibility.PendingEffect):
+            self.event("event-2", None, stage="review")
+        self.assertEqual((self.sent.count("refused"), "POST labels" in self.sent), (1, False))
 
 
 if __name__ == "__main__":
