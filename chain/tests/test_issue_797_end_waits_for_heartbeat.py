@@ -94,7 +94,7 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
 
         def verify(*args, **more):  # the heartbeat starts its comment just before the last step reads the claim
             if not self.begun:
-                authority.begin_effect(real_read(resource), "heartbeat:6", "github-comment", {})
+                authority.begin_effect(real_read(resource), "heartbeat:6", "stage-comment", {})
                 self.begun = True
             return real_verify(*args, **more)
 
@@ -128,10 +128,18 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
         self.assertIn("leaving the claim recoverable: claim is missing or has an unresolved provider effect", "\n".join(self.logs))
 
     def test_the_write_of_another_run_is_left_alone(self):
-        claim = SimpleNamespace(record=SimpleNamespace(generation="g", run_id="run-b", pending_effect={"kind": "github-comment"}))
+        claim = SimpleNamespace(record=SimpleNamespace(generation="g", run_id="run-b", pending_effect={"kind": "stage-comment"}))
         owner = SimpleNamespace(authority=SimpleNamespace(read=lambda _resource: claim), resource=None, generation="g", run_id="run-a")
         with patch.object(shared_steps, "_reconcile_pending_effect", side_effect=AssertionError("settled another run's write")), \
                 patch.object(shared_steps.time, "sleep", side_effect=AssertionError("waited for another run's write")):
+            self.assertFalse(shared_steps._own_write_is_finished(None, owner, 60))
+
+    def test_an_open_merge_is_not_waited_for(self):
+        """The run itself sent it, so nobody can finish it while the run waits."""
+        claim = SimpleNamespace(record=SimpleNamespace(generation="g", run_id="run-a", pending_effect={"kind": "github-land"}))
+        owner = SimpleNamespace(authority=SimpleNamespace(read=lambda _resource: claim), resource=None, generation="g", run_id="run-a")
+        with patch.object(shared_steps, "_reconcile_pending_effect", side_effect=AssertionError("settled a merge")), \
+                patch.object(shared_steps.time, "sleep", side_effect=AssertionError("waited for a merge")):
             self.assertFalse(shared_steps._own_write_is_finished(None, owner, 60))
 
 
