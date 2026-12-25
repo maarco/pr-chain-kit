@@ -714,6 +714,8 @@ def _own_write_is_finished(ctx, owner, seconds):
             return True
         if (latest.record.generation, latest.record.run_id) != (owner.generation, owner.run_id):
             return False  # another run's claim: its open write is not ours to wait for or to settle
+        if latest.record.pending_effect.get("kind") not in ("stage-comment", "issue-fields"):
+            return False  # not the heartbeat's: this run sent it itself, so nobody finishes it while we wait
         if time.monotonic() >= deadline:
             return _reconcile_pending_effect(ctx, latest)
         time.sleep(1)
