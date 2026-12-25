@@ -114,15 +114,18 @@ def test_due_interval_does_not_launch_another_live_steward():
                     patch.object(loop, "poll_budget"), \
                     patch.object(loop, "resume_slot", return_value=None), \
                     patch.object(loop, "auto_slot", return_value=None), \
-                    patch.object(loop, "chains_out", side_effect=lambda: len(launched)), \
+                    patch.object(loop, "chains_out", side_effect=lambda: sum(
+                        args[0] != "batch-step" for args in launched
+                    )), \
                     patch.object(loop, "start_pause", return_value=0), \
                     patch.object(loop, "_reexec_if_selected"), \
                     patch.object(loop, "spawn_logged_current", side_effect=spawn), \
                     patch.object(loop, "nap", side_effect=nap), \
                     patch.object(loop.steward, "is_due", return_value=True):
                 loop.main()
-            assert len(launched) == 1, (
-                f"launched {len(launched)} steward processes while the first was still live"
+            steward_launches = [args for args in launched if args[0] == "steward"]
+            assert len(steward_launches) == 1, (
+                f"launched {len(steward_launches)} steward processes while the first was still live"
             )
         finally:
             loop.WORK, loop.STOP = old_work, old_stop
