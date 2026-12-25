@@ -1680,6 +1680,11 @@ def _authority_has_checkpoint(
     return _snapshot_confirms(current, ref, snapshot)
 
 
+# Seconds a run waits for its own heartbeat: for the next try after a failed call (30 s later) and for GitHub's answer to it, or
+# for a comment that the heartbeat is still writing when the run ends.
+OWNERSHIP_WAIT = 90.0
+
+
 class WorkerSupervisor:
     """Run independent heartbeat/checkpoint timers while the worker remains live.
 
@@ -1739,9 +1744,17 @@ class WorkerSupervisor:
         return self._ownership_verified and not self._lost and not self._stop.is_set()
 
     def assert_owned(self) -> None:
-        """Gate a publish/work step on a successful, recent fenced heartbeat."""
-        if not self.ownership_verified:
-            raise OwnershipLost("shared ownership is not currently verified")
+        """Gate a publish/work step on a successful, recent fenced heartbeat.
+
+        One failed heartbeat call says nothing about the claim, so this waits for the next one (#797). A lost claim, a stopped
+        supervisor and one without a heartbeat thread are refused at once.
+        """
+        deadline = time.monotonic() + OWNERSHIP_WAIT
+        while not self.ownership_verified:
+            thread = self._thread
+            answer_comes = thread is not None and thread.is_alive() and thread is not threading.current_thread()
+            if self._lost or not answer_comes or self._stop.wait(self.poll_interval) or time.monotonic() >= deadline:
+                raise OwnershipLost("shared ownership is not currently verified")
 
     def checkpoint_now(self) -> Any:
         """Run one serialized checkpoint while the worker still owns its claim."""
