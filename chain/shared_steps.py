@@ -875,6 +875,7 @@ def _verify(ctx, kind, *, delay=True):
         return None
     if ok:
         if not ctx.pc.DRY:
+            counted = {}
             try:
                 import shared_capacity
 
@@ -889,7 +890,6 @@ def _verify(ctx, kind, *, delay=True):
                         and ctx.pc.is_our_author((row.get("author") or {}).get("login"))
                     }
 
-                counted = {}
                 capacity = shared_capacity.reserve(
                     authority,
                     snapshot,
@@ -909,6 +909,15 @@ def _verify(ctx, kind, *, delay=True):
                     )
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
+                for released_kind, released_number in counted.get("released", ()):
+                    place_log.note(
+                        ctx.pc,
+                        released_kind,
+                        released_number,
+                        place_log.GAVE_BACK,
+                        "the PR is no longer counted as an open chain PR while waiting for CI checks",
+                        report=counted,
+                    )
                 place_log.note(
                     ctx.pc,
                     kind,
