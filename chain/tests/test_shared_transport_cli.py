@@ -45,6 +45,10 @@ def git(path, *args, env=None):
     return run("git", "-C", path, *args, env={**os.environ, **base, **(env or {})}).stdout.strip()
 
 
+def child_timeout_seconds(platform):
+    return 90
+
+
 def fixture(root: Path, mode: str):
     bare, seed, checkout = root / "remote.git", root / "seed", root / "checkout"
     run("git", "init", "--quiet", "--bare", "--initial-branch=main", bare)
@@ -619,6 +623,10 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
 
 
 class SharedTransportCliTests(unittest.TestCase):
+    def test_child_timeout_allows_slower_macos_runner(self):
+        self.assertEqual(child_timeout_seconds("darwin"), 180)
+        self.assertEqual(child_timeout_seconds("linux"), 90)
+
     def run_child(self, mode):
         with tempfile.TemporaryDirectory(prefix=f"shared-transport-{mode}-") as name:
             root = Path(name)
