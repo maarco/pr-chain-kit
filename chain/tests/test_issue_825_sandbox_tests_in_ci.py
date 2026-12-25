@@ -22,7 +22,7 @@ class SandboxTestsInCI(unittest.TestCase):
         self.assertIn("test_sandbox_profiles", needs)
         self.assertEqual([name for name in needs if not re.search(rf"\b{name}\b", job)], [])
 
-    def test_shared_build_cases_run_in_separate_processes(self):
+    def test_shared_build_cases_run_serially_in_separate_processes(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         job = re.search(r"\n  recovery:\n(.*?)\n  \w[\w-]*:\n", workflow, re.DOTALL).group(1)
         cases = (
@@ -34,6 +34,7 @@ class SandboxTestsInCI(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case):
                 self.assertIn(case, job)
+        self.assertIn("for case_id in $build_cases; do", job)
         self.assertIn('"chain/tests/$file.py" -v -k "$test_name"', job)
 
 
