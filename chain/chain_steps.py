@@ -22,7 +22,7 @@ def init(ctx):
     ctx.prev, ctx.info, ctx.st0, ctx.ui, ctx.first_head, ctx.rested = {}, None, {}, False, None, 0
     ctx.dep, ctx.summary_vp = None, None
     ctx.head = ctx.vp = ctx.verdict = ctx.fixed_in = ctx.prev_key = ctx.red_bad = ctx.carry_old = None
-    ctx.src, ctx.extra, ctx.class_note, ctx.last_fix = "", "", "", FIX_PUSHED
+    ctx.src, ctx.extra, ctx.class_note, ctx.last_fix = "", "", "", "the last fixer pushed nothing"
     ctx.carried = ctx.covered = ctx.need_ui = False
     ctx.ui_vp = ctx.audited = ctx.uv = ctx.uvp = ctx.uhead = ctx.ui_tag = None
     ctx.reviewer = ctx.shot_head = ctx.cur = ctx.how = ctx.gp = None
