@@ -53,8 +53,8 @@ class DivergedCheckpointTest(unittest.TestCase):
                 self.assertEqual(shared_steps.finish(ctx, "READY", {"group": "waiting", "means": "ready"}), "READY")
 
             self.assertTrue(any(fixer[:7] in line and "fixer orphan work" in line for line in logs), logs)
-            self.assertFalse(any("fixer orphan work 0" in line for line in logs), logs)
-            self.assertEqual(sum("fixer orphan work" in line for line in "\n".join(logs).splitlines()), 5)
+            self.assertTrue(any("fixer orphan work 0" in line for line in logs), logs)
+            self.assertEqual(sum("fixer orphan work" in line for line in "\n".join(logs).splitlines()), 6)
             parked = authority.read(resource)
             self.assertEqual(parked.record.lifecycle.value, "waiting")
             self.assertNotEqual(parked.record.checkpoint_oid, old.checkpoint_oid)

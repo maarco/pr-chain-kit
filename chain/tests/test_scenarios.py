@@ -353,6 +353,14 @@ check("pick: retry cap is free once a person removed the label", free(dict(P, la
 pc.gh_json = saved_gh_json
 # ---------------------------------------------------------------- very low limits: an agent that can never finish
 F = ("review", "FAIL")
+# the end text says "pushed" only after a push (#824)
+for last_fix, claims in (("OK", True), ("fixer said BLOCKED x", False)):
+    said, quiet = [], pc.log
+    pc.log = said.append
+    scenario(f"round cap, the last fixer: {last_fix}", "RESTING", reviews=[("review", "FAIL")] * 4, fixes=["OK"] * 3 + [last_fix])
+    pc.log = quiet
+    check(f"round cap, the last fixer: {last_fix}: the text", ["the last fix is pushed" in line for line in said if "round cap" in line],
+          [claims])
 scenario("max_rounds 1, the review always fails: RESTING after one round", "RESTING", reviews=[F], fixes=["OK"], max_rounds=1)
 scenario("max_audits 1, the gate always fails: RESTING after one gate", "RESTING",
          reviews=[R, ("gate", "FAIL"), R], fixes=["OK"], max_audits=1)

@@ -146,7 +146,7 @@ def up(args):
     run.mkdir(parents=True, exist_ok=True)
     (run / "brief.md").write_text("Board fixture review run with no output written yet.\n")
     url = f"http://127.0.0.1:{port}"
-    for _ in range(100):
+    for _ in range(1200):  # two minutes: a busy computer needs more than ten seconds to start the board (#837)
         if proc.poll() is not None:
             raise SystemExit((root / "board.log").read_text()[-2000:])
         try:
