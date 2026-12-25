@@ -2012,7 +2012,12 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None):
         with open(limit_lock, "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             rows = model_limits()
-            rows[name] = {"until": until, "next_check": until, "since": now}
+            previous = rows.get(name)
+            previous_check = previous.get("next_check", previous.get("until")) if isinstance(previous, dict) else None
+            since = previous.get("since") if isinstance(previous, dict) else None
+            if type(previous_check) not in (int, float) or previous_check <= now or type(since) not in (int, float):
+                since = now
+            rows[name] = {"until": until, "next_check": until, "since": since}
             write_json_atomic(MODEL_LIMITS, rows, indent=1)
         log(f"#{pr} {role}: model command {name} is out of usage; next check at {limit_clock(until)}")
     else:
