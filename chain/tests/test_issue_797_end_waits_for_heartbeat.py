@@ -43,6 +43,9 @@ class OneFailedHeartbeatTest(unittest.TestCase):
         made.assert_owned()
         self.assertTrue(made.ownership_verified)
 
+    def test_the_ownership_wait_stays_within_one_minute(self):
+        self.assertLessEqual(shared_checkpoint.OWNERSHIP_WAIT, 60)
+
     def test_a_lost_claim_is_refused_at_once(self):
         answers = iter([True])
         made = self.supervisor(lambda: next(answers, False))
@@ -173,6 +176,55 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
     def test_a_write_that_stays_open_is_settled(self):
         self.assertEqual(self.end(wait=0, settles=True), ("BATCH-READY", "waiting", "status:BATCH-READY"), self.logs)
         self.assertEqual(self.settled, 1)
+
+    def test_retry_comment_is_settled_while_ownership_is_uncertain(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        _, repo, resource, head, _, policy, _, authority, info = make_pr_claim_fixture(root / "remote", 797)
+        ctx, _ = make_finish_context(root / "host", repo, authority, resource, policy, info, head, "run-a", {"head": head})
+        owner = ctx.shared.owner
+        write_started, finish_write = threading.Event(), threading.Event()
+        calls = 0
+
+        def heartbeat():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise TimeoutError("transient heartbeat failure")
+            if calls == 3:
+                authority.begin_effect(authority.read(resource), "heartbeat:3", "stage-comment", {})
+                write_started.set()
+                finish_write.wait(5)
+            return True
+
+        owner.supervisor = WorkerSupervisor(
+            heartbeat=heartbeat,
+            heartbeat_interval=0.01,
+            heartbeat_retry_interval=0.01,
+            poll_interval=0.001,
+        ).start()
+        self.addCleanup(owner.supervisor.stop)
+        self.addCleanup(finish_write.set)
+        self.assertTrue(write_started.wait(5))
+        settled = []
+
+        def settle(_ctx, snapshot):
+            settled.append(True)
+            authority.finish_effect(snapshot, "heartbeat:3", {"url": "comment"})
+            finish_write.set()
+            return True
+
+        with waits(0.05), \
+                patch.object(shared_steps, "_verify_final_pr_head", return_value=({}, head)), \
+                patch.object(shared_steps, "_checkpoint_workflow_state", return_value={"head": head}), \
+                patch.object(shared_steps, "_read_remote_checkpoint", return_value=None), \
+                patch.object(shared_steps, "_publish_checkpoint_from_worktree", return_value=SimpleNamespace(status="confirmed")), \
+                patch.object(shared_steps, "_reconcile_pending_effect", settle):
+            result = shared_steps._final_parked_checkpoint(ctx, owner)
+
+        self.assertEqual(result.status, "confirmed", getattr(result, "detail", None))
+        self.assertEqual(settled, [True])
 
     def test_a_write_that_cannot_be_settled_keeps_the_claim(self):
         ended, lifecycle, _ = self.end(wait=0)
