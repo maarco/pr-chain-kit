@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../ui_shoot.py", import.meta.url), "utf8");
+const predicate = source.match(/LOADING_GONE = r"""([\s\S]*?)"""/)?.[1];
+assert.ok(predicate, "the screenshot readiness predicate must exist");
+
+function isReady(textValue) {
+  const parent = {
+    parentElement: null,
+    getBoundingClientRect: () => ({ width: 10, height: 10, right: 10, bottom: 10, left: 0, top: 0 }),
+  };
+  const textNode = { nodeValue: textValue, parentElement: parent };
+  let visited = false;
+  const context = {
+    NodeFilter: { SHOW_TEXT: 4 },
+    innerWidth: 1440,
+    innerHeight: 900,
+    getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }),
+    document: {
+      body: {},
+      createTreeWalker: () => ({
+        currentNode: null,
+        nextNode() {
+          if (visited) return false;
+          visited = true;
+          this.currentNode = textNode;
+          return true;
+        },
+      }),
+      querySelectorAll: () => [],
+    },
+  };
+  return vm.runInNewContext(`(${predicate})()`, context);
+}
+
+assert.equal(isReady("Loading folders…"), false, "a visible loading message must block capture");
+assert.equal(
+  isReady("Loading files into a project starts with choosing a folder."),
+  true,
+  "ordinary explanatory copy must not block capture",
+);
+console.log("Issue #694 loading copy predicate: PASS");
