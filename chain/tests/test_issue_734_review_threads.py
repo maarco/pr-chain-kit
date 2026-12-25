@@ -508,6 +508,7 @@ if __name__ == "__main__":
     test_person_reply_hidden_by_newer_bot_comments_stays_open()
     test_deleted_line_review_threads_map_to_removing_member()
     test_surviving_context_line_maps_to_member_that_edits_nearby_line()
+    test_unrelated_base_context_line_is_not_attributed_to_file_editor()
     test_dry_run_skips_review_thread_processing()
     test_person_reply_during_approve_only_stays_out_of_batch_ready()
     test_late_batch_thread_refusal_is_reported_after_helper()
