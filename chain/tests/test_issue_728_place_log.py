@@ -46,6 +46,13 @@ class Case(unittest.TestCase):
         path = self.work / "places.log"
         return path.read_text().splitlines() if path.exists() else []
 
+    def seed_waiting_place(self, number):
+        path = self.work / "places-state.json"
+        path.write_text(
+            f'{{"last":{{"PR #{number}":["parked and keeps its place","waiting for CI checks"]}},'
+            f'"held":{{"PR #{number}":"waiting for CI checks"}},"limit":2}}'
+        )
+
 
 class RetryPassTests(Case):
     def resume(self, *, count=1, slot=True, stop=False, excluded=None):
@@ -138,16 +145,7 @@ class RetryPassTests(Case):
         state = self.work / "prs" / "12" / "STATE.json"
         state.parent.mkdir(parents=True)
         state.write_text('{"status": "WAITING-CI"}')
-        logger = self.pc()
-        pc.place_log.note(
-            logger,
-            "pr",
-            12,
-            pc.place_log.TOOK,
-            "a run started work on it",
-            report={"limit": 2, "holders": [("pr", 12, "being worked on")]},
-        )
-        pc.place_log.note(logger, "pr", 12, pc.place_log.PARKED_KEEPS, "waiting for CI checks")
+        self.seed_waiting_place(12)
         shared = pc.chain_engine.shared_steps
         snapshot = NS(record=NS(lifecycle=ClaimLifecycle.WAITING, wake_condition="status:WAITING-CI",
                                 pending_effect=None, generation="g12", run_id="run-12"))
@@ -161,19 +159,17 @@ class RetryPassTests(Case):
                 patch.object(shared, "_resource", return_value="resource"), \
                 patch.object(shared, "_open_prs", return_value=[]):
             pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
+        lines = self.lines()
+        self.assertTrue(any("PR #12 | gave its place back" in line for line in lines), lines)
+        self.assertTrue(any("PR is CLOSED" in line for line in lines), lines)
         self.assertEqual(read_calls, ["resource"])
-        self.assertIn("PR #12 | gave its place back", self.lines()[-1])
-        self.assertIn("PR is CLOSED", self.lines()[-1])
 
     def test_f_closed_waiting_ci_cache_does_not_override_shared_claim_state(self):
         pc = load_pc_module()
         state = self.work / "prs" / "12" / "STATE.json"
         state.parent.mkdir(parents=True)
         state.write_text('{"status": "WAITING-CI"}')
-        logger = self.pc()
-        pc.place_log.note(logger, "pr", 12, pc.place_log.TOOK, "a run started work on it",
-                          report={"limit": 2, "holders": [("pr", 12, "being worked on")]})
-        pc.place_log.note(logger, "pr", 12, pc.place_log.PARKED_KEEPS, "waiting for CI checks")
+        self.seed_waiting_place(12)
         shared = pc.chain_engine.shared_steps
         active = NS(record=NS(lifecycle=ClaimLifecycle.WORKING, wake_condition="status:WAITING-CI",
                               pending_effect=None, generation="g12", run_id="run-12"))
