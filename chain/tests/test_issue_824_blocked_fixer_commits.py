@@ -138,6 +138,21 @@ class BlockedFixerCommits(unittest.TestCase):
         later = self.commit("app.py", "one = 5\n", "someone else's push")
         self.assertEqual(self.review_extra(later), "")
 
+    def ui_review_extra(self, head):
+        told = []
+        self.pc.ui_review = lambda *_args, extra=None, **_more: (told.append(extra or ""), ("PASS", None, head))[1]
+        self.pc.log = lambda *_args: None
+        self.pc.ledger = lambda **_row: None
+        ctx = SimpleNamespace(pc=self.pc, pr=PR, ui_tag="r1u1", head=head, st0={}, uvp=None, uhead=None,
+                              a=SimpleNamespace(ui_model="stub"))
+        chain_steps.agent_ui_review(ctx, {"role": "ui"})
+        return told[0]
+
+    def test_the_next_ui_reviewer_gets_the_reason_on_the_pushed_head(self):
+        fixed = self.commit("app.py", "one = 3\n", "fix one UI finding")
+        self.end(BLOCKED)
+        self.assertIn("two rules disagree", self.ui_review_extra(fixed))
+
     def test_round_cap_does_not_claim_a_push_before_a_fixer_runs(self):
         import chain_engine
 
