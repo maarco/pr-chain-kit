@@ -494,15 +494,22 @@ def agent_ui_review(ctx, args):
     pc = ctx.pc  # a vision model runs ui-slop-review on screenshots and assumes the UI is wrong
     dispute = (getattr(ctx, "st0", None) or {}).get("ui_dispute")
     retry_disputed = isinstance(dispute, dict) and dispute.get("head") == ctx.head
+    blocked = _blocked_fix(ctx)
     if retry_disputed:
+        extra = str(dispute.get("evidence") or "")
+        if blocked:
+            extra = "\n\n".join(filter(None, (extra, blocked)))
         ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(
-            ctx.pr, ctx.ui_tag, ctx.head, ctx.a, extra=str(dispute.get("evidence") or ""))
+            ctx.pr, ctx.ui_tag, ctx.head, ctx.a, extra=extra)
         if ctx.uv in ("PASS", "FAIL"):
             pc.set_state(ctx.pr, ui_dispute="")
     else:
         if dispute:
             pc.set_state(ctx.pr, ui_dispute="")
-        ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a)
+        if blocked:
+            ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a, extra=blocked)
+        else:
+            ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a)
     pc.log(f"#{ctx.pr} UI review ({ctx.a.ui_model}): {ctx.uv} at {ctx.uhead[:8] if ctx.uhead else '?'}")
     pc.ledger(pr=ctx.pr, stage="ui-review", n=ctx.ui_tag, verdict=ctx.uv, head=ctx.uhead, model=ctx.a.ui_model)
     if ctx.uv in ("PASS", "FAIL"):
