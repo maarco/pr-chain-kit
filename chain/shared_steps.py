@@ -942,7 +942,11 @@ def _verify(ctx, kind, *, delay=True):
                 except Exception as exc:  # noqa: BLE001 -- failed release leaves capacity ownership uncertain
                     ctx.why = f"capacity was full and the fresh claim could not be released: {str(exc)[:140]}"
                     return None
-                ctx.why = "repository capacity is full; the claim was released for a later scheduler lap"
+                resource_name = "PR" if kind == "pr" else "issue"
+                ctx.why = (
+                    f"{resource_name} #{number}: repository capacity is full; "
+                    "the claim was released for a later scheduler lap"
+                )
                 return "capacity_full"
         _activate(ctx, kind, number, snapshot)
         return True
