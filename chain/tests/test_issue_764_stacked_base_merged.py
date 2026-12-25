@@ -14,9 +14,9 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import shared_config  # noqa: E402
-import shared_publisher  # noqa: E402
-import shared_steps  # noqa: E402
+import shared_config
+import shared_publisher
+import shared_steps
 
 REPO = "fixture/example"
 OWNERS = {
