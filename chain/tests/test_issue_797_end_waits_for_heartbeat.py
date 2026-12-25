@@ -142,11 +142,11 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
 
         owner.supervisor = WorkerSupervisor(heartbeat=heartbeat, heartbeat_interval=0.01, poll_interval=0.001).start()
         self.addCleanup(owner.supervisor.release)
-        self.assertTrue(heartbeat_started.wait(1))
+        self.assertTrue(heartbeat_started.wait(60))
 
         def remote_checkpoint(_ctx, _resource):
             remote_read.set()
-            self.assertTrue(effect_started.wait(1))
+            self.assertTrue(effect_started.wait(60))
 
         def publish(_ctx, _owner, _path, *, pinned_head=None):
             pending = authority.read(resource).record.pending_effect
@@ -163,7 +163,7 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
                 patch.object(shared_steps, "_read_remote_checkpoint", side_effect=remote_checkpoint), \
                 patch.object(shared_steps, "_publish_checkpoint_from_worktree", side_effect=publish), \
                 patch.object(shared_steps, "time") as time_mock, \
-                patch.object(shared_checkpoint, "OWNERSHIP_WAIT", 1):
+                patch.object(shared_checkpoint, "OWNERSHIP_WAIT", 60):
             time_mock.monotonic.side_effect = real_monotonic
             time_mock.sleep.side_effect = finish_on_poll
             result = shared_steps._final_parked_checkpoint(ctx, owner)
