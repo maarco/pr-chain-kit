@@ -3428,8 +3428,11 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
     try:
         if res.get("sandbox_error"):
             return None, "fixer did not run: shared worker setup failed"
+        blocked = ""
         if status.startswith("BLOCKED") or status == "NO-REPORT":
-            return None, f"fixer said {status}"
+            if dirty or status == "NO-REPORT" or status.startswith("BLOCKED POLICY") or not own_commits(wt, head, new):
+                return None, f"fixer said {status}"
+            blocked = f"fixer said {status}; its commits were not pushed: "  # what it did finish goes through the same checks (#824)
         if status == "DISPUTE":
             if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
                     new != head or branch_head(pr_info(pr)) != head):
@@ -3442,28 +3445,38 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                 return head, "body-only fix posted"
             return None, "fixer made no commit"
         if worker_merge_head is not None and not contains_main(new, worker_merge_head):
-            return None, "fixer did not merge the pinned base revision"
+            return None, blocked + "fixer did not merge the pinned base revision"
         changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
         # A merge of main drags main's own files into head..new; a release commit there edits CHANGELOG.md.
         # Blame the fixer only for a changelog file that is also in the PR's own delta (merge-base(main)..new).
         if any(c in CFG.changelog_forbidden for c in own_delta(wt, new, changed)):
-            return None, "fixer edited a CHANGELOG file"
+            return None, blocked + "fixer edited a CHANGELOG file"
         bad = ruff_added(wt, head, new, changed)
         if bad:
             new, bad = autofix_ruff(wt, head, new, changed, pr)
             if bad:
-                return None, "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
+                return None, blocked + "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
             changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
         flagged = redfirst_flags(wt, head, new)
         if branch_head(pr_info(pr)) != head:
-            return None, "branch moved while the fixer worked"
+            return None, blocked + "branch moved while the fixer worked"
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
         if p.returncode:
-            return None, "push refused: " + p.stderr[-200:]
+            return None, blocked + "push refused: " + p.stderr[-200:]
         ledger(pr=pr, stage="push", round=rnd, head=new, redfirst_flags=flagged)
-        return new, ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
+        note = ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
+        if blocked:  # the review of this head may start in a later run, so the reason is saved with it
+            set_state(pr, fix_blocked={"head": new, "evidence": rep.read_text()[-3000:]})
+            note += f"; fixer said {status}"
+        return new, note
     finally:
         drop_wt(wt)
+
+
+def own_commits(wt, head, new):
+    """True when the fixer committed something itself: a merge, and what a merge brought in from the base branch, do not count."""
+    return bool(sh("git", "-C", str(wt), "rev-list", "--no-merges", "--max-count=1", f"{head}..{new}",
+                   f"^{base_remote_ref()}").stdout.strip())
 
 
 def has_ready_review_fix(fixed_in):

@@ -15,13 +15,14 @@ FOLD_BUDGET_NOT_RUN = "not run: fold time budget used up"
 # own timeout, stopped that rerun.
 FOLD_BUDGET_CUT = "cut short by the fold time budget"
 FIXER_DID_NOT_RUN = "fixer did not run:"
+FIX_PUSHED = "the last fix is pushed and not reviewed yet"
 
 
 def init(ctx):
     ctx.prev, ctx.info, ctx.st0, ctx.ui, ctx.first_head, ctx.rested = {}, None, {}, False, None, 0
     ctx.dep, ctx.summary_vp = None, None
     ctx.head = ctx.vp = ctx.verdict = ctx.fixed_in = ctx.prev_key = ctx.red_bad = ctx.carry_old = None
-    ctx.src, ctx.extra, ctx.class_note = "", "", ""
+    ctx.src, ctx.extra, ctx.class_note, ctx.last_fix = "", "", "", FIX_PUSHED
     ctx.carried = ctx.covered = ctx.need_ui = False
     ctx.ui_vp = ctx.audited = ctx.uv = ctx.uvp = ctx.uhead = ctx.ui_tag = None
     ctx.reviewer = ctx.shot_head = ctx.cur = ctx.how = ctx.gp = None
@@ -429,11 +430,22 @@ def carry_review(ctx, args):
     return "yes"
 
 
+def _blocked_fix(ctx):
+    """What a fixer could not solve when it pushed the rest as the current head (#824); "" for any other head."""
+    path = ctx.pc.state_path(ctx.pr)
+    saved = (json.loads(path.read_text()) if path.exists() else {}).get("fix_blocked") or {}
+    if not saved or saved["head"] != _head(ctx):
+        return ""
+    return ("The fixer that pushed this head solved a part of the earlier findings and gave the evidence below for the rest. "
+            "Weigh it with rule 5's Follow-up test; a finding that still fits FAIL stays FAIL:\n" + saved["evidence"])
+
+
 def agent_review(ctx, args):
     pc, rnd = ctx.pc, _rnd(ctx)
     model = _model(ctx, args)
     ctx.verdict, ctx.vp, ctx.head = pc.review(ctx.pr, rnd, "review", model, not ctx.a.no_post,
-                                              extra=(ctx.class_note + "\n\n" + ctx.extra).strip(), fix_too=True)
+                                              extra="\n\n".join(filter(None, (ctx.class_note, ctx.extra, _blocked_fix(ctx)))),
+                                              fix_too=True)
     ctx.src = f"{model} review"
     ctx.fixed_in = pc.WORK / "prs" / str(ctx.pr) / f"r{rnd}-review"  # the reviewer fixed its own FAIL there (review-fix)
     ctx.covered = False  # a full review ran: its PASS gets the normal audit
@@ -574,6 +586,7 @@ def agent_fix(ctx, args):
     else:
         new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
     pc.log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
+    ctx.last_fix = "the last fixer pushed nothing" if new_head in (None, "DISPUTE", "FETCH-FAILED", ctx.head) else FIX_PUSHED
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
