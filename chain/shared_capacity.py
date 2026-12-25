@@ -6,8 +6,6 @@ from uuid import uuid4
 from shared_authority import (
     ClaimConflict,
     ClaimLifecycle,
-    LostOwnership,
-    PendingEffect,
     ResourceIdentity,
     ResourceKind,
 )
@@ -187,7 +185,7 @@ def _reserve(
                 if rec.pending_effect is None:
                     try:
                         authority.release_closed_pull_request(existing)
-                    except (LostOwnership, PendingEffect):
+                    except ClaimConflict:
                         latest = authority.read(resource)
                         if latest is not None:
                             latest_record = latest.record
