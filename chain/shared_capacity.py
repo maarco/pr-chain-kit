@@ -88,8 +88,10 @@ def reconcile_closed_claims(authority, *, open_pr_numbers, reconcile_pending=Non
             continue
         if current.record.lifecycle in (ClaimLifecycle.COMPLETE, ClaimLifecycle.RELEASED):
             continue
+        if not callable(open_pr_numbers):
+            continue
         try:
-            authority.release_closed_pull_request(current)
+            authority.release_closed_pull_request(replace(current, open_pr_numbers=open_pr_numbers))
         except ClaimConflict:
             continue
         released += 1
@@ -161,6 +163,7 @@ def _reserve(
                 continue
             closed_pr = (
                 resource.kind == ResourceKind.PR
+                and callable(open_pr_numbers)
                 and open_numbers is not None
                 and resource.number not in open_numbers
             )
@@ -185,7 +188,9 @@ def _reserve(
                         continue
                 if rec.pending_effect is None:
                     try:
-                        authority.release_closed_pull_request(existing)
+                        authority.release_closed_pull_request(
+                            replace(existing, open_pr_numbers=open_pr_numbers)
+                        )
                     except ClaimConflict:
                         latest = authority.read(resource)
                         if latest is not None:

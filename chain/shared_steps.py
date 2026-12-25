@@ -876,7 +876,7 @@ def _verify(ctx, kind, *, delay=True):
                 def open_pr_numbers():
                     return {
                         row["number"]
-                        for row in read_open_prs()
+                        for row in _open_prs(ctx, links=False)
                         if type(row.get("number")) is int
                     }
 
@@ -2381,9 +2381,18 @@ def shared_select(ctx, args):
             if isinstance(authority, SharedAuthority):
                 import shared_capacity
 
+                open_pr_numbers = getattr(ctx.shared, "open_pr_numbers", None)
+                if not callable(open_pr_numbers):
+                    def open_pr_numbers():
+                        return {
+                            row["number"]
+                            for row in _open_prs(ctx, links=False)
+                            if type(row.get("number")) is int
+                        }
+
                 shared_capacity.reconcile_closed_claims(
                     authority,
-                    open_pr_numbers=getattr(ctx.shared, "open_pr_numbers", ()),
+                    open_pr_numbers=open_pr_numbers,
                     reconcile_pending=lambda claim: _reconcile_pending_effect(ctx, claim),
                 )
     except Exception as exc:  # noqa: BLE001 -- list failure or authority transport fault is not an empty queue

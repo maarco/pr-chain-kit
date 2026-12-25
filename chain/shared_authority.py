@@ -238,6 +238,7 @@ class ClaimSnapshot:
     record: ClaimRecord
     oid: str
     ref: str
+    open_pr_numbers: Callable[[], set[int]] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1219,6 +1220,8 @@ class SharedAuthority:
         for _ in range(self._max_state_retries):
             if current is None or current.record.generation != snapshot.record.generation:
                 raise LostOwnership("pull-request generation changed before closed-claim cleanup")
+            if snapshot.open_pr_numbers is not None and resource.number in snapshot.open_pr_numbers():
+                raise ClaimConflict("pull request reopened before closed-claim cleanup")
             if current.record.lifecycle in (ClaimLifecycle.COMPLETE, ClaimLifecycle.RELEASED):
                 return current
             self._require_no_effect(current.record)
