@@ -129,7 +129,7 @@ def describe(args, resource, program, command="", seconds=300) -> Call:
     else:
         rank = NORMAL
     kind = "api graphql" if resource == "graphql" and a[:1] == ["api"] else " ".join(a[:1] if a[:1] == ["api"] else a[:2])
-    quota = 0 if free else {"core": 0, "graphql": 1}.get(resource, 1 + lookup)
+    quota = 0 if free or resource == "core" else points
     return Call("free" if free else resource or "", points, quota, int(write),
                 int(write and is_content(a)), rank, f"{program} {command} {kind}".replace("  ", " "), seconds)
 
