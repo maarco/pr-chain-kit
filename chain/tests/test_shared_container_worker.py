@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chain.shared_authority import ResourceIdentity, ResourceKind
+from chain.shared_authority import ResourceIdentity, ResourceKind, _kill_and_reap  # noqa: E402
 from chain.shared_checkpoint import capture_checkpoint
 from chain.shared_worker import (
     WorkerIsolationError,
@@ -128,6 +128,18 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
         for call in remove.call_args_list:
             self.assertEqual(call.args[0], ["docker", "rm", "-f", "fixture"])
             self.assertEqual(call.kwargs["env"], env)
+
+    def test_a_client_that_just_exited_is_not_a_stop_error_on_macos(self) -> None:
+        """macOS answers PermissionError when a group holds only an exited, unreaped process."""
+        child = SimpleNamespace(pid=4242, poll=lambda: None, wait=lambda timeout=None: 0,
+                                stdin=None, stdout=None, stderr=None)
+        with patch("chain.shared_worker._docker_stop"), \
+             patch("chain.shared_worker._docker_remove", return_value=True), \
+             patch("sys.platform", "darwin"), \
+             patch("os.killpg", side_effect=PermissionError) as killpg:
+            _stop_container_child(child, "docker", "fixture", {})
+            _kill_and_reap(child)
+        self.assertEqual(killpg.call_count, 2)
 
     def test_timeout_keeps_its_exit_code_and_cleanup_when_a_docker_call_hangs(self) -> None:
         """A Docker command that outlives its own limit during cleanup must not turn a timed-out worker (124) into a
@@ -389,15 +401,16 @@ class SharedContainerWorkerTest(unittest.TestCase):
     def test_controller_death_stops_and_removes_container(self) -> None:
         ready = self.root / "controller-ready.json"
         controller_script = "\n".join((
-            "import json, os, sys, time",
+            "import sys",
             f"sys.path.insert(0, {str(ROOT)!r})",
+            "from chain.atomic import write_json_atomic",
             "from chain.shared_worker import isolated_command, start_container_worker",
             f"workspace = {str(self.workspace)!r}",
             "sandbox = isolated_command(['/usr/local/bin/python3', '-c',",
             "  'import pathlib,time; pathlib.Path(\"/workspace/controller-ready\").write_text(\"ready\"); time.sleep(90)'],",
             "  workspace, {}, cwd=workspace, workspace_writable=True, backend='container')",
             "worker = start_container_worker(sandbox, runtime='docker', image=" + repr(IMAGE) + ", network='none', timeout=120)",
-            f"pathlib = __import__('pathlib').Path; pathlib({str(ready)!r}).write_text(json.dumps({{'name':worker.container_name,'pid':worker.pid,'workspace':str(sandbox.workspace_root)}}))",
+            f"write_json_atomic({str(ready)!r}, {{'name':worker.container_name,'pid':worker.pid,'workspace':str(sandbox.workspace_root)}})",
             "worker.wait()",
         ))
         controller = subprocess.Popen(

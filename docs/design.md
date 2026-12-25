@@ -83,12 +83,24 @@ costs 10-20 minutes, an addendum 3.
 
 - Two UI reviewers of one diff shoot different states; the per-PR brief block narrows this, but nothing
   enforces a shot list.
-- A UI fixer that ends DISPUTE puts the PR in RESTING; its evidence is not handed to the next UI reviewer
-  the way a code fixer's dispute is.
+- A UI fixer that ends DISPUTE puts the PR in RESTING; the next UI review at that head bypasses the
+  cached FAIL and receives the fixer's evidence. Unanswered UI FAIL verdicts remain reusable.
 - Nothing checks the "Not shot:" list in a UI verdict.
 - Spend dollars on the board are an API-rate estimate, not a bill; subscription runs cost nothing per
   token and long-context surcharges are not modelled.
 - `pick`'s owner check is a heuristic; a hand edit in an open editor is invisible to it (use exclude.txt).
+
+## Decisions the code does not explain
+
+- GitHub polling is REST with `If-None-Match`, because a 304 is free and GraphQL has no conditional requests. A limit answer is
+  trusted over `/rate_limit`, which can still show budget left.
+- Issue budgets: unknown spend is never counted as zero; with an active limit the next stage parks for a person.
+- Run recovery is opt-in, and only a digest of the runner command is stored, so arguments and credentials stay out of the metadata.
+- Container egress allows only HTTPS on port 443, so the proxy can filter by host without decrypting. Docker's isolated gateway mode is
+  required, because an internal bridge can still expose host services. A secret in a variable with an unmarked name, in the workspace or
+  in the image is not filtered.
+- Organization setup prefers a GitHub App: its permissions can be inspected and limited to chosen repositories.
+- The kit's own UI stack uses a local fixture, so a UI reviewer needs no GitHub login or network.
 
 ## Not built (deliberately)
 
@@ -96,3 +108,8 @@ costs 10-20 minutes, an addendum 3.
 - A hard token cap per agent (wall clock only; the call budget is prompt text).
 - An advisor escalation when a fixer ends BLOCKED.
 - A baseline-vs-chain pilot study.
+- Sandbox profiles per repository, or shown on the board.
+- Saved spend-simulation scenarios, and comparing them with actual spend.
+- Budgets for compute cost, and detecting idle instances.
+- Test and review stages in a model comparison; it records the process outcome only.
+- Short-lived model credentials for containers with an egress allowlist.

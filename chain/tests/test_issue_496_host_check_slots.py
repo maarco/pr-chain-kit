@@ -10,12 +10,16 @@ import time
 
 import fixture_config
 
+PATIENCE = 120  # ends a hang; every wait stops as soon as its event happens, so a busy computer only takes longer
+HOLD = 600  # how long a holding check may hold its slot: longer than all waits of one test together
+CHECK_LIMIT = 15  # the limit of a waiting check: the tests let it wait longer than this before its slot is free
+
 
 def _run(*args, cwd=None, env):
     return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def _wait_for_file(path, timeout=5):
+def _wait_for_file(path, timeout=PATIENCE):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.exists():
@@ -24,7 +28,7 @@ def _wait_for_file(path, timeout=5):
     raise AssertionError(f"timed out waiting for {path.name}")
 
 
-def _wait_for_output(process, expected, timeout=3):
+def _wait_for_output(process, expected, timeout=PATIENCE):
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
     output = bytearray()
@@ -48,16 +52,16 @@ def _wait_for_output(process, expected, timeout=3):
 def test_wait_for_output_reads_buffered_lines_while_process_is_running():
     child = (
         "print('fold started'); print('waiting for host check slot 1/1', flush=True); "
-        "import time; time.sleep(2)"
+        f"import time; time.sleep({HOLD})"
     )
     process = subprocess.Popen([sys.executable, "-B", "-c", child], stdout=subprocess.PIPE, text=True)
     try:
-        output = _wait_for_output(process, "waiting for host check slot", timeout=0.5)
+        output = _wait_for_output(process, "waiting for host check slot")
         assert "waiting for host check slot" in output, output
     finally:
         if process.poll() is None:
             process.kill()
-        process.wait(timeout=3)
+        process.wait(timeout=PATIENCE)
 
 
 def _fold_repo(tmp_path, name, command, timeout, slot_dir, slot_count=None, *, check_name="host-check",
@@ -124,7 +128,7 @@ def test_host_check_slots_serialize_folds_and_release_after_holder_dies(tmp_path
     holder_script = (
         "import pathlib,sys,time; events,started,release=map(pathlib.Path,sys.argv[1:4]); "
         "events.open('a').write('a:start\\n'); started.write_text('ready'); "
-        "deadline=time.monotonic()+8; "
+        f"deadline=time.monotonic()+{HOLD}; "
         "exec(\"while not release.exists():\\n if time.monotonic()>deadline: raise SystemExit(21)\\n time.sleep(.01)\"); "
         "events.open('a').write('a:end\\n')"
     )
@@ -134,8 +138,8 @@ def test_host_check_slots_serialize_folds_and_release_after_holder_dies(tmp_path
     )
     holder_command = ["python", "-c", holder_script, str(events), str(holder_started), str(release)]
     waiter_command = ["python", "-c", waiter_script, str(events)]
-    holder_argv, holder_env = _fold_repo(tmp_path, "repo-a", holder_command, 5, lock_dir)
-    waiter_argv, waiter_env = _fold_repo(tmp_path, "repo-b", waiter_command, 1, lock_dir)
+    holder_argv, holder_env = _fold_repo(tmp_path, "repo-a", holder_command, HOLD, lock_dir)
+    waiter_argv, waiter_env = _fold_repo(tmp_path, "repo-b", waiter_command, CHECK_LIMIT, lock_dir)
 
     holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, start_new_session=True)
@@ -147,10 +151,10 @@ def test_host_check_slots_serialize_folds_and_release_after_holder_dies(tmp_path
         wait_output = _wait_for_output(waiter, "waiting for host check slot")
         assert "waiting for host check slot" in wait_output, wait_output
         assert "1/1" in wait_output, wait_output
-        time.sleep(1.2)
+        time.sleep(CHECK_LIMIT + .2)
         release.write_text("go")
-        holder_out, holder_err = holder.communicate(timeout=6)
-        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        holder_out, holder_err = holder.communicate(timeout=PATIENCE)
+        waiter_out, waiter_err = waiter.communicate(timeout=PATIENCE)
         assert holder.returncode == 0, holder_out + holder_err
         assert waiter.returncode == 0, wait_output + waiter_out + waiter_err
         assert events.read_text().splitlines() == ["a:start", "a:end", "b:start", "b:end"]
@@ -166,56 +170,63 @@ def test_host_check_slots_serialize_folds_and_release_after_holder_dies(tmp_path
         wait_output = _wait_for_output(waiter, "waiting for host check slot")
         assert "waiting for host check slot" in wait_output, wait_output
         os.killpg(holder.pid, signal.SIGKILL)
-        holder.wait(timeout=3)
-        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        holder.wait(timeout=PATIENCE)
+        waiter_out, waiter_err = waiter.communicate(timeout=PATIENCE)
         assert waiter.returncode == 0, wait_output + waiter_out + waiter_err
         assert events.read_text().splitlines() == ["a:start", "b:start", "b:end"]
     finally:
         for process in (holder, waiter):
             if process is not None and process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=3)
+                process.wait(timeout=PATIENCE)
 
 
 def test_check_child_keeps_host_slot_after_fold_process_dies(tmp_path):
     lock_dir = tmp_path / "slots"
     events = tmp_path / "events"
+    release = tmp_path / "release-holder"
     slow_script = (
-        "import pathlib,sys,time; events=pathlib.Path(sys.argv[1]); "
-        "events.open('a').write('a:start\\n'); time.sleep(4); events.open('a').write('a:end\\n')"
+        "import pathlib,sys,time; events,release=map(pathlib.Path,sys.argv[1:3]); "
+        "events.open('a').write('a:start\\n'); "
+        f"deadline=time.monotonic()+{HOLD}; "
+        "exec(\"while not release.exists():\\n if time.monotonic()>deadline: raise SystemExit(21)\\n time.sleep(.01)\"); "
+        "events.open('a').write('a:end\\n')"
     )
     fast_script = (
         "import pathlib,sys,time; events=pathlib.Path(sys.argv[1]); "
         "events.open('a').write('b:start\\n'); time.sleep(.05); events.open('a').write('b:end\\n')"
     )
-    holder_argv, holder_env = _fold_repo(tmp_path, "repo-a", ["python", "-c", slow_script, str(events)],
-                                          10, lock_dir)
+    holder_argv, holder_env = _fold_repo(tmp_path, "repo-a", ["python", "-c", slow_script, str(events), str(release)],
+                                          HOLD, lock_dir)
     waiter_argv, waiter_env = _fold_repo(tmp_path, "repo-b", ["python", "-c", fast_script, str(events)],
-                                          10, lock_dir)
+                                          PATIENCE, lock_dir)
     holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, start_new_session=True)
     waiter = None
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + PATIENCE
         while not events.exists() or "a:start" not in events.read_text().splitlines():
             assert time.monotonic() < deadline, "first check did not start"
             time.sleep(.01)
         os.kill(holder.pid, signal.SIGKILL)
-        holder_out, holder_err = holder.communicate(timeout=3)
+        holder_out, holder_err = holder.communicate(timeout=PATIENCE)
         assert holder.returncode == -signal.SIGKILL, holder_out + holder_err
 
         waiter = subprocess.Popen(waiter_argv, env=waiter_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, start_new_session=True)
+        wait_output = _wait_for_output(waiter, "waiting for host check slot")
+        assert "waiting for host check slot" in wait_output, wait_output
         time.sleep(.25)
         assert events.read_text().splitlines() == ["a:start"], events.read_text()
+        release.write_text("go")
 
         expected = ["a:start", "a:end", "b:start", "b:end"]
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + PATIENCE
         while time.monotonic() < deadline and events.read_text().splitlines() != expected:
             time.sleep(.01)
         assert events.read_text().splitlines() == expected
-        waiter_out, waiter_err = waiter.communicate(timeout=6)
-        assert waiter.returncode == 0, waiter_out + waiter_err
+        waiter_out, waiter_err = waiter.communicate(timeout=PATIENCE)
+        assert waiter.returncode == 0, wait_output + waiter_out + waiter_err
     finally:
         for process in (holder, waiter):
             if process is not None:
@@ -224,7 +235,7 @@ def test_check_child_keeps_host_slot_after_fold_process_dies(tmp_path):
                 except ProcessLookupError:
                     pass
                 if process.poll() is None:
-                    process.wait(timeout=3)
+                    process.wait(timeout=PATIENCE)
 
 
 def test_configured_host_check_slot_count_allows_parallel_checks(tmp_path):
@@ -235,7 +246,7 @@ def test_configured_host_check_slot_count_allows_parallel_checks(tmp_path):
     holder_script = (
         "import pathlib,sys,time; events,started,release=map(pathlib.Path,sys.argv[1:4]); "
         "events.open('a').write('a:start\\n'); started.write_text('ready'); "
-        "deadline=time.monotonic()+8; "
+        f"deadline=time.monotonic()+{HOLD}; "
         "exec(\"while not release.exists():\\n if time.monotonic()>deadline: raise SystemExit(21)\\n time.sleep(.01)\"); "
         "events.open('a').write('a:end\\n')"
     )
@@ -245,9 +256,9 @@ def test_configured_host_check_slot_count_allows_parallel_checks(tmp_path):
     )
     holder_argv, holder_env = _fold_repo(
         tmp_path, "repo-a", ["python", "-c", holder_script, str(events), str(holder_started), str(release)],
-        5, lock_dir, slot_count=2)
+        HOLD, lock_dir, slot_count=2)
     waiter_argv, waiter_env = _fold_repo(
-        tmp_path, "repo-b", ["python", "-c", waiter_script, str(events)], 5, lock_dir, slot_count=2)
+        tmp_path, "repo-b", ["python", "-c", waiter_script, str(events)], PATIENCE, lock_dir, slot_count=2)
     holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, start_new_session=True)
     waiter = None
@@ -258,14 +269,14 @@ def test_configured_host_check_slot_count_allows_parallel_checks(tmp_path):
         output = _wait_for_output(waiter, "acquired host check slot 2/2")
         assert "acquired host check slot 2/2" in output, output
         _wait_for_file(events)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + PATIENCE
         while "b:end" not in events.read_text().splitlines() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert "b:end" in events.read_text().splitlines()
         assert holder.poll() is None
         release.write_text("go")
-        holder_out, holder_err = holder.communicate(timeout=6)
-        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        holder_out, holder_err = holder.communicate(timeout=PATIENCE)
+        waiter_out, waiter_err = waiter.communicate(timeout=PATIENCE)
         assert holder.returncode == 0, holder_out + holder_err
         assert waiter.returncode == 0, output + waiter_out + waiter_err
         assert events.read_text().splitlines() == ["a:start", "b:start", "b:end", "a:end"]
@@ -273,7 +284,7 @@ def test_configured_host_check_slot_count_allows_parallel_checks(tmp_path):
         for process in (holder, waiter):
             if process is not None and process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=3)
+                process.wait(timeout=PATIENCE)
 
 
 def test_python_suite_checks_wait_for_the_host_slot_without_spending_timeout(tmp_path):
@@ -285,7 +296,7 @@ def test_python_suite_checks_wait_for_the_host_slot_without_spending_timeout(tmp
         f"import pathlib,time\nevents=pathlib.Path({str(events)!r})\n"
         f"started=pathlib.Path({str(holder_started)!r})\nrelease=pathlib.Path({str(release)!r})\n"
         "events.open('a').write('a:start\\n')\nstarted.write_text('ready')\n"
-        "deadline=time.monotonic()+8\nwhile not release.exists():\n"
+        f"deadline=time.monotonic()+{HOLD}\nwhile not release.exists():\n"
         "    if time.monotonic()>deadline: raise SystemExit(21)\n    time.sleep(.01)\n"
         "events.open('a').write('a:end\\n')\n"
     )
@@ -295,9 +306,9 @@ def test_python_suite_checks_wait_for_the_host_slot_without_spending_timeout(tmp
         "events.open('a').write('b:end\\n')\n"
     )
     holder_argv, holder_env = _fold_repo(
-        tmp_path, "repo-a", [], 6, lock_dir, check_name="python-suite", test_script=holder_script)
+        tmp_path, "repo-a", [], HOLD, lock_dir, check_name="python-suite", test_script=holder_script)
     waiter_argv, waiter_env = _fold_repo(
-        tmp_path, "repo-b", [], 1, lock_dir, check_name="python-suite", test_script=waiter_script)
+        tmp_path, "repo-b", [], CHECK_LIMIT, lock_dir, check_name="python-suite", test_script=waiter_script)
 
     holder = subprocess.Popen(holder_argv, env=holder_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, start_new_session=True)
@@ -309,16 +320,17 @@ def test_python_suite_checks_wait_for_the_host_slot_without_spending_timeout(tmp
         wait_output = _wait_for_output(waiter, "waiting for host check slot")
         assert "waiting for host check slot" in wait_output, wait_output
         assert "1/1" in wait_output, wait_output
-        time.sleep(1.2)
+        time.sleep(CHECK_LIMIT + .2)
         release.write_text("go")
-        holder_out, holder_err = holder.communicate(timeout=6)
-        waiter_out, waiter_err = waiter.communicate(timeout=6)
+        holder_out, holder_err = holder.communicate(timeout=PATIENCE)
+        waiter_out, waiter_err = waiter.communicate(timeout=PATIENCE)
         assert holder.returncode == 0, holder_out + holder_err
         assert waiter.returncode == 0, wait_output + waiter_out + waiter_err
+        assert "fold-flake" not in waiter_out, waiter_out  # a wait that counts against the limit passes only when repeated
         assert events.read_text().splitlines() == ["a:start", "a:end", "b:start", "b:end"]
     finally:
         release.write_text("go")
         for process in (holder, waiter):
             if process is not None and process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=3)
+                process.wait(timeout=PATIENCE)

@@ -34,6 +34,11 @@ from inspect import signature
 from pathlib import Path
 from typing import Any, Protocol
 
+if __package__:
+    from . import procs
+else:
+    import procs
+
 SCHEMA_VERSION = 1
 ZERO_OID = "0" * 40
 CLAIM_REF_PREFIX = "refs/heads/pr-chain-state"
@@ -288,10 +293,7 @@ class RefStore(Protocol):
 def _kill_and_reap(proc: subprocess.Popen[str]) -> None:
     """Kill git's process group, reap git, and close our pipe ends."""
     # ponytail: a setsid() descendant outlives this kill; add a session or cgroup sweep if they pile up
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    procs.kill_group(proc.pid, signal.SIGKILL)
     # No communicate() after the kill: a descendant still holding the pipes would stall this call until it exits.
     proc.wait()
     for stream in (proc.stdin, proc.stdout, proc.stderr):
@@ -430,7 +432,7 @@ class GitPushRefStore:
             raise RefStoreError(f"commit {oid} has no readable {filename}")
         try:
             value = json.loads(result.stdout)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise RefStoreError(f"commit {oid} contains invalid JSON at {filename}") from exc
         if not isinstance(value, dict):
             raise RefStoreError(f"commit {oid}:{filename} is not a JSON object")
@@ -488,7 +490,7 @@ class GitPushRefStore:
                 value = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 return {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(value, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -529,7 +531,7 @@ class GitPushRefStore:
                 current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(current, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -553,7 +555,7 @@ class GitPushRefStore:
                 current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(current, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -1153,19 +1155,24 @@ class SharedAuthority:
         op_id = operation_id or _new_id()
         if current.record.operation_id == op_id:
             return current
-        record = replace(
-            current.record,
-            lifecycle=ClaimLifecycle.WAITING,
-            stage=stage if stage is not None else current.record.stage,
-            park_reason=reason,
-            wake_condition=wake_condition,
-            wake_updated_at_utc_ms=wake_updated_at_utc_ms,
-            operation_id=op_id,
-        )
-        if not self._commit_one(current, record):
-            raise ClaimConflict("claim changed while parking")
-        self._clear_observation(resource)
-        return self._snapshot_for(record)
+        for _ in range(self._max_state_retries):
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.WAITING,
+                stage=stage if stage is not None else current.record.stage,
+                park_reason=reason,
+                wake_condition=wake_condition,
+                wake_updated_at_utc_ms=wake_updated_at_utc_ms,
+                operation_id=op_id,
+            )
+            if self._commit_one(current, record):
+                self._clear_observation(resource)
+                return self._snapshot_for(record)
+            latest = self.read(resource)
+            if latest is None or not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while parking")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while parking")
 
     @_serialize_resources("resource")
     def release(
@@ -1182,19 +1189,24 @@ class SharedAuthority:
         op_id = operation_id or _new_id()
         if current.record.operation_id == op_id:
             return current
-        record = replace(
-            current.record,
-            lifecycle=ClaimLifecycle.RELEASED,
-            stage=stage if stage is not None else current.record.stage,
-            wake_condition=None,
-            wake_updated_at_utc_ms=None,
-            park_reason=None,
-            operation_id=op_id,
-        )
-        if not self._commit_one(current, record):
-            raise ClaimConflict("claim changed while releasing")
-        self._clear_observation(resource)
-        return self._snapshot_for(record)
+        for _ in range(self._max_state_retries):
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.RELEASED,
+                stage=stage if stage is not None else current.record.stage,
+                wake_condition=None,
+                wake_updated_at_utc_ms=None,
+                park_reason=None,
+                operation_id=op_id,
+            )
+            if self._commit_one(current, record):
+                self._clear_observation(resource)
+                return self._snapshot_for(record)
+            latest = self.read(resource)
+            if latest is None or not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while releasing")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while releasing")
 
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
@@ -1425,6 +1437,20 @@ class SharedAuthority:
                 return EffectStatus(operation_id, pending=False, completed=True,
                                     started=False, result=safe_result)
         raise ClaimConflict("claim changed repeatedly while finishing effect")
+
+    @_serialize_resources("snapshot")
+    def drop_effect(self, snapshot: ClaimSnapshot, operation_id: str, *, unchanged: bool = False) -> bool:
+        """Forget a write the provider does not have. ``unchanged``: only while the claim is still exactly ``snapshot``."""
+        for _ in range(self._max_state_retries):
+            current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+            pending = current.record.pending_effect
+            if (pending is None or pending.get("operation_id") != operation_id
+                    or (unchanged and current.oid != snapshot.oid)):
+                return False
+            if self._commit_one(current, replace(current.record, pending_effect=None,
+                                                 operation_id=f"{operation_id}:dropped")):
+                return True
+        raise ClaimConflict("claim changed repeatedly while dropping effect")
 
     @_serialize_resources("resource")
     def guarded_update_refs(

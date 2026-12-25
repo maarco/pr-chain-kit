@@ -8,6 +8,9 @@ tells you to, and only after the verdict is written.
 Pinned head: {{HEAD}}
 Current base branch {{BASE_BRANCH}}: {{MAIN}}
 Worktree, detached at the head: {{WT}}
+{{CI_EVIDENCE}}
+
+Required CI gate policy: Flag any change that makes a required check accept more results than before, or removes or skips a required test job, as P1 unless the linked issue explicitly asks for that exact change. Cancelled, skipped, or missing required test jobs are not successful results.
 PR text: {{DIR}}/pr.md    Linked issues: {{DIR}}/issues.md
 Your scratch folder for probes and notes: {{DIR}}/probes (create it; never put a probe inside the worktree)
 {{EXTRA}}
@@ -32,7 +35,7 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
    in {{DIR}}/probes (a pytest file, or a node script for frontend code) and run it:
    empty or missing input; the same event twice; events out of order; two calls at once; a restart or reconnect in the middle;
    very long input; non-ASCII text; a Windows path; a missing file or denied permission; a timeout; the old data shape still on disk.
-   Run probes like this: `cd {WT} && HOME={{SCRATCH_HOME}}{{ENV}} PYTHONPATH={{SRC}} {{PY}} -m pytest -q -x -p no:cacheprovider {{DIR}}/probes/<file> 2>&1 | tail -30`
+   You start in the worktree. Run probes like this: `HOME={{SCRATCH_HOME}}{{ENV}} PYTHONPATH={{SRC}} {{PY}} -m pytest -q -x -p no:cacheprovider {{DIR}}/probes/<file> 2>&1 | tail -30`
    A node probe runs as `cd {{WT}}/{{FE}} && HOME={{SCRATCH_HOME}}{{ENV}} node {{DIR}}/probes/<file>.mjs 2>&1 | tail -30`.
    A probe that fails on the head and shows wrong behavior is a finding: quote its failing line. A suspicion your probe did
    not confirm is dropped, or listed as a P3 note marked `not reproduced`. You never write a P0, P1 or P2 from reading alone.
@@ -56,7 +59,7 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
   it or make it worse), no change inside this PR can close it (an OS or platform limit; show the evidence), and the PR does not
   hide it (an xfail or skip with a reason, or its text names the gap). List it under `Follow-up:`; the script files it as an
   issue. A hold the PR itself declares (do not merge, waiting on a person) is never a follow-up: it stays FAIL.
-- Process drift is never a FAIL. Project rules change while PRs are open (the changelog moved to `changes/` fragments in #855).
+- Process drift is never a FAIL. Project rules change while PRs are open.
   When the code follows the CURRENT rule and only the PR text or checklist describes the older one, that is a P3 note.
 - A commit SHA in the PR text (base, head, a reviewed head) that {{BASE_BRANCH}} or a later fix has moved past is a P3 note: every merge of
   {{BASE_BRANCH}} makes it stale.

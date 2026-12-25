@@ -108,6 +108,50 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.assertEqual(result, "NEEDS-PERSON")
         self.assertRegex(state["needs_person_config_version"], r"^[0-9a-f]{64}$")
 
+    def test_failed_finalization_starts_stale_observation_immediately(self):
+        resource = ResourceIdentity(REPO, ResourceKind.PR, PR)
+        events = []
+
+        def fail_release(*_args, **_kwargs):
+            events.append("release")
+            raise RuntimeError("temporary finalization failure")
+
+        def observe_staleness(observed_resource):
+            events.append("observe")
+            self.assertEqual(observed_resource, resource)
+
+        authority = SimpleNamespace(
+            verify=Mock(return_value=True),
+            release=fail_release,
+            observe_staleness=observe_staleness,
+        )
+        owner = SimpleNamespace(
+            kind="pr",
+            number=PR,
+            resource=resource,
+            generation="failed-generation",
+            run_id="failed-run",
+            authority=authority,
+            supervisor=None,
+        )
+        pc = SimpleNamespace(DRY=False, log=Mock(), set_state=Mock(), ledger=Mock())
+        ctx = SimpleNamespace(
+            pc=pc,
+            shared=SimpleNamespace(owner=owner, config={}, verified=True),
+            why="needs a person",
+            node="agent_fix",
+        )
+
+        with patch.object(shared_steps, "_visibility", return_value=True), patch.object(
+            shared_steps, "_deactivate"
+        ):
+            result = shared_steps.finish(
+                ctx, "NEEDS-PERSON", {"group": "stopped", "means": "wait"}
+            )
+
+        self.assertEqual(result, "RECOVERY-RETRY")
+        self.assertEqual(events, ["release", "observe"])
+
     def test_configuration_park_waits_for_a_change_then_wakes(self):
         snapshot, saved_state = parked_snapshot()
         reason = "no escalation agent is set up"
@@ -321,6 +365,53 @@ class SharedWakeResumeTest(unittest.TestCase):
             self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
             self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "pr_acquired")
         wake.assert_called_once()
+
+    def select_waiting_human_gate(self, current_head):
+        parked, saved_state = parked_snapshot()
+        parked.record.wake_condition = "status:AWAIT-HUMAN"
+        saved_state.update(status="AWAIT-HUMAN", gate_head=OLD_HEAD, gate_at="gate-time")
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.info["headRefOid"] = current_head
+        self.pc.STOPFILE = self.root / "STOP"
+        self.pc.DRY = False
+        self.pc.human_signal = Mock(return_value=("none", None))
+        self.ctx.external_entry = "resume"
+        self.ctx.pr = PR
+        self.ctx.info = dict(self.info)
+        self.ctx.counts = {"rounds": 4}  # what the run before the approval used up
+        self.ctx.shared = SimpleNamespace(
+            pr_snapshot=parked,
+            verified=True,
+            owner=SimpleNamespace(kind="pr"),
+            restored_state={"saved_state": saved_state},
+        )
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(json.dumps(saved_state), encoding="utf-8")
+        selected = {"kind": "pr", "number": PR, "requested": False}
+
+        with (
+            patch.object(shared_steps, "_register_environment"),
+            patch.object(shared_steps, "_choose", return_value=selected),
+            patch.object(shared_steps, "_route_candidate", return_value="ready"),
+            patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote),
+        ):
+            route = shared_steps.shared_select(self.ctx, {})
+        return route
+
+    def test_resume_intake_restarts_human_gate_on_changed_head(self):
+        route = self.select_waiting_human_gate(NEW_HEAD)
+
+        self.assertEqual(route, "pr")
+        self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), "new_pr")
+        self.assertEqual(self.ctx.head, NEW_HEAD)
+        self.assertEqual(self.ctx.counts, {})  # new code gets its own rounds (#804)
+        self.assertIn("restarting review on the current head", self.ctx.why)
+
+    def test_resume_intake_keeps_human_gate_parked_on_same_head(self):
+        route = self.select_waiting_human_gate(OLD_HEAD)
+
+        self.assertEqual(route, "build_disabled")
+        self.assertIn("AWAIT-HUMAN", self.ctx.why)
 
     def test_checkpointless_issue_wake_does_not_require_checkpoint_service(self):
         resource = ResourceIdentity(REPO, ResourceKind.ISSUE, 34)

@@ -18,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -46,7 +47,7 @@ def latest_release() -> tuple[str, bytes]:
         if exc.code == 404:
             return "", b""  # no published stable release is an ordinary idle state
         raise RuntimeError(f"GitHub releases API returned HTTP {exc.code}") from exc
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise RuntimeError(f"could not check GitHub releases (network/API error): {exc}") from exc
     tag = data.get("tag_name", "")
     if data.get("draft") or data.get("prerelease") or not TAG_RE.fullmatch(tag):
@@ -240,7 +241,10 @@ def default_config_path() -> Path:
     return path
 
 
-def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chains: int, draining: bool = False) -> None:
+def register_loop(
+    root: Path, *, pid: int, slug: str, release: str, active_chains: int, draining: bool = False,
+    pr: list[int] | None = None,
+) -> None:
     """Publish this loop process's active-chain count for shared drain coordination."""
     root = _managed_root(root)
     record = {
@@ -248,6 +252,7 @@ def register_loop(root: Path, *, pid: int, slug: str, release: str, active_chain
         "slug": str(slug or ""),
         "release": str(release or ""),
         "active_chains": max(0, int(active_chains)),
+        "pr": sorted({number for number in (pr or ()) if type(number) is int and number > 0}),
         "draining": bool(draining),
         "updated_at": int(time.time()),
         "process_start_time": _process_identity(int(pid)),
@@ -302,24 +307,40 @@ def active_loops(root: Path, *, stale_after: int = LOOP_HEARTBEAT_TTL, now: floa
     return live
 
 
-def total_active_chains(root: Path) -> int:
-    return sum(max(0, int(item.get("active_chains", 0))) for item in active_loops(root))
+def total_active_chains(root: Path, *, repo_slug: str | None = None) -> int:
+    loops = active_loops(root)
+    if repo_slug is not None:
+        requested = repo_slug.casefold()
+        loops = [item for item in loops if str(item.get("slug", "")).casefold() == requested]
+    return sum(max(0, int(item.get("active_chains", 0))) for item in loops)
 
 
 def read_upgrade_request(root: Path) -> dict | None:
     return _read_json(_request_path(_managed_root(root)))
 
 
-def is_draining(root: Path) -> dict | None:
+def is_draining(root: Path, *, repo_slug: str | None = None) -> dict | None:
     """Return the active drain request when an upgrade is waiting for chains to finish, else None."""
     root = _managed_root(root)
     req = _read_json(_request_path(root))
     if not req or req.get("state") != "draining":
         return None
+    requested_slug = req.get("repo_slug")
+    if requested_slug and repo_slug and str(requested_slug).casefold() != repo_slug.casefold():
+        return None
     installed = (root / "current").resolve().name
     if req.get("target_version") == installed:
         return None
     return req
+
+
+def upgrade_waits(package_dir: Path, *, repo_slug: str | None = None) -> bool:
+    """True when a run from this release should end soon: its repository drains, or another release is selected already."""
+    release = package_dir.resolve().parent
+    root = release.parent.parent
+    if release.parent.name != "releases" or not (root / "current").exists():
+        return False  # a checkout, not a managed release
+    return (root / "current").resolve() != release or is_draining(root, repo_slug=repo_slug) is not None
 
 
 def board_restart_target(root: Path | None, release: Path) -> Path | None:
@@ -399,16 +420,16 @@ class ProbeServer(ThreadingHTTPServer):
 server=ProbeServer(('127.0.0.1', 0), board.H); Thread(target=server.serve_forever, daemon=True).start()
 try:
  for route in ('/', '/config', '/wiki', '/spend', '/prs', '/issues'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=15) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/html', route
  for route in ('/cache.js', '/actions.js', '/runs.js', '/repo.js'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=15) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
 finally: server.shutdown(); server.server_close()
 """
     live = default_config_path()  # the release must load the configuration this machine runs, when there is one
     probe_config = str(live) if live.suffix.lower() == ".json" and live.is_file() else ""
-    probe = subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], timeout=15, capture_output=True,
+    probe = subprocess.run([sys.executable, "-B", "-c", board_probe, str(release)], timeout=60, check=False, capture_output=True,
                            text=True, env={**os.environ, "PR_CHAIN_CONFIG": probe_config, "PYTHONDONTWRITEBYTECODE": "1"})
     if probe.returncode:
         raise RuntimeError("release check failed: " + (probe.stderr.strip().splitlines() or ["no output"])[-1][:300])
@@ -654,7 +675,18 @@ def _commit_upgrade_request_locked(
     *,
     requested_by: str,
     config_migrated: bool,
+    repo_slug: str | None,
 ) -> dict:
+    existing = _read_json(_request_path(root))
+    if existing and existing.get("state") == "draining":
+        if existing.get("target_version") != target:
+            raise ValueError(f"an upgrade drain to {existing.get('target_version')} is already in progress")
+        return {
+            **cur_status,
+            "status": "draining",
+            "upgrade_request": existing,
+            "active_chains": total_active_chains(root, repo_slug=existing.get("repo_slug")),
+        }
     req = {
         "target_version": target,
         "requested_at": int(time.time()),
@@ -663,6 +695,8 @@ def _commit_upgrade_request_locked(
         "config_migrated": bool(config_migrated),
         "error": None,
     }
+    if repo_slug:
+        req["repo_slug"] = repo_slug
     _write_json_atomic(_request_path(root), req)
     cur_status.update(
         installed_version=installed,
@@ -674,7 +708,30 @@ def _commit_upgrade_request_locked(
         error=None,
     )
     _write_status(root, cur_status)
-    return {**cur_status, "upgrade_request": req, "active_chains": total_active_chains(root)}
+    return {**cur_status, "upgrade_request": req, "active_chains": total_active_chains(root, repo_slug=repo_slug)}
+
+
+def _config_repo_slug(config_path: Path | None) -> str | None:
+    """Read the effective requesting repo from the environment or supported config formats."""
+    override = os.environ.get("KIT_REPO")
+    if override and override.strip():
+        return override.strip()
+    if config_path is None:
+        return None
+    path = Path(config_path).expanduser()
+    try:
+        if path.suffix.lower() == ".toml":
+            settings = tomllib.loads(path.read_text(encoding="utf-8"))
+        else:
+            from .cli import shared_config_module
+
+            sections, _, _, _ = shared_config_module().load_manifest(path)
+            settings = sections.get("settings", {})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    repo = settings.get("repo", {}) if isinstance(settings, dict) else {}
+    slug = repo.get("slug") if isinstance(repo, dict) else None
+    return slug.strip() if isinstance(slug, str) and slug.strip() else None
 
 
 def _restore_file_atomic(path: Path, data: bytes | None, mode: int) -> None:
@@ -696,9 +753,11 @@ def request_upgrade(
     requested_by: str = "board",
     config_path: Path | None = None,
     config_migrated: bool = False,
+    repo_slug: str | None = None,
 ) -> dict:
     """Initiate a coordinated drain-and-upgrade for a staged release; refuses unmigrated breaking releases."""
     root = _managed_root(root)
+    repo_slug = repo_slug or _config_repo_slug(config_path)
     lock_path = root / "state" / "update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:
@@ -719,6 +778,7 @@ def request_upgrade(
             plan,
             requested_by=requested_by,
             config_migrated=config_migrated,
+            repo_slug=repo_slug,
         )
 
 
@@ -730,9 +790,11 @@ def migrate_and_request_upgrade(
     answers: dict | None = None,
     raw_toml: str | None = None,
     requested_by: str = "board-migration",
+    repo_slug: str | None = None,
 ) -> dict:
     """Atomically validate upgrade preconditions, migrate pr-chain.toml, and queue the drain under update.lock."""
     root = _managed_root(root)
+    repo_slug = repo_slug or _config_repo_slug(config_path)
     lock_path = root / "state" / "update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:
@@ -758,6 +820,7 @@ def migrate_and_request_upgrade(
                 plan,
                 requested_by=requested_by,
                 config_migrated=True,
+                repo_slug=repo_slug,
             )
             return {**result, "backup": applied["backup"], "diff": applied["diff"]}
         except BaseException:
@@ -797,8 +860,9 @@ def complete_upgrade_if_drained(
     *,
     config_path: Path | None = None,
     extra_active: int = 0,
+    repo_slug: str | None = None,
 ) -> dict | None:
-    """Activate a requested upgrade once all live loops sharing root have drained to zero active chains."""
+    """Activate a requested upgrade once the requesting repo's live loops have drained."""
     root = _managed_root(root)
     lock_path = root / "state" / "update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -807,13 +871,17 @@ def complete_upgrade_if_drained(
         req = _read_json(_request_path(root))
         if not req or req.get("state") != "draining":
             return None
+        requested_slug = req.get("repo_slug")
+        if requested_slug and repo_slug and str(requested_slug).casefold() != repo_slug.casefold():
+            return None
+        drain_slug = requested_slug
         target = str(req.get("target_version") or "")
         installed = (root / "current").resolve().name
         if target == installed:
             req["state"] = "done"
             _write_json_atomic(_request_path(root), req)
             return {"state": "done", "installed_version": installed, "previous_version": installed}
-        active = total_active_chains(root) + max(0, int(extra_active))
+        active = total_active_chains(root, repo_slug=drain_slug) + max(0, int(extra_active))
         if active > 0:
             return {"state": "draining", "active_chains": active, "target_version": target}
         final = root / "releases" / target
@@ -866,7 +934,14 @@ def loop_restart_target(root: Path | None, release: Path, *, idle: bool) -> Path
     return selected if selected != release.resolve() else None
 
 
-def launch_if_current(root: Path, release: Path, launch):
+def launch_if_current(
+    root: Path,
+    release: Path,
+    launch,
+    *,
+    repo_slug: str | None = None,
+    allow_during_drain: bool = False,
+):
     """Serialize a loop's final release check and process launch with update activation."""
     lock_path = root / "state" / "update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -875,7 +950,10 @@ def launch_if_current(root: Path, release: Path, launch):
         selected = (root / "current").resolve()
         req = _read_json(_request_path(root))
         draining = req and req.get("state") == "draining" and req.get("target_version") != selected.name
-        if selected != release.resolve() or draining:
+        requested_slug = req.get("repo_slug") if req else None
+        if requested_slug and repo_slug and str(requested_slug).casefold() != repo_slug.casefold():
+            draining = False
+        if selected != release.resolve() or (draining and not allow_during_drain):
             return None
         return launch()
 
@@ -909,7 +987,12 @@ def status(root: Path, *, config_path: Path | None = None, auto_enabled: bool | 
             _write_status(root, data)
         req = _read_json(_request_path(root))
         loops = active_loops(root)
-        active_chains = sum(max(0, int(item.get("active_chains", 0))) for item in loops)
+        drain_slug = req.get("repo_slug") if req and req.get("state") == "draining" else None
+        active_chains = sum(
+            max(0, int(item.get("active_chains", 0)))
+            for item in loops
+            if drain_slug is None or str(item.get("slug", "")).casefold() == str(drain_slug).casefold()
+        )
         if req and req.get("state") == "draining" and req.get("target_version") != installed:
             data["status"] = "draining"
         data["installed_version"] = installed
