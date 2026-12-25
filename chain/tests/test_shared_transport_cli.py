@@ -46,7 +46,8 @@ def git(path, *args, env=None):
 
 
 def child_timeout_seconds(platform):
-    return 90
+    # The self-hosted macOS runner shares CPU with another runner during CI.
+    return 180 if platform == "darwin" else 90
 
 
 def fixture(root: Path, mode: str):
@@ -653,7 +654,7 @@ class SharedTransportCliTests(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=90,
+                timeout=child_timeout_seconds(sys.platform),
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
