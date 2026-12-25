@@ -91,7 +91,7 @@ def _write(pc, key, event, reason, report, echo):
         if held is not None:
             if event in (GAVE_BACK, PARKED_FREE):
                 held.pop(key, None)
-            elif event in (PARKED_KEEPS, STILL_HELD, UNCONFIRMED):
+            elif event in (PARKED_KEEPS, STILL_HELD):
                 held[key] = reason
             elif event in (TOOK, TAKEN_OVER):
                 held[key] = WORKING
