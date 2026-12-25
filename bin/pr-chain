@@ -2718,7 +2718,8 @@ def render(tpl, **kv):
             raise RuntimeError(f"unfilled placeholders in {tpl}: {guide_left}")
         guide = re.sub(slot, lambda m: str(values[m[1]]), guide_template)
         if configured_guide:
-            guide += "\n\n" + configured_guide
+            # a template too, so fill the words we know; any other word in double braces is the guide's own text (#761)
+            guide += "\n\n" + re.sub(slot, lambda m: str(values.get(m[1], m[0])), configured_guide)
         values["GUIDE"] = guide
     left = {name for name in re.findall(slot, text) if name not in values}
     if left:
