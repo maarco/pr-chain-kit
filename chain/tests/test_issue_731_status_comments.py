@@ -29,6 +29,7 @@ class StatusComments(unittest.TestCase):
         self.pr = shared_authority.ResourceIdentity("o/r", shared_authority.ResourceKind.PR, 7)
         self.claim = self.authority.acquire(self.pr, "machine-a", "run-a")
         self.comments, self.labels, self.sent, self.not_sent = [], {"bug"}, [], False
+        self.repository_labels = {"chain/claim", "chain/review", "chain/needs-person"}
         self.config = {"stage_labels": {"claim": "chain/claim", "review": "chain/review", "needs_person": "chain/needs-person"}}
 
     def request(self, method, path, body=None, **_kw):
@@ -39,6 +40,14 @@ class StatusComments(unittest.TestCase):
         self.sent.append(f"{method} {path}")
         if path == "user":
             return {"login": "chainbot"}
+        if path == "labels" and method == "POST":
+            self.repository_labels.add(body["name"])
+            return {"name": body["name"]}
+        if path.startswith("labels/") and method == "GET":
+            name = path.removeprefix("labels/").replace("%2F", "/")
+            if name not in self.repository_labels:
+                raise github.NotFound("label was deleted", 404)
+            return {"name": name}
         if path == "graphql":
             return {"data": {"node": {"userContentEdits": {"nodes": []}}}}
         if path == "issues/7/comments":
@@ -52,9 +61,9 @@ class StatusComments(unittest.TestCase):
         if method == "DELETE":
             self.labels.discard(path.rsplit("/", 1)[1].replace("%2F", "/"))
         elif method == "POST":
+            if path == "issues/7/labels" and any(name not in self.repository_labels for name in body["labels"]):
+                raise github.GitHubError("Validation Failed", 422)
             self.labels |= set(body["labels"])
-        elif path.startswith("labels/"):
-            return {"name": path.removeprefix("labels/").replace("%2F", "/")}
         return [{"name": name} for name in sorted(self.labels)]
 
     def event(self, event_id, message, stage=None):
@@ -87,6 +96,16 @@ class StatusComments(unittest.TestCase):
         with patch.object(shared_visibility, "Visibility", lambda *args: visibility(*args, request=self.request)):
             self.assertTrue(shared_steps.before_node(ctx, {"do": "review", "settings": {}}), getattr(ctx, "why", ""))
         self.assertEqual((self.comments, self.labels), ([], {"bug", "chain/review"}))
+
+    def test_a_deleted_repository_label_is_recreated_before_a_later_stage_uses_it(self):
+        self.event("event-1", None, stage="review")
+        self.event("event-2", None, stage="claim")
+        self.repository_labels.remove("chain/review")
+
+        self.event("event-3", None, stage="review")
+
+        self.assertIn("chain/review", self.repository_labels)
+        self.assertIn("chain/review", self.labels)
 
     def test_a_comment_that_was_not_sent_leaves_nothing_pending(self):
         """The gateway could not keep its records, so it sent nothing: nobody has to look for that comment on GitHub."""
