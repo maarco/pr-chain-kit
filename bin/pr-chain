@@ -1035,7 +1035,7 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
         if not reply:
             return {"state": "blocked", "details": f"fixer gave no reason for {review_thread_description(source_pr, thread, pr if source_pr != pr else None)}"}
         marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread["id"].encode()).hexdigest()[:16] + " -->"
-        reply_locks = WORK / "locks" / "review-thread-replies"
+        reply_locks = config.state_home() / "locks" / "review-thread-replies"
         reply_locks.mkdir(parents=True, exist_ok=True)
         lock_path = reply_locks / hashlib.sha256(thread["id"].encode()).hexdigest()
         with lock_path.open("a") as reply_lock:
