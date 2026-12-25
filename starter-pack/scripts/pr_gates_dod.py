@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+from bisect import bisect_right
 import hashlib
 import json
 import os
@@ -509,17 +510,425 @@ def _has_feature_spec(data: PRData) -> bool:
     )
 
 
+def _strip_container_code(text: str) -> str:
+    """Hide code blocks nested in Markdown blockquotes and lists."""
+    visible: list[str] = []
+    fence_state: tuple[str, int, int, int] | None = None
+    html_state: tuple[int, int] | None = None
+    comment_state: tuple[int, int] | None = None
+    indent_state: int | None = None
+    list_context: list[tuple[int, int]] = []
+    for raw_line in text.splitlines(keepends=True):
+        has_newline = raw_line.endswith("\n")
+        line = raw_line[:-1] if has_newline else raw_line
+        content = line
+        quote_depth = 0
+        while match := re.match(r"^ {0,3}>[ \t]?", content):
+            quote_depth += 1
+            content = content[match.end() :]
+
+        if comment_state is not None:
+            expected_quote_depth, list_indent = comment_state
+            if quote_depth < expected_quote_depth:
+                comment_state = None
+            else:
+                comment_content = line
+                for _ in range(expected_quote_depth):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", comment_content)
+                    if quote_prefix is None:
+                        break
+                    comment_content = comment_content[quote_prefix.end() :]
+                if not comment_content.strip():
+                    visible.append("\n" if has_newline else "")
+                    continue
+                consumed = 0
+                offset = 0
+                while offset < len(comment_content) and consumed < list_indent:
+                    if comment_content[offset] == " ":
+                        consumed += 1
+                    elif comment_content[offset] == "\t":
+                        consumed += 4 - consumed % 4
+                    else:
+                        break
+                    offset += 1
+                if consumed < list_indent:
+                    comment_state = None
+                else:
+                    if "-->" in comment_content[offset:]:
+                        comment_state = None
+                    visible.append("\n" if has_newline else "")
+                    continue
+
+        if indent_state is not None:
+            if quote_depth < indent_state:
+                indent_state = None
+            else:
+                indented_content = line
+                for _ in range(indent_state):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", indented_content)
+                    if quote_prefix is None:
+                        break
+                    indented_content = indented_content[quote_prefix.end() :]
+                if not indented_content.strip():
+                    visible.append("\n" if has_newline else "")
+                    continue
+                indentation = 0
+                for char in indented_content:
+                    if char == " ":
+                        indentation += 1
+                    elif char == "\t":
+                        indentation += 4 - indentation % 4
+                    else:
+                        break
+                if indentation >= 4:
+                    visible.append("\n" if has_newline else "")
+                    continue
+                indent_state = None
+
+        if html_state is not None:
+            expected_quote_depth, list_indent = html_state
+            if quote_depth < expected_quote_depth:
+                html_state = None
+            else:
+                html_content = line
+                for _ in range(expected_quote_depth):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", html_content)
+                    if quote_prefix is None:
+                        break
+                    html_content = html_content[quote_prefix.end() :]
+                if not html_content.strip():
+                    html_state = None
+                    visible.append("\n" if has_newline else "")
+                    continue
+                consumed = 0
+                offset = 0
+                while offset < len(html_content) and consumed < list_indent:
+                    if html_content[offset] == " ":
+                        consumed += 1
+                    elif html_content[offset] == "\t":
+                        consumed += 4 - consumed % 4
+                    else:
+                        break
+                    offset += 1
+                if consumed < list_indent:
+                    html_state = None
+                else:
+                    visible.append("\n" if has_newline else "")
+                    continue
+
+        if fence_state is not None:
+            fence_char, fence_length, expected_quote_depth, list_indent = fence_state
+            if quote_depth < expected_quote_depth:
+                fence_state = None
+            else:
+                close_content = line
+                for _ in range(expected_quote_depth):
+                    quote_prefix = re.match(r"^ {0,3}>[ \t]?", close_content)
+                    if quote_prefix is None:
+                        break
+                    close_content = close_content[quote_prefix.end() :]
+                if list_indent:
+                    if not close_content.strip():
+                        visible.append("\n" if has_newline else "")
+                        continue
+                    consumed = 0
+                    offset = 0
+                    while offset < len(close_content) and consumed < list_indent:
+                        if close_content[offset] == " ":
+                            consumed += 1
+                        elif close_content[offset] == "\t":
+                            consumed += 4 - consumed % 4
+                        else:
+                            break
+                        offset += 1
+                    if consumed < list_indent:
+                        fence_state = None
+                    else:
+                        close_content = close_content[offset:]
+                if fence_state is not None:
+                    closer = re.fullmatch(
+                        rf" {{0,3}}{re.escape(fence_char)}{{{fence_length},}}[ \t]*",
+                        close_content,
+                    )
+                    visible.append("\n" if has_newline else "")
+                    if closer:
+                        fence_state = None
+                    continue
+
+        list_match = re.match(r"^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(.*)$", content)
+        list_indent = 0
+        if list_match:
+            list_indent = (
+                len(list_match.group(1))
+                + len(list_match.group(2))
+                + len(list_match.group(3).expandtabs(4))
+            )
+            while list_context and (
+                quote_depth < list_context[-1][0]
+                or (quote_depth == list_context[-1][0] and list_indent <= list_context[-1][1])
+            ):
+                list_context.pop()
+            list_context.append((quote_depth, list_indent))
+        else:
+            while list_context and quote_depth < list_context[-1][0]:
+                list_context.pop()
+            if content.strip():
+                indentation = 0
+                for char in content:
+                    if char == " ":
+                        indentation += 1
+                    elif char == "\t":
+                        indentation += 4 - indentation % 4
+                    else:
+                        break
+                while (
+                    list_context
+                    and quote_depth == list_context[-1][0]
+                    and indentation < list_context[-1][1]
+                ):
+                    list_context.pop()
+            if list_context and quote_depth >= list_context[-1][0]:
+                list_indent = list_context[-1][1]
+
+        if quote_depth and re.match(r"^(?: {4,}|\t)", content):
+            indent_state = quote_depth
+            visible.append("\n" if has_newline else "")
+            continue
+
+        if list_match:
+            content = list_match.group(4)
+        elif list_indent:
+            consumed = 0
+            offset = 0
+            while offset < len(content) and consumed < list_indent:
+                if content[offset] == " ":
+                    consumed += 1
+                elif content[offset] == "\t":
+                    consumed += 4 - consumed % 4
+                else:
+                    break
+                offset += 1
+            if consumed >= list_indent:
+                content = content[offset:]
+        comment = re.match(r"^ {0,3}<!--", content) if quote_depth or list_indent else None
+        if comment and "-->" not in content[comment.end() :]:
+            comment_state = (quote_depth, list_indent)
+            visible.append("\n" if has_newline else "")
+            continue
+        if list_indent and not comment:
+            html = re.match(
+                r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$))",
+                content,
+            )
+            if html:
+                html_state = (quote_depth, list_indent)
+                visible.append("\n" if has_newline else "")
+                continue
+        if quote_depth or list_indent:
+            opener = re.match(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$", content)
+            if opener:
+                run = opener.group("fence")
+                info = opener.group("info")
+                if run[0] != "`" or "`" not in info:
+                    fence_state = (run[0], len(run), quote_depth, list_indent)
+                    visible.append("\n" if has_newline else "")
+                    continue
+        visible.append(raw_line)
+    return "".join(visible)
+
+
+def _strip_inline_code_and_comments(text: str) -> str:
+    """Hide complete inline code spans and HTML comments without regex backtracking."""
+    runs: list[tuple[int, int]] = []
+    runs_by_length: dict[int, list[tuple[int, int]]] = {}
+    index = 0
+    while index < len(text):
+        if text[index] != "`":
+            index += 1
+            continue
+        start = index
+        while index < len(text) and text[index] == "`":
+            index += 1
+        run = (start, index)
+        runs.append(run)
+        runs_by_length.setdefault(index - start, []).append(run)
+
+    run_starts = [start for start, _ in runs]
+    visible = list(text)
+    block_boundary = re.compile(
+        r"\n[ \t]*\n|"
+        r"\n(?: {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|>|<(?:[A-Za-z/!?])|"
+        r"(?:[*+-]|\d{1,9}[.)])[ \t])| {4,}|\t)",
+        re.MULTILINE,
+    )
+    comment_block_boundary = re.compile(
+        r"\n[ \t]*\n|"
+        r"\n {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|>|"
+        r"(?:[*+-]|\d{1,9}[.)])[ \t]|"
+        r"(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*$|"
+        r"<!--|<\?|<![A-Z]|<!\[CDATA\[|"
+        r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
+        r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+        r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|noframes|"
+        r"ol|optgroup|option|p|param|pre|script|section|source|style|summary|table|tbody|td|"
+        r"textarea|tfoot|th|thead|title|tr|track|ul)(?=[ \t/>]|$))",
+        re.MULTILINE,
+    )
+
+    def mask(start: int, end: int) -> None:
+        for position in range(start, end):
+            if text[position] != "\n":
+                visible[position] = " "
+
+    cursor = 0
+    run_index = 0
+    while cursor < len(text):
+        comment_start = text.find("<!--", cursor)
+        tick_start = runs[run_index][0] if run_index < len(runs) else -1
+        if comment_start >= 0 and (tick_start < 0 or comment_start < tick_start):
+            slash_count = 0
+            slash = comment_start - 1
+            while slash >= 0 and text[slash] == "\\":
+                slash_count += 1
+                slash -= 1
+            if slash_count % 2:
+                cursor = comment_start + len("<!--")
+                continue
+            comment_end = text.find("-->", comment_start + len("<!--"))
+            if comment_end < 0:
+                line_start = text.rfind("\n", 0, comment_start) + 1
+                line_prefix = text[line_start:comment_start].strip()
+                if line_prefix and not re.fullmatch(r"\\+", line_prefix):
+                    cursor = comment_start + len("<!--")
+                    continue
+                end = len(text)
+            else:
+                line_start = text.rfind("\n", 0, comment_start) + 1
+                line_prefix = text[line_start:comment_start].strip()
+                line_end = text.find("\n", comment_start)
+                line = text[line_start : line_end if line_end >= 0 else len(text)]
+                if line_prefix and (
+                    re.match(r"^ {0,3}#{1,6}[ \t]", line)
+                    and (line_end < 0 or comment_end > line_end)
+                    or comment_block_boundary.search(
+                        text, comment_start + len("<!--"), comment_end
+                    )
+                ):
+                    cursor = comment_start + len("<!--")
+                    continue
+                end = comment_end + len("-->")
+            mask(comment_start, end)
+            cursor = end
+            run_index = bisect_right(run_starts, end - 1)
+            continue
+
+        if tick_start < 0:
+            break
+        start, tick_end = runs[run_index]
+        if start < cursor:
+            run_index += 1
+            continue
+        slash_count = 0
+        slash = start - 1
+        while slash >= 0 and text[slash] == "\\":
+            slash_count += 1
+            slash -= 1
+        if slash_count % 2:
+            cursor = tick_end
+            run_index += 1
+            continue
+
+        same_length_runs = runs_by_length[tick_end - start]
+        close_index = bisect_right(same_length_runs, (start, len(text) + 1))
+        if close_index >= len(same_length_runs):
+            cursor = tick_end
+            run_index += 1
+            continue
+        close_start, close_end = same_length_runs[close_index]
+        if block_boundary.search(text, tick_end, close_start):
+            cursor = tick_end
+            run_index += 1
+            continue
+        mask(start, close_end)
+        cursor = close_end
+        run_index = bisect_right(run_starts, close_end - 1)
+
+    return "".join(visible)
+
+
 def _has_fix_brief(text: str) -> bool:
-    heading = re.search(r"(?im)^\s*(?P<level>#{1,6})\s+fix brief\s*:?\s*$", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _strip_container_code(text)
+    syntax = re.compile(
+        r"(?sm)(?P<fenced>^ {0,3}(?P<fence_char>`|~)(?P<fence>(?P=fence_char){2,})[^\n]*\n.*?"
+        r"(?:^ {0,3}(?P=fence_char)(?P=fence)(?P=fence_char)*[ \t]*$|\Z))|"
+        r"(?P<indented>(?:^ {0,3}\t|^ {4,})[^\n]*(?:\n|\Z)"
+        r"(?:(?:^ {0,3}\t|^ {4,}|^[ \t]*$)[^\n]*(?:\n|\Z))*)|"
+        r"(?P<html_comment>^ {0,3}<!--.*?(?:-->|\Z))|"
+        r"(?P<raw_html>(?is:^ {0,3}<(?P<html_tag>script|pre|style|textarea)\b[^>]*>"
+        r".*?(?:</(?P=html_tag)\s*>|\Z)))|"
+        r"(?P<block_html>(?m:^ {0,3}(?:"
+        r"(?:</?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|"
+        r"col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|"
+        r"form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|"
+        r"menuitem|meta|noframes|ol|optgroup|option|p|param|section|source|summary|table|"
+        r"tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t/>]|$)|"
+        r"<\?|<![A-Z]|<!\[CDATA\[)[^\n]*"
+        r"|(?P<generic_html_tag></?[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[^>\n]*)?[ \t]*/?>)[ \t]*)"
+        r"(?:\n(?:(?!^[ \t]*$)[^\n]*(?:\n|\Z))*)?))"
+    )  # only Markdown-visible lines can satisfy the brief
+    visible: list[str] = []
+    cursor = 0
+    scan = 0
+    while match := syntax.search(text, scan):
+        generic_html_tag = match.group("generic_html_tag")
+        if generic_html_tag:
+            line_start = text.rfind("\n", 0, match.start("generic_html_tag")) + 1
+            previous_lines = text[:line_start].splitlines()
+            context_line = previous_lines[-1] if previous_lines else ""
+            while context_line:
+                quote = re.match(r"^ {0,3}>[ \t]?", context_line)
+                if quote:
+                    context_line = context_line[quote.end() :]
+                    continue
+                list_item = re.match(r"^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(.*)$", context_line)
+                if list_item:
+                    context_line = list_item.group(4)
+                    continue
+                break
+            context_line_starts_block = bool(
+                re.match(
+                    r"^(?: {4,}| {0,3}\t| {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|<!--|<\?|<![A-Z]|<!\[CDATA\[))",
+                    context_line,
+                )
+                or re.match(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$", context_line)
+                or re.match(r"^ {0,3}(?:=+|-+)[ \t]*$", context_line)
+            )
+            if context_line.strip() and not context_line_starts_block:
+                scan = match.end("generic_html_tag")
+                continue
+        if match.group("fenced") and match.group("fence_char") == "`":
+            fence_end = match.start("fence") + len(match.group("fence"))
+            opener_end = text.find("\n", fence_end, match.end())
+            if opener_end >= 0 and "`" in text[fence_end:opener_end]:
+                scan = fence_end
+                continue
+        visible.append(text[cursor : match.start()])
+        visible.append("\n" * match.group(0).count("\n"))
+        cursor = match.end()
+        scan = cursor
+    visible.append(text[cursor:])
+    text = _strip_inline_code_and_comments("".join(visible))
+    heading = re.search(r"(?im)^ {0,3}(?P<level>#{1,6})[ \t]+fix brief[ \t]*:?[ \t]*$", text)
     if not heading:
         return False
     level = len(heading.group("level"))
-    next_section = re.search(rf"(?m)^\s*#{{1,{level}}}\s+\S.*$", text[heading.end() :])
+    next_section = re.search(rf"(?m)^ {{0,3}}#{{1,{level}}}[ \t]+\S.*$", text[heading.end() :])
     end = heading.end() + next_section.start() if next_section else len(text)
     section = text[heading.end() : end]
     return bool(
-        re.search(r"\broot cause\b", section, re.IGNORECASE)
-        and re.search(r"\bregression test\b", section, re.IGNORECASE)
+        re.search(r"(?im)^ {0,3}Root cause:", section)
+        and re.search(r"(?im)^ {0,3}Regression test:", section)
     )
 
 
