@@ -1,5 +1,6 @@
 """Focused regression checks for required review-thread handling in #734."""
 import copy
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -624,6 +625,46 @@ def test_concurrent_gates_with_distinct_work_roots_post_only_one_reply():
     assert len(replies) == 1, f"expected one idempotent reply, found {len(replies)}; gate states={[r['state'] for r in results]}"
 
 
+def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
+    thread_id = "PRRT_reopened_followup"
+    old_marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread_id.encode()).hexdigest()[:16] + " -->"
+    thread = {"id": thread_id, "isResolved": False, "path": "src.py", "line": 3, "originalLine": 3,
+              "comments": {"nodes": [
+                  {"id": "bot-original", "body": "Original review",
+                   "author": {"login": "scanner[bot]", "__typename": "Bot"}},
+                  {"id": "chain-old-reply", "body": "Old explanation\n\n" + old_marker,
+                   "author": {"login": "chain[bot]", "__typename": "Bot"}},
+                  {"id": "bot-followup", "body": "New follow-up review",
+                   "author": {"login": "scanner[bot]", "__typename": "Bot"}},
+              ]}}
+    work = SCRATCH / "reopened-followup-work"
+    report = work / "prs" / "1" / "rfollowup-fix" / "fix-report.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("Review thread reply 1: The new follow-up is covered.\nFIXED\n")
+    posted = []
+
+    def resolve(_pr, _thread_id, **_kwargs):
+        thread["isResolved"] = True
+        return True
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work,
+        pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda _info: "a" * 40,
+        conversation_resolution_required=lambda _branch: True,
+        review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
+        fix=lambda *_args: (None, "fixer made no commit"),
+        reply_review_thread=lambda _pr, _thread_id, body: posted.append(body) or True,
+        resolve_review_thread=resolve,
+    ):
+        result = pc.review_thread_gate(1, "fix", "followup")
+
+    assert len(posted) == 1 and "The new follow-up is covered." in posted[0], (
+        f"new bot comment got no fresh explanation: replies={len(posted)} state={result['state']}"
+    )
+    assert result["state"] == "clear" and thread["isResolved"]
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -638,3 +679,4 @@ if __name__ == "__main__":
     test_late_batch_thread_refusal_is_reported_after_helper()
     test_concurrent_gates_post_only_one_marker_reply()
     test_concurrent_gates_with_distinct_work_roots_post_only_one_reply()
+    test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply()
