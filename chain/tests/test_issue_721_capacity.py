@@ -233,6 +233,56 @@ class Issue721CapacityTests(unittest.TestCase):
         self.assertEqual(current.record.generation, reopened[0].record.generation)
         self.assertEqual(current.record.lifecycle.value, "claimed")
 
+    def test_capacity_reservation_keeps_effect_started_during_closed_cleanup(self):
+        closed = self.claim(41)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(41)
+        pickup = self.claim(42)
+        release = self.authority.release_closed_pull_request
+
+        def start_effect_before_release(snapshot):
+            self.authority.begin_effect(
+                snapshot, "write-41", "stage-comment", {"message": "started"}
+            )
+            return release(snapshot)
+
+        self.authority.release_closed_pull_request = start_effect_before_release
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                DRY=False,
+                LIM={"prs_at_once": 2, "max_open_prs": -1},
+                is_our_author=lambda _login: True,
+            ),
+            limits={},
+            shared=SimpleNamespace(
+                pr_snapshot=pickup,
+                pr_number=42,
+                issue_snapshot=None,
+                issue_number=None,
+                verification_delay=0,
+                handoff=False,
+                config={},
+                owner=None,
+                publisher_factory=lambda *_args: object(),
+                verified=False,
+            ),
+            why="",
+            pr=None,
+        )
+        with (
+            patch("shared_steps._authority", return_value=self.authority),
+            patch(
+                "shared_steps._open_prs",
+                return_value=[{"number": 42, "author": {"login": "owner"}}],
+            ),
+            patch("shared_steps._start_supervisor"),
+        ):
+            self.assertTrue(shared_steps._verify(ctx, "pr", delay=False))
+
+        current = self.authority.read(closed.record.resource)
+        self.assertEqual(current.record.pending_effect["operation_id"], "write-41")
+        self.assertTrue(ctx.shared.verified)
+
     def test_failed_pending_reconciliation_does_not_release_a_reopened_generation(self):
         closed = self.claim(1)
         self.assertTrue(self.reserve(closed, 2, track_open=True))
