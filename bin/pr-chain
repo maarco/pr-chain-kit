@@ -66,6 +66,7 @@ import tempfile
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 from urllib.parse import urlencode
 from pathlib import Path
 
@@ -7069,12 +7070,17 @@ def _batch_step_body(a):
         merged_batch = bool(b.get("pr")) and pr_state(b["pr"]) == "MERGED"
         for n in list(ready):
             in_batch = str(n) in (b.get("heads") or {})
+            merged_stacked_base = False
             try:
                 info = pr_info(n)
                 if info["state"] == "OPEN":
                     live[n] = branch_head(info)
                     if info.get("baseRefName", CFG.branch) != CFG.branch:
                         stacked.add(n)  # its head carries the base branch's commits, which nobody approved for main
+                        _, merged_owner = chain_engine.shared_steps._stacked_state(
+                            SimpleNamespace(pc=chain_engine.Live(globals())), info
+                        )
+                        merged_stacked_base = merged_owner is not None
             except RuntimeError as e:
                 if in_batch:  # nothing is decided about an open batch on a guess: the next lap looks again
                     raise
@@ -7105,6 +7111,9 @@ def _batch_step_body(a):
                     rows.append((n, die(n, "NEEDS-PERSON", note)))
                 del ready[n]  # not planned; a batch member with no ready entry counts as changed (batch_open_step)
                 skip.add(n)  # DRY writes nothing, so batch_ready() still lists it after the open batch closes
+            elif merged_stacked_base:
+                chains.append((n, None))
+                skip.add(n)
         if b.get("pending"):
             b = batch_recover(b)
         plan_now = not b.get("pending")
