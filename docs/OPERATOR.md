@@ -357,7 +357,6 @@ escalation. The board and CLI load prompts from the same referenced Markdown fil
 Existing manifests can omit prompt files added in later kit releases.
 Workflow limit values must be finite supported numbers (or `-1` where unlimited); oversized JSON integers are rejected as configuration errors.
 When an older `workflow.json` omits a limit entry, the loader fills it from the current kit defaults in `chain/flow.json`.
-The [coordination spec](specs/github-coordination/README.md) records the rollout tests.
 
 For an isolated Codex worker, a ChatGPT workspace that supports Codex access
 tokens can supply `CODEX_ACCESS_TOKEN` through the controller's service
@@ -391,7 +390,7 @@ allowlist does not preserve the host environment.
 
 An isolated worker gets a brief in which every host path of a mounted folder is replaced with the path of its own copy, including a path followed by a comma, period, backtick or parenthesis.
 
-On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit. [Container worker verification](specs/github-coordination/recovery-design.md#container-worker-verification)
+On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit.
 
 For per-stage outbound host restrictions on container workers, see [container egress profiles](RUNNERS.md#container-egress-profiles).
 
@@ -460,7 +459,7 @@ is missing from this page or the README.
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | | `drain_resume_minutes` | `20` | how long a waiting upgrade still starts new `resume` passes; `0` starts none |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
-| | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major or unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
+| | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major, same-version (`1.2` to `1.2.0`) and unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |

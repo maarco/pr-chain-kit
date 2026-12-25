@@ -73,7 +73,7 @@ output line repeats it:
 |---|---|---|
 | `FIXED` | every confirmed P0, P1 and P2 is committed (or written to new-pr-body.md) and the tree is clean. Skipped P3 notes are fine. | the script pushes; a fresh reviewer reviews the new head |
 | `DISPUTE` | no confirmed finding remains because the required ones did not reproduce. Evidence is in the report. | the next reviewer weighs your evidence |
-| `BLOCKED <one-line reason>` | a confirmed P0, P1 or P2 cannot be fixed inside this PR | the script pushes what you did commit, so commit only corrections that are complete and tested; the next reviewer weighs the rest; twice the same findings in a row sends the PR to RESTING, where the automatic loop will retry it |
+| `BLOCKED <one-line reason>` | a confirmed P0, P1 or P2 cannot be fixed inside this PR | the script pushes what you did commit, so commit only complete, tested corrections; the next reviewer weighs the rest; twice the same findings in a row sends the PR to RESTING, where the automatic loop will retry it |
 | `BLOCKED POLICY <one-line reason>` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the PR is parked until a person acts |
 
 Mixed result (some fixed, some disputed): commit the fixes, explain the disputed ones in the report, end `FIXED`.

@@ -15,8 +15,9 @@ import unittest
 from pathlib import Path
 from urllib.parse import unquote
 
+from template_config import copy_template
+
 ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE = ROOT / "docs/specs/github-coordination/proposed"
 SLUG = "fixture/example"
 ISSUE = {"number": 34, "title": "recover work", "body": "Save the work.", "state": "OPEN",
          "labels": [{"name": "bug"}], "assignees": [], "updatedAt": "2026-01-01T00:00:00Z"}
@@ -182,7 +183,7 @@ class SharedBuildCLI(unittest.TestCase):
             root = Path(directory)
             work, checkout, bare = root / "work", root / "checkout", root / "origin.git"
             config = root / "config"
-            shutil.copytree(TEMPLATE, config)
+            copy_template(config)
             gh = root / "gh"
             prefix = shlex.join([sys.executable, str(Path(__file__).resolve())])
             gh.write_text(f'#!/bin/sh\nexec {prefix} gh "$@"\n')
@@ -271,7 +272,7 @@ class SharedBuildCLI(unittest.TestCase):
             root = Path(directory)
             work, checkout, bare = root / "work", root / "checkout", root / "origin.git"
             config = root / "config"
-            shutil.copytree(TEMPLATE, config)
+            copy_template(config)
             gh = root / "gh"
             prefix = shlex.join([sys.executable, str(Path(__file__).resolve())])
             gh.write_text(f'#!/bin/sh\nexec {prefix} gh "$@"\n')
@@ -480,7 +481,7 @@ class SharedBuildCLI(unittest.TestCase):
             root = Path(directory)
             owner_checkout, observer_checkout, bare = root / "owner", root / "observer", root / "origin.git"
             config = root / "config"
-            shutil.copytree(TEMPLATE, config)
+            copy_template(config)
             gh = root / "gh"
             prefix = shlex.join([sys.executable, str(Path(__file__).resolve())])
             gh.write_text(f'#!/bin/sh\nexec {prefix} gh "$@"\n')
