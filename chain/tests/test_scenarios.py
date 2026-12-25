@@ -571,7 +571,7 @@ for name, gh, move, signal, want, diff in (
         ("main-only move, approved: no new gate, label kept", "m" * 40, True, "approved", [], (0, "")),
         ("real changes to a UI file since the approved head: label removed", "n" * 40, False, "approved", ["remove", "comment"], (0, f"x.py\0{ui_file}\0")),
         ("real changes, diff unreadable: label removed", "n" * 40, False, "approved", ["remove", "comment"], (128, "")),
-        ("real changes, no UI file: approval stands, note posted", "n" * 40, False, "approved", ["comment"], (0, "bin/x.py\0tests/t.py\0")),
+        ("real changes, no UI file: old approval removed", "n" * 40, False, "approved", ["remove", "comment"], (0, "bin/x.py\0tests/t.py\0")),
         # review of kit #23: a --no-gate run reaches the gate with no audit of the new head: nothing may carry the approval to it
         ("real changes, no UI file, no audit PASS at the new head: label removed", "u" * 40, False, "approved", ["remove", "comment"], (0, "bin/x.py\0")),
         # round 2: an audit of an OLDER head (main merged since, no addendum) does not cover this one
