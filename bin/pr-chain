@@ -5834,6 +5834,18 @@ def drop_shared_owner():
         set_shared_owner(None)
 
 
+def upgrade_waits():
+    """True while a managed upgrade waits for this repository's runs: a pass that sees it ends between two PRs (#363)."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.append(str(ROOT))
+        from pr_chain_kit import updates
+        return updates.upgrade_waits(ROOT / "pr_chain_kit", repo_slug=CFG.slug)
+    except Exception as exc:  # noqa: BLE001 -- unreadable update state: the pass goes on as without an upgrade
+        log(f"could not read the upgrade state: {str(exc)[:160]}")
+        return False
+
+
 def shared_resume_all(a, workers=None):
     """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
     limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
@@ -6024,6 +6036,9 @@ def shared_resume_all(a, workers=None):
     step, batch_at = workers or len(candidates) or 1, time.monotonic()
     with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
         for at in range(0, len(candidates), step):
+            if at and upgrade_waits():
+                log(f"an upgrade waits: this pass ends here, the next one takes the other {len(candidates) - at} PR(s)")
+                break
             if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
                 try:
                     results.extend(batch_step(a, run_chains=False))  # approved PRs land between long resumes, not only after the last one (#719)

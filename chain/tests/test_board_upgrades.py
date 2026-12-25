@@ -128,13 +128,13 @@ def run_suite(req):
     checked = json.loads(raw)
     assert st == 200 and checked["status"] == "available" and checked["breaking"] is False, checked
 
-    updates.register_loop(mroot, pid=os.getpid(), slug="org/app", release="v0.1.0", active_chains=1, draining=False)
+    updates.register_loop(mroot, pid=os.getpid(), slug="example-org/example-repo", release="v0.1.0", active_chains=1, draining=False)
     st, _, raw = req("/api/updates/upgrade", "POST", {"version": "v0.2.0"})
     draining = json.loads(raw)
     assert st == 200 and draining["status"] == "draining" and draining["active_chains"] == 1, draining
 
     # Release active chain -> board watcher completes activation & calls restart hook.
-    updates.register_loop(mroot, pid=os.getpid(), slug="org/app", release="v0.1.0", active_chains=0, draining=True)
+    updates.register_loop(mroot, pid=os.getpid(), slug="example-org/example-repo", release="v0.1.0", active_chains=0, draining=True)
     # Release validation runs sequential 10-second path and 15-second board probes.
     deadline = time.time() + 30
     while not restarts and time.time() < deadline:
