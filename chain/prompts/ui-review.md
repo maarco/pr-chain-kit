@@ -12,6 +12,7 @@ Terminal screenshots: {{TERM_SHOTS}}
 
 <!--PR_FOCUS-->
 
+{{FIXER_EVIDENCE}}
 {{GUIDE}}
 
 ## What the scratch stack can and cannot show (know this before you plan)
@@ -83,7 +84,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 
 | First line | Use it when |
 |---|---|
-| `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens (#790 passed on an error screen that never showed the change). |
+| `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens. |
 | `FAIL` | a shot you took shows a P0, P1 or P2 that this PR's diff causes. |
 | `STACK-BROKEN` | The tools broke, not the PR: the terminal screenshot tool exited 2, or (Kind A) only after this: you waited 60 seconds and reloaded once, the stack still shows a version-mismatch banner, a session that never starts, or a blank or error page, AND you cannot tie that to a line in this PR's diff. Paste the last relevant line of engine.log and web.log. A broken stack is never a FAIL finding. For Kind B use the proof (2b) instead; a broken stack does not stop it. |
 

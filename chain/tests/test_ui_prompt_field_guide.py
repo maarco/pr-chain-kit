@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
                          UI_FILES="index.html", STACK_URL="http://127.0.0.1:8000", SHOTS="/shots",
                          TERM_SHOTS="", TERM_SHOOT="", UI_SHOOT="/shoot",
                          UI_VIEWPORTS="desktop=640x480,tablet=700x900,phone=320x640", CALLS=50, CALLS_SOFT=40,
-                         SCRATCH_HOME="/scratch", PY="python3", SRC="/wt")
+                         SCRATCH_HOME="/scratch", PY="python3", SRC="/wt", FIXER_EVIDENCE="")
     assert "{{RUFF_GATE}}" not in rendered
     assert "chain/ruff_gate.py" in rendered
     assert "PR_CHAIN_UI_VIEWPORTS=desktop=640x480,tablet=700x900,phone=320x640" in rendered

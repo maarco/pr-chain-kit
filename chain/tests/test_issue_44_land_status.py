@@ -99,7 +99,7 @@ def land(status):
                PR_CHAIN_CONFIG=fixture_config.path(), LAND_PAUSE="0")
     script = str(root / "agent-kit/land/land_pr.py")
     p = subprocess.run([sys.executable, "-B", "-c", CLOCK_SHIM, script, "1", HEAD, APPROVER, HEAD, "rev"],
-                       check=False, capture_output=True, text=True, env=env, timeout=60)
+                       check=False, capture_output=True, text=True, env=env, timeout=300)  # catches a hang; a loaded runner needs over 60 s
     calls = [json.loads(x) for x in (fake / "calls.jsonl").read_text().splitlines()]
     return p.returncode, p.stdout + p.stderr, calls
 

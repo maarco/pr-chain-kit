@@ -2060,7 +2060,7 @@ def pr_detail(n, fresh=False):
                           capture_output=True, text=True, timeout=config.tune("git_timeout_seconds")).returncode == 0
     issues = [dict(n=i["number"], url=i["url"]) for i in d.get("closingIssuesReferences") or []]
     seen = {i["n"] for i in issues}
-    for match in re.finditer(r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(\d+)\b", d.get("body") or "", re.I):
+    for match in re.finditer(r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(\d{1,18})\b", d.get("body") or "", re.I):
         number = int(match.group(1))
         if number not in seen:
             issues.append(dict(n=number, url=""))
@@ -2315,7 +2315,7 @@ def issue_pr_references(fresh=False):
             pr.get("body") or "",
         )
         for issue_list in issue_lists:
-            for issue in re.findall(r"#(\d+)\b", issue_list):
+            for issue in re.findall(r"#(\d{1,18})\b", issue_list):
                 refs.setdefault(int(issue), set()).add(pr["number"])
     return refs
 
@@ -2492,10 +2492,12 @@ def _drain_watcher_worker():
             if selected is not None:
                 _trigger_board_restart(selected)
                 return
-            draining = UPDATE_MODULE.is_draining(UPDATE_ROOT)
+            draining = UPDATE_MODULE.is_draining(UPDATE_ROOT, repo_slug=CONF.slug)
             if draining is None:
                 return
-            done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+            done = UPDATE_MODULE.complete_upgrade_if_drained(
+                UPDATE_ROOT, config_path=cfg_path, repo_slug=CONF.slug
+            )
             if done and done.get("state") == "done":
                 selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
                 if selected is not None:
@@ -2529,8 +2531,10 @@ def _board_update_background_loop():
             if selected is not None:
                 _trigger_board_restart(selected)
                 return
-            if UPDATE_MODULE.is_draining(UPDATE_ROOT) is not None:
-                done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=cfg_path)
+            if UPDATE_MODULE.is_draining(UPDATE_ROOT, repo_slug=CONF.slug) is not None:
+                done = UPDATE_MODULE.complete_upgrade_if_drained(
+                    UPDATE_ROOT, config_path=cfg_path, repo_slug=CONF.slug
+                )
                 if done and done.get("state") == "done":
                     selected = UPDATE_MODULE.board_restart_target(UPDATE_ROOT, BOARD_RELEASE)
                     if selected is not None:
@@ -2622,6 +2626,7 @@ def handle_updates_post(route: str, body: dict):
                 requested_by="board",
                 config_path=cfg_path,
                 config_migrated=False,
+                repo_slug=CONF.slug,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             return 400, {"error": str(exc)}
@@ -2662,6 +2667,7 @@ def handle_updates_post(route: str, body: dict):
                 config_path=cfg_path,
                 answers=answers or {},
                 requested_by="board-migration",
+                repo_slug=CONF.slug,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             return 400, {"error": str(exc)}
@@ -2803,7 +2809,7 @@ def run_detail(rid):
 
 SPEND_PAGE = PRS_PAGE.parent / "spend.html"
 WIKI_PAGE = PRS_PAGE.parent / "wiki.html"  # the loop diagram, its rules, and per-step prompt/model editing (2026-11-16)
-ISSUE_REF =re.compile(r"(?:refs|fix(?:es)?|closes)\s+#(\d+)", re.I)
+ISSUE_REF =re.compile(r"(?:refs|fix(?:es)?|closes)\s+#(\d{1,18})(?!\d)", re.I)
 table_cache = {"at": 0, "data": None}
 
 
@@ -2908,7 +2914,7 @@ def spend_table():
             continue
         q = idx.get(n) or {}
         links = {i["number"] for i in q.get("closingIssuesReferences") or []}
-        links |= {int(x) for x in re.findall(r"issue-(\d+)", q.get("headRefName") or "")}
+        links |= {int(x) for x in re.findall(r"issue-(\d{1,18})(?!\d)", q.get("headRefName") or "")}
         links |= {int(x) for x in ISSUE_REF.findall(q.get("title") or "")}
         links.discard(n)
         prs.append(dict(n=n, title=q.get("title", ""), state=q.get("state", ""), chain=(chain_state(n) or {}).get("status", ""),

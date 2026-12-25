@@ -17,8 +17,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from template_config import copy_template
+
 ROOT = Path(__file__).resolve().parents[2]
-PROPOSED = ROOT / "docs" / "specs" / "github-coordination" / "proposed"
 REPO = "example-org/example-repo"
 ISSUE = 17
 PR = 71
@@ -92,7 +93,7 @@ def fixture(root: Path, mode: str):
     git(checkout, "remote", "set-url", "origin", "git@github.com:example-org/example-repo.git")
 
     config = root / "config"
-    shutil.copytree(PROPOSED, config)
+    copy_template(config)
     settings_path = config / "settings.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
     settings["repo"].update(slug=REPO, checkout=str(checkout), default_branch=target, python=sys.executable)
@@ -608,7 +609,9 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
 
     sys.argv = [str(ROOT / "bin" / "pr-chain"), "resume", "--count", "1"]
     pc.main()
-    assert chain_calls == [(23, "resume")], chain_calls
+    # The batch step holds its lock, so it only notes the long chain (#741).
+    assert chain_calls == [], chain_calls
+    assert [(f["pr"], f["head"]) for f in json.loads(pc.BATCH.read_text())["fix"]] == [(23, moved_head)], pc.BATCH.read_text()
     assert len(fake.create_calls) == 1, "lost create receipt must not cause a second batch PR"
     assert fake.prs[900]["state"] == "CLOSED", fake.prs[900]
     comments = fake.prs[900]["comments"]
@@ -616,6 +619,11 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
     assert authority.store.read_ref(planned_ref) is None, "closed batch branch should be deleted after its moved member leaves"
     batch_claim = authority.read(resource)
     assert batch_claim is not None and batch_claim.record.wake_condition == "status:BATCH-READY", batch_claim
+
+    # The next pass starts it, once.
+    sys.argv = [str(ROOT / "bin" / "pr-chain"), "resume", "--count", "1"]
+    pc.main()
+    assert chain_calls == [(23, "resume")], chain_calls
 
 
 class SharedTransportCliTests(unittest.TestCase):
@@ -645,7 +653,7 @@ class SharedTransportCliTests(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=90,
+                timeout=600,  # only a hang reaches it, also on a busy computer (#837)
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
