@@ -1489,7 +1489,7 @@ def owner_reason(p, ps_text):
             return ("waiting for CI before its review; resume starts the chain when the checks finish" if st.get("ci_wait") == "review"
                     else "waiting for CI; resume lands it when the checks finish")
         if st.get("status") == "MODEL-LIMIT" and (until := model_limit_until(st.get("limit_model") or "")):
-            return f"model command {st['limit_model']} is out of usage; free again at {limit_clock(until)}"
+            return f"model command {st['limit_model']} is out of usage; next check at {limit_clock(until)}"
         if st.get("status") == "RESTING" and st.get("head") == p["headRefOid"] and time.time() < (st.get("rest_until") or 0):
             return f"resting until {time.strftime('%H:%M', time.localtime(st['rest_until']))} ({st.get('why', '')[:50]})"
         if not released and st.get("status") not in (None, "running") and st.get("head") == p["headRefOid"] \
