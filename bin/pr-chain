@@ -3704,14 +3704,26 @@ def lost_runner_ci_failures(bad):
             check_run = re.search(r"/check-runs/(\d+)(?:/|$)", job.get("check_run_url") or "")
             if not check_run:
                 return []
-            try:
-                annotations = gh_json("api", f"repos/{REPO}/check-runs/{check_run.group(1)}/annotations?per_page=100")
-            except (RuntimeError, OSError, ValueError, TypeError):
-                return []
-            if not isinstance(annotations, list) or not any(
-                marker in " ".join(str(annotation.get(key) or "") for key in ("title", "message")).casefold()
-                for annotation in annotations if isinstance(annotation, dict)
-            ):
+            annotated = False
+            page = 1
+            while True:
+                suffix = "?per_page=100" if page == 1 else f"?per_page=100&page={page}"
+                try:
+                    annotations = gh_json(
+                        "api", f"repos/{REPO}/check-runs/{check_run.group(1)}/annotations{suffix}"
+                    )
+                except (RuntimeError, OSError, ValueError, TypeError):
+                    return []
+                if not isinstance(annotations, list):
+                    return []
+                annotated = any(
+                    marker in " ".join(str(annotation.get(key) or "") for key in ("title", "message")).casefold()
+                    for annotation in annotations if isinstance(annotation, dict)
+                )
+                if annotated or not annotations or len(annotations) < 100:
+                    break
+                page += 1
+            if not annotated:
                 return []
             name = str(job.get("name") or check.get("name") or "CI job")
             platform = _runner_platform(job)
