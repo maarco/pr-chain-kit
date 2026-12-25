@@ -162,4 +162,3 @@ def test_board_state_exposes_active_model_limit(monkeypatch):
         "next_check": pc.limit_clock(clock[0] + 600),
     }]
     assert "model_limits" in board.PAGE
-
