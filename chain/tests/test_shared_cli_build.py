@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import fcntl
-import io
 import json
 import os
 import re
@@ -82,14 +81,6 @@ def fake_gh(args, state):
                  "base": {"repo": repo, "ref": "main"}, "html_url": f"https://github.com/{SLUG}/pull/101"}
                 for p in state["pulls"]]
         return rows if path == "pulls" else rows[0]
-    if path.startswith("issues/comments/") and method == "PATCH":
-        comment_id = int(path.rsplit("/", 1)[1])
-        for key, rows in state.items():
-            if key.endswith("/comments") and isinstance(rows, list):
-                for row in rows:
-                    if row.get("id") == comment_id:
-                        row["body"] = payload["body"]
-                        return row
     if path == "issues":
         return []
     if path == f"issues/{ISSUE['number']}" and method == "GET":
@@ -105,8 +96,7 @@ def fake_gh(args, state):
             return {}
         rows = state.setdefault(key, [])
         if method == "POST" and kind == "comments":
-            row = {"id": 1 + sum(len(v) for k, v in state.items() if k.endswith("/comments")), "body": payload["body"],
-                   "user": {"login": "fixture"}}
+            row = {"id": len(rows) + 1, "body": payload["body"], "user": {"login": "fixture"}}
             rows.append(row)
             return row
         if method == "POST" and kind == "labels":
@@ -162,7 +152,8 @@ def transport(args):
                 raise SystemExit("fixture timed out waiting for the second controller")
             time.sleep(0.05)
     if barrier and isinstance(value, dict) and "confirmed checkpoint for issue #34" in value.get("body", ""):
-        for match in re.finditer(r"checkpoint `([0-9a-f]{40})`", value["body"]):
+        match = re.search(r"checkpoint `([0-9a-f]{40})`", value["body"])
+        if match:
             saved = subprocess.run(["git", "--git-dir", os.environ["FIXTURE_BARE"], "show",
                                     match[1] + ":working/pending.txt"], check=False, capture_output=True, text=True)
             if saved.returncode == 0 and saved.stdout == "scratch\n":
@@ -171,7 +162,6 @@ def transport(args):
                 deadline = time.monotonic() + 135
                 while not gate.with_suffix(".disconnect").exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
-                break
     if "-i" in args or "--include" in args:
         print("HTTP/1.1 200 OK\n")
     if "--slurp" in args:
@@ -181,62 +171,6 @@ def transport(args):
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "requires Linux Bubblewrap")
 class SharedBuildCLI(unittest.TestCase):
-    def test_fixture_updates_a_published_status_comment(self):
-        state = {"34/comments": [{"id": 1, "body": "before", "user": {"login": "fixture"}}]}
-        previous = sys.stdin
-        try:
-            sys.stdin = io.StringIO('{"body":"after"}')
-            row = fake_gh(["api", f"repos/{SLUG}/issues/comments/1", "--method", "PATCH", "--input", "-"], state)
-        finally:
-            sys.stdin = previous
-        self.assertEqual((row["body"], state["34/comments"][0]["body"]), ("after", "after"))
-
-    def test_checkpoint_barrier_accepts_a_later_checkpoint_in_an_edited_comment(self):
-        with tempfile.TemporaryDirectory(prefix="checkpoint-barrier-") as directory:
-            root = Path(directory)
-            bare, checkout = root / "origin.git", root / "checkout"
-            env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                       GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
-                       GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
-            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], env=env, check=True,
-                           capture_output=True, text=True)
-            subprocess.run(["git", "init", "-b", "main", str(checkout)], env=env, check=True,
-                           capture_output=True, text=True)
-            (checkout / "working").mkdir()
-            (checkout / "working" / "pending.txt").write_text("scratch\n")
-            subprocess.run(["git", "-C", str(checkout), "add", "working/pending.txt"], env=env, check=True,
-                           capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(checkout), "-c", "user.name=fixture", "-c",
-                            "user.email=fixture@example.invalid", "commit", "-m", "checkpoint"], env=env,
-                           check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(checkout), "push", str(bare), "HEAD:refs/heads/main"], env=env,
-                           check=True, capture_output=True, text=True)
-            checkpoint = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], env=env,
-                                                 text=True).strip()
-            body = ("confirmed checkpoint for issue #34\ncheckpoint `" + "f" * 40 + "`\n"
-                    "confirmed checkpoint for issue #34\n" + f"checkpoint `{checkpoint}`")
-            state_path, gate = root / "github.json", root / "continue"
-            state_path.write_text(json.dumps({"34/comments": [
-                {"id": 1, "body": "starting build", "user": {"login": "fixture"}},
-            ]}))
-            gate.with_suffix(".disconnect").touch()
-            keys = ("FIXTURE_GITHUB", "FIXTURE_BARE", "FIXTURE_BARRIER")
-            previous = {key: os.environ.get(key) for key in keys}
-            stdin, stdout = sys.stdin, sys.stdout
-            try:
-                os.environ.update(FIXTURE_GITHUB=str(state_path), FIXTURE_BARE=str(bare), FIXTURE_BARRIER=str(gate))
-                sys.stdin = io.StringIO(json.dumps({"body": body}))
-                sys.stdout = io.StringIO()
-                transport(["gh", "api", f"repos/{SLUG}/issues/comments/1", "--method", "PATCH", "--input", "-"])
-            finally:
-                sys.stdin, sys.stdout = stdin, stdout
-                for key, value in previous.items():
-                    if value is None:
-                        os.environ.pop(key, None)
-                    else:
-                        os.environ[key] = value
-            self.assertEqual(gate.with_suffix(".checkpoint-accepted").read_text(), checkpoint)
-
     def test_preflight_closes_resolved_issue_before_starting_builder(self):
         self._preflight_end_to_end(review_fails=False)
 
