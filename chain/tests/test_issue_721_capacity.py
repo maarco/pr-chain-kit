@@ -305,17 +305,20 @@ class Issue721CapacityTests(unittest.TestCase):
         self.assertTrue(self.reserve(closed, 2, track_open=True))
         self.open_prs.remove(1)
         release = self.authority.release_closed_pull_request
+        release_attempted = []
 
         def reopen_before_release(snapshot):
             self.open_prs.add(1)
+            release_attempted.append(True)
             return release(snapshot)
 
         self.authority.release_closed_pull_request = reopen_before_release
         shared_capacity.reconcile_closed_claims(
-            self.authority, open_pr_numbers=lambda: set(self.open_prs)
+            self.authority, open_pr_numbers=set(self.open_prs)
         )
 
         current = self.authority.read(closed.record.resource)
+        self.assertEqual(release_attempted, [True])
         self.assertEqual(current.record.lifecycle.value, "claimed")
 
     def test_capacity_pass_keeps_claim_when_pull_request_reopens_before_release(self):
