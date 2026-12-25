@@ -165,7 +165,7 @@ class RetryPassTests(Case):
         self.assertIn("PR #12 | gave its place back", self.lines()[-1])
         self.assertIn("PR is CLOSED", self.lines()[-1])
 
-    def test_f_closed_waiting_ci_cache_does_not_override_an_active_claim(self):
+    def test_f_closed_waiting_ci_cache_does_not_override_shared_claim_state(self):
         pc = load_pc_module()
         state = self.work / "prs" / "12" / "STATE.json"
         state.parent.mkdir(parents=True)
@@ -175,10 +175,11 @@ class RetryPassTests(Case):
                           report={"limit": 2, "holders": [("pr", 12, "being worked on")]})
         pc.place_log.note(logger, "pr", 12, pc.place_log.PARKED_KEEPS, "waiting for CI checks")
         shared = pc.chain_engine.shared_steps
-        snapshot = NS(record=NS(lifecycle=ClaimLifecycle.WORKING, wake_condition="status:WAITING-CI",
-                                pending_effect=None, generation="g12", run_id="run-12"))
+        active = NS(record=NS(lifecycle=ClaimLifecycle.WORKING, wake_condition="status:WAITING-CI",
+                              pending_effect=None, generation="g12", run_id="run-12"))
+        snapshots = [active, None]
         read_calls = []
-        authority = NS(read=lambda resource: read_calls.append(resource) or snapshot)
+        authority = NS(read=lambda resource: read_calls.append(resource) or snapshots.pop(0))
         with patch.object(pc, "WORK", self.work), patch.object(pc, "DRY", False), \
                 patch.object(pc.CFG, "land_mode", "pr"), \
                 patch.object(pc, "pr_info", return_value={"state": "CLOSED"}), \
@@ -187,7 +188,8 @@ class RetryPassTests(Case):
                 patch.object(shared, "_resource", return_value="resource"), \
                 patch.object(shared, "_open_prs", return_value=[]):
             pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
-        self.assertEqual(read_calls, ["resource"])
+            pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
+        self.assertEqual(read_calls, ["resource", "resource"])
         self.assertFalse(any("PR #12 | gave its place back" in line for line in self.lines()))
 
     def test_f_excluded_open_pr_without_waiting_claim_is_not_logged(self):
