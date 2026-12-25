@@ -603,12 +603,12 @@ with tempfile.TemporaryDirectory() as temporary:
             module.DOCTOR = work / "doctor.json"
             module.LIM = {"prs_at_once": 1}
             module.system_temp_warning = lambda: None
-            module.github_lines = lambda: []
+            module.github_lines = list
             module.gh_client = lambda: SimpleNamespace(prs=lambda **_kwargs: [])
-            module.pr_state_files = lambda: []
+            module.pr_state_files = list
             module.pr_leftovers = lambda _number: False
             module.run_janitor = lambda: None
-            module.build_history = lambda: []
+            module.build_history = list
             module.loop_alive = lambda: True
             with (
                 patch.object(module.config, "SHARED_CONFIG", {"github": {}}),
