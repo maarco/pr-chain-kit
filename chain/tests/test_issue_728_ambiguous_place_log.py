@@ -1,9 +1,14 @@
 """#728: place logs distinguish unconfirmed shared-state transitions from confirmed holds."""
 
 import json
+import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_steps
 from shared_authority import ResourceIdentity, ResourceKind
 
@@ -210,3 +215,7 @@ def test_takeover_response_lost_is_unconfirmed(tmp_path):
         assert shared_steps.shared_recover(ctx, {}) == "unsafe_or_unavailable"
     assert committed
     assert any("PR #4 | place outcome unconfirmed" in line for line in lines(tmp_path))
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))
