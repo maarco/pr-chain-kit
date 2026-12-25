@@ -121,6 +121,25 @@ class LostRunner(unittest.TestCase):
         answers["repos/example/repo/check-runs/240/annotations?per_page=100"] = []
         self.assertEqual(helper([{"name": "ci/tests", "detailsUrl": run_url}]), [])
 
+    def test_annotation_helper_ignores_current_ci_summary_step(self):
+        job = {"id": 22, "name": "tests (macos-latest, 3.14)", "conclusion": "failure",
+               "labels": ["self-hosted", "macOS", "ARM64"],
+               "check_run_url": "https://api.github.com/repos/example/repo/check-runs/220"}
+        summary = {"id": 23, "name": "ci/tests", "conclusion": "failure",
+                   "steps": [{"name": "Require CI jobs to pass", "conclusion": "failure"}],
+                   "check_run_url": "https://api.github.com/repos/example/repo/check-runs/230"}
+        run_url = "https://github.com/example/repo/actions/runs/811"
+        answers = {
+            "repos/example/repo/actions/runs/811/jobs?per_page=100": {"jobs": [job, summary]},
+            "repos/example/repo/check-runs/220/annotations?per_page=100": [
+                {"message": "The self-hosted runner lost communication with the server."}],
+            "repos/example/repo/check-runs/230/annotations?per_page=100": [],
+        }
+        self.pc.REPO = "example/repo"
+        self.pc.gh_json = lambda _api, path: answers[path]
+
+        self.assertEqual(self.pc.lost_runner_ci_failures([{"name": "ci/tests", "detailsUrl": run_url}]), [LOST])
+
     def test_annotation_helper_reads_later_pages(self):
         job = {"id": 22, "name": "tests (macos-latest, 3.14)", "conclusion": "failure",
                "labels": ["macos-latest"],
