@@ -99,7 +99,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    one merge-only addendum (~3 minutes) covers the new head. No earlier PASS: the full review runs.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
    required check sends the failing log lines to the fixer and no reviewer runs on that head. Red checks outside
-   `[ci] checks` do not trigger a fixer or a rerun. If all red required
+   `[ci] checks` do not trigger a fixer or a rerun. Before a red required check reaches a fixer, the chain
+   folds in newer base commits and checks the resulting head again; the finding names the base commit included
+   in that checked head. If all red required
    checks are confined to a platform the chain host does not run, a readable test failure and traceback go
    to a fixer with the log and an instruction to explain the platform difference. If the log has no readable
    test failure, or the same platform job is still red after the fixer pushes, it stops as `NEEDS-PERSON`.

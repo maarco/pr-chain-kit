@@ -2860,11 +2860,14 @@ def record_fold_flakes(pr, output):
             log(f"#{pr} could not record fold flake issue: {exc}")
 
 
-def fold(pr, info):
+def fold(pr, info, *, force=False):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
     head = branch_head(info)
-    if not needs_main(head, main):
+    if force:
+        if contains_main(head, main):
+            return head
+    elif not needs_main(head, main):
         return head
     if info["isCrossRepository"]:  # a fork branch: GitHub's own ordinary merge of main, allowed when maintainers can edit
         old = info["headRefOid"]
@@ -2915,9 +2918,10 @@ def fold(pr, info):
     raise RuntimeError(f"fold.py failed rc={p.returncode}: {(p.stdout + p.stderr)[-300:]}")
 
 
-def fold_or_red(pr):
+def fold_or_red(pr, *, force=False, fresh=False):
     try:
-        return fold(pr, pr_info(pr))
+        info = pr_info(pr, fresh=True) if fresh else pr_info(pr)
+        return fold(pr, info, force=True) if force else fold(pr, info)
     except FoldRed as e:
         return FoldResource(str(e)) if fold_resource_error(str(e)) else e
     except OSError as e:
@@ -3761,9 +3765,11 @@ def brief_findings(path, folder):
     return f"{text[:int(limit)]}\n\n(cut: the first {int(limit)} of {len(text)} characters are above; read the rest in {whole})"
 
 
-def ci_findings(pr, rnd, head, bad, foreign=None):
+def ci_findings(pr, rnd, head, bad, foreign=None, main=None):
     """Red CI becomes a findings file for the fixer, so no reviewer or vision model runs on a head whose tests fail."""
     out, whole_logs = ["FAIL", f"head {head}", "Findings:"], []
+    if isinstance(main, str) and re.fullmatch(r"[0-9a-f]{40}", main):
+        out.insert(2, f"main {main}")
     for c in bad:
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []

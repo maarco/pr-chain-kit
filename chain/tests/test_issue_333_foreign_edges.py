@@ -28,9 +28,16 @@ class ForeignEdges(unittest.TestCase):
             foreign = ['tests (macOS)']
             pc.DRY = False
             pc.CHECKS = ('ci/tests',)
+            pc.DRIFT_TRIES = 3
+            pc.FoldResource = type('FoldResource', (Exception,), {})
+            pc.FoldRed = type('FoldRed', (Exception,), {})
+            pc.fold_or_red = lambda _pr, **_kwargs: 'a' * 40
+            pc.fetch = lambda _info: 'b' * 40
+            pc.contains_main = lambda *_: True
+            pc.base_remote_ref = lambda: 'origin/main'
             pc.ci_red = lambda *_: [job]
             pc.foreign_platform_ci_failures = lambda *_: foreign
-            pc.pr_info = lambda *_: {}
+            pc.pr_info = lambda *_args, **_kwargs: {}
             pc.branch_head = lambda *_: 'a' * 40
             pc.ledger = lambda **_: None
             pc.log = lambda *_: None
