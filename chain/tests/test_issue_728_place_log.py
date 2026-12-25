@@ -282,6 +282,12 @@ class VerifyTests(Case):
         self.assertIn("#1 (being worked on)", line)
         self.assertIn("#2 (being worked on)", line)
 
+    def test_b_capacity_check_reports_a_closed_waiting_ci_place(self):
+        other = claim(1, ClaimLifecycle.WAITING, wake="status:WAITING-CI")
+        self.assertIs(self.verify([other], 3), True)
+        released = next(line for line in self.lines() if "PR #1 | gave its place back" in line)
+        self.assertIn("no longer open", released)
+
 
 class FinishTests(Case):
     def finish(
