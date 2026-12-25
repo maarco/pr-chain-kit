@@ -137,6 +137,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    statuses, `land` posts `review/independent` as the merger account instead. The approver still approves
    the PR, and the merger account must have write access. If GitHub CLI refuses the final merge because
    the head is behind the base, the run treats that as main moving and folds the base in before retrying.
+   After the merge bot's four-minute turn, a temporary `UNKNOWN` merge state is retried every five seconds
+   for up to two minutes. `BEHIND` and `DIRTY` return through the base-move path; `CLEAN` and `UNSTABLE`
+   continue landing. If it remains `UNKNOWN` for two minutes, landing stops with the existing not-ready
+   message. A changed head, closed PR or completed merge ends the wait immediately.
    If a merge reply is lost, reconciliation clears its pending request when GitHub reports the PR open at
    a different head; `--match-head-commit` means the old request cannot merge that head. Disconnects and
    server errors stay pending until GitHub confirms an outcome.
