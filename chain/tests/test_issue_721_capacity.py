@@ -345,6 +345,35 @@ class Issue721CapacityTests(unittest.TestCase):
         self.assertTrue(reopened)
         self.assertEqual(current.record.lifecycle.value, "claimed")
 
+    def test_capacity_pass_keeps_claim_when_pr_reopens_before_release_cas(self):
+        closed = self.claim(1)
+        self.assertTrue(self.reserve(closed, 2, track_open=True))
+        self.open_prs.remove(1)
+        pickup = self.claim(2)
+        store = self.authority.store
+        real_cas = store.compare_and_swap
+        reopened = False
+
+        def reopen_before_cas(changes):
+            nonlocal reopened
+            if not reopened and closed.record.resource.ref in changes:
+                self.open_prs.add(1)
+                reopened = True
+            return real_cas(changes)
+
+        store.compare_and_swap = reopen_before_cas
+        self.assertTrue(self.reserve(pickup, 2, track_open=True))
+
+        current = self.authority.read(closed.record.resource)
+        self.assertTrue(reopened)
+        self.assertEqual(current.record.lifecycle.value, "claimed")
+        registry_ref = self.authority.store.read_ref(shared_capacity.REF)
+        registry = self.authority.store.read_json(registry_ref, shared_capacity.FILE)
+        reservation = next(
+            entry for entry in registry["slots"] if entry["resource"]["number"] == 1
+        )
+        self.assertEqual(reservation["generation"], closed.record.generation)
+
     def test_capacity_pass_keeps_claim_when_pull_request_reopens_before_release(self):
         closed = self.claim(1)
         self.assertTrue(self.reserve(closed, 2, track_open=True))
