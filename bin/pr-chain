@@ -3419,7 +3419,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
     rep = d / "fix-report.md"
     status = (rep.read_text().strip().splitlines()[-1] if rep.exists() and rep.read_text().strip() else "NO-REPORT")
     new = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
-    dirty = sh("git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no").stdout.strip()
+    dirty = sh("git", "-C", str(wt), "status", "--porcelain").stdout.strip()
     ledger(pr=pr, stage="fix", round=rnd, status=status, new_head=new, dirty=bool(dirty), model=model, **res)
     nb = d / "new-pr-body.md"
     if nb.exists():
