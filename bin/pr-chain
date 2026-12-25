@@ -5415,22 +5415,11 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
-    # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
     old = prev.get("gate_head")
     same = stale and bool(prev.get("gate_at") and old) and (head == old or main_only_move(old, head))
-    # an audit PASS must cover the new head: a --no-gate run reaches this gate with none (review of kit #23)
-    ui_same = stale and bool(prev.get("gate_at") and old) and not same and ui_unchanged(old, head) \
-        and carried_pass(pr, head) == head  # this exact head: an older head's audit misses a main merge no addendum judged
-    if (same or ui_same) and human_signal(pr, prev)[0] == "approved":
-        if ui_same:
-            sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body",
-               f"{MARK}approval-stands old={old} head={head} -->\nThe `{HUMAN_LABEL}` label of {old[:12]} still approves "
-               f"{head[:12]}: no UI file changed between them, and the new head passed review, audit and UI review.", check=True)
-            set_state(pr, gate_head=head)
-            ledger(pr=pr, stage="approval-stands", old=old, head=head, why="no UI file changed")
+    if same and human_signal(pr, prev)[0] == "approved":
         return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
     if old == head and prev.get("gate_comment"):
         cid = prev["gate_comment"]
