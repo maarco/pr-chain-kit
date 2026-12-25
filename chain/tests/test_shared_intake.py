@@ -1049,6 +1049,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         snapshot = SimpleNamespace(
             record=SimpleNamespace(
                 resource=resource,
+                generation="parked-generation",
                 lifecycle=ClaimLifecycle.WAITING,
                 wake_condition="status:AWAIT-HUMAN",
                 pending_effect=None,
