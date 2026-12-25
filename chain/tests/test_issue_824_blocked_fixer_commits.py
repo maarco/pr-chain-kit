@@ -99,6 +99,18 @@ class BlockedFixerCommits(unittest.TestCase):
                          (None, "fixer said BLOCKED POLICY needs a history rewrite"))
         self.assertEqual(self.remote(), self.head)
 
+    def test_no_report_keeps_a_fixer_commit_off_the_remote(self):
+        fixed = self.commit("app.py", "one = 3\n", "fix the first finding")
+        report = self.root / "no-report"
+        report.mkdir()
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("rev-parse", "HEAD"), fixed)
+
+        result = self.pc.fix(PR, 1, "stub", self.root / "verdict.md", self.head, None, done_in=report)
+
+        self.assertEqual(result, (None, "fixer said NO-REPORT"))
+        self.assertEqual(self.remote(), self.head)
+
     def test_uncommitted_changes_are_not_pushed(self):
         self.commit("app.py", "one = 3\n", "fix the first finding")
         (self.wt / "app.py").write_text("one = 4\n")
