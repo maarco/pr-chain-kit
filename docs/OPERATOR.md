@@ -733,6 +733,9 @@ For a failure without a text fingerprint, this base-change path is available onl
 Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching
 claim must also be confirmed before waking.
 
+On an explicit shared issue retry, a verified claim that already owns a pushed branch without a pull request resumes
+from that branch and continues the build.
+
 For an unchanged generated main-red report, the builder checks the linked same-repository Actions run and commit, and requires a successful push run for the current base. If the failed `ci/tests` aggregate is explained solely by a job cancelled before runner assignment, it records `BUILD-FAILED` with both run links and leaves the issue open. The cancellation reason itself remains unknown. Failed test jobs, incomplete job data, other cancellations and mismatched runs retain the normal review and build path.
 
 ### Builder launch failures
