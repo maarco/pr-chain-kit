@@ -227,9 +227,7 @@ class Visibility:
 
         def update():
             if adding:
-                labels = self.request("POST", path, {"labels": [name]})
-                if not isinstance(labels, list) or not any(row["name"].casefold() == name.casefold() for row in labels):
-                    raise PendingEffect("GitHub has not confirmed the stage label")
+                _add_label(self.request, path, name)
             else:
                 self.request("DELETE", path + "/" + quote(name, safe=""))
             return True
@@ -270,6 +268,26 @@ def _label_definition(request, path, name):
     except github.NotFound:
         return Unknown
     return Confirmed(True) if isinstance(row, dict) and str(row.get("name")).casefold() == name.casefold() else Unknown
+
+
+def _add_label(request, path, name):
+    """Add one label to an issue or pull request. Somebody may have deleted it in the repository since this process last
+    saw it, so a refused change looks for the label, makes a missing one and adds it once more."""
+    def add():
+        labels = request("POST", path, {"labels": [name]})
+        if not isinstance(labels, list) or not any(row["name"].casefold() == name.casefold() for row in labels):
+            raise PendingEffect("GitHub has not confirmed the stage label")
+
+    try:
+        return add()
+    except github.NotCarriedOut:
+        raise
+    except Exception:
+        definitions = path.split("/issues/")[0] + "/labels"
+        if isinstance(_label_definition(request, definitions, name), Confirmed):
+            raise
+        request("POST", definitions, {"name": name, "color": "ededed"})
+    add()
 
 
 def _observe_comment(request, path, marker, intent):
@@ -314,7 +332,7 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request, r
             if current is not None and current.oid == snapshot.oid:
                 # Adding or removing one label twice has the same result as doing it once, unlike posting a comment.
                 if adding:
-                    request("POST", path, {"labels": [details["label"]]})
+                    _add_label(request, path, details["label"])
                 else:
                     request("DELETE", path + "/" + quote(details["label"], safe=""))
                 shown = present() == adding
