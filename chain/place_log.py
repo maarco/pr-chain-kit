@@ -16,6 +16,7 @@ TAKEN_OVER = "taken over from a dead run"
 REFUSED = "could not start"
 NOT_TRIED = "not tried by the retry pass"
 STILL_HELD = "still holds its place"
+WORKING = "being worked on"  # why a place is held while a run works on the number
 
 ENDED = {
     "MERGED": "the pull request was merged", "CLOSED": "it was closed", "AWAIT-HUMAN": "waiting for a person to approve",
@@ -61,6 +62,16 @@ def note(pc, kind, number, event, reason, *, report=None, echo=True):
         pass
 
 
+def closed(pc, number, reason):
+    """A parked PR turned out merged or closed: it gave its place back, when this host's own count says it kept one."""
+    try:
+        why = json.loads((pc.WORK / "places-state.json").read_text())["held"].get(_name("pr", number))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    if why and why != WORKING:
+        note(pc, "pr", number, GAVE_BACK, reason)
+
+
 def _write(pc, key, event, reason, report, echo):
     path = pc.WORK / "places-state.json"
     try:
@@ -82,7 +93,7 @@ def _write(pc, key, event, reason, report, echo):
             elif event in (PARKED_KEEPS, STILL_HELD):
                 held[key] = reason
             elif event in (TOOK, TAKEN_OVER):
-                held[key] = "being worked on"
+                held[key] = WORKING
     if limit is None:
         limit = getattr(pc, "LIM", {}).get("prs_at_once")
     # A full house names its holders; other holders are another reason.

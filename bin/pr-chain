@@ -5843,9 +5843,7 @@ def shared_resume_all(a, workers=None):
     # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
     # An unreadable PR stays in the list; the shared run decides what to do with it.
     results = []
-    closed_waiting = []
     for number in list(by_number):
-        saved_status = by_number[number].get("status")
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
             del by_number[number]
@@ -5862,10 +5860,8 @@ def shared_resume_all(a, workers=None):
         if state != "OPEN":
             del by_number[number]
             ended = "MERGED" if state == "MERGED" else "CLOSED"
-            if not DRY and saved_status == "WAITING-CI" and state in ("CLOSED", "MERGED"):
-                closed_waiting.append((number, state))
-            else:
-                results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
+            place_log.closed(chain_engine.Live(globals()), number, f"PR is {state}")
+            results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -5878,7 +5874,7 @@ def shared_resume_all(a, workers=None):
         shared_steps = chain_engine.shared_steps
         probe = SimpleNamespace(
             pc=chain_engine.Live(globals()),
-            external_context={"closed_waiting_prs": closed_waiting},
+            external_context={},
             external_entry="resume",
         )
         shared_steps.init(probe)
@@ -5911,9 +5907,6 @@ def shared_resume_all(a, workers=None):
                         except OSError as exc:
                             log(f"#{number} malformed local resume cache could not be restored: {str(exc)[:160]}")
             by_number[number] = {**by_number.get(number, {}), **state}
-        for number, provider_state in probe.external_context.get("closed_waiting_final", ()):
-            ended = "MERGED" if provider_state == "MERGED" else "CLOSED"
-            results.append((number, ended if DRY else die(number, ended, f"PR is {provider_state}")))
     except Exception as exc:
         raise RuntimeError(f"remote shared resume scan failed safely: {str(exc)[:160]}") from exc
     # Batch turns only queue work here; resume owns the long chain that fixes it.

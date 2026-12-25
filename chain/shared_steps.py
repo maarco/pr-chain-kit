@@ -1486,29 +1486,6 @@ def remote_resume_candidates(ctx):
         statuses.discard("BATCH-READY")
     authority = _authority(ctx)
     results = []
-    external_context = getattr(ctx, "external_context", {}) or {}
-    for number, provider_state in external_context.get("closed_waiting_prs", ()):
-        if type(number) is not int or provider_state not in ("CLOSED", "MERGED"):
-            continue
-        try:
-            snapshot = authority.read(_resource(ctx, "pr", number))
-        except Exception:  # noqa: BLE001 -- a local closed cache cannot block the rest of the resume scan
-            continue
-        if (
-            snapshot is not None
-            and (_claim_lifecycle(snapshot) in _LIVE_CLAIM_LIFECYCLES or _record_value(snapshot, "pending_effect"))
-        ):
-            continue
-        if (
-            snapshot is not None
-            and _claim_lifecycle(snapshot) == "waiting"
-            and _record_value(snapshot, "wake_condition") == "status:WAITING-CI"
-            and not _record_value(snapshot, "pending_effect")
-        ):
-            # The saved local state only nominates a possible waiter. The shared claim confirms that it had a place;
-            # closed CI waits no longer occupy capacity, as in shared_capacity.reserve.
-            place_log.note(ctx.pc, "pr", number, place_log.GAVE_BACK, f"PR is {provider_state}")
-        external_context.setdefault("closed_waiting_final", []).append((number, provider_state))
     for pr in _open_prs(ctx):
         number = pr.get("number")
         if type(number) is not int:
