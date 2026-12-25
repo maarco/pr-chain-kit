@@ -2817,7 +2817,7 @@ def fold_timeout():
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
-    return max(900, sum(max(0, int(c.get("timeout", 900))) * (2 if c.get("name") == "python-suite" else 1)
+    return max(900, sum(max(0, int(c.get("timeout", 900))) * (3 if c.get("name") == "python-suite" else 1)
                         for c in checks) + 120)
 
 
@@ -2835,6 +2835,9 @@ def record_fold_flakes(pr, output):
         try:
             row = json.loads(line)
         except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") == "fold-main-red":  # main fails it too: required CI judges it
+            ledger(pr=pr, stage="fold-main-red", **{key: str(row.get(key)) for key in ("test", "first", "main")})
             continue
         if (not isinstance(row, dict) or row.get("stage") != "fold-flake"
                 or not all(isinstance(row.get(key), str) for key in ("test", "first", "retry"))):
@@ -2861,11 +2864,14 @@ def record_fold_flakes(pr, output):
             log(f"#{pr} could not record fold flake issue: {exc}")
 
 
-def fold(pr, info):
+def fold(pr, info, *, force=False):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
     head = branch_head(info)
-    if not needs_main(head, main):
+    if force:
+        if contains_main(head, main):
+            return head
+    elif not needs_main(head, main):
         return head
     if info["isCrossRepository"]:  # a fork branch: GitHub's own ordinary merge of main, allowed when maintainers can edit
         old = info["headRefOid"]
@@ -2916,9 +2922,10 @@ def fold(pr, info):
     raise RuntimeError(f"fold.py failed rc={p.returncode}: {(p.stdout + p.stderr)[-300:]}")
 
 
-def fold_or_red(pr):
+def fold_or_red(pr, *, force=False, fresh=False):
     try:
-        return fold(pr, pr_info(pr))
+        info = pr_info(pr, fresh=True) if fresh else pr_info(pr)
+        return fold(pr, info, force=True) if force else fold(pr, info)
     except FoldRed as e:
         return FoldResource(str(e)) if fold_resource_error(str(e)) else e
     except OSError as e:
@@ -3762,9 +3769,11 @@ def brief_findings(path, folder):
     return f"{text[:int(limit)]}\n\n(cut: the first {int(limit)} of {len(text)} characters are above; read the rest in {whole})"
 
 
-def ci_findings(pr, rnd, head, bad, foreign=None):
+def ci_findings(pr, rnd, head, bad, foreign=None, main=None):
     """Red CI becomes a findings file for the fixer, so no reviewer or vision model runs on a head whose tests fail."""
     out, whole_logs = ["FAIL", f"head {head}", "Findings:"], []
+    if isinstance(main, str) and re.fullmatch(r"[0-9a-f]{40}", main):
+        out.insert(2, f"main {main}")
     for c in bad:
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
@@ -5619,6 +5628,10 @@ def doctor():
     temp_warning = system_temp_warning()
     if temp_warning:
         rows.append(temp_warning)
+    differences = chain_engine.workflow_differences((config.SHARED_CONFIG or {}).get("workflow") or {})
+    if differences:
+        rows.append(dict(kind="workflow-differs", what="the saved workflow.json differs from this release: " + "; ".join(differences),
+                         action="none: change a limit in the file if it was not meant"))
     rows += [dict(kind="github-paused", what=line, action="none: the loop starts nothing until the pause ends")
              for line in github_lines() if "paused" in line]
     try:
@@ -5819,6 +5832,18 @@ def leave_settled_to_a_thread(number, state):
         return "IDLE"
 
 
+def upgrade_waits():
+    """True while a managed upgrade waits for this repository's runs: a pass that sees it ends between two PRs (#363)."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.append(str(ROOT))
+        from pr_chain_kit import updates
+        return updates.upgrade_waits(ROOT / "pr_chain_kit", repo_slug=CFG.slug)
+    except Exception as exc:  # noqa: BLE001 -- unreadable update state: the pass goes on as without an upgrade
+        log(f"could not read the upgrade state: {str(exc)[:160]}")
+        return False
+
+
 def shared_resume_all(a, workers=None):
     """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
     limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
@@ -6016,6 +6041,9 @@ def shared_resume_all(a, workers=None):
     step, batch_at = workers or len(candidates) or 1, time.monotonic()
     with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
         for at in range(0, len(candidates), step):
+            if at and upgrade_waits():
+                log(f"an upgrade waits: this pass ends here, the next one takes the other {len(candidates) - at} PR(s)")
+                break
             if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
                 try:
                     results.extend(batch_step(a, run_chains=False))  # approved PRs land between long resumes, not only after the last one (#719)
@@ -7434,8 +7462,37 @@ def cmd_adopt_checkpoint(a):
     print(f"adoption recorded for {a.kind} #{a.number}; resume to verify and restore the checkpoint")
 
 
+def claim_status_mismatch_lines():
+    """Report a parked remote claim whose wake status differs from its saved PR status."""
+    if not config.SHARED_CONFIG:
+        return []
+    try:
+        from shared_authority import ResourceIdentity, ResourceKind
+
+        authority = _shared_batch_authority()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable claim is not the same as no claim
+        return [f"shared claim wake check unavailable: {str(exc)[:140]}"]
+    lines = []
+    for path in pr_state_files():
+        number = int(path.parent.name)
+        try:
+            saved_state = json.loads(path.read_text())
+            snapshot = authority.read(ResourceIdentity(REPO, ResourceKind.PR, number))
+        except Exception as exc:  # noqa: BLE001 -- keep a transport error visible in status
+            lines.append(f"PR #{number} claim wake check unavailable: {str(exc)[:140]}")
+            continue
+        if snapshot is None:
+            continue
+        mismatch = chain_engine.shared_steps.claim_status_mismatch(
+            snapshot, saved_state, number, FLOW.get("end_states", {})
+        )
+        if mismatch:
+            lines.append(mismatch)
+    return lines
+
+
 def cmd_status(_a):
-    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines():
+    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines() + claim_status_mismatch_lines():
         print(line)
     for p in pr_state_files():
         s = json.loads(p.read_text())

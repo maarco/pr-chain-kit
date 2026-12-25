@@ -388,6 +388,35 @@ class SharedIntakeTest(unittest.TestCase):
         self.bodies[1] = "Repro: run `cmd`"
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
 
+    def test_incomplete_bug_is_marked_once_and_mark_clears_when_repro_is_added(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "It fails sometimes."
+
+        for _ in range(3):
+            self.assertIsNone(shared_steps._choose(self.ctx))
+
+        self.assertEqual(set(self.issues[0]["labels"]), {"ready", "bug", "status/needs-repro"})
+        self.assertEqual(sum("--add-label" in call for call in self.label_updates), 1)
+
+        self.bodies[1] = "### Steps to reproduce or root cause\nThe file is missing."
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertNotIn("status/needs-repro", self.issues[0]["labels"])
+        self.assertEqual(sum("--remove-label" in call for call in self.label_updates), 1)
+
+    def test_bug_with_root_cause_is_picked_without_a_skip_mark(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "## Root cause\nThe cache key is stale."
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertEqual(self.label_updates, [])
+
+    def test_bug_issue_template_requests_repro_steps_or_cause_under_a_recognized_heading(self):
+        template = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
+        self.assertIn("label: Steps to reproduce or root cause", template.read_text())
+        self.assertIsNotNone(shared_steps._REPRO.search("### Steps to reproduce or root cause\nA root cause."))
+
     def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
         self.add_issue(1, "ready")
         self.bodies[1] = "Add concurrency tests."
