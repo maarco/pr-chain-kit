@@ -37,6 +37,11 @@ function isReady(textValue) {
 
 assert.equal(isReady("Loading folders…"), false, "a visible loading message must block capture");
 assert.equal(isReady("Loading… 42%"), false, "loading progress text must block capture");
+assert.equal(
+  isReady("Loading your workspace while we check repository permissions, project settings, saved preferences, branch metadata, and current session state before opening the dashboard"),
+  false,
+  "long loading copy without an ellipsis must block capture",
+);
 assert.equal(isReady("Lade Daten…"), false, "an unrecognized language loading message must block capture");
 assert.equal(
   isReady("Loading your workspace while we check repository permissions, project settings, saved preferences, branch metadata, and current session state before opening the dashboard…"),
