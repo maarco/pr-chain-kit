@@ -8,7 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_issue_547_shared_retries as retry
+import test_issue_547_shared_retries as retry  # noqa: E402
 
 PAUSED_UNTIL = 1_900_000_000
 

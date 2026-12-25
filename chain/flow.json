@@ -57,8 +57,8 @@
    "what": "rest back-off doubles 1, 2, 4 hours up to this many"
   },
   "model_limit_pause_minutes": {
-   "value": 60,
-   "what": "minutes no stage starts with a model command that is out of usage, when its message names no time"
+   "value": 10,
+   "what": "minutes between one-word checks after a model command is out of usage"
   },
   "head_min_age_minutes": {
    "value": 5,

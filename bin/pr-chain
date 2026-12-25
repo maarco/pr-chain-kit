@@ -1920,7 +1920,6 @@ class AgentStopped(BaseException):
 
 ModelLimit = chain_engine.ModelLimit  # the account behind a model command is out of usage; the engine ends the run MODEL-LIMIT
 MODEL_LIMITS = WORK / "model-limits.json"  # {command: {"until": epoch seconds, "since": epoch seconds}}; status and pick read it
-LIMIT_TIME = re.compile(r"try again at ([A-Za-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}:\d{2}) ?([AP]M)", re.I)
 LIMIT_TAIL = 2000  # characters at the end of an agent's output that may hold its last message
 
 
@@ -1945,7 +1944,7 @@ def model_limits():
 def model_limit_until(name):
     """Epoch seconds until which no agent starts with this command, or 0 when it is not paused."""
     row = model_limits().get(name)
-    until = row.get("until") if isinstance(row, dict) else None
+    until = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
     return until if type(until) in (int, float) and until > limit_now() else 0
 
 
@@ -1954,9 +1953,18 @@ def limit_clock(until):
 
 
 def model_limit_lines():
-    """One line per paused command, for `pr-chain status`."""
-    return [f"model command {name} is out of usage: no stage starts with it until {limit_clock(until)}"
-            for name in sorted(model_limits()) if (until := model_limit_until(name))]
+    """One line per paused command, including its start and the next health check."""
+    lines = []
+    for name, row in sorted(model_limits().items()):
+        if not isinstance(row, dict):
+            continue
+        next_check = row.get("next_check", row.get("until"))
+        since = row.get("since")
+        if type(next_check) not in (int, float) or next_check <= 0:
+            continue
+        since_text = limit_clock(since) if type(since) in (int, float) and since > 0 else "unknown"
+        lines.append(f"model command {name} is out of usage since {since_text}; next check {limit_clock(next_check)}")
+    return lines
 
 
 def _limit_message(outdir):
@@ -1967,32 +1975,60 @@ def _limit_message(outdir):
     return next((tail for tail in tails if QUOTA_ERROR.search(tail)), "")
 
 
-def model_limit_stop(model, role, pr, outdir=None):
-    """Raise ModelLimit while the command is paused. With outdir, a dead agent's usage-limit message starts the pause
-    first: until the time the message names, else for limits.model_limit_pause_minutes. The message is never copied
-    (it is agent output); the reason names only the command and the time."""
+def model_limit_probe(model, role, cwd, pr):
+    """Ask the command for one word in a disposable stage folder; only a clean exit releases its pause."""
+    probe_root = WORK / "model-limit-checks"
+    probe_root.mkdir(parents=True, exist_ok=True)
+    outdir = Path(tempfile.mkdtemp(prefix="check-", dir=probe_root))
+    check_brief = outdir / "brief.md"
+    check_brief.write_text("Reply with exactly one word: READY. Do not use tools or change files.\n")
+    home = None
+    try:
+        profile = config.profile_for_stage(role)
+        home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
+        result = _run_agent(role, model, check_brief, cwd, outdir, pr, home, profile)
+        return isinstance(result, dict) and result.get("rc") == 0
+    except Exception as exc:  # noqa: BLE001 -- every failed health check keeps the command paused
+        log(f"#{pr} {role} model check failed: {type(exc).__name__}")
+        return False
+    finally:
+        if home is not None:
+            config.remove_stage_home(home)
+        shutil.rmtree(outdir, ignore_errors=True)
+
+
+def model_limit_stop(model, role, pr, outdir=None, *, cwd=None):
+    """Raise ModelLimit after quota output, or while its command's next health check is still pending."""
     name, now = model_key(model), limit_now()
     if outdir is not None:
         message = _limit_message(outdir)
         if not message:
             return
-        named = LIMIT_TIME.search(message)
-        try:
-            until = time.mktime(time.strptime(" ".join(named.groups()[:4]) + named.group(5).upper(), "%b %d %Y %I:%M%p")) if named else 0
-        except (ValueError, OverflowError):
-            until = 0
-        if until <= now:
-            until = now + LIM["model_limit_pause_minutes"] * 60
+        until = now + LIM["model_limit_pause_minutes"] * 60
         rows = model_limits()  # ponytail: read-change-write without a lock; two workers that hit the limit together write the same pause
-        rows[name] = {"until": until, "since": now}
+        rows[name] = {"until": until, "next_check": until, "since": now}
         MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
         write_json_atomic(MODEL_LIMITS, rows, indent=1)
-        log(f"#{pr} {role}: model command {name} is out of usage; no stage starts with it until {limit_clock(until)}")
+        log(f"#{pr} {role}: model command {name} is out of usage; next check at {limit_clock(until)}")
     else:
-        until = model_limit_until(name)
-        if not until:
+        rows = model_limits()
+        row = rows.get(name)
+        next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
+        if type(next_check) not in (int, float) or next_check <= 0:
             return
-        log(f"#{pr} {role} not started: model command {name} is out of usage until {limit_clock(until)}")
+        if next_check > now:
+            until = next_check
+            log(f"#{pr} {role} not started: model command {name} is out of usage until its check at {limit_clock(until)}")
+        elif model_limit_probe(model, role, cwd, pr):
+            rows.pop(name, None)
+            write_json_atomic(MODEL_LIMITS, rows, indent=1)
+            log(f"#{pr} {role}: model command {name} answered its check; pause cleared")
+            return
+        else:
+            until = now + LIM["model_limit_pause_minutes"] * 60
+            row.update(until=until, next_check=until, since=row.get("since", now))
+            write_json_atomic(MODEL_LIMITS, rows, indent=1)
+            log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
     if str(pr).isdigit():
         set_state(pr, limit_model=name)
     stop = ModelLimit(f"model command {name} is out of usage; the chain tries it again at {limit_clock(until)}")
@@ -2009,7 +2045,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
     if why:
         raise AgentRunLimit(why)
     if not DRY:
-        model_limit_stop(model, role, pr)
+        model_limit_stop(model, role, pr, cwd=cwd)
     profile = config.profile_for_stage(role)
 
     def one_attempt(selected, check_cap=False):

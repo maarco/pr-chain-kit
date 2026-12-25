@@ -2,8 +2,8 @@
 
 A `cmd:` model with no fallback ended every agent in two seconds with the account's usage-limit message. Each dead
 agent counted as a stage with no verdict, so every pull request lost its retries and ended with chain/needs-person.
-The run must end MODEL-LIMIT, no other pull request may start an agent with that command before the named time, and
-another command keeps running."""
+The run must end MODEL-LIMIT, no other pull request may start an agent with that command before its next one-word check,
+and another command keeps running."""
 import fixture_config  # noqa: E402,I001
 import atexit
 import importlib.machinery
@@ -54,7 +54,7 @@ calls = []
 dead = {"solo": WITH_TIME, "notime": NO_TIME}
 
 
-def fake_attempt(role, model, brief, cwd, outdir, pr, _home):
+def fake_attempt(role, model, brief, cwd, outdir, pr, _home, _profile=None):
     name = getattr(model, "name", "")
     calls.append((name, pr))
     outdir.mkdir(parents=True, exist_ok=True)
@@ -83,12 +83,12 @@ def limited(name, pr, role="review"):
 why = limited("solo", 17)
 assert calls == [("solo", 17)], calls
 assert "solo" in why and "out of usage" in why, why
-assert pc.model_limit_until("solo") == NAMED, (pc.model_limit_until("solo"), NAMED)
+assert pc.model_limit_until("solo") == START + pc.LIM["model_limit_pause_minutes"] * 60
 assert any("solo" in line and "out of usage" in line for line in logs), logs
 state = json.loads(pc.state_path(17).read_text())
 assert state.get("limit_model") == "solo" and not state.get("retries"), state
 
-# 2. No stage of any pull request starts an agent with that command before the named time.
+# 2. No stage of any pull request starts an agent with that command before its next check.
 for role in ("fix", "ui", "build", pc.ESCALATE_ROLE):
     limited("solo", 18, role)
 assert calls == [("solo", 17)], calls
@@ -104,13 +104,13 @@ view = dict(number=17, headRefOid=head, author={"login": "owner"})
 held = pc.owner_reason(view, "")
 assert held and "solo" in held and "out of usage" in held, held
 
-# 5. After the named time the pull request is free again and the command starts agents again, with no person.
-clock[0] = NAMED + 1
+# 5. Once the command answers its next check, the pull request is free again and the stage starts, with no person.
+clock[0] = START + pc.LIM["model_limit_pause_minutes"] * 60
 dead.pop("solo")
 free = pc.owner_reason(view, "")
 assert not free or ("out of usage" not in free and "already ended" not in free), free
 assert start("solo", 17)["rc"] == 0
-assert calls[-1] == ("solo", 17), calls
+assert calls[-2:] == [("solo", 17), ("solo", 17)], calls  # one-word check, then the real stage
 
 # 6. A message that names no time pauses for the setting, not for a number in the code.
 limited("notime", 19)

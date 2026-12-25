@@ -1251,6 +1251,7 @@ def state(pick_pr=None):
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
+    out["model_limits"] = model_limit_rows()
     out["threads"] = read_threads()
     out["processes"] = processes
     out["loop_command"] = loop_command
@@ -1542,7 +1543,7 @@ function paintState(s){window.lastS=s;
  $('process-list').innerHTML='<div class="process-row"><b>Loop</b><code>'+esc(s.loop_command||(s.loop_on?'Running':'Stopped'))+'</code></div>'+((s.processes||[]).map(cmd=>'<div class="process-row"><b>Chain</b><code>'+esc(cmd)+'</code></div>').join('')||'<div class="process-row"><b>Chain</b><code>Idle</code></div>');
  if(s.build&&s.build!==BUILD){try{if(sessionStorage.getItem('rl')!==s.build){sessionStorage.setItem('rl',s.build);location.reload();return}}catch(e){}}
  const c=s.current;if((c?c.pr:0)!==curPr){curPr=c?c.pr:0;paintPrs()}
- $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="board-action startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':(s.processes||[]).length?'checking':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?`<span><b class="warn">stop requested</b>${s.loop_on?' <button class="board-action startloop" onclick="startLoop(this)" title="Clears the STOP file so the running loop can continue.">Resume Loop</button>':''}</span>`:''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}<span>${s.now}</span>`;
+ $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="board-action startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':(s.processes||[]).length?'checking':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?`<span><b class="warn">stop requested</b>${s.loop_on?' <button class="board-action startloop" onclick="startLoop(this)" title="Clears the STOP file so the running loop can continue.">Resume Loop</button>':''}</span>`:''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}${(s.model_limits||[]).map(m=>`<span class="warn">Model command ${esc(m.command)} out of usage since ${esc(m.since)}; next check ${esc(m.next_check)}</span>`).join('')}<span>${s.now}</span>`;
  $('cur').className='pr'+(c?'':' idle');
  $('cur').hidden=!c&&s.chain_on;
  $('cur').innerHTML=c?`<span class="num"><a href="/prs#${c.pr}">#${c.pr}</a></span><span class="title">${esc(c.title.replace(/^#?\d+:\s*/,''))}</span><span class="facts">head ${esc(c.head)} · started ${esc(c.started)} · ${c.ui?'UI PR, stops for your review':'no UI, merges after Audit and CI'} · <span title="${esc((c.tok_runs||[]).map(r=>r.ts+' '+r.role+' '+r.model+' '+(r.tok==null?'no count':tk(r.tok)+us(r.usd))).join('\n'))}">${tk(c.tok)} tokens so far${us(c.usd)}</span></span>`:`<span class="title">No PR running</span>`;
@@ -1850,6 +1851,28 @@ def chain_state(n):
         return json.loads((WORK / "prs" / str(n) / "STATE.json").read_text())
     except Exception:
         return None
+
+
+def model_limit_rows():
+    try:
+        rows = json.loads((WORK / "model-limits.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rows, dict):
+        return []
+    out = []
+    for command, row in sorted(rows.items()):
+        if not isinstance(command, str) or not isinstance(row, dict):
+            continue
+        since, next_check = row.get("since"), row.get("next_check", row.get("until"))
+        if type(since) not in (int, float) or type(next_check) not in (int, float):
+            continue
+        out.append({
+            "command": command,
+            "since": time.strftime("%Y-%m-%d %H:%M", time.localtime(since)),
+            "next_check": time.strftime("%Y-%m-%d %H:%M", time.localtime(next_check)),
+        })
+    return out
 
 
 _gh_clients = {}

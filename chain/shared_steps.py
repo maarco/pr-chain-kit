@@ -3583,6 +3583,9 @@ def shared_scout(ctx, args):
         ctx.shared.scout_result = ctx.pc.scout(scout_args)
         return "finished"
     except Exception as exc:  # noqa: BLE001 -- GitHub scout transport failures map to this explicit error outcome
+        model_limit = getattr(ctx.pc, "ModelLimit", None)
+        if isinstance(model_limit, type) and isinstance(exc, model_limit):
+            raise
         ctx.why = f"shared scout failed safely: {str(exc)[:160]}"
         return "error"
 
