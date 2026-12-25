@@ -15,13 +15,14 @@ FOLD_BUDGET_NOT_RUN = "not run: fold time budget used up"
 # own timeout, stopped that rerun.
 FOLD_BUDGET_CUT = "cut short by the fold time budget"
 FIXER_DID_NOT_RUN = "fixer did not run:"
+FIX_PUSHED = "the last fix is pushed and not reviewed yet"
 
 
 def init(ctx):
     ctx.prev, ctx.info, ctx.st0, ctx.ui, ctx.first_head, ctx.rested = {}, None, {}, False, None, 0
     ctx.dep, ctx.summary_vp = None, None
     ctx.head = ctx.vp = ctx.verdict = ctx.fixed_in = ctx.prev_key = ctx.red_bad = ctx.carry_old = None
-    ctx.src, ctx.extra, ctx.class_note = "", "", ""
+    ctx.src, ctx.extra, ctx.class_note, ctx.last_fix = "", "", "", "the last fixer pushed nothing"
     ctx.carried = ctx.covered = ctx.need_ui = False
     ctx.ui_vp = ctx.audited = ctx.uv = ctx.uvp = ctx.uhead = ctx.ui_tag = None
     ctx.reviewer = ctx.shot_head = ctx.cur = ctx.how = ctx.gp = None
@@ -257,7 +258,10 @@ def seed(ctx, args):
 
 def fold_main(ctx, args):
     pc, pr, rnd = ctx.pc, ctx.pr, _rnd(ctx)
-    folded = pc.fold_or_red(pr)
+    if args.get("force") or args.get("fresh"):
+        folded = pc.fold_or_red(pr, force=bool(args.get("force")), fresh=bool(args.get("fresh")))
+    else:
+        folded = pc.fold_or_red(pr)
     if isinstance(folded, pc.FoldResource):
         ctx.why = ("merge checks stopped by host filesystem exhaustion; free space or quota and retry: "
                    + str(folded)[-250:])
@@ -310,6 +314,7 @@ def fold_main(ctx, args):
         return "dry" if _verdict(ctx) else "tests_red"
     if folded is None:  # conflict: the fixer resolves it
         ctx.vp = pc.WORK / "prs" / str(pr) / f"r{rnd}-conflict.md"
+        ctx.vp.parent.mkdir(parents=True, exist_ok=True)
         base_ref = pc.base_remote_ref()
         ctx.vp.write_text(f"FAIL\nhead (conflict)\nFindings:\n- P1 merge-conflict:0 - the branch conflicts with {pc.CFG.branch} - "
                           f"`git merge {base_ref}` stops with conflicts; resolve them, keep both sides' intent\n")
@@ -318,10 +323,28 @@ def fold_main(ctx, args):
     return "clean"
 
 
+def _fold_red_ci_main(ctx):
+    """Fold the latest base in before a red result reaches a fixer, then pin that check to the new head."""
+    pc = ctx.pc
+    for attempt in range(pc.DRIFT_TRIES):
+        result = fold_main(ctx, {"force": True, "fresh": True})
+        if result != "clean":
+            return result
+        info = pc.pr_info(ctx.pr, fresh=True)
+        head, main = pc.branch_head(info), pc.fetch(info)
+        if pc.contains_main(head, main):
+            ctx.head, ctx.ci_main_sha = head, main
+            return "clean"
+        pc.log(f"#{ctx.pr} main moved during red-CI fold (try {attempt + 1} of {pc.DRIFT_TRIES})")
+    ctx.why = f"main moved {pc.DRIFT_TRIES} times before the red CI check could reach a fixer"
+    return "behind"
+
+
 def ci_red(ctx, args):
     pc = ctx.pc
     ctx.foreign_ci = []
-    bad = pc.ci_red(ctx.pr, _head(ctx))
+    red_head = _head(ctx)
+    bad = pc.ci_red(ctx.pr, red_head)
     required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
     dod_hold = getattr(pc, "unfixable_dod_checks", None)
     if bad and callable(dod_hold) and (hold := dod_hold(bad, getattr(ctx, "info", {}), getattr(ctx, "dep", None))):
@@ -329,18 +352,53 @@ def ci_red(ctx, args):
         ctx.why = hold
         pc.ledger(pr=ctx.pr, stage="gates-hold", head=ctx.head, why=hold[:160])
         return "unfixable_gate"
+    if required_bad and not pc.DRY:
+        folded = _fold_red_ci_main(ctx)
+        if folded in ("tests_red", "conflict"):
+            return "red"
+        if folded != "clean":
+            return folded
+        if ctx.head != red_head:
+            bad = pc.ci_red(ctx.pr, ctx.head)
+            required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
+            if bad and callable(dod_hold) and (hold := dod_hold(bad, getattr(ctx, "info", {}), getattr(ctx, "dep", None))):
+                ctx.why = hold
+                pc.ledger(pr=ctx.pr, stage="gates-hold", head=ctx.head, why=hold[:160])
+                return "unfixable_gate"
+            if not required_bad:
+                return "not_red"
+    elif required_bad:
+        ctx.head = red_head
     if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):
-        ctx.head = _head(ctx)
-        if pc.foreign_ci_hold(ctx.pr, ctx.head, required_bad, foreign):
-            ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
-            pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
-            return "platform_hold"
-        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, required_bad, foreign), "review replaced by red CI"
-        ctx.red_bad, ctx.foreign_ci = required_bad, foreign
-        return "dry" if _verdict(ctx) else "red"
-    if required_bad and not pc.main_flake_rerun(ctx.pr, _head(ctx), required_bad):  # a test main also fails is rerun once instead
-        ctx.head = _head(ctx)
-        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(ctx.pr, _rnd(ctx), ctx.head, required_bad), "review replaced by red CI"
+        lost_runner_checks = getattr(pc, "lost_runner_ci_failures", None)
+        lost_runner = lost_runner_checks(required_bad) if callable(lost_runner_checks) else []
+        if lost_runner:
+            rerun_why = "required CI rerun: self-hosted runner lost communication with the server: " + ", ".join(lost_runner)
+            pc.ci_rerun(ctx.pr, ctx.head, required_bad, why=rerun_why)
+            bad = pc.ci_red(ctx.pr, ctx.head)
+            required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
+            if not required_bad:
+                return "not_red"
+            foreign = pc.foreign_platform_ci_failures(required_bad)
+            if foreign and (lost_runner := lost_runner_checks(required_bad)):
+                ctx.why = ("required CI is still red after the self-hosted runner lost communication with the server: "
+                           + ", ".join(lost_runner))
+                pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign, why=ctx.why)
+                return "platform_hold"
+        if required_bad and foreign:
+            if pc.foreign_ci_hold(ctx.pr, ctx.head, required_bad, foreign):
+                ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
+                pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
+                return "platform_hold"
+            ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
+                ctx.pr, _rnd(ctx), ctx.head, required_bad, foreign, main=getattr(ctx, "ci_main_sha", None)
+            ), "review replaced by red CI"
+            ctx.red_bad, ctx.foreign_ci = required_bad, foreign
+            return "dry" if _verdict(ctx) else "red"
+    if required_bad and not pc.main_flake_rerun(ctx.pr, ctx.head, required_bad):  # a test main also fails is rerun once instead
+        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
+            ctx.pr, _rnd(ctx), ctx.head, required_bad, main=getattr(ctx, "ci_main_sha", None)
+        ), "review replaced by red CI"
         ctx.red_bad = required_bad
         return "dry" if _verdict(ctx) else "red"
     return "not_red"
@@ -383,7 +441,7 @@ def ci_pending_review(ctx, args):
     if not pending:
         return "settled"
     ctx.head = h = h or _head(ctx)  # Pin the checkpoint to the head reported to the CI check.
-    pc.set_state(ctx.pr, ci_wait="review", ci_wait_long=False, head=h, ci_wait_at={h: (ctx.st0.get("ci_wait_at") or {}).get(h) or pc.time.time()},
+    pc.set_state(ctx.pr, ci_wait="review", ci_settled=False, ci_wait_long=False, head=h, ci_wait_at={h: (ctx.st0.get("ci_wait_at") or {}).get(h) or pc.time.time()},
                  ci_wait_round=_rnd(ctx), ci_wait_key=ctx.prev_key)  # the next run goes on from this round
     ctx.why = ("required CI status is unreadable; resume retries the read" if unreadable
                else "required checks still running; the review starts once none is pending")
@@ -429,11 +487,22 @@ def carry_review(ctx, args):
     return "yes"
 
 
+def _blocked_fix(ctx):
+    """What a fixer could not solve when it pushed the rest as the current head (#824); "" for any other head."""
+    path = ctx.pc.state_path(ctx.pr)
+    saved = (json.loads(path.read_text()) if path.exists() else {}).get("fix_blocked") or {}
+    if not saved or saved["head"] != _head(ctx):
+        return ""
+    return ("The fixer that pushed this head solved a part of the earlier findings and gave the evidence below for the rest. "
+            "Weigh it with rule 5's Follow-up test; a finding that still fits FAIL stays FAIL:\n" + saved["evidence"])
+
+
 def agent_review(ctx, args):
     pc, rnd = ctx.pc, _rnd(ctx)
     model = _model(ctx, args)
     ctx.verdict, ctx.vp, ctx.head = pc.review(ctx.pr, rnd, "review", model, not ctx.a.no_post,
-                                              extra=(ctx.class_note + "\n\n" + ctx.extra).strip(), fix_too=True)
+                                              extra="\n\n".join(filter(None, (ctx.class_note, ctx.extra, _blocked_fix(ctx)))),
+                                              fix_too=True)
     ctx.src = f"{model} review"
     ctx.fixed_in = pc.WORK / "prs" / str(ctx.pr) / f"r{rnd}-review"  # the reviewer fixed its own FAIL there (review-fix)
     ctx.covered = False  # a full review ran: its PASS gets the normal audit
@@ -480,7 +549,24 @@ def ui_needed(ctx, args):
 
 def agent_ui_review(ctx, args):
     pc = ctx.pc  # a vision model runs ui-slop-review on screenshots and assumes the UI is wrong
-    ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a)
+    dispute = (getattr(ctx, "st0", None) or {}).get("ui_dispute")
+    retry_disputed = isinstance(dispute, dict) and dispute.get("head") == ctx.head
+    blocked = _blocked_fix(ctx)
+    if retry_disputed:
+        extra = str(dispute.get("evidence") or "")
+        if blocked:
+            extra = "\n\n".join(filter(None, (extra, blocked)))
+        ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(
+            ctx.pr, ctx.ui_tag, ctx.head, ctx.a, extra=extra)
+        if ctx.uv in ("PASS", "FAIL"):
+            pc.set_state(ctx.pr, ui_dispute="")
+    else:
+        if dispute:
+            pc.set_state(ctx.pr, ui_dispute="")
+        if blocked:
+            ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a, extra=blocked)
+        else:
+            ctx.uv, ctx.uvp, ctx.uhead = pc.ui_review(ctx.pr, ctx.ui_tag, ctx.head, ctx.a)
     pc.log(f"#{ctx.pr} UI review ({ctx.a.ui_model}): {ctx.uv} at {ctx.uhead[:8] if ctx.uhead else '?'}")
     pc.ledger(pr=ctx.pr, stage="ui-review", n=ctx.ui_tag, verdict=ctx.uv, head=ctx.uhead, model=ctx.a.ui_model)
     if ctx.uv in ("PASS", "FAIL"):
@@ -502,8 +588,12 @@ def agent_ui_fix(ctx, args):
         return "machine_failure"
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.uhead or ctx.head, note)
-    if new_head is None or new_head == "DISPUTE":
-        ctx.why = "UI fixer " + ("disputed the UI findings; see " + str(ctx.uvp) if new_head else "produced nothing usable: " + note)
+    if new_head == "DISPUTE":
+        pc.set_state(pr, ui_dispute={"head": ctx.uhead or ctx.head, "evidence": str(note or "")})
+        ctx.why = "UI fixer disputed the UI findings; see " + str(ctx.uvp)
+        return "nothing"
+    if new_head is None:
+        ctx.why = "UI fixer produced nothing usable: " + note
         return "nothing"
     ctx.head, ctx.ui_tag = new_head, tag
     pc.set_state(pr, head=new_head, last_verdict="UI-FIXED")
@@ -560,6 +650,7 @@ def agent_fix(ctx, args):
     else:
         new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
     pc.log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
+    ctx.last_fix = "the last fixer pushed nothing" if new_head in (None, "DISPUTE", "FETCH-FAILED", ctx.head) else FIX_PUSHED
     if new_head == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, note)
     if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
@@ -595,10 +686,10 @@ def agent_fix(ctx, args):
         ctx.why = f"PR-metadata-only findings cannot be fixed by a credential-less fixer: {note}"
         return "blocked_metadata"
     if new_head is None and (note or "").startswith("fixer said BLOCKED") and not ctx.src.startswith("review replaced"):
-        # The fixer says a model's finding cannot be fixed here (#1012). The next reviewer weighs that evidence under review.md rule 5.
+        # The fixer says a model's finding cannot be fixed here (#1012). The next reviewer weighs that evidence under the Follow-up rule in review.md.
         rep = (ctx.fixed_in or pc.WORK / "prs" / str(pr) / f"r{rnd}-fix") / "fix-report.md"
         ctx.extra = ("A previous fixer could not fix the earlier findings at this same head and gave the evidence below. "
-                     "Weigh it with rule 5's Follow-up test; a finding that still fits FAIL stays FAIL:\n"
+                     "Weigh it with the brief's Follow-up rule; a finding that still fits FAIL stays FAIL:\n"
                      + (rep.read_text()[-3000:] if rep.exists() else note))
         return "evidence"
     if new_head is None:
