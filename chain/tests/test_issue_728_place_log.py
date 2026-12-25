@@ -55,12 +55,16 @@ class Case(unittest.TestCase):
 
 
 class RetryPassTests(Case):
-    def resume(self, *, count=1, slot=True, stop=False, excluded=None):
+    def resume(self, *, count=1, slot=True, stop=False, excluded=None, shared_candidates=True):
         pc = load_pc_module()
         for number in (12, 13, 14):
             path = self.work / "prs" / str(number) / "STATE.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('{"status": "WAITING-CI"}')
+        remote_candidates = (
+            [(number, {"status": "WAITING-CI"}) for number in (12, 13, 14)]
+            if shared_candidates and excluded is None else []
+        )
         if stop:
             (self.work / "STOP").write_text("")
         shared = pc.chain_engine.shared_steps
@@ -71,7 +75,7 @@ class RetryPassTests(Case):
                 patch.object(pc, "resume_worker_limit", return_value=1), \
                 patch.object(pc, "acquire_resume_worker_slot",
                              side_effect=lambda _: NS(close=lambda: None) if slot else None), \
-                patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]), \
+                patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=remote_candidates), \
                 patch.object(pc.chain_engine, "run", return_value="IDLE"):
             pc.shared_resume_all(types.SimpleNamespace(count=count, land=False))
 
@@ -104,6 +108,10 @@ class RetryPassTests(Case):
     def test_f_an_excluded_save_without_a_waiting_claim_is_not_logged(self):
         self.resume(count=None, excluded="held by a person")
         self.assertEqual(self.lines(), [])
+
+    def test_f_stale_local_waiter_without_shared_claim_is_not_logged(self):
+        self.resume(shared_candidates=False)
+        self.assertFalse(any("PR #13 | not tried by the retry pass" in line for line in self.lines()))
 
     def test_f_zero_count_does_not_query_github_or_remote_git(self):
         pc = load_pc_module()
