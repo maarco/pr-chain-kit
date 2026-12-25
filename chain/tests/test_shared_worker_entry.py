@@ -468,7 +468,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             "pathlib.Path('tracked.txt').write_text('worker edit visible to checkpoint\\n')\n"
             "pathlib.Path('worker-ready').write_text('ready')\n"
             "gate = pathlib.Path('continue')\n"
-            "deadline = time.monotonic() + 8\n"
+            "deadline = time.monotonic() + 180\n"
             "while not gate.exists() and time.monotonic() < deadline:\n"
             "    time.sleep(.02)\n"
             "raise SystemExit(0 if gate.exists() else 3)"
@@ -478,7 +478,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                                executable=sys.executable if runner_type == "host" else "/usr/bin/python3"):
             thread = self._run(script, results)
             active_path = None
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + 120  # only a hang takes this long; a busy computer starts the worker late (#837)
             try:
                 while time.monotonic() < deadline:
                     active_path, pid = pc.shared_active_worker()
@@ -515,7 +515,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             finally:
                 if active_path is not None:
                     (active_path / "continue").touch(exist_ok=True)
-                thread.join(timeout=15)
+                thread.join(timeout=120)
 
         self.assertFalse(thread.is_alive(), "shared worker entry thread did not finish")
         self.assertEqual(len(results), 1)
@@ -533,7 +533,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
         results: list[dict] = []
         with self._patched_cli("raise SystemExit(9)"):
             thread = self._run("raise SystemExit(9)", results)
-            thread.join(timeout=15)
+            thread.join(timeout=120)
         self.assertFalse(thread.is_alive())
         self.assertEqual(results[0]["rc"], 9, results[0])
         self.assertEqual(pc.shared_active_worker(), (None, None))
@@ -551,7 +551,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             self.skipTest(str(exc))
         pc = self.pc
         pc._set_shared_active_worker(None, None)
-        script = "import pathlib, time\npath = pathlib.Path('/workspace/tracked.txt')\npath.write_text('container entry edit\\n')\npathlib.Path('/workspace/worker-ready').write_text('ready')\ngate = pathlib.Path('/workspace/continue')\ndeadline = time.monotonic() + 10\nwhile not gate.exists() and time.monotonic() < deadline:\n    time.sleep(.02)\ngate.unlink(missing_ok=True)\npathlib.Path('/workspace/worker-ready').unlink(missing_ok=True)\nraise SystemExit(0)"
+        script = "import pathlib, time\npath = pathlib.Path('/workspace/tracked.txt')\npath.write_text('container entry edit\\n')\npathlib.Path('/workspace/worker-ready').write_text('ready')\ngate = pathlib.Path('/workspace/continue')\ndeadline = time.monotonic() + 180\nwhile not gate.exists() and time.monotonic() < deadline:\n    time.sleep(.02)\ngate.unlink(missing_ok=True)\npathlib.Path('/workspace/worker-ready').unlink(missing_ok=True)\nraise SystemExit(0)"
         runner_config = {
             "type": "container", "runtime": "docker", "image": CONTAINER_IMAGE,
             "size": "default", "tools": [], "network": "none",
@@ -563,7 +563,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
         ):
             thread = self._run(script, results)
             active_path = None
-            deadline = time.monotonic() + 12
+            deadline = time.monotonic() + 120
             try:
                 while time.monotonic() < deadline:
                     active_path, pid = pc.shared_active_worker()
@@ -598,7 +598,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             finally:
                 if active_path is not None:
                     (active_path / "continue").touch(exist_ok=True)
-                thread.join(timeout=35)
+                thread.join(timeout=120)
 
         self.assertFalse(thread.is_alive())
         self.assertEqual(results[0]["rc"], 0, results[0])

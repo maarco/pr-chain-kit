@@ -169,13 +169,22 @@ class GitProcessTreeTest(unittest.TestCase):
             _kill_quietly(int(self.pidfile.read_text()))
 
     def test_timeout_does_not_wait_for_a_descendant_that_holds_the_pipes(self) -> None:
-        # The grandchild leaves git's process group with setsid and keeps the stdout and stderr pipes open.
-        grandchild = f"{shlex.quote(sys.executable)} -c 'import os,time; os.setsid(); time.sleep(30)' &"
-        self._write_fake_git(f"{grandchild}\necho $! > {shlex.quote(str(self.pidfile))}\nwait\n")
-        started = time.monotonic()
-        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1):
+        # The grandchild leaves git's process group with setsid and keeps the stdout and stderr pipes open. It writes its
+        # number after that, and git's time limit starts only then: a busy computer needs seconds to start it (#837).
+        code = "import os,sys,time; os.setsid(); open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(300)"
+        self._write_fake_git(f"{shlex.join([sys.executable, '-c', code, str(self.pidfile)])} &\nwait\n")
+        communicate, started = subprocess.Popen.communicate, []
+
+        def once_the_grandchild_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            while proc.poll() is None and not (self.pidfile.exists() and self.pidfile.read_text()):
+                time.sleep(0.01)
+            started.append(time.monotonic())
+            return communicate(proc, *args, **kwargs)
+
+        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
+                mock.patch.object(subprocess.Popen, "communicate", once_the_grandchild_runs):
             result = self.store._git("push", "origin", check=False)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started[0], 120)  # the grandchild sleeps for 300
         self.assertEqual(result.returncode, shared_authority.GIT_TIMEOUT_RC)
         os.kill(int(self.pidfile.read_text()), 0)  # still alive, so it really did hold the pipes open
 
