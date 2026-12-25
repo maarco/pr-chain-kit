@@ -132,6 +132,25 @@ class BlockedFixerCommits(unittest.TestCase):
         later = self.commit("app.py", "one = 5\n", "someone else's push")
         self.assertEqual(self.review_extra(later), "")
 
+    def test_round_cap_does_not_claim_a_push_before_a_fixer_runs(self):
+        import chain_engine
+
+        ctx = SimpleNamespace(pc=SimpleNamespace(LIM={"max_steps": 2}), pr=PR, limits={},
+                              counts=defaultdict(int), a=SimpleNamespace(max_rounds=0))
+        chain_steps.init(ctx)
+        original_finish = chain_engine._finish
+        chain_engine._finish = lambda current, _status, _end: current.why
+        try:
+            why = chain_engine._run_nodes(
+                ctx, None, "round",
+                {"round": {"count": "rounds", "limit": "max_rounds", "on_limit": "RESTING",
+                            "why": "round cap: the last fix is pushed and not reviewed yet"}},
+                {"RESTING": {}}, None,
+            )
+        finally:
+            chain_engine._finish = original_finish
+        self.assertNotIn("the last fix is pushed", why)
+
 
 if __name__ == "__main__":
     unittest.main()
