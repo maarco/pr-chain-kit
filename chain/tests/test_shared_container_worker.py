@@ -401,15 +401,16 @@ class SharedContainerWorkerTest(unittest.TestCase):
     def test_controller_death_stops_and_removes_container(self) -> None:
         ready = self.root / "controller-ready.json"
         controller_script = "\n".join((
-            "import json, os, sys, time",
+            "import sys",
             f"sys.path.insert(0, {str(ROOT)!r})",
+            "from chain.atomic import write_json_atomic",
             "from chain.shared_worker import isolated_command, start_container_worker",
             f"workspace = {str(self.workspace)!r}",
             "sandbox = isolated_command(['/usr/local/bin/python3', '-c',",
             "  'import pathlib,time; pathlib.Path(\"/workspace/controller-ready\").write_text(\"ready\"); time.sleep(90)'],",
             "  workspace, {}, cwd=workspace, workspace_writable=True, backend='container')",
             "worker = start_container_worker(sandbox, runtime='docker', image=" + repr(IMAGE) + ", network='none', timeout=120)",
-            f"pathlib = __import__('pathlib').Path; pathlib({str(ready)!r}).write_text(json.dumps({{'name':worker.container_name,'pid':worker.pid,'workspace':str(sandbox.workspace_root)}}))",
+            f"write_json_atomic({str(ready)!r}, {{'name':worker.container_name,'pid':worker.pid,'workspace':str(sandbox.workspace_root)}})",
             "worker.wait()",
         ))
         controller = subprocess.Popen(

@@ -99,7 +99,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    one merge-only addendum (~3 minutes) covers the new head. No earlier PASS: the full review runs.
 1. Fold the base branch in if the branch is behind (ordinary merge, no model). Then one look at CI: a red
    required check sends the failing log lines to the fixer and no reviewer runs on that head. Red checks outside
-   `[ci] checks` do not trigger a fixer or a rerun. If all red required
+   `[ci] checks` do not trigger a fixer or a rerun. Before a red required check reaches a fixer, the chain
+   folds in newer base commits and checks the resulting head again; the finding names the base commit included
+   in that checked head. If all red required
    checks are confined to a platform the chain host does not run, a readable test failure and traceback go
    to a fixer with the log and an instruction to explain the platform difference. If the log has no readable
    test failure, or the same platform job is still red after the fixer pushes, it stops as `NEEDS-PERSON`.
@@ -199,7 +201,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
-| `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
+| `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
 | `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it on the next scheduled lap with fresh per-run counters, once GitHub's issue timeline shows the label removed after the park (a park whose label never landed, or whose timeline cannot be read, stays parked). A pass that cannot reserve PR capacity leaves the existing park intact, so a later pass can pick it when capacity is free. A cap park also needs runs under the cap: Allow More Runs gives that. A park whose reason names a missing capability or configuration is reconsidered after that configuration or the chain version changes. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
@@ -281,6 +283,8 @@ pr-chain path                 # where the kit's own files live
 ```
 
 `resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
+A PR parked before its review (also `WAITING-CI`) is not reviewed inside the pass: `resume` looks at its checks once, marks the head whose checks have
+finished, and the next free `auto` thread takes it. With one thread, or with `--count`, `resume` runs the review itself.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
@@ -329,7 +333,7 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
   `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices
   are shown as unknown. These estimates cover agent runtime and allocated storage only; they do not represent a bill.
 - A report lookback extending beyond the supported calendar range is treated as unbounded, including for project exports.
-- Project exports use only ledger data. An issue-builder agent row with an `i<n>` key inherits the PR and final outcome when a build row links that same attempt to a PR. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; malformed issue keys remain unassociated. CSV is suitable for spreadsheets and Markdown is a readable summary.
+- Project exports use only ledger data. `--since` limits the exported agent runs; older ledger rows still provide issue, outcome and rework context for those runs. An issue-builder agent row with an `i<n>` key inherits the PR and final outcome when a build row links that same attempt to a PR. Missing, negative, or unusably large numeric cost and effort values, plus missing size and effort estimates, are labeled `unknown`; malformed issue keys remain unassociated. CSV is suitable for spreadsheets and Markdown is a readable summary.
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. `--count 0` returns without starting an auto cycle. A `NO-BUILD` file in the work folder switches
   issue building off.
@@ -384,7 +388,7 @@ the worker. See [Codex access tokens](https://developers.openai.com/docs/enterpr
 
 In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed. Its content scanner rejects known credential formats but ignores obvious repeated-character placeholders; use a varied token-shaped value when testing that rejection.
 
-When a fixer advances the PR head before a run parks, final parking snapshots the new head and drops leftover uncommitted files from the finished stage. The prior checkpoint must still be based on an ancestor of the current head.
+When a fixer advances the PR head before a run parks, final parking snapshots the new head and drops leftover uncommitted files from the finished stage. If the prior checkpoint is based on a commit outside the current branch, its commits that are not reachable from the new head are logged before the checkpoint is replaced. Final parking proceeds only when workflow state is pinned to the current PR head.
 
 Pre-node visibility checks wait for a same-resource checkpoint or heartbeat post already in progress. A write left pending by another controller still needs provider reconciliation before the chain continues.
 
@@ -464,7 +468,7 @@ is missing from this page or the README.
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
 | | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
-| | `require_sandbox` | `true` | reviewers refuse to start without `sandbox-exec` (macOS) or `bwrap` (Linux) |
+| | `require_sandbox` | `true` | must be a boolean; only `false` opts out and relies on the post-run clean-worktree check |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
 | | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable`, `network`, `env_allowlist`, `home`, `permission_mode`, `backend`, and optional `egress_allowlist` of exact public host names matched to the TLS server name (container runner only; command stages only; RUNNERS.md has the shared-CDN limit) |
 | | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; local profiles use Linux bubblewrap; egress profiles require the container runner; unlisted stages keep existing behavior |
@@ -473,6 +477,7 @@ is missing from this page or the README.
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
+| | `drain_resume_minutes` | `20` | how long a waiting upgrade still starts new `resume` passes; `0` starts none |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
 | | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major or unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
@@ -593,10 +598,12 @@ Even when `[updates] enabled = false`, managed loops and boards still perform ch
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
 Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactive and pruned during managed update checks.
 
-- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain across all
-  loops sharing the managed installation, waits until in-flight chains finish (`active_chains == 0`), activates and
-  validates the release (rolling back automatically on validation failure), and restarts both loops and boards onto the
-  new version while keeping existing `pr-chain.toml` intact. When `[updates] enabled = false`, the board shows an
+- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain for
+  its repository, waits until that repository's in-flight chains finish (`active_chains == 0`), activates and validates
+  the release (rolling back automatically on validation failure), and restarts idle loops and boards onto the new version
+  while keeping existing `pr-chain.toml` intact. Other repositories sharing the installation keep running, and `resume`
+  and `batch-step` continue landing approved PRs while a drain waits. A `resume` pass ends between two PRs then, and no new
+  pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a busy repository comes to an end. When `[updates] enabled = false`, the board shows an
   **Update Available** banner with an **OK, Drain & Upgrade** confirmation modal (and `/config` provides an **Updates**
   card to check on demand or toggle auto-updates).
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release
@@ -744,6 +751,9 @@ For a failure without a text fingerprint, this base-change path is available onl
 
 Existing PRs, branches, assignments and blocked labels still prevent automatic selection. In shared mode the matching
 claim must also be confirmed before waking.
+
+On an explicit shared issue retry, a verified claim that already owns a pushed branch without a pull request resumes
+from that branch and continues the build.
 
 For an unchanged generated main-red report, the builder checks the linked same-repository Actions run and commit, and requires a successful push run for the current base. If the failed `ci/tests` aggregate is explained solely by a job cancelled before runner assignment, it records `BUILD-FAILED` with both run links and leaves the issue open. The cancellation reason itself remains unknown. Failed test jobs, incomplete job data, other cancellations and mismatched runs retain the normal review and build path.
 

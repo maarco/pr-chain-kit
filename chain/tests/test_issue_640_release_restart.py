@@ -166,7 +166,7 @@ class ReleaseRestartTest(unittest.TestCase):
         with mock.patch.object(shared, "_open_prs", return_value=[row]), \
                 mock.patch.object(shared, "_open_issues", return_value=[]), \
                 mock.patch.object(shared, "_rank_open_prs"), \
-                mock.patch.object(shared, "_first_available", side_effect=lambda _ctx, _kind, rows: rows[0] if rows else None), \
+                mock.patch.object(shared, "_first_available", side_effect=lambda _ctx, _kind, rows, **_kw: rows[0] if rows else None), \
                 mock.patch.object(shared, "_eligible_issues", return_value=[]), \
                 mock.patch.object(shared, "_handoff_retry_candidates", return_value=[]):
             return shared._choose(ctx)

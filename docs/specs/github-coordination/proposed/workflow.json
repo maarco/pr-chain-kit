@@ -174,6 +174,8 @@
         "red": "same_findings",
         "platform_hold": "NEEDS-PERSON",
         "unfixable_gate": "NEEDS-PERSON",
+        "resource_hold": "NEEDS-PERSON",
+        "behind": "MAIN-MOVING",
         "not_red": "merge_gates",
         "dry": "DRY"
       },
