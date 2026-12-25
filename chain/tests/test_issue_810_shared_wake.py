@@ -2,13 +2,14 @@
 
 While the model command is paused the claim stays parked at the same head. The end of the pause, a new head or a
 start by number each wake it. No person and no label is involved."""
+import importlib
 import sys
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_issue_547_shared_retries as retry  # noqa: E402
+retry = importlib.import_module("test_issue_547_shared_retries")
 
 PAUSED_UNTIL = 1_900_000_000
 

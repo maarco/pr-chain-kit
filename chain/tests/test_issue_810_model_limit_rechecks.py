@@ -27,7 +27,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain810rechecks", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps  # noqa: E402
+shared_steps = importlib.import_module("shared_steps")
 
 board_loader = importlib.machinery.SourceFileLoader("board810rechecks", str(ROOT / "bin/pr-chain-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader(board_loader.name, board_loader))
