@@ -131,6 +131,9 @@ def _reserve(
         held = []
         inherited = False
         registered_owner = False
+        owner_key = (owner.resource.ref, owner.generation)
+        returning = []
+        live = {}
         for entry in registry["slots"]:
             resource = ResourceIdentity.from_dict(entry["resource"])
             if resource.repository != owner.resource.repository:
@@ -145,7 +148,17 @@ def _reserve(
                 if rec.generation == owner.generation:
                     inherited = True
                     registered_owner = True
-                    retained.append(entry)
+                    stale = _heartbeat_is_stale(authority, rec)
+                    owner_is_held = rec.pending_effect is not None or rec.lifecycle in ACTIVE and not stale
+                    key = (resource.ref, rec.generation)
+                    if owner_is_held:
+                        live[key] = resource
+                        if entry.get("stale") is True and rec.pending_effect is None:
+                            returning.append(key)
+                    retained_entry = dict(entry)
+                    if rec.pending_effect is None and stale:
+                        retained_entry["stale"] = True
+                    retained.append(retained_entry)
                 continue
             closed_pr = (
                 resource.kind == ResourceKind.PR
@@ -206,26 +219,76 @@ def _reserve(
                 continue
             ci_wait = (rec.lifecycle == ClaimLifecycle.WAITING and rec.wake_condition == "status:WAITING-CI"
                        and (type(open_prs) is int or resource.number in open_prs))
-            if rec.lifecycle in ACTIVE or ci_wait or rec.pending_effect:
-                retained.append(entry)
-                if rec.pending_effect is not None or not _heartbeat_is_stale(authority, rec):
-                    held.append(entry)
-        # A registered owner can return after one replacement already used its stale slot.
-        allowance = 1 if registered_owner else 0
+            active = rec.lifecycle in ACTIVE or ci_wait
+            stale = rec.pending_effect is None and _heartbeat_is_stale(authority, rec)
+            if active or rec.pending_effect is not None:
+                retained_entry = dict(entry)
+                if stale:
+                    retained_entry["stale"] = True
+                elif entry.get("stale") is True and rec.pending_effect is None:
+                    returning.append((resource.ref, rec.generation))
+                retained.append(retained_entry)
+                if rec.pending_effect is not None or not stale:
+                    key = (resource.ref, rec.generation)
+                    live[key] = resource
+                    held.append(retained_entry)
+        returning_keys = set(returning)
+        held = [
+            entry
+            for entry in held
+            if (ResourceIdentity.from_dict(entry["resource"]).ref, entry["generation"]) not in returning_keys
+        ]
+        base_live = {key: resource for key, resource in live.items() if key not in returning_keys}
+        base_focus = len(base_live)
+        base_open = count + sum(resource.kind == ResourceKind.ISSUE for resource in base_live.values())
+
+        overflow = registry.get("overflow_owner")
+        overflow_key = None
+        if overflow is not None:
+            if not isinstance(overflow, dict) or type(overflow.get("generation")) is not int:
+                raise ValueError("invalid repository capacity overflow owner")
+            overflow_resource = ResourceIdentity.from_dict(overflow["resource"])
+            overflow_key = (overflow_resource.ref, overflow["generation"])
+        overflow_active = overflow_key in base_live and (
+            base_focus > max_focus or base_open > max_open_prs
+        )
+        held_issues = sum(
+            ResourceIdentity.from_dict(entry["resource"]).kind == ResourceKind.ISSUE for entry in held
+        )
+        needs_allowance = len(held) >= max_focus or (is_issue and count + held_issues >= max_open_prs)
+        allowance = 0
+        if overflow_active:
+            if owner_key == overflow_key:
+                allowance = 1
+        elif registered_owner and needs_allowance:
+            first_returner = returning[0] if returning else None
+            if owner_key not in returning_keys or owner_key == first_returner:
+                allowance = 1
         if (not inherited or registered_owner) and (
             len(held) >= max_focus + allowance
             or (
                 is_issue
-                and count + sum(s["resource"]["kind"] == "issue" for s in held)
-                >= max_open_prs + allowance
+                and count + held_issues >= max_open_prs + allowance
             )
         ):
             return False
+        if owner_key in returning_keys:
+            for entry in retained:
+                if (ResourceIdentity.from_dict(entry["resource"]).ref, entry["generation"]) == owner_key:
+                    entry.pop("stale", None)
+                    break
         if not inherited:
             retained.append({"resource": owner.resource.to_dict(), "generation": owner.generation})
-        if retained == registry["slots"]:
+        next_overflow = overflow if overflow_active else None
+        if allowance and needs_allowance and registered_owner and not overflow_active:
+            next_overflow = {"resource": owner.resource.to_dict(), "generation": owner.generation}
+        if retained == registry["slots"] and next_overflow == overflow:
             return True
         registry["slots"] = retained
+        if next_overflow is None:
+            registry.pop("overflow_owner", None)
+        else:
+            registry["overflow_owner"] = next_overflow
         changed = authority.store.write_json(registry, FILE, parent_oid=before, message="Reserve scheduler capacity")
         revision = authority.store.write_record(replace(current.record, operation_id="reserve:" + uuid4().hex), current.oid)
         if authority.store.compare_and_swap({REF: (before, changed), current.ref: (current.oid, revision)}):
