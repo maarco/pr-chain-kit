@@ -126,6 +126,7 @@ def test_shared_scout_propagates_model_limit(monkeypatch):
     missing = pathlib.Path("/missing-pr-chain-scout-probe")
     ctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, STOPFILE=missing, NO_BUILD=missing, scout=quota),
                           shared=SimpleNamespace(verification_delay=0), a=SimpleNamespace(scout_max=None), why="")
+    monkeypatch.setattr(ctx.pc, "ModelLimit", pc.ModelLimit, raising=False)
     with pytest.raises(pc.ModelLimit):
         shared_steps.shared_scout(ctx, {})
 
