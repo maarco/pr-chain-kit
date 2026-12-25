@@ -9,10 +9,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import shared_checkpoint  # noqa: E402
-import shared_steps  # noqa: E402
-from shared_checkpoint import OwnershipLost, WorkerSupervisor  # noqa: E402
-from test_shared_checkpoint import make_finish_context, make_pr_claim_fixture  # noqa: E402
+import shared_checkpoint
+import shared_steps
+from shared_checkpoint import OwnershipLost, WorkerSupervisor
+from test_shared_checkpoint import make_finish_context, make_pr_claim_fixture
 
 WAITS = {"group": "waiting", "means": "waits"}
 
@@ -147,7 +147,6 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
         def remote_checkpoint(_ctx, _resource):
             remote_read.set()
             self.assertTrue(effect_started.wait(1))
-            return None
 
         def publish(_ctx, _owner, _path, *, pinned_head=None):
             pending = authority.read(resource).record.pending_effect
