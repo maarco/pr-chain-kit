@@ -369,15 +369,31 @@ def ci_red(ctx, args):
     elif required_bad:
         ctx.head = red_head
     if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):
-        if pc.foreign_ci_hold(ctx.pr, ctx.head, required_bad, foreign):
-            ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
-            pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
-            return "platform_hold"
-        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
-            ctx.pr, _rnd(ctx), ctx.head, required_bad, foreign, main=getattr(ctx, "ci_main_sha", None)
-        ), "review replaced by red CI"
-        ctx.red_bad, ctx.foreign_ci = required_bad, foreign
-        return "dry" if _verdict(ctx) else "red"
+        lost_runner_checks = getattr(pc, "lost_runner_ci_failures", None)
+        lost_runner = lost_runner_checks(required_bad) if callable(lost_runner_checks) else []
+        if lost_runner:
+            rerun_why = "required CI rerun: self-hosted runner lost communication with the server: " + ", ".join(lost_runner)
+            pc.ci_rerun(ctx.pr, ctx.head, required_bad, why=rerun_why)
+            bad = pc.ci_red(ctx.pr, ctx.head)
+            required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
+            if not required_bad:
+                return "not_red"
+            foreign = pc.foreign_platform_ci_failures(required_bad)
+            if foreign and (lost_runner := lost_runner_checks(required_bad)):
+                ctx.why = ("required CI is still red after the self-hosted runner lost communication with the server: "
+                           + ", ".join(lost_runner))
+                pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign, why=ctx.why)
+                return "platform_hold"
+        if required_bad and foreign:
+            if pc.foreign_ci_hold(ctx.pr, ctx.head, required_bad, foreign):
+                ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
+                pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
+                return "platform_hold"
+            ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
+                ctx.pr, _rnd(ctx), ctx.head, required_bad, foreign, main=getattr(ctx, "ci_main_sha", None)
+            ), "review replaced by red CI"
+            ctx.red_bad, ctx.foreign_ci = required_bad, foreign
+            return "dry" if _verdict(ctx) else "red"
     if required_bad and not pc.main_flake_rerun(ctx.pr, ctx.head, required_bad):  # a test main also fails is rerun once instead
         ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
             ctx.pr, _rnd(ctx), ctx.head, required_bad, main=getattr(ctx, "ci_main_sha", None)
