@@ -121,6 +121,45 @@ class LostRunner(unittest.TestCase):
         answers["repos/example/repo/check-runs/240/annotations?per_page=100"] = []
         self.assertEqual(helper([{"name": "ci/tests", "detailsUrl": run_url}]), [])
 
+    def test_annotation_helper_reads_later_pages(self):
+        job = {"id": 22, "name": "tests (macos-latest, 3.14)", "conclusion": "failure",
+               "labels": ["macos-latest"],
+               "check_run_url": "https://api.github.com/repos/example/repo/check-runs/220"}
+        run_url = "https://github.com/example/repo/actions/runs/811"
+        first_page = "repos/example/repo/check-runs/220/annotations?per_page=100"
+        second_page = first_page + "&page=2"
+        answers = {
+            "repos/example/repo/actions/runs/811/jobs?per_page=100": {"jobs": [job], "total_count": 1},
+            first_page: [{"message": "unrelated annotation"}] * 100,
+            second_page: [{"message": "The self-hosted runner lost communication with the server."}],
+        }
+        calls = []
+        self.pc.REPO = "example/repo"
+
+        def gh_json(_api, path):
+            calls.append(path)
+            return answers[path]
+
+        self.pc.gh_json = gh_json
+        result = self.pc.lost_runner_ci_failures([{"name": "ci/tests", "detailsUrl": run_url}])
+
+        self.assertEqual(result, [LOST])
+        self.assertIn(second_page, calls)
+
+    def test_ci_rerun_records_reason_in_ledger(self):
+        why = "required CI rerun: self-hosted runner lost communication with the server: " + LOST
+        logs = []
+        self.pc.sh = lambda *_args, **_kwargs: types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        self.pc.wait_ci = lambda *_args: "GREEN"
+        self.pc.log = logs.append
+
+        with mock.patch.object(self.pc.time, "sleep", return_value=None):
+            self.assertTrue(self.pc.ci_rerun(811, HEAD, [BAD], why=why))
+
+        rerun = next(row for row in self.pc.ledger_rows if row.get("stage") == "ci-rerun")
+        self.assertEqual(rerun["why"], why)
+        self.assertTrue(any(why in message for message in logs))
+
 
 if __name__ == "__main__":
     unittest.main()
