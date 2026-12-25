@@ -12,6 +12,7 @@ Terminal screenshots: {{TERM_SHOTS}}
 
 <!--PR_FOCUS-->
 
+{{FIXER_EVIDENCE}}
 {{GUIDE}}
 
 ## What the scratch stack can and cannot show (know this before you plan)

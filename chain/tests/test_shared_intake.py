@@ -388,6 +388,35 @@ class SharedIntakeTest(unittest.TestCase):
         self.bodies[1] = "Repro: run `cmd`"
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
 
+    def test_incomplete_bug_is_marked_once_and_mark_clears_when_repro_is_added(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "It fails sometimes."
+
+        for _ in range(3):
+            self.assertIsNone(shared_steps._choose(self.ctx))
+
+        self.assertEqual(set(self.issues[0]["labels"]), {"ready", "bug", "status/needs-repro"})
+        self.assertEqual(sum("--add-label" in call for call in self.label_updates), 1)
+
+        self.bodies[1] = "### Steps to reproduce or root cause\nThe file is missing."
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertNotIn("status/needs-repro", self.issues[0]["labels"])
+        self.assertEqual(sum("--remove-label" in call for call in self.label_updates), 1)
+
+    def test_bug_with_root_cause_is_picked_without_a_skip_mark(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "## Root cause\nThe cache key is stale."
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertEqual(self.label_updates, [])
+
+    def test_bug_issue_template_requests_repro_steps_or_cause_under_a_recognized_heading(self):
+        template = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
+        self.assertIn("label: Steps to reproduce or root cause", template.read_text())
+        self.assertIsNotNone(shared_steps._REPRO.search("### Steps to reproduce or root cause\nA root cause."))
+
     def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
         self.add_issue(1, "ready")
         self.bodies[1] = "Add concurrency tests."
@@ -669,6 +698,35 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
                 )
                 with patch.object(shared_steps, "_register_environment"):
                     self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
+
+    def test_automatic_selector_wakes_changed_human_gate(self):
+        number = 476
+        old_head, new_head = "a" * 40, "b" * 40
+        self.add_pr(number, "low")
+        self.prs[0].update(state="OPEN", headRefOid=new_head)
+        saved_state = {"status": "AWAIT-HUMAN", "gate_head": old_head, "gate_at": "gate-time"}
+        self.pc.state_path(number).write_text(json.dumps(saved_state), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="human-gate-generation",
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="human-gate-oid",
+        )
+        self.claims[resource] = snapshot
+        self.pc.pr_info = Mock(return_value={"state": "OPEN", "headRefOid": new_head})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+
+        self.assertEqual(self.ctx.shared.selected["number"], number)
 
     def test_automatic_selector_rechecks_config_park_after_capability_is_configured(self):
         number = 578
@@ -1010,6 +1068,37 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             "shared working on other-host", None, "shared working on other-host"
         ])
         self.authority.observe_staleness.assert_not_called()
+
+    def test_pick_preview_shows_changed_await_human_head_as_available(self):
+        self.add_pr(41, "low")
+        saved = {"status": "AWAIT-HUMAN", "gate_head": "a" * 40, "gate_at": "gate-time"}
+        self.prs[0].update(state="OPEN", headRefOid="b" * 40, additions=2, deletions=1, files=[])
+        self.pc.state_path(41).write_text(json.dumps(saved), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 41)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                generation="parked-generation",
+                lifecycle=ClaimLifecycle.WAITING,
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="parked-oid",
+        )
+        self.claims[resource] = snapshot
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": saved}},
+        )
+        self.pc.pr_info = Mock(return_value={"headRefOid": "b" * 40})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps.config, "SHARED_CONFIG", {"workflow": self.ctx.shared.workflow}), \
+                patch.object(shared_steps, "_new_authority", return_value=self.authority), \
+                patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            rows = shared_steps.preview_prs(self.pc)
+
+        self.assertIsNone(rows[0]["owner"])
 
     def test_paused_explicit_issue_never_writes_a_claim(self):
         self.ctx.external_entry = "issue"
@@ -1656,6 +1745,37 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             )
 
         self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["why"], "")
+
+    def test_settled_pr_preempts_new_issue_even_when_issue_has_higher_priority(self):
+        self.add_pr(81, "low")
+        pr = self.prs[0]
+        pr.update(headRefOid="h81", state="OPEN", closingIssuesReferences=[])
+        self.pc.state_path(81).write_text(
+            json.dumps({"status": "WAITING-CI", "ci_wait": "review", "ci_settled": "h81"}),
+            encoding="utf-8",
+        )
+        self.add_issue(90, "ready", "high")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["kind"], "pr")
+        self.assertEqual(selected["number"], 81)
+
+    def test_later_settled_pr_preempts_urgent_issue(self):
+        self.add_pr(80, "low")
+        self.prs[0].update(headRefOid="h80", state="OPEN", closingIssuesReferences=[])
+        self.add_pr(81, "low")
+        self.prs[1].update(headRefOid="h81", state="OPEN", closingIssuesReferences=[])
+        self.pc.state_path(81).write_text(
+            json.dumps({"status": "WAITING-CI", "ci_wait": "review", "ci_settled": "h81"}),
+            encoding="utf-8",
+        )
+        self.add_issue(90, "ready", "high")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["kind"], "pr")
+        self.assertEqual(selected["number"], 81)
 
 
 if __name__ == "__main__":
