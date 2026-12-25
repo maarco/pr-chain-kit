@@ -703,6 +703,20 @@ def _verify_final_pr_head(ctx, owner, expected_head=None):
     return info, head
 
 
+def _own_write_is_finished(ctx, owner, seconds):
+    """Wait until this run's heartbeat has GitHub's answer to its last write, then settle a write that stays open (#797)."""
+    deadline = time.monotonic() + seconds
+    while True:
+        latest = owner.authority.read(owner.resource)
+        if latest is None or (latest.record.generation, latest.record.run_id) != (owner.generation, owner.run_id):
+            return False  # another run's claim: its open write is not ours to wait for or to settle
+        if not latest.record.pending_effect:
+            return True
+        if time.monotonic() >= deadline:
+            return _reconcile_pending_effect(ctx, latest)
+        time.sleep(1)
+
+
 def _final_parked_checkpoint(ctx, owner):
     """Capture a portable final snapshot when the normal stage worker has exited."""
     try:
@@ -721,8 +735,7 @@ def _final_parked_checkpoint(ctx, owner):
         repo = Path(owner.authority.store.repo_path).resolve()
         _checkpoint_git(repo, "cat-file", "-e", f"{head}^{{commit}}")
 
-        latest = owner.authority.read(owner.resource)
-        if latest is None or latest.record.pending_effect:
+        if not _own_write_is_finished(ctx, owner, shared_checkpoint.OWNERSHIP_WAIT):
             raise SharedStepError("claim is missing or has an unresolved provider effect")
         try:
             previous = _read_remote_checkpoint(ctx, owner.resource)
