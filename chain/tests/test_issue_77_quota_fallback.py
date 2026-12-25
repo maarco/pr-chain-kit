@@ -82,4 +82,27 @@ pc._run_agent = http_429
 result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "http-429-run", 19)
 assert calls == ["primary", "backup"], calls
 assert result["rc"] == 0 and result["provider"] == "backup", result
+
+# A fallback with an active pause must not start when the primary quota opens the fallback path.
+next_check = pc.limit_now() + 600
+pc.MODEL_LIMITS.write_text(json.dumps({"backup": {"since": next_check - 600, "next_check": next_check}}))
+calls.clear()
+
+
+def paused_fallback(role, model, brief, cwd, outdir, pr, _home):
+    selected = getattr(model, "name", "")
+    calls.append(selected)
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "err.txt").write_text("You've hit your usage limit.\n" if selected == "primary" else "")
+    return {"rc": 1 if selected == "primary" else 0}
+
+
+pc._run_agent = paused_fallback
+try:
+    pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "paused-fallback-run", 20)
+except pc.ModelLimit:
+    pass
+else:
+    raise AssertionError("paused fallback command must not start")
+assert calls == ["primary"], calls
 print("PASS")
