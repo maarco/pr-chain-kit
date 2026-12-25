@@ -124,8 +124,8 @@ class StatusComments(unittest.TestCase):
         self.event("event-3", None, stage="claim")
         self.sent.clear()
         self.event("event-4", "confirmed checkpoint for pr #7", stage="review")
-        self.assertEqual(self.sent, ["GET issues/7/labels", "POST issues/7/labels", "DELETE issues/7/labels/chain%2Fclaim",
-                                     "POST issues/7/comments"])
+        self.assertEqual(self.sent, ["GET issues/7/labels", "GET labels/chain%2Freview", "POST issues/7/labels",
+                                     "DELETE issues/7/labels/chain%2Fclaim", "POST issues/7/comments"])
         self.assertEqual(self.labels, {"bug", "chain/review"})
 
 
