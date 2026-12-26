@@ -109,9 +109,20 @@ def _number(node, *, include_zero=False):
 def scan(source):
     """(line, "what=value") for every hardcoded count, cap, wait or time limit the source holds."""
     found = []
+    numeric_wrappers = {"abs", "ceil", "Decimal", "float", "floor", "int", "round"}
 
     def hit(node, what, value):
         found.append((node.lineno, f"{what}={ast.unparse(value)}"))
+
+    def wrapped_number(node, *, include_zero=False):
+        if not isinstance(node, ast.Call) or len(node.args) != 1 or node.keywords:
+            return False
+        fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        arg = node.args[0]
+        return fn in numeric_wrappers and (
+            _number(arg, include_zero=include_zero) or isinstance(arg, (ast.BoolOp, ast.IfExp))
+            or wrapped_number(arg, include_zero=include_zero)
+        )
 
     def fallback_parts(node, *, include_zero=False, inside=False):
         if inside and _number(node, include_zero=include_zero):
@@ -121,6 +132,8 @@ def scan(source):
             children, inside = node.values, True
         elif isinstance(node, ast.IfExp):
             children, inside = (node.test, node.body, node.orelse), True
+        elif wrapped_number(node, include_zero=include_zero):
+            children, inside = node.args, True
         else:
             children = ast.iter_child_nodes(node)
         for child in children:
@@ -172,7 +185,7 @@ def scan(source):
             if fn in CALLS and node.args:
                 if _number(node.args[0]):
                     hit(node, fn, node.args[0])
-                elif isinstance(node.args[0], (ast.BoolOp, ast.IfExp)):
+                elif isinstance(node.args[0], (ast.BoolOp, ast.IfExp)) or wrapped_number(node.args[0]):
                     for value in fallback_parts(node.args[0]):
                         hit(node, fn, value)
             if fn == "range" and node.args:
