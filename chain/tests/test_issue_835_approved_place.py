@@ -22,8 +22,8 @@ import test_shared_transport_cli as bench
 ROOT = Path(__file__).resolve().parents[2]
 APPROVED, HOLDER, ISSUE = 81, 82, 90
 GATE_AT, LABELED_AT, EARLIER = "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "2026-01-01T09:00:00Z"
-SCENARIOS = ("resume", "free-thread", "no-local-save", "finished-checks-elsewhere", "waits-for-ci", "not-approved", "moved-head",
-             "moves-after-the-place")
+SCENARIOS = ("resume", "free-thread", "no-local-save", "refused-elsewhere", "finished-checks-elsewhere", "waits-for-ci",
+             "not-approved", "moved-head", "moves-after-the-place")
 
 
 def prepare(root):
@@ -202,6 +202,16 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         label(LABELED_AT)
         auto()
         assert did == [("land", APPROVED, "auto")], did
+    elif scenario == "refused-elsewhere":
+        pc.state_path(APPROVED).unlink()
+        label(LABELED_AT)
+        landing, shared_steps._approved_landing = shared_steps._approved_landing, lambda *_args: False
+        auto()  # its approval could not be read at the check for a place: refused like any other
+        assert did == [], did
+        shared_steps._approved_landing = landing
+        assert not pc.state_path(APPROVED).exists()
+        auto()
+        assert did == [("land", APPROVED, "auto")], f"it comes before the new issue again: {did}"
     elif scenario == "finished-checks-elsewhere":
         pc.state_path(HOLDER).unlink()  # another computer parked it, and its checks are done now
         checks[HOLDER] = "SUCCESS"
@@ -276,6 +286,9 @@ class ApprovedPlace(unittest.TestCase):
 
     def test_a_free_thread_on_a_computer_without_a_local_save_lands_it(self):
         self.passed("no-local-save")
+
+    def test_one_that_was_refused_once_keeps_its_turn_without_a_local_save(self):
+        self.check("refused-elsewhere")
 
     def test_finished_checks_seen_only_in_the_shared_claim_come_before_a_new_issue(self):
         self.passed("finished-checks-elsewhere")
