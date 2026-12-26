@@ -122,9 +122,9 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
         elif child.is_dir():
             _copy_tree(child, target, ignore_git=ignore_git, exclude_controller=exclude_controller)
         elif child.is_file():
-            shutil.copy2(child, target, follow_symlinks=False)
-            # macOS deletes files in its temporary folder that were last read days ago, every night (#929).
-            os.utime(target, ns=(time.time_ns(), target.stat().st_mtime_ns))
+            # Not copy2: it sets the old read time too, and macOS deletes such files from its temporary folder every night (#929).
+            shutil.copy(child, target, follow_symlinks=False)
+            os.utime(target, ns=(time.time_ns(), child.stat().st_mtime_ns))
         else:
             raise WorkerIsolationError(f"unsupported special file in worker input: {child}")
 
