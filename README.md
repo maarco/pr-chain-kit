@@ -22,7 +22,8 @@ Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, 
 
 ## Issues
 
-`pr-chain auto` takes a free PR first, then builds a ready issue into a draft PR, and scouts if no issue is ready.
+`pr-chain auto` takes a free PR first, then builds a ready issue into a draft PR, and scouts if no issue is ready. A
+`priority/p0` or `priority/p1` issue goes before a PR of lower priority.
 Use `pr-chain issue <n>` to build one issue directly or `pr-chain scout` to scout directly. See
 [the operator guide](docs/OPERATOR.md#commands).
 
