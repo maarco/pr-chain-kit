@@ -53,6 +53,22 @@ class PlaceFirst(unittest.TestCase):
         self.assertEqual(self.pick({80: None, 81: REFUSED, 82: None}, {81}), 81)
         self.assertEqual(self.read, [80, 81])  # after a refused one, only finished ones are worth a look
 
+    def test_an_approved_one_keeps_its_turn(self):
+        self.ctx.shared.approved_prs = {81}  # its landing needs no free place (#835)
+        self.assertEqual(self.pick({81: REFUSED, 82: PARKED}, {81, 82}), 81)
+
+    def test_a_parked_one_that_no_pass_looked_at_goes_before_the_refused_one(self):
+        rows = [{"number": 81}, {"number": 82}]
+        self.ctx.pc.NO_BUILD = SimpleNamespace(exists=lambda: False)
+        for parked, expected in ((rows[1], 82), (None, 81)):
+            with self.subTest(parked=parked), mock.patch.multiple(
+                    shared_steps, _open_prs=lambda _ctx: rows, _open_issues=lambda _ctx: [], _settings=lambda *_args: {},
+                    _pr_is_candidate=lambda _ctx, row: row["number"] == 81, _rank_open_prs=lambda *_args: None,
+                    _checks_finished_here=lambda _ctx, row: row["number"] == 81,
+                    _read_candidate_claim=lambda *_args: ("ready", REFUSED, None),
+                    _parked_pr_with_finished_checks=lambda *_args, _parked=parked: _parked):
+                self.assertEqual(shared_steps._choose(self.ctx)["number"], expected)
+
     def test_checks_that_cannot_be_read_leave_a_reason_in_the_log(self):
         saved = {"status": "WAITING-CI", "ci_wait": "review", "head": "b" * 40}
         remote = SimpleNamespace(claim_snapshot=PARKED, manifest={"workflow_state": {"saved_state": saved}})
