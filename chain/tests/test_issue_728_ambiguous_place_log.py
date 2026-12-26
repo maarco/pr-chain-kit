@@ -195,6 +195,93 @@ def test_unconfirmed_new_reservation_keeps_last_confirmed_place_count(tmp_path):
     assert "places 1 of 3" in line, line
 
 
+def test_takeover_does_not_turn_unknown_reservation_count_into_exact_count(tmp_path):
+    resource = ResourceIdentity("o/r", ResourceKind.PR, 8)
+    snapshot = NS(record=NS(resource=resource, generation="g8", run_id="r8"))
+    authority = NS(verify=lambda *_args: True)
+    reservation_ctx = NS(
+        pc=pc(tmp_path),
+        limits={"prs_at_once": 2, "max_open_prs": -1},
+        why="",
+        shared=NS(pr_snapshot=snapshot, pr_number=8, handoff=False),
+    )
+    committed = []
+
+    def reserve_after_commit(*_args, **_kwargs):
+        committed.append(True)
+        raise OSError("reservation response lost after commit")
+
+    with patch.object(shared_steps, "_authority", return_value=authority), \
+            patch("shared_capacity.reserve", side_effect=reserve_after_commit):
+        assert shared_steps._verify(reservation_ctx, "pr", delay=False) is None
+    assert committed
+
+    current = NS(record=NS(generation="g2", pending_effect=None, resource="resource"))
+    takeover_authority = NS(read=lambda _resource: current, takeover=lambda *_args, **_kwargs: current)
+    recovery_ctx = NS(
+        pc=reservation_ctx.pc,
+        why="",
+        shared=NS(selected={"kind": "pr", "number": 2}, stale_observation=NS(generation="g2")),
+    )
+    with patch.object(shared_steps, "_authority", return_value=takeover_authority), \
+            patch.object(shared_steps, "_run_identity", return_value=("e", "r2")), \
+            patch.object(shared_steps, "_resource", return_value="resource"), \
+            patch.object(shared_steps, "_can_restore_claim", return_value=True), \
+            patch.object(shared_steps, "_kind", return_value="pr"), \
+            patch.object(shared_steps, "_number", return_value=2):
+        assert shared_steps.shared_recover(recovery_ctx, {}) == "pr"
+
+    log_path = tmp_path / "places.log"
+    assert log_path.exists(), "the confirmed takeover should be logged"
+    line = log_path.read_text().splitlines()[-1]
+    assert "places not counted yet, limit 2" in line, line
+
+
+def test_unlimited_take_does_not_turn_unknown_reservation_count_exact(tmp_path):
+    first = ResourceIdentity("o/r", ResourceKind.PR, 8)
+    first_snapshot = NS(record=NS(resource=first, generation="g8", run_id="r8"))
+    authority = NS(verify=lambda *_args: True)
+    first_ctx = NS(
+        pc=pc(tmp_path),
+        limits={"prs_at_once": 2, "max_open_prs": -1},
+        why="",
+        shared=NS(pr_snapshot=first_snapshot, pr_number=8, handoff=False),
+    )
+    committed = []
+
+    def reserve_after_commit(*_args, **_kwargs):
+        committed.append(True)
+        raise OSError("reservation response lost after commit")
+
+    with patch.object(shared_steps, "_authority", return_value=authority), \
+            patch("shared_capacity.reserve", side_effect=reserve_after_commit):
+        assert shared_steps._verify(first_ctx, "pr", delay=False) is None
+    assert committed
+
+    second = ResourceIdentity("o/r", ResourceKind.PR, 9)
+    second_snapshot = NS(record=NS(resource=second, generation="g9", run_id="r9"))
+    second_ctx = NS(
+        pc=first_ctx.pc,
+        limits={"prs_at_once": -1, "max_open_prs": -1},
+        why="",
+        shared=NS(pr_snapshot=second_snapshot, pr_number=9, handoff=False),
+    )
+
+    def unlimited_reservation(*_args, report, **_kwargs):
+        report.update(limit=float("inf"))
+        return True
+
+    with patch.object(shared_steps, "_authority", return_value=authority), \
+            patch.object(shared_steps, "_activate"), \
+            patch("shared_capacity.reserve", side_effect=unlimited_reservation):
+        assert shared_steps._verify(second_ctx, "pr", delay=False) is True
+
+    log_path = tmp_path / "places.log"
+    assert log_path.exists(), "the confirmed unlimited reservation should be logged"
+    line = log_path.read_text().splitlines()[-1]
+    assert "places not counted yet, limit no limit" in line, line
+
+
 def test_closed_ci_wait_release_is_logged_when_reservation_response_is_lost(tmp_path):
     seed_place(tmp_path, "PR #1")
     resource = ResourceIdentity("o/r", ResourceKind.PR, 9)
