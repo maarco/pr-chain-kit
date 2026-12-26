@@ -332,7 +332,7 @@ def _linked_issues(repo: str, heads: dict[int, str]) -> list[int]:
     for number in heads:
         pr = json.loads(_gh("pr", "view", str(number), "--repo", repo, "--json", "closingIssuesReferences,body"))
         issues.update(item["number"] for item in pr.get("closingIssuesReferences", []))
-        for match in re.findall(r"\b(?:Fixes|Closes|Resolves|Refs)\s+#(\d+)\b", pr.get("body") or "", re.IGNORECASE):
+        for match in re.findall(r"\b(?:Fixes|Closes|Resolves|Refs)\s+#(\d{1,18})\b", pr.get("body") or "", re.IGNORECASE):
             try:
                 issues.add(int(match))
             except ValueError:
