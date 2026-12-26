@@ -154,7 +154,7 @@ check("every counter in the docs names a real limit", [k for k, v in flow["count
 # ---- -1 means unlimited, everywhere : tool calls, the agent timeout, any limit a node reads
 import math, types  # noqa: E401,E402
 check("agent_calls covers every stage the code budgets", sorted(flow.get("agent_calls", {})),
-      ["addendum", "build", "escalate", "fix", "gate", "redesign", "review", "scout", "ui"])
+      ["addendum", "build", "escalate", "fix", "gate", "redesign", "review", "scout", "steward", "ui"])
 
 # The flow engine must park before any agent when required CI is pending, and unreadable status must remain retryable.
 ci_flow = {

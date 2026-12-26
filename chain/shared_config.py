@@ -11,6 +11,7 @@ from atomic import write_json_atomic
 
 SECTIONS = {"settings", "workflow", "models", "prompts", "github", "approval", "environments", "security"}
 ROLES = {"build", "fix", "gate", "review", "scout", "ui", "redesign", "escalate", "addendum"}
+AGENT_CALL_ROLES = ROLES | {"steward"}
 AGENT_RETRY_NODES = ("fix", "ui_fix", "land_fix", "redesign")  # an agent that cannot start here is retried (#612)
 
 
@@ -118,6 +119,13 @@ def _upgrade_shared_issue_pick_routes(flow):
         next_[outcome] = target
 
 
+def _upgrade_steward_agent_calls(flow):
+    """Give older version-1 workflows the steward's independent call budget."""
+    calls = flow.get("agent_calls") if isinstance(flow, dict) else None
+    if isinstance(calls, dict) and set(calls) == ROLES:
+        calls["steward"] = -1
+
+
 def validate_models(models):
     commands = models.get("commands")
     profiles = models.get("profiles")
@@ -152,6 +160,7 @@ def load_manifest(path):
     validate_models(sections["models"])
     flow = sections["workflow"]
     _upgrade_shared_issue_pick_routes(flow)
+    _upgrade_steward_agent_calls(flow)
     services = flow.get("parallel_services", {})
     for service, field in (("heartbeat", "interval_seconds"), ("heartbeat", "missed_before_stale"),
                            ("checkpoint", "interval_seconds")):
@@ -182,8 +191,8 @@ def load_manifest(path):
         value = entry.get("value") if isinstance(entry, dict) else None
         if not is_finite_number(value) or (value < 0 and value != -1):
             raise ValueError(f"workflow.limits.{name} must be an object with a finite nonnegative value or -1")
-    if set(flow.get("agent_calls", {})) != ROLES:
-        raise ValueError("workflow.agent_calls must specify all nine role budgets")
+    if set(flow.get("agent_calls", {})) != AGENT_CALL_ROLES:
+        raise ValueError("workflow.agent_calls must specify all nine stage budgets and the steward budget")
     templates = sections["prompts"].get("templates")
     if not isinstance(templates, dict) or not templates:
         raise ValueError("prompts.templates must name the prompt files")

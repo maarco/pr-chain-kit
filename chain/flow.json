@@ -114,7 +114,8 @@
   "build": -1,
   "scout": -1,
   "ui": -1,
-  "redesign": -1
+  "redesign": -1,
+  "steward": -1
  },
  "nodes": {
   "stop_check": {

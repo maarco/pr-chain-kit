@@ -60,9 +60,14 @@ def make_repo(path: Path) -> Path:
 
 class ContainerRunnerPreflightTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(prefix="docker-preflight-test-")
+        self.temp = tempfile.TemporaryDirectory(prefix="docker-preflight-test-", dir="/tmp")
         self.addCleanup(self.temp.cleanup)
         self.socket_path = Path(self.temp.name) / "docker.sock"
+        self.assertLessEqual(
+            len(os.fsencode(self.socket_path)),
+            100,
+            "the Docker test socket must fit macOS sockaddr_un.sun_path",
+        )
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(self.socket_path))

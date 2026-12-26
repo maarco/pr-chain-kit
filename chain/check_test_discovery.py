@@ -21,6 +21,7 @@ PYTEST_MODULES = {
     "test_issue_preflight.py",
     "test_issue_preflight_entry.py",
     "test_project_report.py",
+    "test_steward_board_cleanup.py",
     "test_validate_config_github.py",
 }
 # These existing standalone files use dynamic dispatch to run their test functions.

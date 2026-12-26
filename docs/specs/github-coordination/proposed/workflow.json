@@ -1367,7 +1367,8 @@
     "scout": -1,
     "ui": -1,
     "redesign": -1,
-    "escalate": -1
+    "escalate": -1,
+    "steward": -1
   },
   "counters": {
     "rounds": {
