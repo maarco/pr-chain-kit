@@ -165,6 +165,25 @@ class IssueBranchPicker(unittest.TestCase):
         self.assertEqual([(branch["number"], branch["branch"]) for branch in branches],
                          [(34, "fix/issue-34_owner"), (35, "fix/issue-35")])
 
+    def test_unclassified_issue_like_ref_does_not_hold_issue(self):
+        issue = {"number": 36, "title": "stale", "labels": [{"name": "bug"}], "assignees": []}
+        branch = "fix/issue-36b-stale"
+
+        def sh(*args, **_kwargs):
+            output = f"{'a' * 40}\trefs/heads/{branch}\n" if "ls-remote" in args else ""
+            return SimpleNamespace(stdout=output, returncode=0)
+
+        with (
+            patch.object(pc, "open_issues", return_value=[issue]),
+            patch.object(pc, "list_prs", return_value=[]),
+            patch.object(pc, "local_issue_work", return_value=None),
+            patch.object(pc, "build_history", return_value={}),
+            patch.object(pc, "sh", side_effect=sh),
+        ):
+            picked = pc.pick_issue()
+
+        self.assertEqual(picked, 36)
+
 
 if __name__ == "__main__":
     unittest.main()
