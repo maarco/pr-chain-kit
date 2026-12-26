@@ -807,6 +807,47 @@ with authority.serialize_resources((resource,)):
                                                 operation_id=f"timeline-{number}", read=read)
                     self.assertEqual(len(sends), 1)
 
+    def test_expired_unknown_timeline_confirms_late_post_without_resending(self):
+        import shared_timeline
+        from unittest.mock import patch
+
+        from shared_publisher import PendingEffect, Publisher, Unknown, reconcile_pending_command
+
+        authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        authority._utc_ms_clock = lambda now=now: now[0]
+        snapshot = self.claim(807)
+        rows, sends = [], []
+        argv = ["gh", "pr", "comment", "807", "-R", self.slug, "--body", "late single audit"]
+        url = f"https://github.com/{self.slug}/pull/807#issuecomment-1807"
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else rows
+
+        def send(args):
+            body = Path(args[args.index("--body-file") + 1]).read_text()
+            sends.append(body)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            rows.append({"user": {"login": "controller"}, "body": body, "html_url": url})
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PendingEffect):
+            shared_timeline.publish(Publisher(authority, snapshot), argv, send, repo=self.slug,
+                                    operation_id="late-single-timeline", read=read)
+        pending = authority.read(snapshot.record.resource).record.pending_effect
+        saved_body = pending["details"]["body"]
+        now[0] += 24 * 60 * 60 * 1000
+        with patch.object(shared_timeline, "observe", return_value=Unknown):
+            self.assertTrue(reconcile_pending_command(authority, authority.read(snapshot.record.resource)))
+        rows.append({"user": {"login": "controller"}, "body": saved_body, "html_url": url})
+
+        receipt = shared_timeline.publish(Publisher(authority, authority.read(snapshot.record.resource)), argv,
+                                          send, repo=self.slug, operation_id="late-single-timeline", read=read)
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(len(rows), 1)
+
     def test_two_recovery_passes_reserve_only_one_timeline_retry(self):
         import shared_timeline
         from shared_publisher import PendingEffect, Publisher
@@ -893,7 +934,9 @@ with authority.serialize_resources((resource,)):
             self.assertFalse(reconcile_pending_command(authority, legacy))
             now[0] += 1
             self.assertTrue(reconcile_pending_command(authority, legacy))
-        self.assertIsNone(authority.read(snapshot.record.resource).record.pending_effect)
+        current = authority.read(snapshot.record.resource).record.pending_effect
+        self.assertEqual(current["operation_id"], "timeline-old")
+        self.assertEqual(current["details"]["marker"], "<!-- old publication -->")
 
     def test_scout_issue_and_gate_comment_recover_receipts_after_lost_reply(self):
         from unittest.mock import patch
