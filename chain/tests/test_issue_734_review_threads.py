@@ -773,6 +773,87 @@ def test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hol
     )
 
 
+def test_human_comment_with_chain_marker_stays_open():
+    thread_id = "PRRT_human_marker"
+    marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread_id.encode()).hexdigest()[:16] + " -->"
+    thread = {"id": thread_id, "isResolved": False, "path": "src.py", "line": 3, "originalLine": 3,
+              "comments": {"nodes": [{"id": "human", "body": "Please keep this open.\n" + marker,
+              "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}}]}}
+    work = SCRATCH / "human-marker-work"
+    report = work / "prs" / "1" / "rhuman-marker-fix" / "fix-report.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("Review thread reply 1: This is not my comment.\nFIXED\n")
+    resolved, posted = [], []
+
+    def resolve(_pr, _thread_id, **_kwargs):
+        thread["isResolved"] = True
+        resolved.append(_thread_id)
+        return True
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work,
+        pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda _info: "a" * 40,
+        conversation_resolution_required=lambda _branch: True,
+        review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
+        fix=lambda *_args: (None, "fixer made no commit"),
+        reply_review_thread=lambda _pr, _thread_id, body: posted.append(body) or True,
+        resolve_review_thread=resolve,
+    ):
+        result = pc.review_thread_gate(1, "fix", "human-marker")
+
+    assert not resolved and result["state"] == "needs-person" and not thread["isResolved"], (
+        f"human review thread was resolved as chain-authored: resolved={resolved}, state={result['state']}"
+    )
+
+
+def test_bot_comment_after_fixer_snapshot_is_not_answered_or_resolved():
+    thread = {"id": "PRRT_after_fixer_snapshot", "isResolved": False, "path": "src.py", "line": 3,
+              "originalLine": 3, "comments": {"nodes": [{"id": "bot-old", "body": "Old review",
+              "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    work = SCRATCH / "after-fixer-snapshot-work"
+    report = work / "prs" / "1" / "rafter-fixer-fix" / "fix-report.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("Review thread reply 1: The old review is covered.\nFIXED\n")
+    posted, resolved = [], []
+
+    def fix(*_args):
+        thread["comments"]["nodes"].append({
+            "id": "bot-new", "body": "New review arrived after fixer snapshot",
+            "author": {"login": "scanner[bot]", "__typename": "Bot"},
+        })
+        return None, "fixer made no commit"
+
+    def reply(_pr, _thread_id, body):
+        posted.append(body)
+        thread["comments"]["nodes"].append({
+            "id": "chain-reply", "body": body, "viewerDidAuthor": True,
+            "author": {"login": "maintainer", "__typename": "User"},
+        })
+        return True
+
+    def resolve(_pr, thread_id, **_kwargs):
+        thread["isResolved"] = True
+        resolved.append(thread_id)
+        return True
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work,
+        pr_info=lambda _pr: {"state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda _info: "a" * 40,
+        conversation_resolution_required=lambda _branch: True,
+        review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
+        fix=fix,
+        reply_review_thread=reply,
+        resolve_review_thread=resolve,
+    ):
+        result = pc.review_thread_gate(1, "fix", "after-fixer")
+
+    assert not posted and not resolved and result["state"] == "changed" and not thread["isResolved"], (
+        f"new bot comment used a stale fixer reply: posted={posted!r}, resolved={resolved}, state={result['state']}"
+    )
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -790,3 +871,5 @@ if __name__ == "__main__":
     test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply()
     test_bot_comment_arriving_during_reply_is_reprocessed_before_resolve()
     test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hold()
+    test_human_comment_with_chain_marker_stays_open()
+    test_bot_comment_after_fixer_snapshot_is_not_answered_or_resolved()
