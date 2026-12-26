@@ -705,6 +705,44 @@ with authority.serialize_resources((resource,)):
             current = self.hosts[0].read(member.record.resource)
             self.assertIn("batch-timeline", current.record.effect_results)
 
+    def test_expired_batch_timeline_keeps_all_members_pending_until_late_receipt(self):
+        import shared_timeline
+        from unittest.mock import patch
+
+        from shared_publisher import Confirmed, PendingEffect, reconcile_pending_command
+
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(805), self.claim(806)]
+        publisher = BatchPublisher(self.hosts[0], members)
+        argv = ["gh", "pr", "comment", "805", "-R", self.slug, "--body", "late batch audit"]
+        url = f"https://github.com/{self.slug}/pull/805#issuecomment-1805"
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            raise ConnectionError("reply lost")
+
+        with self.assertRaises(PendingEffect):
+            shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                    operation_id="late-batch-timeline", read=read)
+        now[0] += 24 * 60 * 60 * 1000
+        pending = self.hosts[1].read(members[0].record.resource)
+        with patch.object(shared_timeline, "observe", return_value=shared_timeline.Unknown):
+            self.assertTrue(reconcile_pending_command(self.hosts[1], pending))
+
+        current = [self.hosts[1].read(member.record.resource) for member in members]
+        self.assertTrue(all(item.record.pending_effect is not None for item in current))
+        with patch.object(shared_timeline, "observe", return_value=Confirmed({
+                "stdout": url + "\n", "returncode": 0})):
+            self.assertTrue(reconcile_pending_command(self.hosts[1], current[1]))
+        for member in members:
+            final = self.hosts[1].read(member.record.resource)
+            self.assertIsNone(final.record.pending_effect)
+            self.assertIn("late-batch-timeline", final.record.effect_results)
+
     def test_unconfirmed_timeline_post_retries_after_a_day_and_confirms_late_posts(self):
         import shared_timeline
         from shared_publisher import PendingEffect, Publisher
