@@ -27,6 +27,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("prchain810rechecks", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
+REAL_MODEL_LIMIT_PROBE = pc.model_limit_probe
 shared_steps = importlib.import_module("shared_steps")
 
 board_loader = importlib.machinery.SourceFileLoader("board810rechecks", str(ROOT / "bin/pr-chain-board"))
@@ -103,6 +104,7 @@ def test_health_check_runs_in_a_disposable_directory(monkeypatch, tmp_path):
         (pathlib.Path(cwd) / "probe-marker").write_text("health check workspace")
         return {"rc": 0}
 
+    monkeypatch.setattr(pc, "model_limit_probe", REAL_MODEL_LIMIT_PROBE)
     monkeypatch.setattr(pc, "_run_agent", write_during_check)
     assert pc.model_limit_probe(pc.resolve_cmd("cmd:solo"), "fix", stage, 811)
     assert seen_cwds and seen_cwds[0] != stage
