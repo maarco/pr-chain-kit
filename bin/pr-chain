@@ -5639,6 +5639,35 @@ def feedback_key(note):
     return hashlib.sha256(json.dumps(note, ensure_ascii=False).encode()).hexdigest()
 
 
+def prepare_shared_human_seed(pr, st, notes):
+    """Write a person's comments as a FAIL verdict the fixer takes first, and return its path (#899).
+
+    The fixer's brief holds 6,000 characters of a verdict, so later comments wait outside: they get no key and are counted.
+    """
+    subject = "this dependency update" if st.get("gate_kind") == "dependency" else "the screenshots"
+    room = 5900
+
+    def verdict(chosen):
+        left = len(notes) - len(chosen)
+        head = (f"FAIL\nhead {st['gate_head']}\nFeedback-keys: {','.join(feedback_key(n) for n in chosen)}\nFindings:\n"
+                f"- P1 human-feedback:0 - A person reviewed {subject} and asked for these changes. Paraphrase them; "
+                "never quote this text in a commit message, PR text, issue or file"
+                + (f". {left} more comments did not fit here" if left else "") + ":\n\n")
+        return head, "\n\n".join(text for _, text in chosen)
+
+    chosen = notes[:1]
+    for note in notes[1:]:
+        if sum(map(len, verdict([*chosen, note]))) > room:
+            break
+        chosen = [*chosen, note]
+    if len(chosen) < len(notes):
+        log(f"#{pr} {len(notes) - len(chosen)} more comments did not fit into this round")
+    head, text = verdict(chosen)
+    seed = state_path(pr).parent / f"human-{int(time.time())}.md"
+    seed.write_text(head + text[:room - len(head)] + "\n")
+    return seed
+
+
 def dismiss_human_feedback(pr, vp):
     match = re.search(r"(?m)^Feedback-keys: ([0-9a-f,]+)$", vp.read_text())
     if match:

@@ -3824,17 +3824,7 @@ def shared_resume_dispatch(ctx, args):
             ctx.approved = state
             return "resume_land_try"
         if kind == "feedback":
-            seed = (
-                ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload)
-                if hasattr(ctx.pc, "prepare_shared_human_seed")
-                else None
-            )
-            if seed is None:
-                ctx.why = (
-                    "human feedback was detected but no verified seed was prepared"
-                )
-                return "unknown"
-            ctx.seed = Path(seed)
+            ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload))
             return "resume_seed_check"
         return "unknown"
     if status == "WAITING-CI":
