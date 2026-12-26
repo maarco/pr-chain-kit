@@ -30,7 +30,13 @@ class PlaceFirst(unittest.TestCase):
     def pick(self, claims, finished):
         """The number that one look takes from these claims, in ranked order."""
         rows = [{"number": number} for number in claims]
-        with mock.patch.object(shared_steps, "_read_candidate_claim", side_effect=lambda _ctx, _kind, n: ("ready", claims[n], None)), \
+        self.read = []
+
+        def look(_ctx, _kind, number):
+            self.read.append(number)
+            return "ready", claims[number], None
+
+        with mock.patch.object(shared_steps, "_read_candidate_claim", side_effect=look), \
                 mock.patch.object(shared_steps, "_resting_claim_wake_satisfied", return_value=True):
             row = shared_steps._first_available(self.ctx, "pr", rows, preferred_numbers=finished)
         return row and row["number"]
@@ -44,7 +50,8 @@ class PlaceFirst(unittest.TestCase):
         self.assertEqual(self.pick({81: REFUSED, 82: REFUSED}, {81, 82}), 81)
 
     def test_a_refused_one_is_still_tried_before_one_with_open_checks(self):
-        self.assertEqual(self.pick({80: None, 81: REFUSED}, {81}), 81)
+        self.assertEqual(self.pick({80: None, 81: REFUSED, 82: None}, {81}), 81)
+        self.assertEqual(self.read, [80, 81])  # after a refused one, only finished ones are worth a look
 
     def test_checks_that_cannot_be_read_leave_a_reason_in_the_log(self):
         saved = {"status": "WAITING-CI", "ci_wait": "review", "head": "b" * 40}

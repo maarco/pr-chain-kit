@@ -1848,6 +1848,8 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=
     """
     fallback = refused = None
     for row in rows:
+        if refused and row["number"] not in preferred_numbers:
+            continue  # only one that has finished can still go first; each look at a claim costs reads
         if kind == "issue" and not _has_repro(ctx, row):
             continue
         state, snapshot, _ = _read_candidate_claim(ctx, kind, row["number"])
