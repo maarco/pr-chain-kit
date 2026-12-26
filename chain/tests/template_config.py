@@ -8,8 +8,9 @@ TEMPLATE = ROOT / "docs/specs/github-coordination/proposed"
 
 
 def copy_template(destination):
-    shutil.copytree(TEMPLATE, destination)
-    shutil.copytree(ROOT / "chain/prompts", Path(destination) / "prompts")
+    # shutil.copy, not copy2: macOS deletes temporary files that look days old, also while a test runs (#929).
+    shutil.copytree(TEMPLATE, destination, copy_function=shutil.copy)
+    shutil.copytree(ROOT / "chain/prompts", Path(destination) / "prompts", copy_function=shutil.copy)
     (Path(destination) / "prompts/project-field-guide.md").write_text("Report the result line of each check you ran.\n")
 
 

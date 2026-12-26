@@ -1733,7 +1733,8 @@ def command_template(model):
     name = model[4:]
     t = read_commands().get(name)
     if not isinstance(t, str) or not t.strip():
-        raise SystemExit(f"pr-chain: no command named {name!r} in {COMMANDS_FILE}")
+        raise SystemExit(f"pr-chain: no command named {name!r} in {COMMANDS_FILE}" if COMMANDS_FILE.exists() else
+                         f"pr-chain: {COMMANDS_FILE} does not exist")
     if BRIEF_SLOT not in t:
         raise SystemExit(f"pr-chain: command {name!r} has no {BRIEF_SLOT} slot, so its agent would never see the brief")
     if "astra" in t.lower():
