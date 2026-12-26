@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 APPROVED, HOLDER, ISSUE = 81, 82, 90
 GATE_AT, LABELED_AT, EARLIER = "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "2026-01-01T09:00:00Z"
 SCENARIOS = ("resume", "free-thread", "no-local-save", "refused-elsewhere", "finished-checks-elsewhere", "waits-for-ci",
-             "not-approved", "moved-head", "moves-after-the-place")
+             "not-approved", "moved-head", "moves-after-the-place", "last-save-lost")
 
 
 def prepare(root):
@@ -42,7 +42,7 @@ def prepare(root):
         "verified": "DONE", "lost": "CLAIMED", "error": "RECOVERY-RETRY", "capacity_full": "IDLE"}}
     nodes["begin"]["next"]["ok"] = "gate"
     nodes["gate"] = {"do": "issue_835_gate", "next": {"posted": "AWAIT-HUMAN", "other": "checks"}}
-    nodes["dispatch"]["next"]["resume_land_try"] = "land"
+    nodes["dispatch"]["next"]["resume_land_try"] = nodes["dispatch"]["next"]["resume_land_audit"] = "land"
     nodes["land"] = {"do": "issue_835_land", "next": {"done": "DONE", "ci": "WAITING-CI"}}
     nodes["review"]["do"] = "issue_835_review"
     flow["end_states"]["AWAIT-HUMAN"] = {
@@ -242,6 +242,24 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         prs[HOLDER]["state"] = "CLOSED"  # frees the only place
         auto()
         assert did == [("review", APPROVED, "auto")], f"it comes before the new issue: {did}"
+    elif scenario == "last-save-lost":
+        label(LABELED_AT)
+        landing, shared_steps._approved_landing = shared_steps._approved_landing, lambda *_args: False
+        auto()  # refused for lack of a place: nobody holds its claim now
+        shared_steps._approved_landing = landing
+        assert did == [], did
+        prs[HOLDER]["state"] = "CLOSED"  # there is a free place
+        pc.set_state(APPROVED, status="READY", gate_kind=None, gate_at=None)  # it passed everything; only its last save is missing
+        command("auto", "--no-post")
+        assert not [row for row in did if row[1] == APPROVED], f"a job that may not merge leaves it alone: {did}"
+        did.clear()
+        issues.clear()
+        prs[APPROVED]["headRefOid"] = heads[f"{APPROVED} moved"]
+        auto()
+        assert did == [], f"it was finished for another head: {did}"
+        prs[APPROVED]["headRefOid"] = heads[f"{APPROVED} first"]
+        auto()
+        assert did == [("land", APPROVED, "auto")], f"no resume pass is needed: {did}"
     elif scenario == "moves-after-the-place":
         label(LABELED_AT)
         checks[APPROVED] = "SUCCESS"
@@ -301,6 +319,9 @@ class ApprovedPlace(unittest.TestCase):
 
     def test_a_new_head_needs_a_place_and_comes_before_a_new_issue(self):
         self.passed("moved-head")
+
+    def test_a_free_thread_lands_one_whose_last_save_was_lost(self):
+        self.check("last-save-lost")
 
     def test_a_head_that_moves_after_the_extra_place_is_not_reviewed_in_it(self):
         self.passed("moves-after-the-place")
