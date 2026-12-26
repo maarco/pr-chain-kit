@@ -52,7 +52,7 @@ class StackedBaseMerged(unittest.TestCase):
 
     def setUp(self):
         pc = self.pc
-        self.base_branch_prs_impl = pc.base_branch_prs
+        self.base_branch_prs_impl = getattr(pc, "base_branch_prs", None)
         for name, value in (("exclusion", lambda *a: None), ("batch_pr_reason", lambda *a: None),
                             ("base_branch_prs", lambda branch: OWNERS.get(branch, [])),
                             ("sh", Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))),
@@ -67,6 +67,8 @@ class StackedBaseMerged(unittest.TestCase):
         return shared_steps._pr_is_candidate(self.ctx, row(8, base, **extra))
 
     def test_owner_cache_key_distinguishes_branch_punctuation(self):
+        self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
+
         def owners(*args):
             branch = args[args.index("--head") + 1]
             number = 1 if branch == "feature/a" else 2
@@ -98,7 +100,8 @@ class StackedBaseMerged(unittest.TestCase):
         self.assertFalse(self.candidate("feature-merged", isCrossRepository=True))
 
     def test_the_reason_names_what_it_waits_for(self):
-        reason = shared_steps._stacked_reason
+        reason = getattr(shared_steps, "_stacked_reason", None)
+        self.assertTrue(callable(reason), "stacked base parking reason is missing")
         self.assertIsNone(reason(self.ctx, row(8, "main")))
         self.assertIsNone(reason(self.ctx, row(8, "feature-merged")))
         self.assertIn("#6", reason(self.ctx, row(8, "feature-open")))
@@ -107,7 +110,9 @@ class StackedBaseMerged(unittest.TestCase):
         self.assertIn("a person", reason(self.ctx, row(8, "feature-nobody")))
 
     def test_the_claimed_run_moves_the_base_and_says_so(self):
-        self.assertTrue(shared_steps._retarget_stacked(self.ctx, 8, row(8, "feature-merged")))
+        retarget = getattr(shared_steps, "_retarget_stacked", None)
+        self.assertTrue(callable(retarget), "stacked base retargeting is missing")
+        self.assertTrue(retarget(self.ctx, 8, row(8, "feature-merged")))
         self.pc.sh.assert_called_once_with("gh", "pr", "edit", "8", "-R", self.pc.REPO, "--base", "main")
         self.assertIn("#7", self.pc.log.call_args.args[0])
 
@@ -148,8 +153,10 @@ class StackedBaseMerged(unittest.TestCase):
         self.assertEqual(started[0][1]["context"], {"resume_candidates": [(8, saved)]})
 
     def test_a_waiting_base_is_not_moved(self):
+        retarget = getattr(shared_steps, "_retarget_stacked", None)
+        self.assertTrue(callable(retarget), "stacked base retargeting is missing")
         for base in ("feature-open", "feature-closed", "feature-nobody"):
-            self.assertFalse(shared_steps._retarget_stacked(self.ctx, 8, row(8, base)), base)
+            self.assertFalse(retarget(self.ctx, 8, row(8, base)), base)
         self.pc.sh.assert_not_called()
 
     def test_the_publisher_can_confirm_a_base_change(self):
