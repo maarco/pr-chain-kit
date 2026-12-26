@@ -1541,6 +1541,12 @@ def _parked_pr_with_finished_checks(ctx, rows, settled, issues, order):
     return None
 
 
+def moved_since_the_gate(pr, state):
+    """Whether a pull request got a new commit while it waited for a person: a free thread may review it (#787)."""
+    saved, current = state.get("gate_head") or state.get("head"), pr.get("headRefOid")
+    return isinstance(saved, str) and isinstance(current, str) and bool(saved) and bool(current) and saved != current
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -1599,14 +1605,7 @@ def _pr_is_candidate(ctx, pr):
         "LAND-STOPPED",
     ):
         if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
-            saved_head = state.get("gate_head") or state.get("head")
-            return _approved_here(ctx, pr) or (
-                isinstance(saved_head, str)
-                and bool(saved_head)
-                and isinstance(current_head, str)
-                and bool(current_head)
-                and current_head != saved_head
-            )
+            return _approved_here(ctx, pr) or moved_since_the_gate(pr, state)
         # These are resume-owned states; only the resume entry is allowed to reclaim them. One it left to a thread is free.
         return (
             ctx.external_entry == "resume"
@@ -1972,7 +1971,8 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
         if not preferred_numbers and not prefer_woken:
             return row
         if row["number"] in (preferred_numbers or ()) or (prefer_woken and woken):
-            if _record_value(snapshot, "stage") == "capacity-full":
+            if (_record_value(snapshot, "stage") == "capacity-full"
+                    and row["number"] not in getattr(ctx.shared, "approved_prs", ())):  # an approved one needs no free place
                 refused = refused or row
                 continue
             if woken and prefer_woken:
@@ -1980,6 +1980,8 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
             return row
         if fallback is None:
             fallback = row
+    if refused:
+        ctx.shared.refused_pr_number = refused["number"]
     return refused or fallback
 
 
@@ -2064,6 +2066,7 @@ def _choose(ctx):
 
     all_prs = _open_prs(ctx)
     ctx.shared.approved_prs = set()
+    ctx.shared.refused_pr_number = None
     prs = [row for row in all_prs if _pr_is_candidate(ctx, row)]
     policy = _settings(ctx, "shared_select")
     order = _settings(ctx, "shared_pick_issue").get("priority_order", [f"priority/p{i}" for i in range(4)])
@@ -2075,14 +2078,18 @@ def _choose(ctx):
         ctx, "pr", prs, preferred_numbers=settled_prs, prefer_woken=bool(issues)
     )
     ctx.shared.candidate_pr = selected_pr
-    if selected_pr and (
+    finished = selected_pr and (
         selected_pr["number"] in settled_prs
         or selected_pr["number"] == ctx.shared.settled_pr_number
-    ):
+    )
+    refused = finished and selected_pr["number"] == ctx.shared.refused_pr_number
+    if finished and not refused:
         return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
     if entry == "auto" and (parked := _parked_pr_with_finished_checks(ctx, all_prs, settled_prs, issues, order)):
         ctx.shared.candidate_pr = parked
         return {"kind": "pr", "number": parked["number"], "pr": parked}
+    if refused:  # nothing else that is finished still has its place (#910)
+        return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
     selected_issue = None
     if not ctx.pc.NO_BUILD.exists():
         candidates = _eligible_issues(ctx, all_prs, issues)
