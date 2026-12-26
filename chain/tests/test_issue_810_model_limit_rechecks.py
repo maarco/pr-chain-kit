@@ -326,6 +326,17 @@ def test_unreadable_pause_state_is_visible_in_status_and_board(monkeypatch, tmp_
     assert board.model_limit_rows() == [{"error": "Model pause state is unreadable; agent starts are blocked"}]
 
 
+def test_malformed_pause_row_blocks_agent_start(monkeypatch, tmp_path):
+    path = tmp_path / "model-limits.json"
+    path.write_text(json.dumps({"solo": {"next_check": None}}))
+    monkeypatch.setattr(pc, "MODEL_LIMITS", path)
+    failure[0] = ""
+    agent_calls.clear()
+    with pytest.raises(pc.ModelLimit):
+        start()
+    assert not agent_calls, "an unknown pause row must not let a stage start"
+
+
 def test_board_state_exposes_active_model_limit(monkeypatch):
     write_pause(clock[0] - 600, clock[0] + 600)
     work = TMP / "board-work"
