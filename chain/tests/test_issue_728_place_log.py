@@ -201,8 +201,9 @@ class RetryPassTests(Case):
             place_log.note(self.pc(), "pr", 12, place_log.PARKED_KEEPS, "waiting for CI checks")
         state_text = (self.work / "places-state.json").read_text()
         self.assertNotIn('"PR #12"', state_text)
-        (line,) = self.closed_during_resume()
-        self.assertIn("PR #12 | gave its place back | PR is CLOSED | places 1 of 2", line)
+        lines = self.closed_during_resume()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("PR #12 | gave its place back | PR is CLOSED | places 1 of 2", lines[-1])
 
     def test_f_closed_pr_that_a_run_works_on_says_nothing(self):
         self.seed_waiting_place(12, "being worked on")
