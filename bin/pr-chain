@@ -108,6 +108,7 @@ import kit  # noqa: E402
 kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
+import place_log  # noqa: E402  one line per change of a chain place (#728)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
@@ -5914,6 +5915,10 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
+def note_not_tried(number, why):
+    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why)
+
+
 def drop_shared_owner():
     """Forget this thread's claim owner after an error, and stop its supervisor: else it keeps heartbeating the claim."""
     owner = current_shared_owner()
@@ -5966,6 +5971,7 @@ def shared_resume_all(a, workers=None):
     if count is not None:
         count = max(0, int(count))
         if count == 0:
+            note_not_tried(None, "this retry pass was started with --count 0 and looked at none")
             return []
     batch_work = {}
     if CFG.land_mode == "batch":
@@ -6010,12 +6016,14 @@ def shared_resume_all(a, workers=None):
         if state != "OPEN":
             del by_number[number]
             ended = "MERGED" if state == "MERGED" else "CLOSED"
+            place_log.closed(chain_engine.Live(globals()), number, f"PR is {state}")
             results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
     claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
     dry_stale = set()  # a dry run writes nothing, so a stale local BATCH-READY it cannot replace is not resumed
+    confirmed_resume_numbers = set()
     try:
         from types import SimpleNamespace
 
@@ -6027,6 +6035,7 @@ def shared_resume_all(a, workers=None):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
+            confirmed_resume_numbers.add(number)
             if state.get("status") == "BATCH-READY":
                 claimed_ready.add(number)
             else:
@@ -6091,13 +6100,15 @@ def shared_resume_all(a, workers=None):
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, "the STOP file is present")
             return None
         slot = None
         try:
             slot = acquire_resume_worker_slot(worker_limit)
-            if slot is None:
-                return None
-            if STOPFILE.exists():
+            if slot is None or STOPFILE.exists():
+                if number in confirmed_resume_numbers:
+                    note_not_tried(number, "the STOP file is present" if STOPFILE.exists() else "all resume workers are busy")
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
@@ -6149,6 +6160,9 @@ def shared_resume_all(a, workers=None):
 
     candidates = sorted(by_number.items())
     if count is not None:
+        for number, _state in candidates[count:]:
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]

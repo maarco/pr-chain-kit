@@ -49,7 +49,7 @@ class FoldMainRed(unittest.TestCase):
         self.git("push", "-q", "origin", "HEAD")
         return self.git("rev-parse", "HEAD")
 
-    def fold(self, base, change, timeout=20):
+    def fold(self, base, change, timeout=20, output_path=None):
         """main holds `base`, the pull request changes it to `change`, and main moved on since."""
         up = self.tmp / "up.git"
         self.git("init", "-q", "--bare", "-b", "main", str(up), cwd=self.tmp)
@@ -73,14 +73,15 @@ class FoldMainRed(unittest.TestCase):
         settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
         settings["merge_checks"] = [{"name": "python-suite", "match": ["*.py"],
                                      "cmd": ["python", "-B", "{files}"], "timeout": timeout}]
-        with self.out.open("w") as out:  # a file, so that a test can read the output while the fold runs
+        output_path = output_path or self.out
+        with output_path.open("w") as out:  # a file, so that a test can read the output while the fold runs
             r = subprocess.run(
                 [sys.executable, "-B", str(FOLD), "781", "--push"], check=False, stdout=out, stderr=subprocess.PIPE,
                 text=True,
                 env={**self.env, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "GH_STUB": str(stub),
                      "PR_CHAIN_CONFIG": fixture_config.make(settings), "KIT_TRAIN": str(self.train), "KIT_REPO": "o/r",
                      "KIT_PYTHON": sys.executable, "RUN_LOG": str(self.log)})
-        r.stdout = self.out.read_text()
+        r.stdout = output_path.read_text()
         return r
 
     def events(self, result, stage):
@@ -155,12 +156,14 @@ with open({str(slot_dir / "slot-1.lock")!r}, "a+") as slot:
         time.sleep(0.01)
 """])
         results = []
+        output_path = self.tmp / "fold-output"
         only_after_release = "sys.exit(7 if os.path.exists(os.environ['HOLDER_RELEASE']) else 8)"
 
         def run_fold():
             with mock.patch.dict(os.environ, PATH=f"{wrapper}:{os.environ['PATH']}"):
                 results.append(self.fold({"tests/test_a.py": script("main", only_after_release)},
-                                         {"tests/test_a.py": script("feature", "sys.exit(7)")}, timeout=HANG))
+                                         {"tests/test_a.py": script("feature", "sys.exit(7)")}, timeout=HANG,
+                                         output_path=output_path))
 
         fold_thread = threading.Thread(target=run_fold)
 
@@ -172,7 +175,7 @@ with open({str(slot_dir / "slot-1.lock")!r}, "a+") as slot:
         self.addCleanup(cleanup)
         fold_thread.start()
         waiting, deadline = "python-suite: waiting for host check slot(s) 1/1", time.monotonic() + HANG
-        while not (self.out.exists() and waiting in self.out.read_text()):
+        while not (output_path.exists() and waiting in output_path.read_text()):
             self.assertTrue(fold_thread.is_alive(), f"the fold ended without waiting for the slot: {results}")
             self.assertLess(time.monotonic(), deadline, "the fold neither waited for the slot nor ended")
             time.sleep(0.01)
@@ -183,6 +186,7 @@ with open({str(slot_dir / "slot-1.lock")!r}, "a+") as slot:
         self.assertFalse(fold_thread.is_alive(), "the fold did not resume after the slot was released")
         (r,) = results
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(waiting, r.stdout)
         self.assertEqual(self.runs(), ["feature", "feature", "main"])
         (event,) = self.events(r, "fold-main-red")
         self.assertEqual((event["test"], event["main"]), ("tests/test_a.py", "exit 7"))
