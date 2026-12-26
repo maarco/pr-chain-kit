@@ -95,6 +95,25 @@ def main():
         assert flag_only_observed == (
             "stopped by operator; run the chain manually to resume", False,
         ), f"operator STOP state without a reason became selectable: {flag_only_observed!r}"
+
+        unknown_reason_pr = {
+            "number": 652, "author": {"login": "owner"}, "baseRefName": "main",
+            "headRefName": "operator-stop", "headRefOid": "ghi", "state": "OPEN",
+            "isCrossRepository": False,
+        }
+        pc.state_path(652).write_text(json.dumps({
+            "status": "STOPPED",
+            "operator_stopped": True,
+            "why": "operator requested that this PR remain parked",
+            "head": "ghi",
+        }), encoding="utf-8")
+        unknown_reason_observed = (
+            pc.owner_reason(unknown_reason_pr, ""),
+            shared_steps._pr_is_candidate(ctx, unknown_reason_pr),
+        )
+        assert unknown_reason_observed == (
+            "stopped by operator; run the chain manually to resume", False,
+        ), f"operator STOP state with a nonempty reason became selectable: {unknown_reason_observed!r}"
     print("PASS: STOPPED persists operator_stopped=true")
 
 
