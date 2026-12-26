@@ -26,6 +26,7 @@ def main():
         assert target_fn(root, new, idle=True) is None
     test_launch_is_serialized_with_activation()
     test_launch_is_blocked_during_drain()
+    test_scoped_drain_allows_other_repo_and_resume()
     print("updates loop adoption: idle selection and launch serialization: ok")
 
 
@@ -90,6 +91,31 @@ def test_launch_is_blocked_during_drain():
         calls = []
         result = launch_if_current(root, old, lambda: calls.append("new-chain"))
         assert result is None and calls == [], "new chain launched after drain request"
+
+
+def test_scoped_drain_allows_other_repo_and_resume():
+    launch_if_current = getattr(updates, "launch_if_current", None)
+    assert callable(launch_if_current), "managed launch has no activation lock"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp).resolve()
+        old = root / "releases" / "v1"
+        old.mkdir(parents=True)
+        (root / "state").mkdir()
+        (root / "current").symlink_to(pathlib.Path("releases/v1"))
+        (root / "state" / "upgrade-request.json").write_text(
+            '{"state":"draining","target_version":"v2","repo_slug":"org/app"}', encoding="utf-8"
+        )
+        calls = []
+        other = launch_if_current(
+            root, old, lambda: calls.append("other-repo") or "started", repo_slug="org/long"
+        )
+        assert other == "started" and calls == ["other-repo"], "another repo was blocked by a scoped drain"
+        blocked = launch_if_current(root, old, lambda: calls.append("new-chain"), repo_slug="org/app")
+        assert blocked is None and calls == ["other-repo"], "draining repo launched new work"
+        resumed = launch_if_current(
+            root, old, lambda: calls.append("resume") or "started", repo_slug="org/app", allow_during_drain=True
+        )
+        assert resumed == "started" and calls == ["other-repo", "resume"], "resume was blocked during a drain"
 
 
 if __name__ == "__main__":

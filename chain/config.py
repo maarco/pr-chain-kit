@@ -82,7 +82,7 @@ def parse_required_checks(
     if raw.startswith("json:"):
         try:
             parsed = json.loads(raw[5:])
-        except json.JSONDecodeError:
+        except ValueError:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
             if any(not check.strip() for check in parsed):
@@ -321,7 +321,10 @@ class Cfg:
         if not isinstance(controls, bool):
             raise SystemExit("settings [agent].supervised_controls must be a boolean")
         self.supervised_controls = controls
-        self.require_sandbox = bool(agent.get("require_sandbox", True))  # reviewers refuse to start without sandbox-exec
+        require_sandbox = agent.get("require_sandbox", True)
+        if not isinstance(require_sandbox, bool):
+            raise SystemExit("settings [agent].require_sandbox must be a boolean")
+        self.require_sandbox = require_sandbox  # reviewers refuse to start without sandbox-exec
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}),
                                                   runner_type=self.runner.get("type", "local"))
@@ -346,6 +349,8 @@ class Cfg:
             self.updates_check_interval_hours = raw_interval
         else:
             self.updates_check_interval_hours = 6
+        raw_minutes = updates.get("drain_resume_minutes", 20) if isinstance(updates, dict) else 20
+        self.updates_drain_resume_minutes = raw_minutes if type(raw_minutes) in (int, float) and 0 <= raw_minutes <= 1440 else 20
 
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):

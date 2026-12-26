@@ -46,5 +46,22 @@ def test_updates_reject_unexpected_arguments(monkeypatch, action):
             mocked[name].assert_not_called()
 
 
+def test_request_upgrade_uses_effective_repo_override(tmp_path, monkeypatch):
+    root = tmp_path / "managed"
+    (root / "state").mkdir(parents=True)
+    config = tmp_path / "pr-chain.toml"
+    config.write_text('[repo]\nslug = "org/configured"\n', encoding="utf-8")
+    release = tmp_path / "release"
+    monkeypatch.setenv("KIT_REPO", "org/effective")
+    monkeypatch.setattr(updates, "_managed_root", lambda path: Path(path))
+    monkeypatch.setattr(updates, "_prepare_upgrade_locked", lambda *_args: ("v1", {}, "v2", release))
+    monkeypatch.setattr(updates.migrations, "plan_migration", lambda *_args: {"breaking": False})
+    monkeypatch.setattr(updates.migrations, "probe_config", lambda *_args: None)
+
+    result = updates.request_upgrade(root, "v2", requested_by="cli", config_path=config)
+
+    assert result["upgrade_request"]["repo_slug"] == "org/effective", result
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
