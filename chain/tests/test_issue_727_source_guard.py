@@ -1,4 +1,5 @@
 """The hardcoded-value guard catches deadline arithmetic and zero-valued limits."""
+import ast
 import sys
 import unittest
 from pathlib import Path
@@ -30,6 +31,17 @@ class SourceGuard(unittest.TestCase):
     def test_nested_zero_cap_fallback_is_reported(self):
         source = "TRANSIENT_CAP = configured_cap or 0\n"
         self.assertIn((1, "TRANSIENT_CAP addend=0"), scan(source))
+
+    def test_container_controller_grace_uses_worker_stop_setting(self):
+        tree = ast.parse((ROOT / "bin" / "pr-chain").read_text(encoding="utf-8"))
+        assignment = next(node for node in ast.walk(tree)
+                          if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "controller_wait_timeout"
+                                  for target in node.targets))
+        setting_names = [ast.literal_eval(node.args[0]) for node in ast.walk(assignment.value)
+                         if isinstance(node, ast.Call) and ast.unparse(node.func) == "config.tune"
+                         and node.args and isinstance(node.args[0], ast.Constant)]
+        self.assertIn("worker_stop_timeout_seconds", setting_names)
 
 
 if __name__ == "__main__":
