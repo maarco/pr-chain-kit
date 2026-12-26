@@ -225,6 +225,22 @@ class World:
             return ok_proc("[]")
         if a[:2] == ("issue", "view"):  # review() writes the linked issue's text (issues_text reads these fields)
             return ok_proc(json.dumps(dict(number=int(a[2]), state="OPEN", title=f"issue {a[2]}", body="")))
+        if a[:1] == ("api",) and a[1].startswith(f"repos/{REPO}/rules/branches/"):
+            return ok_proc("[]")
+        if a[:1] == ("api",) and a[1].endswith("/protection"):
+            return ok_proc("{}")
+        if a[:2] == ("api", "graphql"):
+            query = next((arg[6:] for arg in a if arg.startswith("query=")), "")
+            if "branchProtectionRules" in query:
+                return ok_proc(json.dumps({"data": {"repository": {"branchProtectionRules": {"nodes": []}}}}))
+            if "reviewThreads" in query:
+                raw_pr = next((arg[3:] for arg in a if arg.startswith("pr=")), "0")
+                pr = int(raw_pr)
+                return ok_proc(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": self.prs.get(pr, {}).get("threads", []),
+                }}}}}))
+            return ok_proc("{}")
         if a[:2] == ("pr", "create"):
             opt = {a[i]: a[i + 1] for i in range(2, len(a) - 1) if a[i].startswith("--")}
             n, branch = self.next_batch, opt["--head"]
@@ -380,6 +396,7 @@ for engine in ("flow",):
         pc.__dict__.update(ORIG); pc.log = lambda m: None
         pc.CFG.land_mode, pc.DRY = "batch", False
         pc.sh = lambda *c, **k: ok_proc()
+        pc.review_thread_gate = lambda *a, **k: {"state": "clear"}
         info = dict(number=1, state="OPEN", files=[{"path": "x.py"}], author={"login": "owner"}, isCrossRepository=False,
                     headRefName="pr", title="t", body="")
         pc.pr_info = lambda n: info
@@ -660,6 +677,206 @@ with section("no review required"):
     pc.batch_step(ARGS)
     check("no review required: the batch lands and both PRs end MERGED",
           ([p for p, _, _ in w.lands], st(1)["status"], st(2)["status"]), ([900], "MERGED", "MERGED"))
+
+with section("issue 734: member review threads go to the fixer before batch approval"):
+    w = World()
+    head = w.pr(1, {"f1.py": "1\n"})
+    landed, fixed_head = [], "f" * 40
+    pc.land = lambda *args, **kwargs: (landed.append(args), "APPROVED")[1]
+    pc.review_thread_gate = lambda *args, **kwargs: {"state": "changed", "head": fixed_head}
+    ctx = types.SimpleNamespace(
+        pc=pc, pr=1, head=head, reviewer="reviewer", counts={"land_laps": 1}, approved=None,
+        a=types.SimpleNamespace(land=True, fix_model="fix"),
+    )
+    chain_steps = importlib.import_module("chain_steps")
+    outcome = chain_steps.land(ctx, {})
+    check("issue 734: a thread fix restarts review before approval",
+          (outcome, landed, ctx.head), ("threads_changed", [], fixed_head))
+
+with section("issue 734: bot comment arrives on a green open batch"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    h2 = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["checks"] = "SUCCESS"
+    thread = {"id": "PRRT_bot", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Fix the unsafe branch.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 900 else []
+    replies, resolved, fixed = [], [], []
+
+    def fix_member(pr, rnd, model, verdict, head, last_head, **kwargs):
+        fixed.append(pr)
+        new_head = w.push(pr, {"f1.py": "fixed\n"})
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("Fixed the unsafe branch.\nReview thread reply 1: Fixed in this commit.\nFIXED\n")
+        return new_head, "pushed"
+
+    pc.fix = fix_member
+
+    def reply_review_thread(pr, thread_id, body):  # GitHub shows the reply in the thread, under the account that wrote it
+        replies.append((pr, thread_id, body))
+        thread["comments"]["nodes"].append({"id": "own", "body": body, "viewerDidAuthor": True,
+                                            "author": {"login": "maintainer", "__typename": "User"}})
+        return "own"
+
+    pc.reply_review_thread = reply_review_thread
+    pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolved.append((pr, thread_id))
+    pc.batch_step(ARGS)
+    check("issue 734: comment file and line identify member #1",
+          (fixed, replies[0][:2] if replies else None, resolved), ([1], (900, "PRRT_bot"), [(900, "PRRT_bot")]))
+    check("issue 734: only the owner leaves; the other member is planned again",
+          (w.lands, w.batch().get("heads"), st(1).get("batch_strikes"), st(2).get("batch_strikes"), w.chains),
+          ([], {"2": h2}, None, None, [{"pr": 1, "seed": None, "approved": None, "from_gate": False}]))
+
+with section("issue 734: a person-authored batch thread stays unresolved"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    h2 = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["checks"] = "SUCCESS"
+    thread = {"id": "PRRT_person", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Please explain this change.",
+                                         "author": {"login": "reviewer", "__typename": "User"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 900 else []
+    replies, resolved = [], []
+
+    def answer_member(pr, rnd, model, verdict, head, last_head, **kwargs):
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change was needed.\nReview thread reply 1: The existing check already covers this case.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    pc.fix = answer_member
+    def reply_to_person(pr, thread_id, body):
+        replies.append((pr, thread_id, body))
+        thread["comments"]["nodes"].append({
+            "id": "chain-reply", "body": body, "viewerDidAuthor": True,
+            "author": {"login": "maintainer", "__typename": "User"},
+        })
+        return "chain-reply"
+
+    pc.reply_review_thread = reply_to_person
+    pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolved.append((pr, thread_id))
+    pc.batch_step(ARGS)
+    reasons = closes(w)
+    check("issue 734: a human comment gets a reply but is never resolved",
+          (replies[0][:2] if replies else None, resolved), ((900, "PRRT_person"), []))
+    check("issue 734: an unresolved human comment names its owner and stays out of the batch",
+          (w.lands, st(1)["status"], st(2).get("batch_strikes"), w.batch().get("heads"),
+           any("#1" in reason and "f1.py:1" in reason and "@reviewer" in reason for reason in reasons)),
+          ([], "NEEDS-PERSON", None, {"2": h2}, True))
+
+with section("issue 734: merge refusal identifies an unresolved thread"):
+    w = World()
+    head = w.pr(1, {"f1.py": "1\n"})
+    thread = {"id": "PRRT_refusal", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Review this line.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 1 else []
+    pc.land = ORIG["land"]
+    refusal = pc.land(1, head, "reviewer")
+    check("issue 734: refusal names the PR, path, line, and author",
+          all(value in refusal for value in ("PR #1", "f1.py:1", "@scanner[bot]")), True)
+
+with section("issue 734: only an active matching branch rule enables thread handling"):
+    w = World()
+    saved_sh = pc.sh
+
+    def branch_rules(*args, **kwargs):
+        active = [{"type": "pull_request", "parameters": {"required_review_thread_resolution": True}}]
+        if args[2].endswith("/protection"):
+            return ok_proc("{}")
+        return ok_proc(json.dumps(active if args[2].endswith("/branches/main") else []))
+
+    pc.sh = branch_rules
+    check("issue 734: required conversation resolution is read from active branch rules",
+          (pc.conversation_resolution_required("main"), pc.conversation_resolution_required("release/next")),
+          (True, False))
+    pc.sh = saved_sh
+
+with section("issue 734: retry after a thread reply does not duplicate it"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    thread = {"id": "PRRT_retry", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Please fix this line.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+    pc.review_threads = lambda pr: [thread] if pr == 1 else []
+    replies, resolves = [], []
+
+    def answer_retry(pr, rnd, model, verdict, head, last_head, **kwargs):
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change was needed.\nReview thread reply 1: This is already covered.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    def post_retry(pr, thread_id, body):
+        replies.append(body)
+        thread["comments"]["nodes"].append({
+            "id": "chain-retry-reply", "body": body, "viewerDidAuthor": True,
+            "author": {"login": "maintainer", "__typename": "User"},
+        })
+        return "chain-retry-reply"
+
+    def resolve_retry(pr, thread_id, **_kwargs):
+        resolves.append(thread_id)
+        if len(resolves) == 1:
+            raise RuntimeError("response lost")
+        return True
+
+    pc.fix = answer_retry
+    pc.reply_review_thread = post_retry
+    pc.resolve_review_thread = resolve_retry
+    try:
+        pc.review_thread_gate(1, "fix", "retry")
+    except RuntimeError:
+        pass
+    result = pc.review_thread_gate(1, "fix", "retry")
+    check("issue 734: retry resolves the bot thread without posting twice",
+          (len(replies), len(resolves), result["state"]), (1, 2, "clear"))
+
+with section("issue 734: a person joining a bot thread during its reply is not resolved"):
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    thread = {"id": "PRRT_late_person", "path": "f1.py", "line": 1, "originalLine": 1, "isResolved": False,
+              "comments": {"nodes": [{"body": "Please fix this line.",
+                                         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    pc.conversation_resolution_required = lambda branch: True
+
+    def late_thread_snapshot(pr):
+        if pr != 1:
+            return []
+        return [dict(thread, comments={"nodes": [dict(comment) for comment in thread["comments"]["nodes"]]})]
+
+    pc.review_threads = late_thread_snapshot
+    replies, resolves = [], []
+
+    def answer_late_person(pr, rnd, model, verdict, head, last_head, **kwargs):
+        report = pc.WORK / "prs" / str(pr) / f"r{rnd}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("No code change was needed.\nReview thread reply 1: Existing checks cover this.\nFIXED\n")
+        return None, "fixer made no commit"
+
+    def post_late_person(pr, thread_id, body):
+        replies.append(body)
+        thread["comments"]["nodes"].extend([
+            {"id": "chain-reply", "body": body, "viewerDidAuthor": True,
+             "author": {"login": "maintainer", "__typename": "User"}},
+            {"body": "Please leave this open for review.", "author": {"login": "reviewer", "__typename": "User"}},
+        ])
+        return "chain-reply"
+
+    pc.fix = answer_late_person
+    pc.reply_review_thread = post_late_person
+    pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolves.append(thread_id)
+    result = pc.review_thread_gate(1, "fix", "late-person")
+    check("issue 734: a late human comment keeps the thread open",
+          (len(replies), resolves, result["state"], "@reviewer" in result.get("details", "")), (1, [], "needs-person", True))
 
 with section("withdrawn approval, dry run"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
