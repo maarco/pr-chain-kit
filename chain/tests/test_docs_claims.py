@@ -93,6 +93,10 @@ def workflow_run_script(workflow, name):
 
 
 def workflow_test_steps_are_enforced(workflow):
+    events = re.search(r"(?ms)^on:\n(.*?)(?=^[A-Za-z0-9_-]+:|\Z)", workflow)
+    if (events is None
+            or " ".join(events.group(1).split()) != "pull_request: push: branches: [main] workflow_call:"):
+        return False
     job = re.search(r"(?ms)^  tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow)
     if job is None or re.search(r"(?m)^    (?:if|continue-on-error):", job.group(1)):
         return False
@@ -190,10 +194,19 @@ documented_roles = {role.strip() for role in stage_roles.group(1).split(",")} if
 check("README model roles match models.json", sorted(set(models) ^ documented_roles), [])
 configured_commands = {c.removeprefix("cmd:") for c in models.values()}
 model_claim = re.search(r"(?ms)^- The shipped `models\.json` runs every stage.*?(?= To use)", readme)
+model_paragraph_match = re.search(r"(?ms)^- The shipped `models\.json`.*?(?=^\s*-\s|\n\n|\Z)", readme)
+model_paragraph = " ".join(model_paragraph_match.group().split()) if model_paragraph_match else ""
+expected_model_paragraph = (
+    "- The shipped `models.json` runs every stage (build, scout, review, fix, gate, addendum, ui, escalate, redesign) "
+    "on Codex (`codex-luna-max`). To use Claude or another model, edit the stage entries in the copied `models.json` "
+    "to `cmd:` names from the adjacent `commands.json`, or use the board. Check the command, model, shell and CLI login "
+    "work in your environment. See [model settings](docs/OPERATOR.md#commands)."
+)
 check("found the README model command claim", model_claim is not None, True)
 if model_claim:
     claimed_commands = set(re.findall(r"`([^`]+)`", model_claim.group())) - {"models.json"}
-    check("README model commands match models.json", sorted(configured_commands ^ claimed_commands), [])
+    check("README model commands match models.json",
+          sorted(configured_commands ^ claimed_commands) == [] and model_paragraph == expected_model_paragraph, True)
 non_claude = sorted(r for r, c in models.items()
                     if not commands.get(c.removeprefix("cmd:"), "").lstrip().startswith("claude "))
 if non_claude:
@@ -229,6 +242,12 @@ if policy is not None:
     reviewer_claim = re.search(r"(?m)^- Reviewers run under.*$", readme)
     reviewer_paragraph_match = re.search(r"(?ms)^- Reviewers run under.*?(?=^\s*-\s|\n\n|\Z)", readme)
     reviewer_paragraph = " ".join(reviewer_paragraph_match.group().split()) if reviewer_paragraph_match else ""
+    expected_reviewer_paragraph = (
+        "- Reviewers run under macOS `sandbox-exec` or Linux bubblewrap (`bwrap`) with writes to the checkout denied. "
+        "When neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the "
+        "post-run clean-worktree check guards, and a reviewer that changed the worktree has its verdict thrown out. "
+        "Optional named sandbox profiles are described in the config template."
+    )
     check("found the README reviewer sandbox claim", reviewer_claim is not None, True)
     if reviewer_claim:
         documented_backends = set(re.findall(r"`([^`]+)`", reviewer_claim.group()))
@@ -240,7 +259,8 @@ if policy is not None:
         if "post-run clean-worktree check" in reviewer_paragraph:
             documented_backends.add("post-run clean-worktree check")
         check("README sandbox backends match READ_ONLY_POLICY",
-              sorted(set(backends) ^ documented_backends) == [] and reviewer_sentence == expected_reviewer_sentence, True)
+              sorted(set(backends) ^ documented_backends) == [] and reviewer_sentence == expected_reviewer_sentence
+              and reviewer_paragraph == expected_reviewer_paragraph, True)
     sandbox_assignment = next((statement.value for statement in cfg_load.body if isinstance(statement, ast.Assign)
                                and any(isinstance(target, ast.Attribute) and target.attr == "require_sandbox"
                                        for target in statement.targets)), None) if cfg_load else None
@@ -292,17 +312,22 @@ if policy is not None:
     requires_sandbox_without_backend = guarded_return and raises_runtime_error and sandbox_default is True
     check("found source require_sandbox fallback behavior", requires_sandbox_without_backend, True)
     sandbox_table = re.search(r"(?m)^\| `\[agent\] require_sandbox` \| (.*?) \|$", readme)
-    table_sentences = [sentence.strip() for sentence in sandbox_table.group(1).split(".")] if sandbox_table else []
-    table_claim = (
-        "Set this to `false` only when neither is installed: then a reviewer that changed the worktree "
-        "has its verdict thrown out" in table_sentences
-    )
-    reviewer_sentences = [sentence.strip().removeprefix("- ") for sentence in reviewer_paragraph.split(".")]
-    paragraph_claim = (
-        "When neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the "
-        "post-run clean-worktree check guards, and a reviewer that changed the worktree has its verdict thrown out"
-        in reviewer_sentences
-    )
+    table_sentences = [sentence.strip() for sentence in sandbox_table.group(1).split(".") if sentence.strip()] \
+        if sandbox_table else []
+    expected_table_sentences = [
+        "Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied",
+        "Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out",
+    ]
+    reviewer_sentences = [sentence.strip().removeprefix("- ") for sentence in reviewer_paragraph.split(".")
+                          if sentence.strip()]
+    expected_reviewer_sentences = [
+        "Reviewers run under macOS `sandbox-exec` or Linux bubblewrap (`bwrap`) with writes to the checkout denied",
+        ("When neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the "
+         "post-run clean-worktree check guards, and a reviewer that changed the worktree has its verdict thrown out"),
+        "Optional named sandbox profiles are described in the config template",
+    ]
+    table_claim = table_sentences == expected_table_sentences
+    paragraph_claim = reviewer_sentences == expected_reviewer_sentences
     check("README sandbox fallback claim matches source",
           requires_sandbox_without_backend and table_claim and paragraph_claim, True)
     template_source = (root / "pr-chain.toml").read_text()
@@ -316,11 +341,12 @@ if policy is not None:
                         if sandbox_setting_line is not None else "")
     template_text = " ".join(line.partition("#")[2].strip() for line in agent_lines[
         max(0, sandbox_setting_line - 3):sandbox_setting_line] if "#" in line) if sandbox_setting_line is not None else ""
-    template_sentences = [sentence.strip() for sentence in template_text.split(".")]
-    template_claim = (
-        "Without either they refuse to start unless this is false; then only the post-run clean-worktree check guards"
-        in template_sentences
-    )
+    template_sentences = [sentence.strip() for sentence in template_text.split(".") if sentence.strip()]
+    expected_template_sentences = [
+        "Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec or Linux bubblewrap (bwrap) with writes to the checkout denied",
+        "Without either they refuse to start unless this is false; then only the post-run clean-worktree check guards",
+    ]
+    template_claim = template_sentences == expected_template_sentences
     check("config template sandbox fallback claim matches source",
           requires_sandbox_without_backend and template_claim, True)
     sandbox_tools = {backend for backend in backends if backend != "post-run clean-worktree check"}
@@ -330,7 +356,8 @@ if policy is not None:
     check("found the config require_sandbox comment", bool(config_comment), True)
     if config_comment:
         check("chain/config.py comment names each reviewer sandbox backend",
-              sorted(backend for backend in sandbox_tools if backend not in config_comment), [])
+              config_comment.strip() == "reviewers refuse to start without sandbox-exec or bwrap"
+              and sorted(backend for backend in sandbox_tools if backend not in config_comment) == [], True)
     check("config template names each reviewer sandbox backend",
           sorted(backend for backend in sandbox_tools if backend not in template_comment), [])
 
@@ -349,11 +376,12 @@ land_table = re.search(r"^\| `\[land\]` key \| Default \| Meaning \|\n\| --- \| 
                        readme, re.MULTILINE)
 check("found the README [land] defaults table", land_table is not None, True)
 if land_table and all(value is not None for value in defaults.values()):
-    rows = dict(re.findall(r"^\| `([a-z_]+)` \| `([^`]+)` \|", land_table.group(1), re.MULTILINE))
+    row_matches = re.findall(r"^\| `([a-z_]+)` \| `([^`]+)` \|", land_table.group(1), re.MULTILINE)
+    rows = dict(row_matches)
     expected = {key: str(value) if key == "max_base_age_hours" else f'"{value}"'
                 for key, value in defaults.items()}
     check("README [land] defaults match chain/config.py",
-          sorted(k for k in expected if rows.get(k) != expected[k]), [])
+          len(row_matches) == len(rows) and sorted(k for k in expected if rows.get(k) != expected[k]) == [], True)
 
 # ---- rule 5: README test instructions match the CI test targets
 tests = re.search(r"^## Tests\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILINE)
@@ -370,6 +398,10 @@ if tests:
         "CI runs the same files in parallel, then the pytest-only modules "
         "(`python -B chain/check_test_discovery.py` lists them) and `starter-pack/tests`."
     )
+    expected_test_prose = (
+        readme_ci_claim + " The suite uses scratch repositories; tests may run real tools, downloads and a browser, "
+        "but never need a GitHub login."
+    )
     test_prose = re.sub(r"(?ms)^```.*?^```\s*", "", test_section)
     test_prose = " ".join(test_prose.split())
     ci = (root / ".github/workflows/ci.yml").read_text()
@@ -378,7 +410,7 @@ if tests:
     check("found CI test scripts", tests_script is not None and pytest_script is not None, True)
     check("README test command block matches the supported test commands",
           readme_test_commands == expected_readme_test_commands, True)
-    ci_claim_is_affirmative = test_prose == readme_ci_claim or test_prose.startswith(readme_ci_claim + " ")
+    ci_claim_is_affirmative = test_prose == expected_test_prose
     check("README CI test target statement is affirmative", ci_claim_is_affirmative, True)
     test_steps_enforced = workflow_test_steps_are_enforced(ci)
     check("CI test steps are unconditionally enforced", test_steps_enforced, True)
@@ -419,6 +451,12 @@ if tests:
 issues = re.search(r"^## Issues\n(.*?)(?=^## |\Z)", readme, re.DOTALL | re.MULTILINE)
 check("found the README Issues section", issues is not None, True)
 if issues:
+    issue_text = " ".join(issues.group(1).split())
+    expected_issue_text = (
+        "`pr-chain auto` takes a free PR first, then builds a ready issue into a draft PR, and scouts if no issue is ready. "
+        "Use `pr-chain issue <n>` to build one issue directly or `pr-chain scout` to scout directly. "
+        "See [the operator guide](docs/OPERATOR.md#commands)."
+    )
     supported_commands = set()
     main_function = next((node for node in cli_tree.body
                           if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
@@ -453,7 +491,8 @@ if issues:
         issue_commands.update({"issue", "scout"})
     required_commands = {"auto", "issue", "scout"}
     check("README issue commands match CLI",
-          sorted((required_commands - issue_commands) | (issue_commands - supported_commands)), [])
+          issue_text == expected_issue_text
+          and sorted((required_commands - issue_commands) | (issue_commands - supported_commands)) == [], True)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall docs claims checks passed")
 sys.exit(1 if fails else 0)
