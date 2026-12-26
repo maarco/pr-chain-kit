@@ -3740,6 +3740,21 @@ def shared_screenshot_approval(ctx, args):
     return screenshot_decision(ctx, ctx.shared.config["approval"])
 
 
+def _open_comment(ctx, saved, head):
+    """Send a person's unanswered comment to the fixer. A new review would post new pictures, and the comment would be too old (#899)."""
+    gate = saved.get("gate_head")
+    if not saved.get("gate_at") or not gate:
+        return False
+    if gate != head:  # only merges of main since then: no fixer has answered it
+        ctx.pc.fetch(ctx.info or ctx.pc.pr_info(ctx.pr))
+        if not ctx.pc.main_only_move(gate, head):
+            return False
+    kind, notes = ctx.pc.human_signal(ctx.pr, saved)
+    if kind == "feedback":
+        ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, {**saved, "gate_head": head}, notes))
+    return kind == "feedback"
+
+
 def shared_resume_dispatch(ctx, args):
     if (
         not ctx.shared.verified
@@ -3791,7 +3806,7 @@ def shared_resume_dispatch(ctx, args):
         ctx.why = "saved gate/CI state belongs to a different PR head; restarting review on the current head"
         ctx.prev = {}
         ctx.shared.resume_status = None
-        return "new_pr"
+        return "resume_seed_check" if state["status"] == "AWAIT-HUMAN" and _open_comment(ctx, state, current_head) else "new_pr"
     if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unapproved"):
         # The resume pass found no shared claim waiting at BATCH-READY for this head: the local save alone is no approval (#497).
         ctx.counts.clear()
@@ -3813,7 +3828,8 @@ def shared_resume_dispatch(ctx, args):
     if status in restart_statuses:
         ctx.counts.clear()
         ctx.pc.set_state(ctx.pr, **state)
-        return "new_pr"
+        saved = json.loads(st_path.read_text()) if st_path.exists() else state  # with the comments a fixer has disputed
+        return "resume_seed_check" if _open_comment(ctx, saved, current_head) else "new_pr"
     if ctx.external_entry == "land" or status == "READY":
         return "resume_land_audit"
     if status in ("LAND-STOPPED", "BATCH-READY"):

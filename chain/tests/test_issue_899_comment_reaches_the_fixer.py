@@ -46,7 +46,7 @@ class CommentReachesTheFixerTest(unittest.TestCase):
             shared=SimpleNamespace(verified=True, owner=SimpleNamespace(kind="pr"), restored_state={}, resume_status=None),
         )
         with patch.object(pc, "branch_head", return_value=head), patch.object(pc, "human_signal", return_value=signal), \
-             patch.object(pc, "main_only_move", return_value=only_main):
+             patch.object(pc, "fetch"), patch.object(pc, "main_only_move", return_value=only_main):
             return shared_steps.shared_resume_dispatch(self.ctx, {})
 
     def test_the_run_goes_on_with_the_comment(self):
