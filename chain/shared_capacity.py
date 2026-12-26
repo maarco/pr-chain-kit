@@ -21,7 +21,8 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
 
     open_pr_count() must perform an uncached GitHub read. It may return the
     numbers of open chain-owned PRs, allowing a closed CI wait to free its slot.
-    A released or superseded generation stops consuming a reservation.
+    A released or superseded generation stops consuming a reservation. A new one keeps it for one heartbeat interval,
+    until its own check.
     over_limit records the owner although every place is taken: it finishes work that had its place before (#835).
     """
     owner = snapshot.record
@@ -58,8 +59,10 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
             if existing is None:
                 raise ClaimConflict("reserved resource disappeared while checking capacity")
             rec = existing.record
-            if rec.generation != entry["generation"]:
-                continue
+            if rec.generation != entry["generation"] and not (
+                    rec.lifecycle in ACTIVE
+                    and authority._utc_ms_clock() - rec.heartbeat_at_utc_ms <= authority.heartbeat_interval_seconds * 1000):
+                continue  # taken up again, it keeps its place until its own check, at most one heartbeat interval long (#909)
             if (resource in current.record.linked_resources and current.record.handoff_operation_id
                     and rec.handoff_operation_id == current.record.handoff_operation_id):
                 inherited = True
