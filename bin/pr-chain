@@ -2273,8 +2273,15 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
     try:
         if sandbox.workspace_git_root and sandbox.workspace_mount.writable:
             sandbox.sync_git_workspace()
-        changed = sandbox.changed_outputs(outdir, scratch_dirs=("probes",))
-        normal_outputs, image_outputs = _shared_output_allowlist(role, changed, report_only=(role == "ui" and source_git_root is None))
+        report_only = role == "ui" and source_git_root is None
+        changed, links = sandbox.changed_outputs(outdir)
+        if links:  # an agent's copy of the project or a virtual environment holds links; only a result may not be one (#882)
+            reports, shots = _shared_output_allowlist(role, links, report_only=report_only)
+            refused = [name for name in (*reports, *shots, *(["shots"] if "shots" in links else [])) if not name.startswith("probes")]
+            if refused:
+                raise WorkerIsolationError(f"worker wrote a symlink in output: {refused[0]}")
+            log(f"#{pr} {role}: {len(links)} link(s) in the agent's folder left out, first {links[0][:120]}")
+        normal_outputs, image_outputs = _shared_output_allowlist(role, changed, report_only=report_only)
         if normal_outputs:
             sandbox.sync_back(writable_paths={outdir: normal_outputs}, overwrite=True)
         if image_outputs:

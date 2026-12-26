@@ -426,10 +426,10 @@ class SharedWorkerEntryTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
                          "host review requires the platform's normal read-only wrapper")
     def test_host_review_survives_a_pytest_temp_tree_in_its_output(self) -> None:
-        """#541: pytest's pytest-of-<user> tree is dropped; any other top-level symlink still rejects the result."""
+        """#541, #882: pytest's pytest-of-<user> tree is dropped, and a link anywhere else does not reject the result."""
         pc = self.pc
         output = self.outdir / "verdict.md"
-        for link, accepted in (("pytest-of-worker/pytest-current", True), ("notes/current", False)):
+        for link in ("pytest-of-worker/pytest-current", "notes/current"):
             with self.subTest(link=link):
                 output.unlink(missing_ok=True)
                 script = (
@@ -449,7 +449,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                         "review", "fixture:model", self.brief, self.workspace, self.outdir,
                         7, None, None, dict(os.environ), "fixture prompt",
                     )
-                self.assertEqual(output.exists(), accepted, (self.outdir / "err.txt").read_text())
+                self.assertTrue(output.exists(), (self.outdir / "err.txt").read_text())
                 self.assertFalse((self.outdir / link).parent.exists())
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"),
