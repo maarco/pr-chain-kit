@@ -12,7 +12,6 @@ Refuses unless the reviewed sha IS the head. Appends PR, head, base, reviewer, t
 checks on that exact head, and the merge commit to landings.jsonl (private audit evidence).
 Reads: KIT_REPO, KIT_MERGER, KIT_WORK; env LAND_PAUSE (seconds to pause after ready, default 0).
 """
-import calendar
 import json
 import os
 import pathlib
@@ -153,8 +152,11 @@ def not_passing(s, required):
     return {name: found.get(name) for name in required if found.get(name) not in PASSING}
 
 
-def require_green(s):
+def require_green(s, defer_dod=False):
     required = required_checks(s)
+    if s["isDraft"] or defer_dod:
+        # GitHub reruns this check on the ready PR; the stale draft result is not merge evidence.
+        required.discard("dod/ready-for-review")
     missing = not_passing(s, required)
     if missing:
         sys.exit(f"STOP: required checks not green on {head[:8]}: {missing}")
@@ -176,15 +178,16 @@ def report_optional_red(s, required, reported):
 
 
 def latest_dod():
-    """The newest dod/ready-for-review run on the head: (completed epoch or None, conclusion, summary)."""
+    """The newest dod/ready-for-review run on the head: (identity, conclusion, summary)."""
     runs = json.loads(gh(approver, "api", f"repos/{REPO}/commits/{head}/check-runs?check_name=dod/ready-for-review"))
-    runs = sorted(runs.get("check_runs", []), key=lambda r: r.get("started_at") or "")
+    runs = sorted(
+        runs.get("check_runs", []), key=lambda r: (r.get("started_at") or "", int(r.get("id") or 0))
+    )
     if not runs:
         return None, None, ""
     run = runs[-1]
-    done = run.get("completed_at")
-    stamp = calendar.timegm(time.strptime(done, "%Y-%m-%dT%H:%M:%SZ")) if done else None
-    return stamp, run.get("conclusion"), ((run.get("output") or {}).get("summary") or "")[:400]
+    identity = (run.get("id"), run.get("started_at"))
+    return identity, run.get("conclusion"), ((run.get("output") or {}).get("summary") or "")[:400]
 
 
 s = state()
@@ -223,7 +226,11 @@ elif not approved:
 print("already approved by" if approved else "approved as", approver)
 if APPROVE_ONLY and (now := state()["headRefOid"]) != head:  # the caller must not record this PR as approved at `head`
     sys.exit(f"STOP: head moved to {now}")
-if s["isDraft"]:  # approve-only too: a live batch landed PRs that were ready and approved
+was_draft = s["isDraft"]
+pre_ready_dod = pre_ready_dod_conclusion = None
+if was_draft:
+    pre_ready_dod, pre_ready_dod_conclusion, _ = latest_dod()
+if was_draft:  # approve-only too: a live batch landed PRs that were ready and approved
     gh(kit.MERGER, "pr", "ready", number, "-R", REPO)
     print("marked ready")
 def record(**row):
@@ -236,12 +243,15 @@ if APPROVE_ONLY:
     s = state()
     if s["state"] != "OPEN" or s["headRefOid"] != head:
         sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
-    ci_runs = check_urls(s, require_green(s))
+    ci_runs = check_urls(s, require_green(s, defer_dod=was_draft))
+    if was_draft:
+        identity, conclusion, summary = latest_dod()
+        if identity != pre_ready_dod and conclusion and conclusion.upper() not in PASSING:
+            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
     record(base=s.get("baseRefOid"), state=s["state"], approve_only=True,
            optional_red_checks=reported_optional)
     sys.exit(0)
 time.sleep(int(os.environ.get("LAND_PAUSE", "0")))  # gives the dry-run bot time to log its decision
-ready_at = time.time()
 
 end = time.time() + 300
 while True:
@@ -250,6 +260,20 @@ while True:
         sys.exit(f"STOP: head moved to {s['headRefOid']}")
     if s["state"] == "MERGED":  # the bot merged it during this wait: landed (GitHub reports UNKNOWN, not CLEAN)
         break
+    if s["mergeStateStatus"] in ("BEHIND", "DIRTY"):
+        sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
+    if was_draft:
+        identity, conclusion, summary = latest_dod()
+        ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
+        if ready_conclusion and ready_conclusion.upper() not in PASSING and identity != pre_ready_dod:
+            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+        if not ready_conclusion or ready_conclusion.upper() not in PASSING:
+            if time.time() > end:
+                if identity == pre_ready_dod:
+                    sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
+                sys.exit(f"STOP: dod/ready-for-review still pending after ready: {summary}")
+            time.sleep(15)
+            continue
     required = required_checks(s)
     report_optional_red(s, required, reported_optional)
     pending = not_passing(s, required)
@@ -257,9 +281,7 @@ while True:
     if red:
         if s["mergeStateStatus"] == "UNSTABLE" and set(red) == {"dod/ready-for-review"}:
             # The gate re-runs when the PR turns ready; a red result from before then is stale.
-            done, conclusion, summary = latest_dod()
-            if done is not None and done >= ready_at - 5 and conclusion == "failure":
-                sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+            _, _, summary = latest_dod()
             if time.time() > end:
                 sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
             time.sleep(15)
@@ -279,8 +301,6 @@ while True:
             sys.exit(f"STOP: UNSTABLE with required checks still pending: {waiting}")
         time.sleep(15)
         continue
-    if s["mergeStateStatus"] in ("BEHIND", "DIRTY"):  # the base moved: the same words as the first check, the land step reads them
-        sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
     if time.time() > end:
         waiting = pending
         sys.exit(f"STOP: {s['mergeStateStatus']} {s['reviewDecision']}; not green: {waiting}")
@@ -308,6 +328,11 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
     if s.get("isDraft") or s["mergeStateStatus"] not in ("CLEAN", "UNSTABLE") or review_blocked:
         sys.exit(f"STOP: #{number} is no longer ready to merge ({s['mergeStateStatus']}, {s.get('reviewDecision')})")
     ci_runs = check_urls(s, require_green(s))
+    if was_draft:
+        identity, conclusion, summary = latest_dod()
+        ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
+        if not ready_conclusion or ready_conclusion.upper() not in PASSING:
+            sys.exit(f"STOP: dod/ready-for-review did not pass after ready: {summary}")
     print("the merge bot did not merge within 4 min; merging directly")
     gh(kit.MERGER, "pr", "merge", number, "-R", REPO, "--merge", "--match-head-commit", head)
     time.sleep(3)

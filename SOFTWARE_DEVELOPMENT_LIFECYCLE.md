@@ -347,9 +347,6 @@ and no PR code, and it is not a required merge check. A failing grade still keep
 the merge bot from merging. `signed_commits` stays out of it until agent commits
 are signed (#755).
 
-The throughput report (`.github/scripts/pr_throughput_kpi.py`, #729) is opt-in and
-runs by hand. It is not a check.
-
 The stale PR sweeper (`.github/workflows/stale-pr-sweeper.yml`) runs daily and
 on demand (`dry_run` reports without labeling). It lists open PRs with no new
 commit and no review activity for 5+ days in one digest and adds the
@@ -400,9 +397,8 @@ Full mechanics belong in the adopting repository's release guide. Summary:
   ONLY when the maintainer explicitly instructs them to.
 - Before tagging, check all machines for unpushed work and prove the integration
   checkout HEAD equals `origin/main` at the intended release merge commit.
-- After the tag is pushed, dispatch `.github/workflows/publish.yml` from reviewed
-  `main` with `-f tag=vX.Y.Z`. It builds from the tagged source and publishes the
-  packages and the GitHub Release.
+- After the tag is pushed, run your repository's publish workflow from
+  reviewed `main` for that tag.
 
 ## Hotfixes
 

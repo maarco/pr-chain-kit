@@ -703,13 +703,46 @@ def _verify_final_pr_head(ctx, owner, expected_head=None):
     return info, head
 
 
+def _own_write_is_finished(ctx, owner, seconds):
+    """Wait until this run's heartbeat has GitHub's answer to its last write, then settle a write that stays open (#797)."""
+    deadline = time.monotonic() + seconds
+    supervisor = getattr(owner, "supervisor", None)
+    thread = getattr(supervisor, "_thread", None)
+    while True:
+        ended = thread is None or not thread.is_alive()  # asked before the read: a write opened during it is not in the answer
+        latest = owner.authority.read(owner.resource)
+        if latest is None:
+            return False
+        if not latest.record.pending_effect:
+            if ended:
+                return True
+        elif (latest.record.generation, latest.record.run_id) != (owner.generation, owner.run_id):
+            return False  # another run's claim: its open write is not ours to wait for or to settle
+        elif latest.record.pending_effect.get("kind") not in ("stage-comment", "issue-fields"):
+            return False  # not the heartbeat's: this run sent it itself, so nobody finishes it while we wait
+        if time.monotonic() >= deadline:
+            return bool(latest.record.pending_effect) and _reconcile_pending_effect(ctx, latest)
+        time.sleep(1)
+
+
 def _final_parked_checkpoint(ctx, owner):
     """Capture a portable final snapshot when the normal stage worker has exited."""
     try:
         import shared_checkpoint
 
         if owner.supervisor is not None:
-            owner.supervisor.assert_owned()
+            supervisor = owner.supervisor
+            if getattr(supervisor, "stopped", False) or getattr(supervisor, "ownership_lost", False):
+                raise SharedStepError("shared ownership is not currently verified")
+            verified = getattr(supervisor, "ownership_verified", None)
+            thread = getattr(supervisor, "_thread", None)
+            if verified is False and (thread is None or not thread.is_alive()):
+                raise SharedStepError("shared ownership is not currently verified")
+            stop = getattr(supervisor, "stop", None)
+            if callable(stop):
+                stop(timeout=0)
+            else:
+                supervisor.assert_owned()
         info, head = _verify_final_pr_head(ctx, owner)
         ctx.info = info
         workflow_head = _checkpoint_workflow_state(ctx).get("head")
@@ -721,8 +754,7 @@ def _final_parked_checkpoint(ctx, owner):
         repo = Path(owner.authority.store.repo_path).resolve()
         _checkpoint_git(repo, "cat-file", "-e", f"{head}^{{commit}}")
 
-        latest = owner.authority.read(owner.resource)
-        if latest is None or latest.record.pending_effect:
+        if not _own_write_is_finished(ctx, owner, shared_checkpoint.OWNERSHIP_WAIT):
             raise SharedStepError("claim is missing or has an unresolved provider effect")
         try:
             previous = _read_remote_checkpoint(ctx, owner.resource)
@@ -755,12 +787,34 @@ def _final_parked_checkpoint(ctx, owner):
                     check=False,
                     capture_output=True,
                 )
-                shared_history = ancestor.returncode == 1 and subprocess.run(
-                    ["git", "-C", str(repo), "merge-base", base, head], check=False, capture_output=True
-                ).returncode == 0
-                if shared_history:  # a fixer's commits lost to another push; the run just finished at this head (#662)
-                    commits = _checkpoint_git(repo, "log", "--format=%h %s", "-5", f"{head}..{base}")
-                    ctx.pc.log(f"replacing diverged checkpoint; old-only commits: {commits or '(none)'}")
+                if ancestor.returncode == 1:
+                    merge_base = subprocess.run(
+                        ["git", "-C", str(repo), "merge-base", base, head],
+                        check=False,
+                        capture_output=True,
+                    )
+                    if merge_base.returncode == 0:
+                        commits = _checkpoint_git(
+                            repo, "log", "--format=%H %s", f"{head}..{base}"
+                        )
+                    elif merge_base.returncode == 1:
+                        commits = _checkpoint_git(
+                            repo, "rev-list", base, "--not", head
+                        )
+                    else:
+                        raise SharedStepError(
+                            "prior checkpoint cannot be advanced to the current PR head"
+                        )
+                    log = getattr(ctx.pc, "log", None)
+                    if not commits or not callable(log):
+                        raise SharedStepError(
+                            "diverged prior checkpoint cannot be logged before replacement"
+                        )
+                    log(
+                        "final parked checkpoint replacing divergent checkpoint; "
+                        "old-only commits: "
+                        + commits
+                    )
                 elif ancestor.returncode:
                     raise SharedStepError("prior checkpoint cannot be advanced to the current PR head")
 
@@ -889,7 +943,11 @@ def _verify(ctx, kind, *, delay=True):
                 except Exception as exc:  # noqa: BLE001 -- failed release leaves capacity ownership uncertain
                     ctx.why = f"capacity was full and the fresh claim could not be released: {str(exc)[:140]}"
                     return None
-                ctx.why = "repository capacity is full; the claim was released for a later scheduler lap"
+                resource_name = "PR" if kind == "pr" else "issue"
+                ctx.why = (
+                    f"{resource_name} #{number}: repository capacity is full; "
+                    "the claim was released for a later scheduler lap"
+                )
                 return "capacity_full"
         _activate(ctx, kind, number, snapshot)
         return True
@@ -1458,6 +1516,15 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
+        if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
+            saved_head = state.get("gate_head") or state.get("head")
+            return (
+                isinstance(saved_head, str)
+                and bool(saved_head)
+                and isinstance(current_head, str)
+                and bool(current_head)
+                and current_head != saved_head
+            )
         # These are resume-owned states; only the resume entry is allowed to reclaim them. One it left to a thread is free.
         return (
             ctx.external_entry == "resume"
@@ -1584,7 +1651,7 @@ def _linked_issue_numbers(ctx, pr, *, require_repository=False):
     # repository. The closingIssuesReferences path above requires an owner in
     # shared mode because it can point at an issue in another repository.
     for value in re.findall(
-        r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)",
+        r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d{1,18})(?!\d)",
         pr.get("body") or "",
         re.IGNORECASE,
     ):
@@ -1592,12 +1659,12 @@ def _linked_issue_numbers(ctx, pr, *, require_repository=False):
             found.add(int(value))
         except ValueError:
             continue
-    for value in re.findall(r"\(#(\d+)\)", pr.get("title") or ""):
+    for value in re.findall(r"\(#(\d{1,18})(?!\d)\)", pr.get("title") or ""):
         try:
             found.add(int(value))
         except ValueError:
             continue
-    for value in re.findall(r"issue-(\d+)", pr.get("headRefName") or ""):
+    for value in re.findall(r"issue-(\d{1,18})(?!\d)", pr.get("headRefName") or ""):
         try:
             found.add(int(value))
         except ValueError:
@@ -2294,6 +2361,15 @@ def _wake_satisfied(ctx, selected, snapshot):
             selected.get("requested")
         )
     if status == "AWAIT-HUMAN":
+        saved_head = state.get("gate_head") or state.get("head")
+        if isinstance(saved_head, str) and saved_head:
+            try:
+                info = ctx.pc.pr_info(selected["number"], fresh=True)
+                current_head = ctx.pc.branch_head(info)
+            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed gate head
+                current_head = None
+            if isinstance(current_head, str) and current_head and current_head != saved_head:
+                return True, True
         try:
             return True, ctx.pc.human_signal(selected["number"], state)[0] in (
                 "approved",
@@ -2383,6 +2459,8 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
     wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
+    if ctx.external_entry in ("auto", "pick"):
+        wakes = (*wakes, "AWAIT-HUMAN")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )
@@ -3207,7 +3285,7 @@ def shared_reconcile(ctx, args):
                     return "unknown"
                 if found.get("no_pr"):
                     ctx.shared.issue = {**issue, "branch": branch}
-                    state = dict(ctx.shared.restored_state or {})
+                    state = dict(getattr(ctx.shared, "restored_state", None) or {})
                     state.setdefault("issue", {})
                     state["issue"].update(number=owner.number, branch=branch)
                     ctx.shared.restored_state = state
