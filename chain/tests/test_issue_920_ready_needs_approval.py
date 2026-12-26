@@ -25,7 +25,7 @@ class ReadyNeedsApproval(unittest.TestCase):
         self.needs_human = False
         self.pc = SimpleNamespace(
             STOPFILE=SimpleNamespace(exists=lambda: False), RETRYABLE=(), DRY=False, UI_RE=re.compile(r"\.tsx$"),
-            state_path=lambda _pr: Path(scratch.name) / "STATE.json", branch_head=lambda info: info["headRefOid"],
+            HUMAN_LABEL="human-approved", state_path=lambda _pr: Path(scratch.name) / "STATE.json", branch_head=lambda info: info["headRefOid"],
             classify_dependency_pr=lambda _info: SimpleNamespace(needs_human=self.needs_human),
             set_state=lambda _pr, **fields: self.saved.update(fields), human_signal=self.signal, log=Mock())
 
@@ -68,6 +68,21 @@ class ReadyNeedsApproval(unittest.TestCase):
         self.signal.return_value = ("approved", GATE_AT)
         asked = {"status": "READY", "head": HEAD, "gate_head": HEAD, "gate_at": GATE_AT}
         self.assertEqual(shared_steps.shared_resume_dispatch(self.context(SCREEN, state=asked), {}), "resume_land_audit")
+
+    def test_an_approval_that_was_taken_back_stops_a_landing_that_waited(self):
+        asked = {"head": HEAD, "gate_head": HEAD, "gate_at": GATE_AT}
+        for state in ({**asked, "status": "WAITING-CI"}, {**asked, "status": "LAND-STOPPED"}):
+            with self.subTest(status=state["status"]):
+                ctx = self.context(SCREEN, state=state)
+                ctx.info["labels"] = [{"name": "human-approved"}]
+                self.assertEqual(shared_steps.shared_resume_dispatch(ctx, {}), "resume_land_try")
+                ctx = self.context(SCREEN, state=state)
+                ctx.info["labels"] = []
+                self.assertEqual(shared_steps.shared_resume_dispatch(ctx, {}), "new_pr")
+        never_asked = {"status": "WAITING-CI", "head": HEAD, "gate_head": HEAD}
+        self.assertEqual(shared_steps.shared_resume_dispatch(self.context(state=never_asked), {}), "resume_land_try")
+        before_the_review = {**asked, "status": "WAITING-CI", "ci_wait": "review"}
+        self.assertEqual(shared_steps.shared_resume_dispatch(self.context(SCREEN, state=before_the_review), {}), "resume_stop_check")
 
     def test_an_approval_or_file_list_that_cannot_be_read_lands_nothing(self):
         self.signal.side_effect = RuntimeError("TLS handshake timeout")
