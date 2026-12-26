@@ -66,13 +66,87 @@ def closed(pc, number, reason):
         note(pc, "pr", number, GAVE_BACK, reason)
 
 
+def _state_from_log(log_path):
+    """Recover confirmed state when the sidecar could not be saved."""
+    last, held, limit, known = {}, {}, None, True
+    try:
+        lines = log_path.read_text().splitlines()
+    except (OSError, UnicodeError):
+        return {}, None, None
+    for previous in lines:
+        _, separator, rest = previous.partition(" | ")
+        key, separator, rest = rest.partition(" | ")
+        event, separator, detail = rest.partition(" | ")
+        if not separator:
+            continue
+        reason, separator, metrics = detail.rpartition(" | places ")
+        if not separator:
+            continue
+        occupancy, holder_separator, holder_names = metrics.partition(" | held by: ")
+        holder_suffix = f" | held by: {holder_names}" if holder_separator else ""
+        last[key] = [event, reason + holder_suffix]
+        if event in (TOOK, TAKEN_OVER):
+            held[key] = WORKING
+        elif event in (PARKED_KEEPS, STILL_HELD):
+            held[key] = reason
+        elif event in (GAVE_BACK, PARKED_FREE):
+            held.pop(key, None)
+        if holder_separator:
+            recovered = {}
+            valid = True
+            for holder in holder_names.split(", ") if holder_names else ():
+                name, separator, why = holder.rpartition(" (")
+                if not separator or not why.endswith(")"):
+                    valid = False
+                    break
+                recovered[name] = why[:-1]
+            if valid:
+                held = recovered
+                known = True
+        if " of " in occupancy:
+            count, _, shown_limit = occupancy.partition(" of ")
+            try:
+                counted = int(count)
+            except ValueError:
+                known = False
+            else:
+                if shown_limit == "no limit":
+                    limit = float("inf")
+                else:
+                    try:
+                        limit = int(shown_limit)
+                    except ValueError:
+                        try:
+                            limit = float(shown_limit)
+                        except ValueError:
+                            limit = None
+                if known and counted != len(held):
+                    known = False
+        elif ", limit " in occupancy:
+            shown_limit = occupancy.partition(", limit ")[2]
+            if shown_limit == "no limit":
+                limit = float("inf")
+            else:
+                try:
+                    limit = int(shown_limit)
+                except ValueError:
+                    try:
+                        limit = float(shown_limit)
+                    except ValueError:
+                        limit = None
+            known = False
+        else:
+            known = False
+    return last, held if known else None, limit
+
+
 def _write(pc, key, event, reason, report, echo):
     path = pc.WORK / "places-state.json"
     try:
         state = json.loads(path.read_text())
         last, held, limit = dict(state["last"]), state["held"], state["limit"]
     except (OSError, ValueError, KeyError, TypeError):
-        last, held, limit = {}, None, None
+        last, held, limit = _state_from_log(pc.WORK / "places.log")
     if report and "holders" in report:
         held = {_name(kind, number): why for kind, number, why in report["holders"]}
         limit = report["limit"]
