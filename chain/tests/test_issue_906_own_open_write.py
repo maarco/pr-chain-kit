@@ -3,7 +3,6 @@ import importlib.machinery
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,11 +19,11 @@ loader = importlib.machinery.SourceFileLoader("prchain", str(ROOT / "bin/pr-chai
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain", loader))
 loader.exec_module(pc)
 
-import shared_steps
-import shared_visibility
-from shared_publisher import PendingEffect, Publisher
-from shared_visibility import Visibility
-from test_shared_checkpoint import git, make_finish_context, make_pr_claim_fixture
+import shared_steps  # noqa: E402
+import shared_visibility  # noqa: E402
+from shared_publisher import PendingEffect, Publisher  # noqa: E402
+from shared_visibility import Visibility  # noqa: E402
+from test_shared_checkpoint import git, make_finish_context, make_pr_claim_fixture  # noqa: E402
 
 CONFIG = {"stage_labels": {}}
 WAITS = {"group": "waiting", "means": "waits"}
