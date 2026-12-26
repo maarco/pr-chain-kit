@@ -91,6 +91,12 @@ SCANNED = ("chain/*.py", "bin/*")
 NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
                   r"agents|slots|idle|strikes|reds|first|block|water|commits|sizes|interval|age|bytes|depth|pages|delay|grace|stale)",
                   re.IGNORECASE)
+RETURN_NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
+                         r"slots|idle|strikes|reds|first|block|water|commits|sizes|interval|bytes|depth|pages|delay|grace|stale)",
+                         re.IGNORECASE)
+RETURN_NAMES = {"agent_run_count", "agent_tokens", "codex_usage"}
+TUNING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|tries|retry|retries|seconds|secs|minutes|days|hours|"
+                            r"slots|idle|strikes|reds|interval|delay|stale)", re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
 
 
@@ -109,20 +115,29 @@ def _number(node, *, include_zero=False):
 def scan(source):
     """(line, "what=value") for every hardcoded count, cap, wait or time limit the source holds."""
     found = []
-    numeric_wrappers = {"abs", "ceil", "Decimal", "float", "floor", "int", "round"}
 
     def hit(node, what, value):
         found.append((node.lineno, f"{what}={ast.unparse(value)}"))
 
+    def number_parts(node, *, include_zero=False):
+        if _number(node, include_zero=include_zero):
+            yield node
+            return
+        if isinstance(node, ast.Call):
+            fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if fn == "get":
+                return
+        for child in ast.iter_child_nodes(node):
+            yield from number_parts(child, include_zero=include_zero)
+
     def wrapped_number(node, *, include_zero=False):
         if not isinstance(node, ast.Call) or len(node.args) != 1 or node.keywords:
             return False
-        fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
         arg = node.args[0]
-        return fn in numeric_wrappers and (
+        return (ast.unparse(node.func) != "range" and (
             _number(arg, include_zero=include_zero) or isinstance(arg, (ast.BoolOp, ast.IfExp))
             or wrapped_number(arg, include_zero=include_zero)
-        )
+        ))
 
     def fallback_parts(node, *, include_zero=False, inside=False):
         if inside and _number(node, include_zero=include_zero):
@@ -157,7 +172,7 @@ def scan(source):
                 else:
                     yield from deadline_addends(operand)
         else:
-            yield from fallback_parts(node)
+            yield from number_parts(node)
 
     def uses_clock(node):
         return any(
@@ -179,14 +194,18 @@ def scan(source):
                 if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument")):
                     if _number(kw.value, include_zero=True):
                         hit(node, kw.arg, kw.value)
+                    elif isinstance(kw.value, ast.Call) and TUNING_CONTEXT.search(kw.arg):
+                        for value in number_parts(kw.value, include_zero=True):
+                            hit(node, kw.arg, value)
                     else:
                         for value in fallback_parts(kw.value, include_zero=True):
                             hit(node, kw.arg, value)
             if fn in CALLS and node.args:
                 if _number(node.args[0]):
                     hit(node, fn, node.args[0])
-                elif isinstance(node.args[0], (ast.BoolOp, ast.IfExp)) or wrapped_number(node.args[0]):
-                    for value in fallback_parts(node.args[0]):
+                elif (fn != "join" or isinstance(node.args[0], (ast.BoolOp, ast.IfExp))
+                      or wrapped_number(node.args[0])):
+                    for value in number_parts(node.args[0]):
                         hit(node, fn, value)
             if fn == "range" and node.args:
                 values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
@@ -213,8 +232,14 @@ def scan(source):
                 if NAME.search(name):
                     if _number(node.value, include_zero=True):
                         hit(node, name, node.value)
-                    for addend in addends(node.value, include_zero=True):
-                        hit(node, f"{name} addend", addend)
+                    elif (TUNING_CONTEXT.search(name) and isinstance(node.value, ast.Call)
+                          and (node.value.func.attr if isinstance(node.value.func, ast.Attribute)
+                               else getattr(node.value.func, "id", "")) not in {"get", "max", "min", "range"}):
+                        for value in number_parts(node.value, include_zero=True):
+                            hit(node, f"{name} addend", value)
+                    else:
+                        for addend in addends(node.value, include_zero=True):
+                            hit(node, f"{name} addend", addend)
         elif isinstance(node, ast.AugAssign):
             name = getattr(node.target, "id", getattr(node.target, "attr", ""))
             if NAME.search(name):
@@ -234,7 +259,7 @@ def scan(source):
                     else:
                         for value in fallback_parts(default, include_zero=True):
                             hit(node, f"{node.name}({arg.arg})", value)
-            if NAME.search(node.name):
+            if RETURN_NAME.search(node.name) or node.name in RETURN_NAMES:
                 for child in ast.walk(node):
                     if isinstance(child, ast.Return) and child.value is not None:
                         if _number(child.value, include_zero=True):
@@ -377,6 +402,11 @@ fixed("chain/report.py", "an elapsed-seconds accumulator starts at zero", "secs 
 fixed("chain/shared_config.py", "zero is a valid existing update interval", "valid_interval addend=0")
 fixed("chain/shared_steps.py", "zero means the workflow opens no issues, or initializes a retry counter",
       "max_issues addend=0", "retry_cap_hit addend=0")
+fixed("chain/shared_steps.py", "seconds per hour and the existing exponential rest-backoff schedule",
+      "deadline addend=3600", "deadline addend=2")
+fixed("bin/pr-chain", "seconds per minute/hour and the existing exponential rest-backoff schedule",
+      "deadline addend=60", "deadline addend=3600", "deadline addend=2", "deadline addend=1")
+fixed("bin/pr-chain-loop", "a one-minute cap keeps STOP and rate-limit checks responsive", "nap=60")
 fixed("bin/pr-chain", "zero initializes a call budget, wait, or remaining retry count",
       "CAPS addend=0", "caps addend=0", "review_wait addend=0", "retries_left addend=0", "max_issues addend=0")
 fixed("bin/pr-chain", "local workers receive no container grace period", "controller_wait_timeout addend=0")
