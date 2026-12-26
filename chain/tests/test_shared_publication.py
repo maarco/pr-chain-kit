@@ -835,12 +835,10 @@ with authority.serialize_resources((resource,)):
         with self.assertRaises(PendingEffect):
             shared_timeline.publish(Publisher(authority, snapshot), argv, send, repo=self.slug,
                                     operation_id="late-single-timeline", read=read)
-        pending = authority.read(snapshot.record.resource).record.pending_effect
-        saved_body = pending["details"]["body"]
         now[0] += 24 * 60 * 60 * 1000
         with patch.object(shared_timeline, "observe", return_value=Unknown):
             self.assertTrue(reconcile_pending_command(authority, authority.read(snapshot.record.resource)))
-        rows.append({"user": {"login": "controller"}, "body": saved_body, "html_url": url})
+        rows.append({"user": {"login": "controller"}, "body": sends[0], "html_url": url})
 
         receipt = shared_timeline.publish(Publisher(authority, authority.read(snapshot.record.resource)), argv,
                                           send, repo=self.slug, operation_id="late-single-timeline", read=read)
