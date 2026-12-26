@@ -22,7 +22,8 @@ import test_shared_transport_cli as bench
 ROOT = Path(__file__).resolve().parents[2]
 APPROVED, HOLDER, ISSUE = 81, 82, 90
 GATE_AT, LABELED_AT, EARLIER = "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "2026-01-01T09:00:00Z"
-SCENARIOS = ("resume", "free-thread", "no-local-save", "finished-checks-elsewhere", "waits-for-ci", "not-approved", "moved-head")
+SCENARIOS = ("resume", "free-thread", "no-local-save", "finished-checks-elsewhere", "waits-for-ci", "not-approved", "moved-head",
+             "moves-after-the-place")
 
 
 def prepare(root):
@@ -95,6 +96,15 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         return outcome
 
     shared_steps.STEPS["shared_issue_verify"] = issue_verify
+    dispatch_saved = shared_steps.STEPS["shared_resume_dispatch"]
+
+    def dispatch(ctx, args):
+        if scenario == "moves-after-the-place" and ctx.pr == APPROVED:  # a push lands between the place and the landing
+            prs[APPROVED]["headRefOid"] = heads[f"{APPROVED} moved"]
+            ctx.info = None
+        return dispatch_saved(ctx, args)
+
+    shared_steps.STEPS["shared_resume_dispatch"] = chain_engine.STEPS["shared_resume_dispatch"] = dispatch
     for name, step in {"gate": gate, "land": land, "review": review}.items():
         chain_steps.STEPS[f"issue_835_{name}"] = chain_engine.STEPS[f"issue_835_{name}"] = step
     loader = importlib.machinery.SourceFileLoader("issue835_chain", str(ROOT / "bin" / "pr-chain"))
@@ -222,6 +232,16 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         prs[HOLDER]["state"] = "CLOSED"  # frees the only place
         auto()
         assert did == [("review", APPROVED, "auto")], f"it comes before the new issue: {did}"
+    elif scenario == "moves-after-the-place":
+        label(LABELED_AT)
+        checks[APPROVED] = "SUCCESS"
+        command("resume")
+        command("resume")
+        auto()
+        assert did == [], f"the place was for the landing, not for a new review: {did}"
+        prs[HOLDER]["state"] = "CLOSED"  # frees the only place
+        auto()
+        assert did == [("review", APPROVED, "auto")], f"with a place of its own the new head is reviewed: {did}"
     print("SCENARIO PASSED")
 
 
@@ -268,6 +288,9 @@ class ApprovedPlace(unittest.TestCase):
 
     def test_a_new_head_needs_a_place_and_comes_before_a_new_issue(self):
         self.passed("moved-head")
+
+    def test_a_head_that_moves_after_the_extra_place_is_not_reviewed_in_it(self):
+        self.passed("moves-after-the-place")
 
 
 if __name__ == "__main__":
