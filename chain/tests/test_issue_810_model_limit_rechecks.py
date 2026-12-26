@@ -244,6 +244,30 @@ def test_issue_build_preflight_uses_model_pause_retry_time(monkeypatch, tmp_path
     assert ended["retry_at"] == stop.until
 
 
+def test_shared_issue_build_wakes_at_saved_model_pause_retry_time(tmp_path):
+    retry_at = int(time.time()) + 10 * 60
+    work = tmp_path / "work"
+    issue_dir = work / "issues" / "921"
+    issue_dir.mkdir(parents=True)
+    (issue_dir / "STATE.json").write_text(json.dumps({
+        "status": "BUILD-ERROR", "why": "model command solo is out of usage", "retry_at": retry_at,
+    }))
+    ctx = SimpleNamespace(
+        shared=SimpleNamespace(verified=True, owner=SimpleNamespace(kind="issue", number=921)),
+        pc=SimpleNamespace(
+            STOPFILE=tmp_path / "STOP",
+            NO_BUILD=tmp_path / "NO_BUILD",
+            BUILD_ERROR_COOLDOWN=15 * 60,
+            WORK=work,
+            build_issue=lambda *_args, **_kwargs: "BUILD-ERROR",
+        ),
+        a=SimpleNamespace(),
+        why="",
+    )
+    assert shared_steps.shared_build(ctx, {}) == "build_error"
+    assert ctx.shared.build_error_retry_at == retry_at
+
+
 def test_shared_scout_propagates_model_limit(monkeypatch):
     class Authority:
         def read(self, _resource):
