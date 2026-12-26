@@ -249,7 +249,13 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         shared_steps._approved_landing = landing
         assert did == [], did
         prs[HOLDER]["state"] = "CLOSED"  # there is a free place
-        pc.set_state(APPROVED, status="READY", head=heads[f"{APPROVED} first"], gate_kind=None, gate_at=None)  # the last save is lost
+        first = heads[f"{APPROVED} first"]
+        pc.set_state(APPROVED, status="READY", head=first, gate_kind=None, gate_at=None)
+        issue = issues.pop()
+        auto()
+        assert did == [], f"nothing shows that its landing had begun: an approval may be missing: {did}"
+        pc.set_state(APPROVED, gate_head=first, reviewer="review, audit")  # it was landing; only the last save is lost
+        issues.append(issue)
         command("auto", "--no-post")
         assert not [row for row in did if row[1] == APPROVED], f"a job that may not merge leaves it alone: {did}"
         did.clear()
@@ -257,7 +263,7 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         prs[APPROVED]["headRefOid"] = heads[f"{APPROVED} moved"]
         auto()
         assert did == [], f"it was finished for another head: {did}"
-        prs[APPROVED]["headRefOid"] = heads[f"{APPROVED} first"]
+        prs[APPROVED]["headRefOid"] = first
         auto()
         assert did == [("land", APPROVED, "auto")], f"no resume pass is needed: {did}"
     elif scenario == "moves-after-the-place":
