@@ -93,6 +93,22 @@ def test_working_command_is_checked_then_the_stage_starts():
     assert "solo" not in pc.model_limits()
 
 
+def test_health_check_runs_in_a_disposable_directory(monkeypatch, tmp_path):
+    stage = tmp_path / "active-stage"
+    stage.mkdir()
+    seen_cwds = []
+
+    def write_during_check(role, model, brief, cwd, outdir, pr, home, profile):
+        seen_cwds.append(pathlib.Path(cwd))
+        (pathlib.Path(cwd) / "probe-marker").write_text("health check workspace")
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", write_during_check)
+    assert pc.model_limit_probe(pc.resolve_cmd("cmd:solo"), "fix", stage, 811)
+    assert seen_cwds and seen_cwds[0] != stage
+    assert not (stage / "probe-marker").exists(), "the health check modified the active stage worktree"
+
+
 def test_unavailable_command_schedules_another_check_without_starting_the_stage():
     agent_calls.clear()
     probe_calls.clear()
