@@ -1928,6 +1928,12 @@ def limit_now():
     return time.time()
 
 
+def _model_limit_state_error():
+    stop = ModelLimit("model pause state is unreadable; agent starts are blocked")
+    stop.until = limit_now() + LIM["model_limit_pause_minutes"] * 60
+    return stop
+
+
 def model_key(model):
     """The name a model command is paused under: `solo` for cmd:solo, else the model as written."""
     return getattr(model, "name", None) or (str(model)[4:] if str(model).startswith("cmd:") else str(model))
@@ -1936,14 +1942,36 @@ def model_key(model):
 def model_limits():
     try:
         rows = json.loads(MODEL_LIMITS.read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return rows if isinstance(rows, dict) else {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _model_limit_state_error() from exc
+    if not isinstance(rows, dict):
+        raise _model_limit_state_error()
+    try:
+        for name, row in rows.items():
+            if not isinstance(name, str) or not isinstance(row, dict):
+                raise _model_limit_state_error()
+            next_check = row.get("next_check", row.get("until"))
+            since = row.get("since")
+            if (type(next_check) not in (int, float) or not math.isfinite(next_check) or next_check <= 0
+                    or since is not None and (type(since) not in (int, float) or not math.isfinite(since) or since <= 0)):
+                raise _model_limit_state_error()
+            time.localtime(next_check)
+            if since is not None:
+                time.localtime(since)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise _model_limit_state_error() from exc
+    return rows
 
 
 def model_limit_until(name):
     """Epoch seconds until which no agent starts with this command, or 0 when it is not paused."""
-    row = model_limits().get(name)
+    try:
+        rows = model_limits()
+    except ModelLimit as stop:
+        return stop.until
+    row = rows.get(name)
     until = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
     return until if type(until) in (int, float) and until > limit_now() else 0
 
@@ -1954,8 +1982,12 @@ def limit_clock(until):
 
 def model_limit_lines():
     """One line per paused command, including its start and the next health check."""
+    try:
+        rows = model_limits()
+    except ModelLimit as stop:
+        return [str(stop)]
     lines = []
-    for name, row in sorted(model_limits().items()):
+    for name, row in sorted(rows.items()):
         if not isinstance(row, dict):
             continue
         next_check = row.get("next_check", row.get("until"))
