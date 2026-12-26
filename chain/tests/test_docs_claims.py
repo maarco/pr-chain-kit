@@ -11,6 +11,7 @@ that what README.md says about them is still true:
 5. README test instructions name the pytest-only discovery script and starter-pack tests.
 """
 import ast
+import hashlib
 import json
 import pathlib
 import re
@@ -488,8 +489,7 @@ if issues:
           issue_text == expected_issue_text
           and sorted((required_commands - issue_commands) | (issue_commands - supported_commands)) == [], True)
 
-# Keep the validated topics from reappearing elsewhere as conflicting README claims. The exact section checks above
-# accept one canonical statement for each topic; this check makes an added statement under another heading fail too.
+# Claim topics can be paraphrased, so keep all other visible README prose at the reviewed baseline.
 unvalidated_readme = readme
 for heading in ("Issues", "Tests"):
     section = re.search(rf"(?ms)^## {heading}\n.*?(?=^## |\Z)", unvalidated_readme)
@@ -502,6 +502,11 @@ for pattern in (
 ):
     unvalidated_readme = re.sub(pattern, "", unvalidated_readme, count=1)
 unvalidated_readme = unvalidated_readme.replace("Claude Code", "").replace("Codex CLI", "")
+check(
+    "README prose outside checked claim sections is unchanged",
+    hashlib.sha256(unvalidated_readme.encode()).hexdigest(),
+    "7be6eebc751d74b55d124b4cc224b86758e45b423b324e475c5e1683816f3686",
+)
 claim_topics = {
     "Codex",
     "Claude",
