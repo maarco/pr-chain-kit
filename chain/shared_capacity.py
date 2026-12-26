@@ -352,7 +352,7 @@ def stale_worker_hold_problem(authority, *, max_focus):
     )
     if no_live_holders:
         what = (
-            f"All {len(holders)} focus slots are held by claims with stale heartbeats; "
+            f"All {max_focus} focus slots are held by claims with stale heartbeats; "
             f"pending effects remain unresolved: {descriptions}"
         )
         kind = "capacity-held"
