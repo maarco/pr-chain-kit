@@ -238,6 +238,7 @@ class ClaimSnapshot:
     record: ClaimRecord
     oid: str
     ref: str
+    open_pr_numbers: Callable[[], set[int]] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -821,6 +822,7 @@ class SharedAuthority:
         self._utc_ms_clock = utc_ms_clock
         self._sleep = sleeper
         self._max_state_retries = max(1, int(max_state_retries))
+        self._open_pr_numbers_provider: Callable[[], set[int]] | None = None
         self._observations: dict[ResourceIdentity, StaleObservation] = {}
         self._lock = threading.RLock()
         self._observation_store = observation_store or (
@@ -1207,6 +1209,86 @@ class SharedAuthority:
                 raise ClaimConflict("claim changed while releasing")
             current = latest
         raise ClaimConflict("claim changed repeatedly while releasing")
+
+    @_serialize_resources("snapshot")
+    def release_closed_pull_request(self, snapshot: ClaimSnapshot) -> ClaimSnapshot:
+        """Release a closed PR claim, restoring it if a post-CAS read sees a reopen."""
+        resource = snapshot.record.resource
+        if resource.kind != ResourceKind.PR:
+            raise ValueError("only pull-request claims can be released after closure")
+        if snapshot.open_pr_numbers is None:
+            raise ClaimConflict("closed-claim cleanup requires an open pull-request reader")
+        operation_id = _new_id()
+        current = self.read(resource)
+        for _ in range(self._max_state_retries):
+            if current is None or current.record.generation != snapshot.record.generation:
+                raise LostOwnership("pull-request generation changed before closed-claim cleanup")
+            try:
+                open_numbers = snapshot.open_pr_numbers()
+            except Exception as exc:
+                raise ClaimConflict("could not confirm pull request was closed") from exc
+            if resource.number in open_numbers:
+                raise ClaimConflict("pull request reopened before closed-claim cleanup")
+            if current.record.lifecycle in (ClaimLifecycle.COMPLETE, ClaimLifecycle.RELEASED):
+                return current
+            self._require_no_effect(current.record)
+            if current.record.lifecycle not in (
+                ClaimLifecycle.CLAIMED,
+                ClaimLifecycle.WORKING,
+                ClaimLifecycle.WAITING,
+                ClaimLifecycle.STALE,
+                ClaimLifecycle.TRANSFERRING,
+            ):
+                raise ClaimConflict(f"cannot release closed {current.record.lifecycle.value} claim")
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.RELEASED,
+                stage="closed",
+                wake_condition=None,
+                wake_updated_at_utc_ms=None,
+                park_reason=None,
+                operation_id=operation_id,
+            )
+            if self._commit_one(current, record):
+                released = self._snapshot_for(record)
+                try:
+                    reopened = resource.number in snapshot.open_pr_numbers()
+                    read_error = None
+                except Exception as exc:
+                    reopened = True
+                    read_error = exc
+                if reopened:
+                    for _ in range(self._max_state_retries):
+                        latest = self.read(resource)
+                        if latest is None or latest.record.generation != snapshot.record.generation:
+                            raise LostOwnership(
+                                "pull-request generation changed while restoring a reopened claim"
+                            )
+                        if (
+                            latest.record.lifecycle != ClaimLifecycle.RELEASED
+                            or latest.record.operation_id != operation_id
+                        ):
+                            break
+                        restored = replace(current.record, operation_id=_new_id())
+                        if self._commit_one(latest, restored):
+                            break
+                    else:
+                        raise ClaimConflict("claim changed repeatedly while restoring a reopened pull request")
+                    self._clear_observation(resource)
+                    if read_error is not None:
+                        raise ClaimConflict(
+                            "could not confirm pull request remained closed after claim release"
+                        ) from read_error
+                    raise ClaimConflict("pull request reopened during closed-claim cleanup")
+                self._clear_observation(resource)
+                return released
+            latest = self.read(resource)
+            if latest is None or latest.record.generation != snapshot.record.generation:
+                raise LostOwnership("pull-request generation changed during closed-claim cleanup")
+            if not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while releasing a closed pull request")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while releasing a closed pull request")
 
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
