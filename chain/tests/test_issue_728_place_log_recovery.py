@@ -8,10 +8,11 @@ from unittest.mock import patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import place_log  # noqa: E402
 
 
 def test_giveback_recovers_known_count_after_state_write_failure(tmp_path):
+    import place_log
+
     pc = NS(WORK=tmp_path, DRY=False, LIM={"prs_at_once": 2}, log=lambda _line: None)
     write_text = Path.write_text
     failed = False
