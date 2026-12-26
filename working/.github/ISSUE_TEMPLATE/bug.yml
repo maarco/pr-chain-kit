@@ -1,0 +1,24 @@
+name: Bug report
+description: Report unexpected pr-chain behavior
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: cause-or-repro
+    attributes:
+      label: Steps to reproduce or root cause
+      description: Give exact steps to reproduce the problem. If known, explain its root cause instead.
+      placeholder: |
+        Steps to reproduce:
+        1. ...
+
+        Or root cause: ...
+    validations:
+      required: true
