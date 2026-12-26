@@ -724,7 +724,7 @@ def _own_write_is_finished(ctx, owner, seconds):
             return False  # not the heartbeat's: this run sent it itself, so nobody finishes it while we wait
         if time.monotonic() >= deadline:
             return bool(latest.record.pending_effect) and _reconcile_pending_effect(ctx, latest)
-        time.sleep(1)
+        time.sleep(config.tune("pending_effect_poll_seconds"))
 
 
 def _final_parked_checkpoint(ctx, owner):
@@ -756,7 +756,7 @@ def _final_parked_checkpoint(ctx, owner):
         repo = Path(owner.authority.store.repo_path).resolve()
         _checkpoint_git(repo, "cat-file", "-e", f"{head}^{{commit}}")
 
-        if not _own_write_is_finished(ctx, owner, shared_checkpoint.OWNERSHIP_WAIT):
+        if not _own_write_is_finished(ctx, owner, config.tune("ownership_wait_seconds")):
             raise SharedStepError("claim is missing or has an unresolved provider effect")
         try:
             previous = _read_remote_checkpoint(ctx, owner.resource)

@@ -820,6 +820,8 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `label_retry_seconds` | 3600 | 1 to 604800 | seconds | gap before a label that did not show is sent again |
 | `lock_wait_seconds` | 60.0 | 0 to 86400 | seconds | wait for a recovery lock when no other limit applies |
 | `heartbeat_retry_seconds` | 30.0 | 1 to 3600 | seconds | gap before a failed heartbeat is tried again |
+| `ownership_wait_seconds` | 60.0 | 1 to 60 | seconds | longest wait for an ownership heartbeat or in-flight provider write |
+| `pending_effect_poll_seconds` | 1 | 0.01 to 60 | seconds | gap between reads while waiting for an owned provider write |
 | `environment_refresh_seconds` | 900 | 1 to 604800 | seconds | gap between environment registry refreshes |
 | `environment_stale_seconds` | 2700 | 1 to 604800 | seconds | age at which an environment counts as gone |
 | `board_cache_seconds` | 60 | 0 to 3600 | seconds | how long the board reuses diffs, counts and price data |
