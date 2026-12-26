@@ -153,8 +153,6 @@ def _write(pc, key, event, reason, report, echo):
     else:
         if report:
             limit = report.get("limit", limit)
-        if held is None and event in (TOOK, TAKEN_OVER):
-            held = {}
         if held is not None:
             if event in (GAVE_BACK, PARKED_FREE):
                 held.pop(key, None)
