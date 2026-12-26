@@ -165,6 +165,38 @@ class IssueBranchPicker(unittest.TestCase):
         self.assertEqual([(branch["number"], branch["branch"]) for branch in branches],
                          [(34, "fix/issue-34_owner"), (35, "fix/issue-35")])
 
+    def test_unicode_word_boundaries_do_not_hold_an_unrelated_issue(self):
+        issue = {"number": 36, "title": "unicode boundary", "labels": [{"name": "bug"}], "assignees": []}
+        sha = "a" * 40
+        now = time.time()
+
+        class FakeGitHub:
+            def prs(self, state="open", **_kwargs):
+                return []
+
+        for branch in ("fix/issue-36échec", "fixéissue-36"):
+            with self.subTest(branch=branch):
+                def sh(*args, **_kwargs):
+                    output = f"{sha}\trefs/heads/{branch}\n" if "ls-remote" in args else ""
+                    return SimpleNamespace(stdout=output, returncode=0)
+
+                def commit_read(*_args):
+                    committed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 86400))
+                    return {"commit": {"committer": {"date": committed}}}
+
+                with (
+                    patch.object(pc, "open_issues", return_value=[issue]),
+                    patch.object(pc, "list_prs", return_value=[]),
+                    patch.object(pc, "gh_client", return_value=FakeGitHub()),
+                    patch.object(pc, "gh_cached", side_effect=commit_read),
+                    patch.object(pc, "local_issue_work", return_value=None),
+                    patch.object(pc, "build_history", return_value={}),
+                    patch.object(pc, "sh", side_effect=sh),
+                ):
+                    picked = pc.pick_issue()
+
+                self.assertEqual(picked, 36)
+
     def test_unclassified_issue_like_ref_does_not_hold_issue(self):
         issue = {"number": 36, "title": "stale", "labels": [{"name": "bug"}], "assignees": []}
         branch = "fix/issue-36b-stale"
