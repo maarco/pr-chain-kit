@@ -1127,12 +1127,21 @@ class SharedAuthority:
             if next_sequence < current.record.heartbeat_sequence:
                 raise ClaimConflict("heartbeat sequence moved backwards")
             now = self._utc_ms_clock()
+            pending_effect = current.record.pending_effect
+            if (pending_effect is not None and pending_effect.get("kind") == "github-timeline"
+                    and pending_effect.get("batch") is None
+                    and (type(pending_effect.get("started_at_utc_ms")) is not int
+                         or pending_effect["started_at_utc_ms"] < 1)):
+                started_at = self._pending_effect_started_at(current, pending_effect)
+                if started_at is not None:
+                    pending_effect = {**pending_effect, "started_at_utc_ms": started_at}
             record = replace(
                 current.record,
                 lifecycle=ClaimLifecycle.WORKING,
                 heartbeat_sequence=next_sequence,
                 heartbeat_at_utc_ms=now,
                 stage=stage if stage is not None else current.record.stage,
+                pending_effect=pending_effect,
                 operation_id=op_id,
             )
             if self._commit_one(current, record):
