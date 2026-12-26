@@ -58,10 +58,17 @@ def note(pc, kind, number, event, reason, *, report=None, echo=True):
 
 def closed(pc, number, reason):
     """A parked PR turned out merged or closed: it gave its place back, when this host's own count says it kept one."""
-    try:
-        why = json.loads((pc.WORK / "places-state.json").read_text())["held"].get(_name("pr", number))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    key = _name("pr", number)
+    last, logged_held, _, _ = _state_from_log(pc.WORK / "places.log")
+    if key in last and key in logged_held:
+        why = logged_held[key]
+    elif key in last and last[key][0] in (GAVE_BACK, PARKED_FREE):
         return
+    else:
+        try:
+            why = json.loads((pc.WORK / "places-state.json").read_text())["held"].get(key)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
     if why and why != WORKING:
         note(pc, "pr", number, GAVE_BACK, reason)
 
@@ -72,7 +79,7 @@ def _state_from_log(log_path):
     try:
         lines = log_path.read_text().splitlines()
     except (OSError, UnicodeError):
-        return {}, None, None
+        return {}, {}, None, False
     for previous in lines:
         _, separator, rest = previous.partition(" | ")
         key, separator, rest = rest.partition(" | ")
@@ -137,7 +144,7 @@ def _state_from_log(log_path):
             known = False
         else:
             known = False
-    return last, held if known else None, limit
+    return last, held, limit, known
 
 
 def _write(pc, key, event, reason, report, echo):
@@ -146,7 +153,8 @@ def _write(pc, key, event, reason, report, echo):
         state = json.loads(path.read_text())
         last, held, limit = dict(state["last"]), state["held"], state["limit"]
     except (OSError, ValueError, KeyError, TypeError):
-        last, held, limit = _state_from_log(pc.WORK / "places.log")
+        last, recovered_held, limit, known = _state_from_log(pc.WORK / "places.log")
+        held = recovered_held if known else None
     if report and "holders" in report:
         held = {_name(kind, number): why for kind, number, why in report["holders"]}
         limit = report["limit"]
