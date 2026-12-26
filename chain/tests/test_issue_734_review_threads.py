@@ -131,9 +131,10 @@ def test_all_bot_comments_are_paginated_before_resolution():
     pc.fix = fix
 
     def post_reply(_pr, _thread_id, body):
-        comments.append({"id": f"chain-reply-{len(comments)}", "body": body,
+        reply_id = f"chain-reply-{len(comments)}"
+        comments.append({"id": reply_id, "body": body,
                          "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}})
-        return True
+        return reply_id
 
     pc.reply_review_thread = post_reply
     pc.resolve_review_thread = lambda _pr, thread_id, **_kwargs: resolved.append(thread_id)
@@ -185,8 +186,10 @@ def test_human_reply_on_later_thread_during_resolution_stays_open():
     def reply(_pr, thread_id, body):
         replies.append(thread_id)
         next(thread for thread in threads if thread["id"] == thread_id)["comments"]["nodes"].append(
-            {"body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}}
+            {"id": f"reply-{thread_id}", "body": body, "viewerDidAuthor": True,
+             "author": {"login": "maintainer", "__typename": "User"}}
         )
+        return f"reply-{thread_id}"
 
     def resolve(_pr, thread_id, *, expected_snapshot_ids=None, **_kwargs):
         thread = next(thread for thread in threads if thread["id"] == thread_id)
@@ -461,8 +464,10 @@ def test_person_reply_during_approve_only_stays_out_of_batch_ready():
     def reply(_pr, _thread_id, body):
         bot_replies.append(body)
         threads[0]["comments"]["nodes"].append(
-            {"id": "chain-reply", "body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}}
+            {"id": "chain-reply", "body": body, "viewerDidAuthor": True,
+             "author": {"login": "maintainer", "__typename": "User"}}
         )
+        return "chain-reply"
 
     context = types.SimpleNamespace(
         pc=pc, pr=1, head="a" * 40, reviewer="reviewer", counts={"land_laps": 0}, approved=None,
@@ -542,7 +547,8 @@ def test_concurrent_gates_post_only_one_marker_reply():
                 "id": f"reply-{len(thread['comments']['nodes'])}", "body": body,
                 "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
             })
-        return True
+            reply_id = thread["comments"]["nodes"][-1]["id"]
+        return reply_id
 
     with patch.multiple(
         pc, DRY=False, WORK=work,
@@ -605,7 +611,8 @@ def test_concurrent_gates_with_distinct_work_roots_post_only_one_reply():
                     "id": f"reply-{len(thread['comments']['nodes'])}", "body": body,
                     "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
                 })
-            return True
+                reply_id = thread["comments"]["nodes"][-1]["id"]
+            return reply_id
 
         module.WORK = work
         module.DRY = False
@@ -666,7 +673,7 @@ def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
             "id": "chain-new-reply", "body": body,
             "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
         })
-        return True
+        return "chain-new-reply"
 
     with patch.multiple(
         pc, DRY=False, WORK=work,
@@ -677,7 +684,7 @@ def test_reopened_bot_thread_with_new_comment_gets_a_fresh_reply():
         fix=lambda *_args: (None, "fixer made no commit"),
         reply_review_thread=reply,
         resolve_review_thread=resolve,
-    ):
+    ), patch.object(pc, "review_thread_reply_ids", lambda _thread_id: {"chain-old-reply"}, create=True):
         result = pc.review_thread_gate(1, "fix", "followup")
 
     assert len(posted) == 1 and "The new follow-up is covered." in posted[0], (
@@ -705,7 +712,7 @@ def test_bot_comment_arriving_during_reply_is_reprocessed_before_resolve():
             {"id": "bot-new-followup", "body": "Follow-up arrived during the reply",
              "author": {"login": "scanner[bot]", "__typename": "Bot"}},
         ])
-        return True
+        return "chain-reply"
 
     def resolve(_pr, thread_id, **_kwargs):
         resolved.append(thread_id)
@@ -746,7 +753,7 @@ def test_bot_comment_arriving_before_resolve_snapshot_retries_without_person_hol
             "id": "chain-reply", "body": body,
             "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"},
         })
-        return True
+        return "chain-reply"
 
     def resolve(_pr, thread_id, **_kwargs):
         thread["comments"]["nodes"].append({
@@ -797,7 +804,12 @@ def test_human_comment_with_chain_marker_stays_open():
         conversation_resolution_required=lambda _branch: True,
         review_threads=lambda _pr: [copy.deepcopy(thread)] if not thread["isResolved"] else [],
         fix=lambda *_args: (None, "fixer made no commit"),
-        reply_review_thread=lambda _pr, _thread_id, body: posted.append(body) or True,
+        reply_review_thread=lambda _pr, _thread_id, body: (
+            posted.append(body), thread["comments"]["nodes"].append({
+                "id": "chain-reply", "body": body, "viewerDidAuthor": True,
+                "author": {"login": "maintainer", "__typename": "User"},
+            }), "chain-reply",
+        )[-1],
         resolve_review_thread=resolve,
     ):
         result = pc.review_thread_gate(1, "fix", "human-marker")
@@ -830,7 +842,7 @@ def test_bot_comment_after_fixer_snapshot_is_not_answered_or_resolved():
             "id": "chain-reply", "body": body, "viewerDidAuthor": True,
             "author": {"login": "maintainer", "__typename": "User"},
         })
-        return True
+        return "chain-reply"
 
     def resolve(_pr, thread_id, **_kwargs):
         thread["isResolved"] = True
