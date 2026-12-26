@@ -49,6 +49,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
 GIT_TIMEOUT_RC = 124  # returncode a timed-out _git(check=False) call reports
 GIT_TIMEOUT_SECONDS = 60  # ponytail: one wall-clock ceiling for every git call; a healthy transfer slower than this gets cut, add per-call timeouts then
+READ_RETRY_PAUSES = (1, 3)  # seconds before the second and the third try of a remote read that failed
 
 
 class SharedAuthorityError(RuntimeError):
@@ -390,6 +391,14 @@ class GitPushRefStore:
             )
         return result
 
+    def _read_remote(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run a git read and repeat it after a network fault (#913). Never for a push: its answer may be lost, not its effect."""
+        for pause in (*READ_RETRY_PAUSES, None):
+            result = self._git(*args, check=False)
+            if result.returncode in (0, GIT_TIMEOUT_RC) or pause is None:  # a timeout has waited a minute already
+                return result
+            time.sleep(pause)
+
     @staticmethod
     def _check_ref(ref: str) -> None:
         result = subprocess.run(
@@ -400,7 +409,7 @@ class GitPushRefStore:
 
     def read_ref(self, ref: str) -> str | None:
         self._check_ref(ref)
-        result = self._git("ls-remote", "--refs", self.remote, ref, check=False)
+        result = self._read_remote("ls-remote", "--refs", self.remote, ref)
         if result.returncode:
             raise RefStoreError(
                 f"could not read {ref} from {self.remote}: {result.stderr.strip()}"
@@ -675,9 +684,7 @@ class GitPushRefStore:
         with self._fetch_lock:
             if self._has_object(expected_oid):
                 return
-            result = self._git(
-                "fetch", "--no-tags", self.remote, f"+{ref}:{cache_ref}", check=False
-            )
+            result = self._read_remote("fetch", "--no-tags", self.remote, f"+{ref}:{cache_ref}")
             if result.returncode and not self._has_object(expected_oid):
                 raise RefStoreError(
                     f"could not fetch {ref} from {self.remote}: {result.stderr.strip()}"
@@ -693,7 +700,7 @@ class GitPushRefStore:
         # read_json is also a public utility for registries that retain an OID
         # from an earlier ref read. Fetch any current state ref and re-check;
         # state commits are parent-linked, so this brings prior objects too.
-        result = self._git("ls-remote", "--refs", self.remote, f"{CLAIM_REF_PREFIX}/*", check=False)
+        result = self._read_remote("ls-remote", "--refs", self.remote, f"{CLAIM_REF_PREFIX}/*")
         if result.returncode:
             raise RefStoreError(f"could not locate JSON commit {oid} on {self.remote}")
         refs = [line.split("\t", 1)[1] for line in result.stdout.splitlines() if "\t" in line]
