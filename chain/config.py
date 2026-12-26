@@ -324,7 +324,7 @@ class Cfg:
         require_sandbox = agent.get("require_sandbox", True)
         if not isinstance(require_sandbox, bool):
             raise SystemExit("settings [agent].require_sandbox must be a boolean")
-        self.require_sandbox = require_sandbox  # reviewers refuse to start without sandbox-exec
+        self.require_sandbox = require_sandbox  # reviewers refuse to start without sandbox-exec or bwrap
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}),
                                                   runner_type=self.runner.get("type", "local"))
