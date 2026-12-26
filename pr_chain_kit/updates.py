@@ -369,7 +369,10 @@ def _activate(root: Path, version: str) -> None:
             pass
 
 
-CONTROL_MODULES = ("agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py")
+CONTROL_MODULES = (
+    "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py",
+    "controlled_agent.py", "agent_control_cli.py", "issue_branches.py",
+)
 
 
 def _validate_files(release: Path, expected: str) -> None:

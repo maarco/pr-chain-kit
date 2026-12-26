@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import config
+import issue_branches
 from github import Limited
 
 
@@ -1688,6 +1689,9 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     excluded = pc.excluded_issues() if policy.get("respect_excluded_issues", True) else {}
     history = pc.build_history()
     rows = _open_issues(ctx) if issue_rows is None else issue_rows
+    status_reader = getattr(pc, "issue_branch_statuses", None)
+    branch_statuses = status_reader(rows) if callable(status_reader) else {}
+    ctx.shared.issue_branch_statuses = branch_statuses
     preliminary = []
     for issue in rows:
         n, names = issue.get("number"), _label_names(issue)
@@ -1700,6 +1704,9 @@ def _eligible_issues(ctx, prs, issue_rows=None):
             held.discard(dependency_blocked_label)
         qualifies = bool(names & eligible) or managed and dependency_blocked_label in names
         if type(n) is not int or n in linked or n in excluded or held or not qualifies:
+            continue
+        branch_status = branch_statuses.get(n) or {}
+        if branch_status.get("held") or branch_status.get("merged"):
             continue
         if policy.get("exclude_assigned", True) and issue.get("assignees"):
             continue
@@ -2029,6 +2036,30 @@ def _issue_branch(issue):
     title = str(issue.get("title") or "fix")
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-") or "fix"
     return f"fix/issue-{issue['number']}-{slug}"
+
+
+def _issue_branch_for_build(ctx, issue):
+    number = issue["number"]
+    branch_statuses = getattr(ctx.shared, "issue_branch_statuses", None)
+    if not isinstance(branch_statuses, dict) or number not in branch_statuses:
+        branch_statuses = dict(branch_statuses) if isinstance(branch_statuses, dict) else {}
+        status_reader = getattr(ctx.pc, "issue_branch_statuses", None)
+        if callable(status_reader):
+            branch_statuses.update(status_reader([issue]))
+        ctx.shared.issue_branch_statuses = branch_statuses
+    status = branch_statuses.get(number)
+    if status and (status.get("held") or status.get("merged")):
+        return None, status
+
+    snapshot = getattr(ctx.shared, "issue_snapshot", None)
+    bound_ref = _record_value(snapshot, "owned_branch_ref") if snapshot is not None else None
+    if isinstance(bound_ref, str) and bound_ref.startswith("refs/heads/"):
+        return bound_ref.removeprefix("refs/heads/"), status
+
+    branch = _issue_branch(issue)
+    if status and status.get("branches"):
+        branch = f"{branch}-retry-{uuid.uuid4().hex[:8]}"
+    return branch, status
 
 
 def _provider_timestamp(value):
@@ -2709,7 +2740,6 @@ def shared_pick_issue(ctx, args):
             ctx.why = f"issue #{number} has blocked label(s): {', '.join(sorted(blocked_names))}"
             return "error"
         ctx.shared.issue = issue
-        selected["branch"] = _issue_branch(issue)
         route = _route_candidate(ctx, "issue", number)
         if route == "handoff_retry":
             details = _confirmed_handoff_retry(
@@ -2725,6 +2755,11 @@ def shared_pick_issue(ctx, args):
             )
             ctx.shared.handoff_retry = True
             return "picked"
+        branch, branch_status = _issue_branch_for_build(ctx, issue)
+        if branch is None:
+            ctx.why = branch_status.get("reason") or f"issue branch for issue #{number} is held or merged"
+            return "unresolved"
+        ctx.shared.selected["branch"] = branch
         return _explicit_issue_pick_outcome(ctx, number, route)
     issue = selected.get("issue")
     if issue is None:
@@ -2733,7 +2768,6 @@ def shared_pick_issue(ctx, args):
         if issue is None:
             return "pr_fallback" if prs else "none_free"
     number = issue.get("number")
-    selected["branch"] = _issue_branch(issue)
     route = _route_candidate(ctx, "issue", number)
     ctx.shared.issue = issue
     if route == "handoff_retry":
@@ -2750,6 +2784,11 @@ def shared_pick_issue(ctx, args):
         )
         ctx.shared.handoff_retry = True
         return "picked"
+    branch, branch_status = _issue_branch_for_build(ctx, issue)
+    if branch is None:
+        ctx.why = branch_status.get("reason") or f"issue branch for issue #{number} is held or merged"
+        return "unresolved"
+    ctx.shared.selected["branch"] = branch
     if route == "stale":
         return "picked"
     if route == "ready":
@@ -3259,20 +3298,39 @@ def shared_reconcile(ctx, args):
             for name in re.findall(r"[0-9a-f]+\s+refs/heads/([^\s]+)", head)
             if not _reserved_branch(name)
         ]
+        status_reader = getattr(ctx.pc, "issue_branch_statuses", None)
+        status = status_reader([issue]).get(owner.number) if callable(status_reader) else None
+        if status and status.get("merged"):
+            ctx.why = status.get("reason") or (
+                f"issue #{owner.number} has a merged issue branch; leaving it out of the build queue"
+            )
+            return "unknown"
         bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
         bound_branch = bound_ref.removeprefix("refs/heads/") if bound_ref else None
         branch = bound_branch if bound_branch in branches else next(
             (
-                name
-                for name in branches
-                if re.search(rf"(?:^|/)issue-{owner.number}(?:-|$)", name)
+                row["branch"]
+                for row in issue_branches.remote_issue_branches(head, {owner.number: "OPEN"})
+                if row["branch"] in branches
             ),
             None,
         )
         if branch:
             if branch != bound_branch:
-                ctx.why = f"issue branch {branch} is not bound to the current claim"
-                return "unknown"
+                if status and status.get("held"):
+                    ctx.why = status.get("reason") or f"issue #{owner.number} still has a held issue branch"
+                    return "unknown"
+                branch_status = next(
+                    (row for row in (status or {}).get("branches", []) if row.get("branch") == branch), None
+                )
+                if branch_status is None:
+                    ctx.why = f"issue branch {branch} is not bound to the current claim"
+                    return "unknown"
+                if branch_status.get("held") or branch_status.get("merged"):
+                    ctx.why = branch_status.get("reason") or f"issue branch {branch} is still held"
+                    return "unknown"
+                ctx.shared.issue = issue
+                return "issue_without_pr"
             ctx.shared.existing_branch = branch
             reconciler = getattr(ctx.pc, "reconcile_issue_branch", None)
             if not callable(reconciler):

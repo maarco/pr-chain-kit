@@ -321,6 +321,10 @@ retained worktrees with `git worktree remove` and branches with `git branch -d` 
 - `auto` takes the first free PR; with none it builds the first free issue into a DRAFT PR; with none it
   scouts. `--count 0` returns without starting an auto cycle. A `NO-BUILD` file in the work folder switches
   issue building off.
+- An issue-named remote branch holds an open issue while its PR is open, or while it has no PR and its last
+  commit is newer than `[issues] branch_without_pr_days` (3 days by default). A merged PR keeps the issue out
+  of the build queue and appears on the Issues board as a merged PR with the issue's open state. Closed,
+  unmerged PR branches and stale no-PR branches do not hold the issue. Pick output names the branch and PR state.
 - Before a fresh issue build, a review agent compares the issue with the current code and GitHub history. It closes
   issues it identifies as fixed, superseded, or fully duplicated after posting its explanation and evidence. If an
   open PR covers the issue, the chain waits and reconsiders when that PR closes. A failed or invalid review stops
@@ -435,6 +439,7 @@ is missing from this page or the README.
 | `[board]` | `allowed_hosts` | `[]` | extra Host header authorities accepted for board writes through a proxy or VPN; empty keeps the default loopback host |
 | `[labels]` | `human_approved` | `"human-approved"` | the label that sends an `AWAIT-HUMAN` PR to CI and merge |
 | | `blocked` | `[]` | issue labels the chain never builds |
+| `[issues]` | `branch_without_pr_days` | `3` | keep an issue-named remote branch with no PR from blocking a build after its last commit is this many days old; `0` disables this hold |
 | `[changelog]` | `forbidden` | `[]` | files no fixer or builder may edit (for example `CHANGELOG.md`) |
 | | `fragment_dir` | `""` | a PR that closes an issue must add `<fragment_dir>/<issue>.<section>.md`; empty = no fragment required |
 | `[ui]` | `enabled` | `true` | TOML boolean; `false` turns UI review off, and non-booleans are rejected |
