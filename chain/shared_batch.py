@@ -65,6 +65,8 @@ class _BatchAuthority:
 
     def _begin_effect_locked(self, snapshot, operation_id, kind, details):
         intent = self._intent(operation_id, kind, details)
+        legacy_details = ({key: value for key, value in details.items() if key != "body"}
+                          if isinstance(details.get("body"), str) else None)
         for _ in range(8):
             members = self._read_members()
             if all(operation_id in m.record.effect_results for m in members):
@@ -74,7 +76,10 @@ class _BatchAuthority:
             if all(p == intent for p in pending):
                 return EffectStatus(operation_id, pending=True, completed=False, started=False)
             if kind == "github-timeline" and all(
-                isinstance(p, dict) and all(p.get(key) == value for key, value in intent.items())
+                isinstance(p, dict)
+                and all(p.get(key) == value for key, value in intent.items() if key != "details")
+                and (p.get("details") == details
+                     or (legacy_details is not None and p.get("details") == legacy_details))
                 for p in pending
             ):
                 return EffectStatus(operation_id, pending=True, completed=False, started=False)
