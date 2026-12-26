@@ -175,18 +175,21 @@ def test_failed_overlapping_check_does_not_restore_a_cleared_pause(monkeypatch, 
         return True
 
     monkeypatch.setattr(pc, "model_limit_probe", check)
+    proceeded = []
 
     def failed_check():
         try:
             pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "failed")
         except pc.ModelLimit:
             return
+        proceeded.append("released")
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(failed_check)
         assert failed_waiting.wait(timeout=3)
         pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "passed")
         pending.result(timeout=3)
+    assert proceeded == ["released"], "the successful overlapping check must release the waiting stage"
     assert "solo" not in pc.model_limits(), "a failed overlapping check restored the cleared pause"
 
 
