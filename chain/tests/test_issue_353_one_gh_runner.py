@@ -17,10 +17,9 @@ ALLOW: set[str] = set()
 # kit.gh_env reads a token with `gh auth token --user <account>`: a local keyring read that makes no GitHub request.
 # It cannot go through github.run() because the guard is keyed by the identity this read produces.
 TOKEN_READS = {"agent-kit/kit.py"}
-# bin/pr-chain's sh() hands every gh call to github.run(); chain_steps and shared_steps call it through their context.
+# bin/pr-chain's sh() hands every gh call to github.run(); chain_steps calls it through its context.
 WRAPPER_CALLS = {
     "chain/chain_steps.py": 'pc.sh("gh"',
-    "chain/shared_steps.py": 'ctx.pc.sh(\n            "gh"',
     "bin/pr-chain": 'sh("gh"',
 }
 NOT_GH = {"which", "print", "get", "getenv", "getattr", "setdefault", "startswith", "endswith"}  # take "gh" as text
@@ -95,7 +94,6 @@ def selftest():
     assert gh_starts('subprocess.run(["ghost", "x"])') == []
     assert gh_starts('sh("gh", "pr", "view")') == [(1, [])]  # a helper that takes the command first (bin/pr-chain)
     assert gh_starts('shutil.which("gh") or "gh"') == []
-    assert WRAPPER_CALLS.get("chain/shared_steps.py") == 'ctx.pc.sh(\n            "gh"'
 
 
 def scan():
