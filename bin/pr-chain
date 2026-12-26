@@ -2007,18 +2007,27 @@ def _limit_message(outdir):
     return next((tail for tail in tails if QUOTA_ERROR.search(tail)), "")
 
 
-def model_limit_probe(model, role, cwd, pr):
-    """Ask the command for one word in a disposable stage folder; only a clean exit releases its pause."""
+def model_limit_probe(model, role, _cwd, pr):
+    """Ask the command for one word in a disposable Git workspace; only a clean exit releases its pause."""
     probe_root = WORK / "model-limit-checks"
     probe_root.mkdir(parents=True, exist_ok=True)
-    outdir = Path(tempfile.mkdtemp(prefix="check-", dir=probe_root))
-    check_brief = outdir / "brief.md"
-    check_brief.write_text("Reply with exactly one word: READY. Do not use tools or change files.\n")
+    probe_dir = Path(tempfile.mkdtemp(prefix="check-", dir=probe_root))
+    outdir = probe_dir / "output"
+    workspace = probe_dir / "workspace"
     home = None
     try:
+        outdir.mkdir()
+        workspace.mkdir()
+        subprocess.run(["git", "-C", str(workspace), "init", "--quiet"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(workspace), "-c", f"core.hooksPath={os.devnull}",
+                        "-c", "user.name=PR Chain",
+                        "-c", "user.email=pr-chain@example.invalid", "commit", "--allow-empty", "--quiet",
+                        "-m", "model-limit-check"], check=True, capture_output=True)
+        check_brief = outdir / "brief.md"
+        check_brief.write_text("Reply with exactly one word: READY. Do not use tools or change files.\n")
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
-        result = _run_agent(role, model, check_brief, cwd, outdir, pr, home, profile)
+        result = _run_agent(role, model, check_brief, workspace, outdir, pr, home, profile)
         return isinstance(result, dict) and result.get("rc") == 0
     except Exception as exc:  # noqa: BLE001 -- every failed health check keeps the command paused
         log(f"#{pr} {role} model check failed: {type(exc).__name__}")
@@ -2026,7 +2035,7 @@ def model_limit_probe(model, role, cwd, pr):
     finally:
         if home is not None:
             config.remove_stage_home(home)
-        shutil.rmtree(outdir, ignore_errors=True)
+        shutil.rmtree(probe_dir, ignore_errors=True)
 
 
 def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True):
