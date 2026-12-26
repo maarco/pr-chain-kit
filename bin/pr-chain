@@ -66,6 +66,7 @@ import tempfile
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 from urllib.parse import urlencode
 from pathlib import Path
 
@@ -1529,6 +1530,20 @@ def list_prs():
     """Open PRs with what pick and rank read. The list and each head's files are conditional REST reads (free while nothing
     changed; files read once per head); closing issues and merge state come from one GraphQL query every 10 min (#353)."""
     return gh_client().prs(state="open", max_pages=1, limit=100, files=True, links=True, max_age=GH_LIST_TTL)
+
+
+def base_branch_prs(branch):
+    """Every pull request whose head is `branch`, in any state: who owns the base of a stacked pull request (#764).
+    Shared for one list window, so a stacked pull request costs one read per window, not one per pick."""
+    key = hashlib.sha256(branch.encode("utf-8")).hexdigest()
+    return gh_cached(f"head-prs-{key}", GH_LIST_TTL, "pr", "list", "-R", REPO, "--head", branch, "--state", "all",
+                     "--json", "number,state,baseRefName") or []
+
+
+def move_pr_base(pr):
+    """Move a pull request to the configured branch. Every gh start lives here or in chain/github.py (#353), and sh()
+    sends this one through the shared publisher, which confirms it by reading the base back (#764)."""
+    return sh("gh", "pr", "edit", str(pr), "-R", REPO, "--base", CFG.branch)
 
 
 def open_issues():
@@ -7310,12 +7325,18 @@ def _batch_step_body(a, run_chains=True):
         merged_batch = bool(b.get("pr")) and pr_state(b["pr"]) == "MERGED"
         for n in list(ready):
             in_batch = str(n) in (b.get("heads") or {})
+            merged_stacked_base = False
             try:
                 info = pr_info(n)
                 if info["state"] == "OPEN":
                     live[n] = branch_head(info)
                     if info.get("baseRefName", CFG.branch) != CFG.branch:
                         stacked.add(n)  # its head carries the base branch's commits, which nobody approved for main
+                        if info.get("isCrossRepository") is False:
+                            _, merged_owner = chain_engine.shared_steps._stacked_state(
+                                SimpleNamespace(pc=chain_engine.Live(globals())), info
+                            )
+                            merged_stacked_base = merged_owner is not None
             except RuntimeError as e:
                 if in_batch:  # nothing is decided about an open batch on a guess: the next lap looks again
                     raise
@@ -7346,6 +7367,9 @@ def _batch_step_body(a, run_chains=True):
                     rows.append((n, die(n, "NEEDS-PERSON", note)))
                 del ready[n]  # not planned; a batch member with no ready entry counts as changed (batch_open_step)
                 skip.add(n)  # DRY writes nothing, so batch_ready() still lists it after the open batch closes
+            elif merged_stacked_base:
+                chains.append((n, None))
+                skip.add(n)
         if b.get("pending"):
             b = batch_recover(b)
         plan_now = not b.get("pending")
