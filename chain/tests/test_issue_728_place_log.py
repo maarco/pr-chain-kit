@@ -261,9 +261,19 @@ class VerifyTests(Case):
         self.assertIn("places 2 of 3", line)
 
     def test_unlimited_capacity_reports_the_effective_limit_and_count(self):
+        import place_log
+
+        place_log.note(
+            self.pc(),
+            "pr",
+            8,
+            place_log.TOOK,
+            "an earlier reservation was counted",
+            report={"limit": float("inf"), "holders": [("pr", 8, "being worked on")]},
+        )
         self.assertIs(self.verify([], -1), True)
-        (line,) = self.lines()
-        self.assertIn("places 1 of no limit", line)
+        line = self.lines()[-1]
+        self.assertIn("places 2 of no limit", line)
 
     def test_e_a_full_house_names_the_holders(self):
         others = [claim(1), claim(2)]
