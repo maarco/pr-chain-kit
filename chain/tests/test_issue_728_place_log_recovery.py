@@ -25,7 +25,14 @@ def test_giveback_recovers_known_count_after_state_write_failure(tmp_path):
         return write_text(path, *args, **kwargs)
 
     with patch.object(Path, "write_text", fail_state_write_once):
-        place_log.note(pc, "pr", 7, place_log.TOOK, "run started")
+        place_log.note(
+            pc,
+            "pr",
+            7,
+            place_log.TOOK,
+            "run started",
+            report={"limit": 2, "holders": [("pr", 7, "being worked on")]},
+        )
     place_log.note(pc, "pr", 7, place_log.GAVE_BACK, "run finished")
 
     lines = (tmp_path / "places.log").read_text().splitlines()
