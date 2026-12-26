@@ -728,6 +728,28 @@ with tempfile.TemporaryDirectory() as temporary:
         self.assertIn("All 1 focus slots", held["what"])
         self.assertIn("stage-comment", held["what"])
 
+    def test_doctor_uses_configured_capacity_when_return_allowance_overflows(self):
+        holders = [self.claim(number) for number in range(1, 14)]
+        for holder in holders:
+            self.assertTrue(self.reserve(holder, 13))
+        for holder in holders[:12]:
+            self.authority.begin_effect(
+                holder,
+                f"write-{holder.record.resource.number}",
+                "stage-comment",
+                {"message": "started"},
+            )
+
+        self.clock.value += 30_001
+        self.assertTrue(self.reserve(holders[12], 12))
+        self.authority.begin_effect(
+            holders[12], "write-13", "stage-comment", {"message": "started"}
+        )
+
+        problem = shared_capacity.stale_worker_hold_problem(self.authority, max_focus=12)
+        self.assertIsNotNone(problem)
+        self.assertTrue(problem["what"].startswith("All 12 focus slots"), problem["what"])
+
     def test_stale_pending_effect_stays_held_with_a_doctor_reason(self):
         holder = self.claim(1)
         self.assertTrue(self.reserve(holder, 1))
