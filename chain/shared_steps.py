@@ -1516,6 +1516,31 @@ def _approved_here(ctx, pr):
         return False
 
 
+def _parked_pr_with_finished_checks(ctx, rows, settled, issues, order):
+    """A parked PR whose checks have finished although no resume pass looked yet: a pass can be busy with one PR for hours (#902)."""
+    pc = ctx.pc
+    parked = {}
+    for row in rows:
+        number = row.get("number")
+        if number in settled or pc.exclusion(number, row.get("headRefName") or ""):
+            continue
+        try:
+            state = json.loads(pc.state_path(number).read_text())
+        except (OSError, ValueError, TypeError):
+            continue
+        if isinstance(state, dict) and (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review"):
+            parked[number] = (row, state)
+    if not parked or pc.DRY or pc.resume_worker_limit() <= 1:  # with one thread, resume runs these reviews itself
+        return None
+    ranked = [row for row, _state in parked.values()]
+    _rank_open_prs(ctx, ranked, issues, order)
+    for row in ranked:
+        pc.leave_settled_to_a_thread(row["number"], parked[row["number"]][1])
+        if _checks_finished_here(ctx, row) and _pr_is_candidate(ctx, row) and _first_available(ctx, "pr", [row]):
+            return row
+    return None
+
+
 def _pr_is_candidate(ctx, pr):
     pc = ctx.pc
     n = pr.get("number")
@@ -2047,6 +2072,9 @@ def _choose(ctx):
         or selected_pr["number"] == ctx.shared.settled_pr_number
     ):
         return {"kind": "pr", "number": selected_pr["number"], "pr": selected_pr}
+    if entry == "auto" and (parked := _parked_pr_with_finished_checks(ctx, all_prs, settled_prs, issues, order)):
+        ctx.shared.candidate_pr = parked
+        return {"kind": "pr", "number": parked["number"], "pr": parked}
     selected_issue = None
     if not ctx.pc.NO_BUILD.exists():
         candidates = _eligible_issues(ctx, all_prs, issues)
