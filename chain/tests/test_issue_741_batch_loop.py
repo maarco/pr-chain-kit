@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
@@ -64,14 +65,15 @@ class BatchLoopTurn(unittest.TestCase):
             loop.time.time = lambda: now[0]
             loop.time.sleep = lambda _seconds: None
             loop.nap = nap
-            loop.main()
+            with patch.dict(loop.config.CFG.tuning, {"batch_gap_seconds": 20}):
+                loop.main()
 
         batch_starts = [at for at, command in starts if command == "batch-step"]
         self.assertIsNotNone(both_busy_at[0], starts)
         self.assertTrue(batch_starts, "the loop never started a dedicated batch-step turn")
         while_busy = [at for at in batch_starts if at >= both_busy_at[0]]
         self.assertTrue(while_busy, starts)
-        self.assertLessEqual(min(while_busy) - both_busy_at[0], 300, starts)
+        self.assertLessEqual(min(while_busy) - both_busy_at[0], 25, starts)
 
 
 if __name__ == "__main__":

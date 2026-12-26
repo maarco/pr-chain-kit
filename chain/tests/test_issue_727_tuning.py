@@ -19,6 +19,7 @@ import fixture_config
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 config = importlib.import_module("config")
+shared_checkpoint = importlib.import_module("shared_checkpoint")
 
 _config_names = ("CFG", "CONFIGURED", "CFG_PATH", "FLOW_FILE", "PROMPTS_USER", "SHARED_CONFIG", "SHARED_PATHS", "SHARED_PROMPTS")
 _saved_config = {name: getattr(config, name) for name in _config_names}
@@ -61,6 +62,7 @@ DEFAULTS = {
     "github_secondary_first_wait_seconds": 60, "github_secondary_max_wait_seconds": 900,
     "github_min_block_seconds": 60, "github_corrupt_block_seconds": 60, "github_low_water_fraction": 0.10,
     "label_retry_seconds": 3600, "lock_wait_seconds": 60.0, "heartbeat_retry_seconds": 30.0,
+    "ownership_wait_seconds": 60.0, "pending_effect_poll_seconds": 1,
     "environment_refresh_seconds": 900, "environment_stale_seconds": 2700,
     "board_cache_seconds": 60, "board_table_cache_seconds": 5, "board_pick_cache_seconds": 180,
     "board_stale_max_seconds": 600, "board_settled_checks_cache_seconds": 600,
@@ -209,6 +211,7 @@ fixed("chain/spend_simulate.py", RULE, "MIN_SAMPLES=3", "compare=20")
 fixed("chain/ui_shoot.py", "blank screenshot rule; the script runs alone under uv", "compare=5")
 fixed("bin/pr-chain", ALL_PAGES, "max_pages=1000")
 fixed("bin/pr-chain", PAGES, "max=10", "max=30")
+fixed("bin/pr-chain", "GitHub REST page numbers start at one", "page=1")
 fixed("bin/pr-chain", CLI, "default=1", "default=2", "default=5.0")
 fixed("bin/pr-chain", POLL, "sleep=0.1")
 fixed("bin/pr-chain", TICK, "sleep=1")
@@ -288,6 +291,31 @@ class ChangedValuesReachTheCode(unittest.TestCase):
         with (patch.dict(config.CFG.tuning, {"fold_timeout_floor_seconds": 1200}),
               patch.object(pc.CFG, "merge_checks", [])):
             self.assertEqual(pc.fold_timeout(), 1200)
+
+    def test_ownership_wait_setting_reaches_supervisor(self):
+        supervisor = shared_checkpoint.WorkerSupervisor(heartbeat=lambda: True)
+        supervisor._thread = SimpleNamespace(is_alive=lambda: True)
+        with (patch.dict(config.CFG.tuning, {"ownership_wait_seconds": 2}),
+              patch.object(shared_checkpoint.time, "monotonic", side_effect=[10, 12, 100]) as monotonic,
+              patch.object(supervisor._stop, "wait", return_value=False),
+              self.assertRaises(shared_checkpoint.OwnershipLost)):
+            supervisor.assert_owned()
+        self.assertEqual(monotonic.call_count, 2)
+
+    def test_pending_effect_poll_setting_reaches_wait(self):
+        shared = pc.chain_engine.shared_steps
+        latest = SimpleNamespace(record=SimpleNamespace(
+            pending_effect={"kind": "stage-comment"}, generation="generation", run_id="run"))
+        owner = SimpleNamespace(
+            authority=SimpleNamespace(read=lambda _resource: latest), resource="resource",
+            generation="generation", run_id="run", supervisor=None)
+        waits = []
+        with (patch.dict(config.CFG.tuning, {"pending_effect_poll_seconds": 0.25}),
+              patch.object(shared.time, "monotonic", side_effect=[10, 10, 11]),
+              patch.object(shared.time, "sleep", waits.append),
+              patch.object(shared, "_reconcile_pending_effect", return_value=True)):
+            self.assertTrue(shared._own_write_is_finished(SimpleNamespace(), owner, 1))
+        self.assertEqual(waits, [0.25])
 
     def test_branch_update_wait_respects_nonmultiple_setting(self):
         info = {"isCrossRepository": True, "headRefOid": "old"}
