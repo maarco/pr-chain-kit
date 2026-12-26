@@ -74,7 +74,8 @@ DEFAULTS = {
     "quick_build_failure_seconds": 60, "process_term_grace_seconds": 30, "branch_update_wait_seconds": 60,
     "branch_update_poll_seconds": 5,
     "github_budget_poll_seconds": 60, "container_start_wait_seconds": 8,
-    "fold_timeout_floor_seconds": 900, "merge_check_timeout_seconds": 900, "land_timeout_seconds": 1500, "term_shots_timeout_seconds": 1800,
+    "fold_timeout_floor_seconds": 900, "fold_timeout_overhead_seconds": 120,
+    "merge_check_timeout_seconds": 900, "land_timeout_seconds": 1500, "term_shots_timeout_seconds": 1800,
     "ui_stack_timeout_seconds": 1200, "janitor_timeout_seconds": 120, "process_scan_timeout_seconds": 60,
     "report_timeout_seconds": 120, "board_pick_timeout_seconds": 120, "http_timeout_seconds": 60,
     "agent_probe_timeout_seconds": 8, "signing_timeout_seconds": 10, "remote_cleanup_timeout_seconds": 30,
@@ -244,9 +245,11 @@ class EveryNumberIsASetting(unittest.TestCase):
         self.assertEqual(sorted(set(FIXED) - used), [], "FIXED entries that no longer match anything")
 
     def test_the_scan_sees_each_kind(self):
-        source = "X_CAP = 4\ndef f(timeout=9): time.sleep(7)\nrun(timeout=3 * 60)\nfor _ in range(6): pass\n"
+        source = ("X_CAP = 4\ndef f(timeout=9): time.sleep(7)\nrun(timeout=3 * 60)\n"
+                  "def fold_timeout(): return sum(checks) + 120\nfor _ in range(6): pass\n")
         self.assertEqual({entry for _, entry in scan(source)},
-                         {"X_CAP=4", "f(timeout)=9", "sleep=7", "timeout=3 * 60", "range=6"})
+                         {"X_CAP=4", "f(timeout)=9", "sleep=7", "timeout=3 * 60",
+                          "fold_timeout addend=120", "range=6"})
 
     def test_defaults_are_todays_values(self):
         self.assertEqual({name: row[0] for name, row in config.TUNING.items()}, DEFAULTS)
@@ -291,6 +294,15 @@ class ChangedValuesReachTheCode(unittest.TestCase):
         with (patch.dict(config.CFG.tuning, {"fold_timeout_floor_seconds": 1200}),
               patch.object(pc.CFG, "merge_checks", [])):
             self.assertEqual(pc.fold_timeout(), 1200)
+
+    def test_fold_timeout_overhead_is_tunable(self):
+        with (patch.dict(config.CFG.tuning, {
+                  "fold_timeout_floor_seconds": 1,
+                  "fold_timeout_overhead_seconds": 20,
+                  "merge_check_timeout_seconds": 10,
+              }),
+              patch.object(pc.CFG, "merge_checks", [{"name": "custom-check"}])):
+            self.assertEqual(pc.fold_timeout(), 30)
 
     def test_ownership_wait_setting_reaches_supervisor(self):
         supervisor = shared_checkpoint.WorkerSupervisor(heartbeat=lambda: True)
