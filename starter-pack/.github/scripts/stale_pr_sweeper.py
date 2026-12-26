@@ -50,7 +50,7 @@ def parse_linked_issues(body: str | None) -> list[IssueRef]:
         return []
     pattern = re.compile(
         r"\b(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|"
-        r"resolved|ref|refs|reference|references|part\s+of)\s+#(\d+)",
+        r"resolved|ref|refs|reference|references|part\s+of)\s+#(\d{1,18})(?!\d)",
         re.IGNORECASE,
     )
     issue_numbers: set[IssueRef] = set()
