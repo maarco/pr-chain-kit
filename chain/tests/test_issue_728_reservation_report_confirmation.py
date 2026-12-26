@@ -91,3 +91,7 @@ def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
         if "PR #9 | place outcome unconfirmed" in line
     )
     assert "places 1 of 2" in line, line
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

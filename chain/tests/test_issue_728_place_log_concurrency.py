@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import place_log
 
@@ -35,3 +37,7 @@ def test_distinct_concurrent_place_changes_both_get_lines(tmp_path, monkeypatch)
 
     lines = (tmp_path / "places.log").read_text().splitlines()
     assert len(lines) == 2, lines
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
