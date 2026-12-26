@@ -243,7 +243,7 @@ def test_person_replying_just_before_the_resolve_reopens_the_thread():
             name = next(name for name in ("unresolveReviewThread", "resolveReviewThread", "addPullRequestReviewThreadReply") if name in query)
             sent.append(name)
             if name == "addPullRequestReviewThreadReply":
-                thread["comments"].append({**bot(next(arg[5:] for arg in args if arg.startswith("body="))),
+                thread["comments"].append({**bot(next(arg[5:] for arg in args if arg.startswith("body="))), "id": "reply",
                                            "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}})
                 return {"data": {name: {"comment": {"id": "reply"}}}}
             if name == "resolveReviewThread" and person_joins:  # after the last look, before GitHub resolves the thread
