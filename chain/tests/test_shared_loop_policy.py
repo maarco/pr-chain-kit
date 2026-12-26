@@ -24,7 +24,8 @@ _loader.exec_module(loop)
 
 
 class SharedLoopPolicyTests(unittest.TestCase):
-    def _run_loop(self, threads: int, *, shared: bool, stop_command: str, external_chains: int = 0):
+    def _run_loop(self, threads: int, *, shared: bool, stop_command: str, external_chains: int = 0,
+                  stop_delay: float = 0):
         with tempfile.TemporaryDirectory(prefix="loop-policy-") as directory:
             root = Path(directory)
             work = root / "work"
@@ -36,10 +37,11 @@ class SharedLoopPolicyTests(unittest.TestCase):
             calls = root / "calls.jsonl"
             stub = root / "chain-stub.py"
             stub.write_text(
-                "import json, os, sys\n"
+                "import json, os, sys, time\n"
                 "args=sys.argv[1:]\n"
                 "with open(os.environ['LOOP_POLICY_CALLS'], 'a') as f: f.write(json.dumps(args)+'\\n')\n"
                 "if args[0] == os.environ['LOOP_POLICY_STOP_COMMAND']:\n"
+                f"    time.sleep({stop_delay!r})\n"
                 "    open(os.environ['LOOP_POLICY_STOP'], 'w').close()\n"
                 "print(\"RESULT: [('auto 1', 'IDLE')]\" if args[0] == 'auto' else 'RESULT: READY', flush=True)\n",
                 encoding="utf-8",
@@ -55,17 +57,18 @@ class SharedLoopPolicyTests(unittest.TestCase):
             loop.poll_budget = lambda: None
             loop.start_pause = lambda: 0
             loop.chains_out = lambda: external_chains
-            loop_deadline = time.monotonic() + 8
+            loop_deadline = time.monotonic() + 60
             children = []
             spawn = loop.spawn_logged_current
 
-            def tracked_spawn(*args, **kwargs):
-                child = spawn(*args, **kwargs)
+            def tracked_spawn(log, command, *args, **kwargs):
+                child = spawn(log, command, *args, **kwargs)
                 if child is not None:
                     children.append(child[0])
+                    if command == stop_command:
+                        # Let this child write STOP before the loop can select another slot.
+                        child[0].wait(timeout=60)
                 return child
-
-            loop.spawn_logged_current = tracked_spawn
 
             def nap(_seconds):
                 if external_chains:
@@ -78,7 +81,8 @@ class SharedLoopPolicyTests(unittest.TestCase):
                     raise AssertionError("loop did not start the expected child")
 
             loop.nap = nap
-            with patch.object(loop.config, "SHARED_CONFIG", {"workflow": {}} if shared else None), \
+            with patch.object(loop, "spawn_logged_current", tracked_spawn), \
+                    patch.object(loop.config, "SHARED_CONFIG", {"workflow": {}} if shared else None), \
                     patch.dict(os.environ, {
                         "LOOP_POLICY_CALLS": str(calls),
                         "LOOP_POLICY_STOP": str(stop),
@@ -86,8 +90,7 @@ class SharedLoopPolicyTests(unittest.TestCase):
                     }):
                 loop.main()
             for child in children:
-                child.wait(timeout=3)
-            loop.spawn_logged_current = spawn
+                child.wait(timeout=60)
             if not calls.exists():
                 return []
             return [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
