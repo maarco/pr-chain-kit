@@ -1122,8 +1122,10 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
 
     original_ids = {thread.get("id") for thread in threads}
     original_ids.update(known_thread_ids or ())
-    if any(not thread.get("isResolved") and thread.get("id") not in original_ids for thread in fresh.values()):
-        return {"state": "changed", "head": new_head or head}
+    new_thread_ids = [thread["id"] for thread in fresh.values()
+                      if not thread.get("isResolved") and thread.get("id") not in original_ids]
+    if new_thread_ids:
+        return {"state": "changed", "head": new_head or head, "new_thread_ids": new_thread_ids}
     for index, original in enumerate(threads, 1):
         thread = fresh.get(original.get("id"))
         if not thread:
@@ -7459,19 +7461,64 @@ def batch_review_thread_gate(b, view, live, ready, rows, chains, skip, fix_model
             log(f"batch #{b['pr']} has an unresolved review thread that cannot be attributed: "
                 f"{review_thread_description(b['pr'], thread)}")
             return b, False
-        by_member.setdefault(member, []).append(thread)
+        by_member.setdefault(member, {})[thread["id"]] = thread
 
     changed, held, descriptions = {}, {}, []
-    for member, member_threads in sorted(by_member.items()):
+    described = set()
+    pending = sorted(by_member)
+    queued = set(pending)
+    passes = 0
+    while pending:
+        passes += 1
+        if passes > 100:
+            log(f"batch #{b['pr']} review-thread snapshot kept changing; leaving the batch open")
+            return b, False
+        member = pending.pop(0)
+        queued.discard(member)
+        member_threads = list(by_member[member].values())
         result = review_thread_gate(member, fix_model, f"batch{b['pr']}", source_pr=b["pr"],
                                     threads=member_threads, required=True, known_thread_ids=known_thread_ids)
+        if result.get("state") == "changed" and result.get("new_thread_ids"):
+            latest = {thread["id"]: thread for thread in review_threads(b["pr"])}
+            new_ids = set(result["new_thread_ids"])
+            new_ids.update(thread_id for thread_id in latest if thread_id not in known_thread_ids)
+            known_thread_ids.update(new_ids)
+            for thread_id in sorted(new_ids):
+                thread = latest.get(thread_id)
+                if thread is None:
+                    continue
+                owner = batch_review_thread_member(b, thread)
+                if owner is None:
+                    log(f"batch #{b['pr']} has an unresolved review thread that cannot be attributed: "
+                        f"{review_thread_description(b['pr'], thread)}")
+                    return b, False
+                by_member.setdefault(owner, {})[thread_id] = thread
+                if owner not in queued:
+                    pending.append(owner)
+                    queued.add(owner)
+            previous_head = live.get(member) or (ready.get(member) or {}).get("gate_head")
+            if result.get("head") != previous_head:
+                changed[member] = result["head"]
+                for thread in member_threads:
+                    if thread["id"] not in described:
+                        descriptions.append(review_thread_description(b["pr"], thread, member))
+                        described.add(thread["id"])
+            if member not in queued:
+                pending.append(member)
+                queued.add(member)
+            continue
         if result.get("state") == "clear":
             continue
         details = [review_thread_description(b["pr"], thread, member) for thread in member_threads]
-        descriptions.extend(details)
+        for thread, detail in zip(member_threads, details):
+            if thread["id"] not in described:
+                descriptions.append(detail)
+                described.add(thread["id"])
         if result.get("state") == "changed":
             changed[member] = result["head"]
+            held.pop(member, None)
         else:
+            changed.pop(member, None)
             held[member] = result.get("details") or "; ".join(details)
 
     if not changed and not held:
@@ -7595,10 +7642,13 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None, fix_model=
     tries = (b.get("land_tries") or {}).get(commit, 0)
     if tries < BATCH_LAND_TRIES:  # at the limit only a close is left (an earlier one failed)
         r = land(num, commit, f"merge-flow batch of {reviewers}")
-        if r.startswith("LAND-FAILED: unresolved review comment"):
+        if r.startswith("LAND-FAILED"):
             thread_step = batch_review_thread_gate(b, view, live, ready, rows, chains, skip,
                                                    fix_model or MODEL_ROLES["fix"])
-            return (b, False) if thread_step is None else thread_step
+            if thread_step is not None:
+                return thread_step
+            if r.startswith("LAND-FAILED: unresolved review comment"):
+                return b, False
         if r == "MERGED" and pr_state(num) == "MERGED":
             batch_landed(b, rows)
             return b, False
