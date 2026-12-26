@@ -6,6 +6,7 @@ import importlib
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -26,6 +27,17 @@ class ModelLimitWake(unittest.TestCase):
 
     def test_stays_parked_while_the_command_is_paused(self):
         self.assertEqual(self._wake(), (False, False))
+
+    def test_shared_checkpoint_keeps_model_name_while_paused(self):
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(retry.json.dumps({
+            "status": "MODEL-LIMIT", "head": retry.OLD_HEAD, "limit_model": "solo",
+        }), encoding="utf-8")
+        self.ctx.shared.owner = SimpleNamespace(kind="pr")
+        saved = retry.shared_steps._safe_saved_state(self.ctx)
+        snapshot = retry.make_parked_snapshot("status:MODEL-LIMIT")
+        selected = {"kind": "pr", "number": retry.PR, "requested": False}
+        self.assertFalse(retry.shared_steps._machine_park_wakes(self.ctx, selected, snapshot, saved))
 
     def test_wakes_by_itself_when_the_pause_ends(self):
         self.paused.clear()
