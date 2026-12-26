@@ -1925,9 +1925,14 @@ def _has_repro(ctx, issue):
 
 
 def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False):
-    """Return the first available row, preferring ranked rows with one of these numbers, finished checks or an approval."""
-    fallback = None
+    """Return the first available row, preferring ranked rows with one of these numbers, finished checks or an approval.
+
+    A preferred row that was refused for lack of a place comes after those that still have theirs (#910).
+    """
+    fallback = refused = None
     for row in rows:
+        if refused and row["number"] not in preferred_numbers:
+            continue  # only one that has finished can still go first; each look at a claim costs reads
         if kind == "issue" and not _has_repro(ctx, row):
             continue
         state, snapshot, _ = _read_candidate_claim(ctx, kind, row["number"])
@@ -1967,12 +1972,15 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
         if not preferred_numbers and not prefer_woken:
             return row
         if row["number"] in (preferred_numbers or ()) or (prefer_woken and woken):
+            if _record_value(snapshot, "stage") == "capacity-full":
+                refused = refused or row
+                continue
             if woken and prefer_woken:
                 ctx.shared.settled_pr_number = row["number"]
             return row
         if fallback is None:
             fallback = row
-    return fallback
+    return refused or fallback
 
 
 def _rank_open_prs(ctx, prs, issues, order):
@@ -2379,6 +2387,8 @@ def _wake_satisfied(ctx, selected, snapshot):
                 )
                 if callable(writer):
                     writer(resource.number, why=ctx.why)
+        elif callable(log := getattr(ctx.pc, "log", None)):
+            log(f"#{snapshot.record.resource.number} passed over: its saved work could not be read: {str(exc)[:140]}")
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
     if state is None:
@@ -2480,7 +2490,9 @@ def _wake_satisfied(ctx, selected, snapshot):
                 # The dispatcher will review the new head and wait for its CI.
                 return True, True
             return True, not ctx.pc.ci_pending(selected["number"], head)
-        except Exception:  # noqa: BLE001 -- a CI transport error cannot confirm the wake
+        except Exception as exc:  # noqa: BLE001 -- a CI transport error cannot confirm the wake
+            if callable(log := getattr(ctx.pc, "log", None)):
+                log(f"#{selected['number']} passed over: its checks could not be read: {str(exc)[:140]}")
             return True, False
     if status == "LAND-STOPPED":
         try:
