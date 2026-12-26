@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import github
+from shared_authority import PendingEffect as AuthorityPendingEffect
 
 
 class PendingEffect(RuntimeError):
@@ -24,6 +25,7 @@ class Confirmed:
 
 
 Unknown = object()
+TIMELINE_RETRY_AFTER_MS = 24 * 60 * 60 * 1000
 Absent = object()  # a complete read of the provider found no trace of the write; Unknown says nothing about it
 
 
@@ -44,7 +46,12 @@ class Publisher:
             return self._perform_locked(operation_id, kind, details, send, reconcile)
 
     def _perform_locked(self, operation_id, kind, details, send, reconcile):
-        status = self.authority.begin_effect(self.snapshot, operation_id, kind, details)
+        try:
+            status = self.authority.begin_effect(self.snapshot, operation_id, kind, details)
+        except AuthorityPendingEffect as exc:
+            if kind != "github-timeline":
+                raise
+            raise PendingEffect(str(exc)) from exc
         if status.completed:
             return status.result
         if status.started:
@@ -65,6 +72,16 @@ class Publisher:
             if isinstance(outcome, Confirmed):
                 self.authority.finish_effect(self.snapshot, operation_id, outcome.value)
                 return outcome.value
+            if (kind == "github-timeline"
+                    and self.authority.retry_pending_timeline_effect(
+                        self.snapshot, operation_id, TIMELINE_RETRY_AFTER_MS
+                    )):
+                try:
+                    value = send()
+                except Exception as exc:
+                    raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
+                self.authority.finish_effect(self.snapshot, operation_id, value)
+                return value
         raise PendingEffect(f"{kind} is pending reconciliation")
 
     def command(self, argv, run, *, operation_id, reconcile=None):
@@ -313,7 +330,10 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
     group = pending.get("batch")
     lost = outcome is Absent and resend and bool(group)
     if not isinstance(outcome, Confirmed) and not lost:
-        return False
+        return (pending["kind"] == "github-timeline"
+                and authority.expire_pending_timeline_effect(
+                    snapshot, pending["operation_id"], TIMELINE_RETRY_AFTER_MS
+                ))
     if group:
         from shared_authority import ResourceIdentity, ResourceKind
         from shared_batch import BatchPublisher
