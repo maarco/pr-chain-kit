@@ -1,6 +1,6 @@
 # One GitHub gateway: every call measured, paced and never lost
 
-Status, 2026-12-23: steps 1 and 2 are built, the rest is planned. Builds on `docs/specs/353-github-client.md` (the guard) and answers #353 and #729.
+Status, 2026-12-23: steps 1 and 2 are built, the rest is planned. Builds on the guard in `chain/github.py` and answers #353 and #729.
 
 ## The cause
 
