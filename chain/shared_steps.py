@@ -1480,7 +1480,7 @@ def _park_released(ctx, number, snapshot):
 
 def _checks_finished_here(ctx, pr):
     """Whether a free thread may go on with this exact head: every check finished before the review (#772), or it passed
-    everything and only its last save was lost, which leaves READY (#918)."""
+    everything and only the last save of its landing was lost, which leaves READY with the landing's own fields (#918)."""
     try:
         state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
     except (OSError, ValueError, KeyError, TypeError):
@@ -1488,7 +1488,9 @@ def _checks_finished_here(ctx, pr):
     if not isinstance(state, dict) or not pr.get("headRefOid"):
         return False
     if state.get("status") == "READY":
-        return getattr(getattr(ctx, "a", None), "land", True) and state.get("head") == pr["headRefOid"]
+        # The landing writes both after every approval. Without them an approval can still be missing (#920).
+        landing = bool(state.get("reviewer")) and state.get("gate_head") == state.get("head") == pr["headRefOid"]
+        return landing and getattr(getattr(ctx, "a", None), "land", True)
     return (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review") and state.get("ci_settled") == pr["headRefOid"]
 
 
