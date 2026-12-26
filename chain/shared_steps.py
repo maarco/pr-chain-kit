@@ -880,12 +880,11 @@ def _deactivate(ctx):
         setter(None)
 
 
-def _approved_landing(ctx, snapshot):
+def _approved_landing(ctx, snapshot, number):
     """Whether only the landing is left: a person approved this exact head after its screenshots (#835).
 
     A moved head needs a review again, and READY needs its audit first, so neither passes. Unreadable is never approved.
     """
-    number = snapshot.record.resource.number
     try:
         path = ctx.pc.state_path(number)
         state = json.loads(path.read_text()) if path.exists() else {}
@@ -956,7 +955,7 @@ def _verify(ctx, kind, *, delay=True):
                     open_pr_count=open_chain_prs,
                 )
                 capacity = reserve()
-                if not capacity and kind == "pr" and _approved_landing(ctx, snapshot):
+                if not capacity and kind == "pr" and _approved_landing(ctx, snapshot, number):
                     ctx.pc.log(f"#{number} every place is taken, but a person approved this head: its landing goes on without one")
                     capacity = reserve(over_limit=True)
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
@@ -1575,7 +1574,7 @@ def _pr_is_candidate(ctx, pr):
     ):
         if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
             saved_head = state.get("gate_head") or state.get("head")
-            return (
+            return _approved_here(ctx, pr) or (
                 isinstance(saved_head, str)
                 and bool(saved_head)
                 and isinstance(current_head, str)
