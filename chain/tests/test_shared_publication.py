@@ -707,7 +707,8 @@ with authority.serialize_resources((resource,)):
 
     def test_single_claim_cannot_retry_expired_batch_timeline_effect(self):
         import shared_timeline
-        from shared_publisher import PendingEffect as PublisherPendingEffect, Publisher
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+        from shared_publisher import Publisher
 
         now = [1_800_000_000_000]
         for authority in self.hosts:
