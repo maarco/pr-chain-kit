@@ -954,6 +954,47 @@ with authority.serialize_resources((resource,)):
         self.assertEqual(len(sends), 1)
         self.assertEqual(len(rows), 1)
 
+    def test_legacy_timeline_age_survives_a_later_heartbeat(self):
+        from dataclasses import replace
+
+        authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        authority._utc_ms_clock = lambda: now[0]
+        snapshot = self.claim(830)
+        details = {
+            "repository": self.slug,
+            "action": "comment",
+            "number": 830,
+            "marker": "<!-- old -->",
+        }
+        authority.begin_effect(snapshot, "legacy-heartbeat", "github-timeline", details)
+        current = authority.read(snapshot.record.resource)
+        legacy = {
+            key: value
+            for key, value in current.record.pending_effect.items()
+            if key != "started_at_utc_ms"
+        }
+        self.assertTrue(authority._commit_one(
+            current, replace(current.record, pending_effect=legacy)
+        ))
+        current = authority.read(snapshot.record.resource)
+        commit_times = {current.oid: now[0]}
+        authority.store.commit_time_utc_ms = lambda oid: commit_times[oid]
+
+        now[0] += 20 * 60 * 60 * 1000
+        current = authority.heartbeat(
+            current.record.resource,
+            current.record.generation,
+            current.record.run_id,
+            sequence=1,
+        )
+        commit_times[current.oid] = now[0]
+        now[0] += 5 * 60 * 60 * 1000
+
+        self.assertTrue(authority.expire_pending_timeline_effect(
+            current, "legacy-heartbeat", 24 * 60 * 60 * 1000
+        ))
+
     def test_two_recovery_passes_reserve_only_one_timeline_retry(self):
         import shared_timeline
         from shared_publisher import PendingEffect, Publisher
