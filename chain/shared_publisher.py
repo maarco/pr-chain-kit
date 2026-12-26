@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import github
+from shared_authority import PendingEffect as AuthorityPendingEffect
 
 
 class PendingEffect(RuntimeError):
@@ -45,7 +46,12 @@ class Publisher:
             return self._perform_locked(operation_id, kind, details, send, reconcile)
 
     def _perform_locked(self, operation_id, kind, details, send, reconcile):
-        status = self.authority.begin_effect(self.snapshot, operation_id, kind, details)
+        try:
+            status = self.authority.begin_effect(self.snapshot, operation_id, kind, details)
+        except AuthorityPendingEffect as exc:
+            if kind != "github-timeline":
+                raise
+            raise PendingEffect(str(exc)) from exc
         if status.completed:
             return status.result
         if status.started:

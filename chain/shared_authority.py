@@ -1405,6 +1405,8 @@ class SharedAuthority:
             if pending is not None:
                 if pending.get("operation_id") != operation_id:
                     raise PendingEffect(f"effect {pending.get('operation_id')} is still unresolved")
+                if pending.get("kind") == "github-timeline" and pending.get("batch") is not None:
+                    raise PendingEffect("batch timeline effect must be reconciled as a whole")
                 old_details = pending.get("details")
                 details_match = old_details == safe_details
                 if (kind == "github-timeline" and pending.get("kind") == kind
