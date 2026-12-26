@@ -274,18 +274,19 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
     return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
 
 
-def reconcile_pending_publication(authority, snapshot, github_config, *, visibility_request=None, resend=False):
+def reconcile_pending_publication(authority, snapshot, github_config, *, visibility_request=None, resend=False, own_run=None):
     """Resume any supported pending GitHub write by reading the provider's state.
 
-    ``resend`` may repeat a lost label and drop a lost comment or batch request once the worker is gone.
+    ``resend`` may repeat a lost label and drop a lost comment or batch request once the worker is gone. ``own_run`` lets
+    the run that holds the operation lock do that at once for its own label or status comment (#906).
     """
     pending = snapshot.record.pending_effect
     if pending and pending["kind"] in {"stage-label", "stage-comment", "issue-fields", "label-definition"}:
         from shared_visibility import reconcile_pending
 
         if visibility_request is not None:
-            return reconcile_pending(authority, snapshot, github_config, request=visibility_request, resend=resend)
-        return reconcile_pending(authority, snapshot, github_config, resend=resend)
+            return reconcile_pending(authority, snapshot, github_config, request=visibility_request, resend=resend, own_run=own_run)
+        return reconcile_pending(authority, snapshot, github_config, resend=resend, own_run=own_run)
     return reconcile_pending_command(authority, snapshot, resend=resend)
 
 
