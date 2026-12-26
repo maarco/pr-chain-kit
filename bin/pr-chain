@@ -4721,21 +4721,6 @@ def pick_issue(a=None):
                       if match and int(match.group(1)) == n else f"open PR #{p['number']} covers it")
             taken[n] = reason
     branch_statuses = issue_branch_statuses(issues)
-    classified_branches = {
-        branch["branch"]
-        for status in branch_statuses.values()
-        for branch in status["branches"]
-    }
-    heads = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin").stdout
-    for ref in re.findall(r"refs/heads/(\S+)", heads):
-        if ref.startswith(("pr-chain-state/", "pr-chain-staging/", "pr-chain-checkpoints/",
-                           "pr-chain-evidence/", "pr-chain-discovery/", "pr-chain-environments/")):
-            continue
-        m = re.search(r"(?:^|/)issue-(\d{1,18})(?!\d)", ref)
-        if not m:
-            continue
-        if ref not in classified_branches:
-            taken.setdefault(int(m.group(1)), "a remote branch named for it exists")
     for number, status in branch_statuses.items():
         if status["held"] or status["merged"]:
             taken[number] = status["reason"]
