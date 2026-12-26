@@ -171,6 +171,22 @@ def test_claim_conflicts_outside_canonical_sections_are_rejected():
     )
 
 
+def test_paraphrased_claim_conflict_outside_canonical_sections_is_rejected():
+    def edit(root):
+        readme_path = root / "README.md"
+        readme_path.write_text(
+            readme_path.read_text()
+            + "\n## Maintainer note\n"
+            + "The workflow skips the starter pack's test suite.\n"
+        )
+
+    result = _gate_after_source_edit(edit)
+    assert (result.returncode != 0
+            and "README prose outside checked claim sections is unchanged" in result.stdout), (
+        "docs gate accepted a paraphrased contradictory claim outside its checked sections:\n" + result.stdout
+    )
+
+
 def test_negated_issue_command_claim_is_rejected():
     _negated_readme_claim_is_rejected(
         "Use `pr-chain issue <n>`",
@@ -189,4 +205,5 @@ if __name__ == "__main__":
     test_negated_ci_test_claim_is_rejected()
     test_trailing_negated_ci_claim_is_rejected()
     test_claim_conflicts_outside_canonical_sections_are_rejected()
+    test_paraphrased_claim_conflict_outside_canonical_sections_is_rejected()
     test_negated_issue_command_claim_is_rejected()
