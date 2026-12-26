@@ -83,7 +83,8 @@ tr.hit td{background:var(--raise)}
 </main>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-// One entry per step of the real loop (pr-chain-loop) and chain (pr-chain run). role = models.json key; prompts = files in prompts/.
+// One entry per step of the real loop (pr-chain-loop) and chain (pr-chain run). role = models.json key, also = other roles it runs;
+// prompts = files in prompts/; n = the steps of the program it stands for: test_issue_749_wiki_diagram.py wants each of them on one card.
 const STEPS={
  resume:{t:'Resume',lane:'loop',sub:'every 3 min',role:null,prompts:[],
   d:'Lands PRs a person approved, PRs that were waiting on CI, and merges that were refused once the PR changed. Runs beside the chains. Up to two resume processes run at once, each under its own lock; the second starts only while the first is busy, and each skips a PR the other holds.',
@@ -91,53 +92,74 @@ const STEPS={
  batch:{t:'Batch Land',lane:'loop',sub:'end of every resume',role:null,prompts:[],
   d:'With [land] mode = "batch": plans the BATCH-READY PRs on current main with merge-flow (git merge-tree only), opens one batch PR, waits for its required checks once, checks that the batch commit is exactly the approved heads on main, and lands it. GitHub marks a PR merged when its current head reaches main.',
   r:['A PR that clashes with main, or whose base is older than max_base_age_hours, goes back through its chain to take main first.','A red batch splits in halves until one PR is left; that PR gets a fixer, and a second red at the same head rests it.','Main moved, a member pushed, was withdrawn (draft, changes requested, approval dismissed, a hold or block label) or excluded before the batch lands: the batch PR closes and a new batch is planned in the same lap (a batch PR someone else closed waits one lap). A member pushed while the batch lands stays BATCH-READY for the next batch.','A member whose own required check is not green blocks the land. Two closes at one head for a reason that would repeat (checks did not finish, land tries used up, verify problems, closed by someone else) rest that PR.','State: work/batch.json; ledger rows batch-plan, batch-open, batch-land, batch-close, batch-split; the Merge-Flow Batch panel on the Board page.']},
- pick:{t:'Pick',lane:'loop',sub:'pr-chain pick',role:null,prompts:[],
+ pick:{t:'Pick',lane:'loop',n:['shared_intake_stop','shared_select','shared_pick_issue','shared_candidate_reconcile'],sub:'pr-chain pick',role:null,prompts:[],
   d:'Lists open PRs and marks which are FREE. Order: priority label (or the best label of the issues it fixes), then clean before conflicted, then smallest.',
-  r:['A PR that ended at its current head (RESTING, STUCK, POLICY-HOLD, AWAIT-HUMAN, merged) is not free until a push or a person changes it.','Machinery failures (NO-VERDICT, ERROR, FETCH-FAILED, CI-TIMEOUT, STACK-DOWN) are handed out again, 3 runs per head.']},
- run:{t:'Run Chains',lane:'loop',sub:'up to threads',role:null,prompts:[],
-  d:'Starts pr-chain run <PR> --land for each free PR, up to threads. Pick marks only the PRs in focus free (flow.json prs_at_once), so with prs_at_once 1 one PR runs and the other threads sit idle: no other PR is free and no issue is built until the focus PR merges or parks (threads above 1 matter only when prs_at_once is raised or -1). Resume still lands approved PRs beside it. Every chain process alive counts against the thread count, including ones a person started.',
-  r:['One slot is kept for Auto Build while no build runs, so an urgent issue can jump ahead of lower-priority PRs.','Each chain writes logs/run-<pr>.log.']},
- preflight:{t:'Issue Preflight',lane:'loop',sub:'before every build',role:'review',prompts:['issue-preflight.md'],
-  d:'Before Auto Build writes any code, a read-only agent reads the picked issue, its comments, every other issue and every PR against current main, and writes decision.json: BUILD, CLOSE_FIXED, CLOSE_DUPLICATE, CLOSE_SUPERSEDED or COVERED_BY_OPEN_PR.',
+  r:['An issue with priority/p0 or p1 goes before a PR of lower priority. Otherwise PRs go first.','A PR that ended at its current head (RESTING, STUCK, POLICY-HOLD, AWAIT-HUMAN, merged) is not free until a push or a person changes it.','Machinery failures (NO-VERDICT, ERROR, RECOVERY-RETRY, FETCH-FAILED, CI-TIMEOUT, STACK-DOWN) are handed out again, up to retry_cap runs per head.']},
+ run:{t:'Run Chains',lane:'loop',n:['stop_check','start_run','pr_open','lift_check','mode','approval_check','rest_check','ui_seed','round_setup','round','round_stop','seed_check'],sub:'up to threads',role:null,prompts:[],
+  d:'Starts pr-chain auto --land in each free thread. Each one picks a PR or an issue, claims it, and takes it through its chain to an end state. Every chain process of this repository counts against the threads, including ones a person started.',
+  r:['Resume processes use up threads too, but one thread always stays for new work.','prs_at_once and max_open_prs count for the whole repository, on every computer that works on it. When they are full, the claim is given back.','A chain that found nothing to do holds the next one back for 20 s.','Each thread writes logs/run-auto<n>.log; pr-chain run <PR> started by hand works the same way.']},
+ preflight:{t:'Issue Preflight',lane:'loop',sub:'before every build',role:null,prompts:['issue-preflight.md'],
+  d:'Before Auto Build writes any code, a read-only agent reads the picked issue, its comments, every other issue and every PR against current main, and writes decision.json: BUILD, CLOSE_FIXED, CLOSE_DUPLICATE, CLOSE_SUPERSEDED or COVERED_BY_OPEN_PR. It uses the model setting shown on the Review card.',
   r:['BUILD hands the issue to Auto Build. A CLOSE outcome posts its reason with evidence on the issue and closes it. COVERED_BY_OPEN_PR waits for that PR.','A close needs a comment and no unverified requirement; a duplicate must name a different issue.','The issue changed while the agent read it: the decision is dropped and the issue is reviewed again.','A review that fails or writes a bad decision ends BUILD-ERROR and is retried after a cooldown.','Skipped when a build resumes work already on its branch. Off with workflow.json shared_build preflight enabled false.']},
- auto:{t:'Auto Build',lane:'loop',sub:'free slot, no free PR',role:'build',prompts:['build.md','scout.md'],
-  d:'Builds the most urgent free issue into a draft PR; with no free issue it scouts for one. At most 3 builds at once, one new build per lap.',
+ auto:{t:'Auto Build',lane:'loop',n:['shared_build','shared_scout'],sub:'issue to draft PR',role:'build',also:['scout'],prompts:['build.md','scout.md'],
+  d:'Builds the claimed issue into a draft PR. With no free PR and no free issue, a scout looks for new problems instead and files them.',
   r:['Off when the NO-BUILD file exists (Loop Setup below).','A build that made nothing holds the next one back for a short wait.','A build the builder cannot reproduce closes the issue as not planned, with what it tried as the comment; reopening the issue brings it back. A generated main-red report stays open instead.','A build that stops as BUILD-FAILED or BLOCKED posts its reason on the issue. To retry it, run pr-chain issue <N>. Only a cannot-reproduce or main-CI-incomplete failure can be retried by the loop: at most 2 times, 15 minutes or more after the failure, and only on new evidence (changed issue text, or for a main-red report a moved main).','A built PR that passes goes through the same chain, CI and merge.']},
+ update:{t:'Update',lane:'loop',sub:'new kit release',role:null,prompts:[],
+  d:'Looks for a new release of the kit. With [updates] enabled, the loop starts no new work, waits until every running chain has ended, switches to the release and starts itself again.',
+  r:['Loops that share one installation switch together, so the update waits for the chains of all of them.','A release that needs a changed configuration is never installed by itself: the board opens the Config Migration Wizard.','A release that fails its check is rolled back.']},
  nap:{t:'Nap',lane:'loop',sub:'10 s or 20 s',role:null,prompts:[],
-  d:'Waits, then starts the next lap. A STOP file (pr-chain stop) ends the loop after the stage in flight.',r:[]},
- carry:{t:'Carry',lane:'chain',sub:'skip repeats',role:'gate',prompts:['addendum.md'],
+  d:'Waits, then starts the next lap. While GitHub has the account on hold, nothing starts and the wait is up to 60 s. A STOP file (pr-chain stop) ends the loop after the stage in flight.',r:[]},
+ claim:{t:'Claim',lane:'own',n:['shared_claim','shared_issue_verify','shared_pr_verify'],sub:'one owner each',role:null,prompts:[],
+  d:'Writes one record on GitHub that says who works on this PR or issue. The first writer wins. After 10 seconds it reads the record again, and work starts only when the record is still its own.',
+  r:['Two computers can work on one repository: neither starts what the other one holds.','While it works, the owner renews the record every 15 minutes.','A PR that waits for CI, a person or the next batch keeps its record as waiting, with what it waits for. No thread is held meanwhile.','Another worker holds it: CLAIMED, and nothing changes.']},
+ restore:{t:'Restore',lane:'own',n:['shared_restore','shared_pr_restore','shared_handoff_restore','shared_reconcile','shared_pr_reconcile','shared_resume_dispatch'],sub:'saved work',role:null,prompts:[],
+  d:'Loads the last saved state and unpushed changes from GitHub, compares them with the branch and the PR as they are now, and goes on at the saved stage.',
+  r:['Work is saved every 15 minutes while an agent runs.','A saved verdict counts only for the exact head it was given on.','Saved work from other settings is not mixed in: it stays put until pr-chain adopt-checkpoint takes it over.','What cannot be read safely ends RECOVERY-RETRY.']},
+ handoff:{t:'Hand Over',lane:'own',n:['shared_handoff','shared_handoff_verify','shared_join_active_pr','shared_release_issue'],sub:'issue to its PR',role:null,prompts:[],
+  d:'After a build, the same worker claims the new PR first and gives the issue back only then. So the PR is never without an owner, and nobody builds the issue twice.',
+  r:['The PR already has an owner: the issue is linked to it and this worker stops.','prs_at_once is full: both records are kept, and the hand-over goes on later.']},
+ takeover:{t:'Take Over',lane:'stuck',n:['shared_recover'],sub:'owner went silent',role:null,prompts:[],
+  d:'An owner that misses three renewals (45 minutes) counts as gone. Another worker replaces its record and goes on from the last saved work.',
+  r:['The old owner notices that it lost the record, and publishes nothing more.','Only changes made after the last save are lost.']},
+ carry:{t:'Carry',lane:'chain',n:['carry_gate','carry_cover','carry_review'],sub:'skip repeats',role:'addendum',prompts:['addendum.md'],
   d:'Looks for an earlier audit PASS at this head. Same head: review and audit are skipped. Head moved only by merging main: a short merge-only addendum covers the new head.',
   r:['The addendum agent gets no field guide.','An addendum that does not pass sends the PR to a full audit.']},
- fold:{t:'Update Branch',lane:'chain',sub:'fold main, read CI',role:null,prompts:[],
+ fold:{t:'Update Branch',lane:'chain',n:['fold','ci_red','merge_gates','ci_pending','drift'],sub:'fold main, read CI',role:null,prompts:[],
   d:'Merges main into the branch when it is behind (plain merge, no model). Then reads CI: a red required check sends its failing lines straight to the fixer, and no reviewer runs on that head.',
   r:['A failure main also had in its last 6 runs is rerun once instead of fixed.','A CodeQL false positive rests the PR until an owner dismisses the alert.','Still behind after 3 folds: MAIN-MOVING.','Batch mode: main is merged in only for a conflict or a base older than max_base_age_hours, never just because the PR is behind.']},
- review:{t:'Review',lane:'chain',sub:'read-only',role:'review',prompts:['review.md','review-fix.md'],
+ review:{t:'Review',lane:'chain',n:['review','after_pass'],sub:'read-only',role:'review',prompts:['review.md','review-fix.md'],
   d:'A fresh agent reads a clean copy at the exact head, builds the acceptance list from the issue, runs probes, and writes verdict.md with PASS or FAIL on line 1.',
   r:['Nothing reviews its own work: every stage is a new agent.','Agents have no GitHub access; the script posts their files.','Follow-up bullets become ranked issues, at most 3 per verdict.']},
- fix:{t:'Fix',lane:'chain',sub:'red-first',role:'fix',prompts:['fix.md'],
+ fix:{t:'Fix',lane:'chain',n:['same_findings','fix'],sub:'red-first',role:'fix',prompts:['fix.md'],
   d:'A new agent triages every finding, fixes the cause and its siblings red-first, and commits locally. The script checks the tree and pushes, then Review runs again.',
-  r:['Ends FIXED, DISPUTE, BLOCKED <why> or BLOCKED POLICY <why>.','BLOCKED POLICY only when the fix itself needs a forbidden act (history rewrite, force push) or the PR declares an owner-only hold. An agent\'s own slip on a safety rule is never a reason.','Cap: 4 review rounds, then RESTING. Same findings twice in a row: RESTING.','Rested 6 times with new findings in one area: a redesign agent (redesign.md, fixed model) tries twice, then STUCK.']},
- audit:{t:'Audit',lane:'chain',sub:'gate',role:'gate',prompts:['review.md'],
+  r:['Ends FIXED, DISPUTE, BLOCKED <why> or BLOCKED POLICY <why>.','BLOCKED POLICY only when the fix itself needs a forbidden act (history rewrite, force push) or the PR declares an owner-only hold. An agent\'s own slip on a safety rule is never a reason.','Cap: 4 review rounds, then RESTING. Same findings twice in a row: RESTING.','A fixer may dispute a finding the script wrote itself (red CI, a conflict). Escalation decides who is right.']},
+ redesign:{t:'Redesign',lane:'stuck',n:['redesign','stuck_report'],sub:'after 6 rests',role:'redesign',prompts:['redesign.md'],
+  d:'A PR that rested 6 times with new findings in one area has a design problem. This agent changes the approach instead of fixing one more finding, then the chain starts at the first review again.',
+  r:['It tries twice. After that the PR ends STUCK and the script files an issue with what was tried.']},
+ escalate:{t:'Escalation',lane:'stuck',n:[],sub:'run limit, dispute',role:'escalate',prompts:['escalate.md','escalate-dispute.md'],
+  d:'Reads the history of a PR and answers CONTINUE or ESCALATE. It is asked when the PR used up max_agent_runs_per_pr, and when a fixer disputes a finding the script wrote itself.',
+  r:['CONTINUE at the run limit grants more runs, never past agent_runs_ceiling. In a dispute it upholds the fixer, and the next round checks again.','ESCALATE, a failed run or an unclear answer: NEEDS-PERSON, with the reason.','With no escalate model set, both cases go straight to a person.']},
+ audit:{t:'Audit',lane:'chain',n:['audit','audit_conflict'],sub:'gate',role:'gate',prompts:['review.md'],
   d:'After a review PASS, a different agent audits the PR with the review brief. FAIL goes back to a fixer.',r:['Cap: 2 audits per run.']},
- ui:{t:'UI Review',lane:'chain',sub:'UI PRs only',role:'ui',prompts:['ui-review.md'],
+ ui:{t:'UI Review',lane:'chain',n:['ui_needed','ui_review','ui_fix','ui_pass','ui_audit','ui_carry','ui_final_check','ui_final'],sub:'UI PRs only',role:'ui',prompts:['ui-review.md'],
   d:'Builds a scratch web UI stack, then a fresh vision agent takes the shot of the changed behavior. Line 1 of ui-verdict.md must be PASS, FAIL or STACK-BROKEN. STACK-DOWN means the stack never started: no [ui] stack_script, or its up command failed.',
   r:['FAIL goes to a UI fixer and only the vision review reruns, at most 3 times.','A defect in markup the PR did not touch never fails it; it becomes a follow-up issue.','STACK-BROKEN and STACK-DOWN are the stack\'s fault, not the PR\'s: the PR ends STACK-DOWN and is retried. With no [ui] stack_script configured it is not retried.','Screenshots are taken with animations off, so a resize or theme change has finished before the capture.','The kit itself is reviewed on a seeded copy of its own board (examples/kit_ui_stack.py).']},
  followups:{t:'Follow-up Issues',lane:'chain',sub:'script, no model',role:null,prompts:[],
   d:'After a review (any verdict), an audit PASS and a UI review (any verdict), the script reads the Follow-up: bullets in the verdict file and files each one as its own GitHub issue. A follow-up is a problem main already has that the PR does not cause.',
   r:['At most 3 issues per verdict. A bullet already filed for this PR is never filed again.','Title: Follow-up from #<PR>: <what is wrong>. Body: one fixed sentence and the bullet line. Nothing else from the verdict file goes in: not Shown by, Shots or Checked.','Labels: bug, priority/p1 for P0 and P1, p2 for P2, p3 for P3 or no level; UI reviews add area/webui.','Those labels make the issue eligible for Pick, so Issue Preflight and Auto Build take it next, most urgent first.']},
- gate:{t:'Human Gate',lane:'chain',sub:'you',role:null,prompts:[],
+ gate:{t:'Human Gate',lane:'chain',n:['mark_ready','human_gate','shared_screenshot_approval'],sub:'you',role:null,prompts:[],
   d:'UI PRs only: the screenshots are posted on the PR and it waits as AWAIT-HUMAN. Add the human-approved label to approve, or comment to send changes to a fixer. On the board, the PR detail has View Screens (the gate screenshots) and Approve Screens (adds the label for that exact head after checking the PR has not moved).',
   r:['An approval stands for that head and any main-only move of it.','A label older than the newest screenshots does not count; remove and add it again.','A new gate removes an older human-approved label and says so in its comment.','A push that changes no UI file keeps the approval: once the rerun passes review, audit and UI review, the gate moves to the new head and keeps the label.']},
- ci:{t:'CI',lane:'chain',sub:'required checks',role:null,prompts:[],
+ ci:{t:'CI',lane:'chain',n:['ci_pending_land','wait_ci'],sub:'required checks',role:null,prompts:[],
   d:'Waits for required checks. Still running: the PR ends WAITING-CI, its slot is freed, and Resume lands it when CI is green.',
   r:['Red: CI-RED, the next run sends the failing lines to a fixer first.','Main moved while waiting: fold, merge-only addendum, and the UI verdict carries when no web UI file changed.']},
- merge:{t:'Merge',lane:'chain',sub:'merge commit',role:null,prompts:[],
+ merge:{t:'Merge',lane:'chain',n:['ready','land_audit','land_try','land_cover','land_fix','land'],sub:'merge commit',role:null,prompts:[],
   d:'Approves as the non-author account and merges with a merge commit. A refusal ends LAND-STOPPED with the reason; Resume tries again once the PR changes, 3 times per head.',
   r:['The PR body needs an explicit Closes/Fixes/Refs #N line for the definition-of-done check.','Batch mode: the chain ends BATCH-READY instead: the PR is approved at its audited head and marked ready, not merged; Batch Land lands it.','When the approver cannot post the independent review status, the merger account posts it.','A PR a merge bot merges while the chain waits for CLEAN counts as landed, not as a failed try.']},
  guide:{t:'Every Agent',lane:'rules',sub:'field-guide.md',role:null,prompts:['field-guide.md'],
   d:'Inlined into every review, audit, fix, build, UI review and redesign brief: what each answer costs, which file replaces each GitHub action, safety rules, reading limits, the repo map and the CI checks with their local commands.',r:['An agent past agent_timeout_minutes has its whole process group stopped, children included.','daily_token_cap ([limits]) refuses new agent launches once the day\'s ledger usage reaches it, or when usage cannot be read.','Each stage agent gets a private temp folder that worktree cleanup removes.']}
 };
-const LANES=[['loop','Loop Lap',['resume','batch','pick','run','preflight','auto','nap']],['chain','Each Chain',['carry','fold','review','fix','audit','ui','followups','gate','ci','merge']],['rules','Rules',['guide']]];
+const LANES=[['loop','Loop Lap',['resume','batch','pick','run','preflight','auto','update','nap']],['own','Ownership',['claim','restore','handoff']],['chain','Each Chain',['carry','fold','review','fix','audit','ui','followups','gate','ci','merge']],['stuck','If Stuck',['takeover','redesign','escalate']],['rules','Rules',['guide']]];
 const BACK={fix:'↺ Review'};
 let F=null,D=null,S=null,cur='review',tab=0;const draft={};
 async function load(){try{D=await(await fetch('/api/config')).json()}catch(e){$('flow').textContent='Board server not answering';return}
@@ -147,15 +169,17 @@ async function load(){try{D=await(await fetch('/api/config')).json()}catch(e){$(
 function meta(){$('meta').innerHTML=S?`<span>Loop <b class="${S.loop_on?'ok':'bad'}">${S.loop_on?'running':'not running'}</b></span><span>Threads <b>${D.threads}</b></span><span>Building <b>${D.build_issues?'on':'off'}</b></span><span>Landing <b>${D.land_mode==='batch'?'batch':'one PR at a time'}</b></span>`:''}
 function label(role){return role?(D.labels[role]||D.models[role][0]):'no model'}
 function flow(){$('flow').innerHTML=LANES.map(([k,name,ids])=>`<div class="lane"><span class="lname">${name}</span>${ids.map((id,i)=>{const s=STEPS[id];
- return `${i?'<span class="arr">→</span>':''}<button class="node${id===cur?' on':''}${s.role?'':' nomodel'}" data-s="${id}"><b>${s.t}</b><i>${s.role?esc(label(s.role)):esc(s.sub)}</i></button>${BACK[id]?`<span class="back">${BACK[id]}</span>`:''}`}).join('')}${k==='loop'?'<span class="back">↺ next lap</span>':''}</div>`).join('')+
+ return `${i?`<span class="arr">${k==='stuck'?'&nbsp;':'→'}</span>`:''}<button class="node${id===cur?' on':''}${s.role?'':' nomodel'}" data-s="${id}"><b>${s.t}</b><i>${s.role?esc([label(s.role),...(s.also||[])].join(' + ')):esc(s.sub)}</i></button>${BACK[id]?`<span class="back">${BACK[id]}</span>`:''}`}).join('')}${k==='loop'?'<span class="back">↺ next lap</span>':''}</div>`).join('')+
  `<div class="ends">Ends: ${F?Object.keys(F.end_states).filter(k=>!F.end_states[k].unused).map(k=>`<a data-e="${esc(k)}">${esc(k)}</a>`).join(''):''}</div>`}
 function detail(){const s=STEPS[cur],ps=s.prompts.filter(n=>D.prompts.some(p=>p.name===n));if(tab>=ps.length)tab=0;
  const named=Object.keys(D.named||{}).map(n=>'cmd:'+n),val=s.role?D.models[s.role][0]:'',opts=[...new Set([val,...named])];
+ const own=(s.n||[]).filter(n=>F&&F.nodes[n]);
  const left=`<div class="card"><h3>${s.t}</h3><p>${esc(s.d)}</p>${s.r.length?'<ul>'+s.r.map(x=>`<li>${esc(x)}</li>`).join('')+'</ul>':''}
  ${s.role?`<div class="kv"><span class="k">Model</span><select id="model">${opts.map(o=>`<option${o===val?' selected':''}>${esc(o)}</option>`).join('')}</select>
  <span class="k">Runs as</span><span class="mono dim">${esc(D.labels[s.role]||'')}</span><span class="k">Source</span><span class="mono f">${esc(D.models[s.role][1])}</span></div>
  <div class="act"><a class="go" id="savemodel" aria-disabled="true">Save Model</a><span class="msg" id="modelmsg"></span></div>
- <p class="f" style="margin-top:8px">The ${esc(s.role)} model is shared by every step that uses it. Add a new command line on the Config page.</p>`:'<p class="f">No model: the script does this step itself.</p>'}</div>`;
+ <p class="f" style="margin-top:8px">The ${esc(s.role)} model is shared by every step that uses it. Add a new command line on the Config page.</p>`:'<p class="f">No model role is assigned to this card.</p>'}
+ ${own.length?`<p class="f">In the program: ${own.map(link).join(', ')}</p>`:''}</div>`;
  const right=ps.length?`<div class="card"><div class="pr-tabs">${ps.map((n,i)=>`<a data-t="${i}" class="${i===tab?'on':''}">${n}</a>`).join('')}</div>
  <textarea class="ed" id="ed" spellcheck="false">${esc(draft[ps[tab]]??D.prompts.find(p=>p.name===ps[tab]).text)}</textarea>
  <div class="act"><a class="go" id="saveprompt" aria-disabled="${!(ps[tab] in draft)}">Save Prompt</a><a id="revert">Revert</a><span class="msg" id="prmsg">The old text is kept in prompts/.history. {{SLOTS}} the chain fills cannot be removed.</span></div></div>`:
