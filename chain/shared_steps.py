@@ -3740,6 +3740,12 @@ def shared_screenshot_approval(ctx, args):
     return screenshot_decision(ctx, ctx.shared.config["approval"])
 
 
+def _needs_a_person(ctx, info):
+    """The rule of chain_steps.mark_ready, for a route that skipped pr_open: changed screens or a breaking dependency (#920)."""
+    screens = any(ctx.pc.UI_RE.search(row["path"]) for row in info["files"])
+    return ctx.pc.classify_dependency_pr(info).needs_human or (screens and not ctx.a.vision_ok and not ctx.a.no_human)
+
+
 def shared_resume_dispatch(ctx, args):
     if (
         not ctx.shared.verified
@@ -3814,6 +3820,23 @@ def shared_resume_dispatch(ctx, args):
         ctx.counts.clear()
         ctx.pc.set_state(ctx.pr, **state)
         return "new_pr"
+    waited = status == "LAND-STOPPED" or status == "WAITING-CI" and state.get("ci_wait") != "review"
+    if (status == "READY" or waited and state.get("gate_at")) and ctx.external_entry != "land":
+        try:
+            if waited:  # it was approved once; the label may be gone since, as approval_withdrawn checks for a batch
+                unapproved = ctx.pc.HUMAN_LABEL not in _label_names(info)
+            else:
+                unapproved = _needs_a_person(ctx, info) and not (
+                    state.get("gate_at") and ctx.pc.human_signal(ctx.pr, state)[0] == "approved")
+        except Exception as exc:  # noqa: BLE001 -- unreadable files or approval: nothing lands on a guess
+            ctx.why = f"cannot read whether #{ctx.pr} still needs an approval: {str(exc)[:160]}"
+            return "unknown"
+        if unapproved:
+            ctx.counts.clear()
+            ctx.why = f"saved {status} without the approval this pull request needs; the run starts over at this head and asks for it"
+            ctx.prev = {}
+            ctx.shared.resume_status = None
+            return "new_pr"
     if ctx.external_entry == "land" or status == "READY":
         return "resume_land_audit"
     if status in ("LAND-STOPPED", "BATCH-READY"):

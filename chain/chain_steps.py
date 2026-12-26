@@ -828,11 +828,12 @@ def agent_ui_final(ctx, args):
 
 def mark_ready(ctx, args):
     pc, a = ctx.pc, ctx.a
-    pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
-    if getattr(getattr(ctx, "shared", None), "enabled", False) and ctx.dep and ctx.dep.needs_human and not ctx.approved:
-        return "human_gate"  # shared workflow never lets --no-human waive a dependency PR's human gate
-    if ((ctx.ui and not a.vision_ok) or (ctx.dep and ctx.dep.needs_human)) and not ctx.approved and not a.no_human:
+    needs_human = bool(ctx.dep and ctx.dep.needs_human)
+    waived = a.no_human and not (needs_human and getattr(getattr(ctx, "shared", None), "enabled", False))  # never for a dependency there
+    if ((ctx.ui and not a.vision_ok) or needs_human) and not ctx.approved and not waived:
+        pc.set_state(ctx.pr, head=ctx.head, why="")  # not READY yet: a run that stops before it has asked must ask again (#920)
         return "human_gate"
+    pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
     if not a.land:
         ctx.why = f"review PASS + audit PASS at {ctx.head[:8]}; rerun with --land to approve and merge"
         return "no_land"
