@@ -414,19 +414,13 @@ if tests:
     check("README CI test target statement is affirmative", ci_claim_is_affirmative, True)
     test_steps_enforced = workflow_test_steps_are_enforced(ci)
     check("CI test steps are unconditionally enforced", test_steps_enforced, True)
-    expected_tests_script = (
-        'run_dir="$(mktemp -d "$RUNNER_TEMP/pr-chain-tests.XXXXXX")"\n'
-        'mkdir -p "$run_dir/chain/tests"\n'
-        'jobs="$(getconf _NPROCESSORS_ONLN)"\n'
-        'if [ "$SELF_HOSTED" = true ]; then jobs=$(( (jobs + 1) / 2 )); fi\n'
-        "printf '%s\\n' chain/tests/test_*.py |\n"
-        '  xargs -P "$jobs" -I{} sh -c \'python -B "$1" > "$2/$1.log" 2>&1 || touch "$2/$1.failed"\' _ {} "$run_dir"\n'
-        'fail=0\n'
-        'for t in chain/tests/test_*.py; do\n'
-        '  if [ -e "$run_dir/$t.failed" ]; then echo "FAIL $t"; tail -40 "$run_dir/$t.log"; fail=1; else echo "ok   $t"; fi\n'
-        'done\n'
-        'exit $fail'
-    )
+    # Check only what README claims about this step: it runs every chain/tests/test_*.py and fails on any FAIL.
+    # The worker count and log layout are CI tuning, not a docs claim.
+    tests_runs_every_file = bool(tests_script) and all(line in tests_script.splitlines() for line in (
+        "printf '%s\\n' chain/tests/test_*.py |",
+        "for t in chain/tests/test_*.py; do",
+        "exit $fail",
+    )) and re.search(r'touch "\$2/\$1\.failed"', tests_script) is not None
     expected_pytest_script = (
         "targets_text=$(python -B chain/check_test_discovery.py)\n"
         "targets=($targets_text)\n"
@@ -434,7 +428,7 @@ if tests:
         'python -m pytest -q "${targets[@]}"'
     )
     configured_targets = {
-        "chain/tests/test_*.py": test_steps_enforced and tests_script == expected_tests_script,
+        "chain/tests/test_*.py": test_steps_enforced and tests_runs_every_file,
         "chain/check_test_discovery.py": test_steps_enforced and pytest_script == expected_pytest_script,
         "starter-pack/tests": test_steps_enforced and pytest_script == expected_pytest_script
         and (root / "starter-pack/tests").is_dir(),
