@@ -306,7 +306,7 @@ class ApprovedPlace(unittest.TestCase):
         self.passed("no-local-save")
 
     def test_one_that_was_refused_once_keeps_its_turn_without_a_local_save(self):
-        self.check("refused-elsewhere")
+        self.passed("refused-elsewhere")
 
     def test_finished_checks_seen_only_in_the_shared_claim_come_before_a_new_issue(self):
         self.passed("finished-checks-elsewhere")
@@ -321,7 +321,7 @@ class ApprovedPlace(unittest.TestCase):
         self.passed("moved-head")
 
     def test_a_free_thread_lands_one_whose_last_save_was_lost(self):
-        self.check("last-save-lost")
+        self.passed("last-save-lost")
 
     def test_a_head_that_moves_after_the_extra_place_is_not_reviewed_in_it(self):
         self.passed("moves-after-the-place")
