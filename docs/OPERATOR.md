@@ -845,6 +845,7 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `npm_install_timeout_seconds` | 900 | 1 to 86400 | seconds | time limit for npm ci |
 | `node_check_timeout_seconds` | 30 | 1 to 86400 | seconds | time limit for checking installed frontend modules |
 | `fold_timeout_floor_seconds` | 900 | 1 to 86400 | seconds | shortest total time limit for the merge checks |
+| `fold_timeout_overhead_seconds` | 120 | 0 to 86400 | seconds | extra time allowed after merge checks for fold command overhead |
 | `merge_check_timeout_seconds` | 900 | 1 to 86400 | seconds | time limit for a merge check that names none |
 | `quick_build_failure_seconds` | 60 | 0 to 3600 | seconds | a builder that ends sooner than this with no report counts as broken |
 | `process_term_grace_seconds` | 30 | 1 to 3600 | seconds | wait after asking a chain to stop, before it is killed |

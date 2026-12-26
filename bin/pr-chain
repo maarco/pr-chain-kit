@@ -2839,7 +2839,7 @@ def fold_timeout():
     if not checks:
         return config.tune("fold_timeout_floor_seconds")
     return max(config.tune("fold_timeout_floor_seconds"), sum(max(0, int(c.get("timeout", config.tune("merge_check_timeout_seconds")))) * (3 if c.get("name") == "python-suite" else 1)
-                        for c in checks) + 120)
+                        for c in checks) + config.tune("fold_timeout_overhead_seconds"))
 
 
 def record_fold_flakes(pr, output):

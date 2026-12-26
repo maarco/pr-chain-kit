@@ -112,6 +112,14 @@ def scan(source):
     def hit(node, what, value):
         found.append((node.lineno, f"{what}={ast.unparse(value)}"))
 
+    def addends(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            for operand in (node.left, node.right):
+                if _number(operand):
+                    yield operand
+                else:
+                    yield from addends(operand)
+
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
@@ -143,6 +151,11 @@ def scan(source):
             for arg, default in pairs:
                 if default is not None and _number(default) and NAME.search(arg.arg):
                     hit(node, f"{node.name}({arg.arg})", default)
+            if NAME.search(node.name):
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Return) and child.value is not None:
+                        for addend in addends(child.value):
+                            hit(child, f"{node.name} addend", addend)
     return found
 
 
