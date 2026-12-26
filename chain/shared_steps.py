@@ -435,11 +435,12 @@ def _reconcile_pending_effect(ctx, snapshot):
     try:
         from shared_publisher import reconcile_pending_publication
         with authority.serialize_operation(snapshot) if own else nullcontext():
-            if own:  # its request may have ended while this waited for the lock
-                snapshot = authority.read(snapshot.record.resource)
-            if snapshot is None or not reconcile_pending_publication(
-                    authority, snapshot, ctx.shared.config.get("github", {}),
-                    resend=not observer, own_run=own_run):
+            if own:  # its request may have ended, or another run may have taken over, while this waited for the lock
+                generation, snapshot = snapshot.record.generation, authority.read(snapshot.record.resource)
+                if snapshot is None or (snapshot.record.generation, snapshot.record.run_id) != (generation, own_run):
+                    return False
+            if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {}),
+                                                 resend=not observer, own_run=own_run):
                 return False
         latest = authority.read(snapshot.record.resource)
         if latest is None or latest.record.generation != snapshot.record.generation:
