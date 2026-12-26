@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import nullcontext
 from copy import copy, deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -427,15 +428,23 @@ def _reconcile_pending_effect(ctx, snapshot):
     if not pending:
         return True
     authority = _authority(ctx)
+    owner = getattr(ctx.shared, "owner", None)
+    observer = _read_only_observer(ctx)
+    own_run = None if observer else getattr(owner, "run_id", None)
+    own = own_run is not None and own_run == _record_value(snapshot, "run_id")
     try:
         from shared_publisher import reconcile_pending_publication
-        if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {}),
-                                             resend=not _read_only_observer(ctx)):
-            return False
+        with authority.serialize_operation(snapshot) if own else nullcontext():
+            if own:  # its request may have ended, or another run may have taken over, while this waited for the lock
+                generation, snapshot = snapshot.record.generation, authority.read(snapshot.record.resource)
+                if snapshot is None or (snapshot.record.generation, snapshot.record.run_id) != (generation, own_run):
+                    return False
+            if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {}),
+                                                 resend=not observer, own_run=own_run):
+                return False
         latest = authority.read(snapshot.record.resource)
         if latest is None or latest.record.generation != snapshot.record.generation:
             return False
-        owner = ctx.shared.owner
         if owner is not None and owner.resource == latest.record.resource:
             owner.snapshot = latest
             owner.publisher = _publisher(ctx, latest)
@@ -484,6 +493,7 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
     if owner.kind == "repository" or ctx.pc.DRY:
         return False
     try:
+        from shared_publisher import PendingEffect
         from shared_visibility import Visibility
     except ImportError:
         return False
@@ -498,7 +508,10 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
     try:
-        visibility.event(event_id, stage=stage, message=message, fields=fields)
+        try:
+            visibility.event(event_id, stage=stage, message=message, fields=fields)
+        except PendingEffect:  # one lost answer: asked again, the run first settles its open write (#906)
+            visibility.event(event_id, stage=stage, message=message, fields=fields)
     except Limited as exc:
         # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
         # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
@@ -718,8 +731,8 @@ def _own_write_is_finished(ctx, owner, seconds):
                 return True
         elif (latest.record.generation, latest.record.run_id) != (owner.generation, owner.run_id):
             return False  # another run's claim: its open write is not ours to wait for or to settle
-        elif latest.record.pending_effect.get("kind") not in ("stage-comment", "issue-fields"):
-            return False  # not the heartbeat's: this run sent it itself, so nobody finishes it while we wait
+        elif latest.record.pending_effect.get("kind") not in ("stage-comment", "stage-label", "issue-fields"):
+            return False  # a merge or a pull request: this run sent it itself, so nobody finishes it while we wait
         if time.monotonic() >= deadline:
             return bool(latest.record.pending_effect) and _reconcile_pending_effect(ctx, latest)
         time.sleep(1)

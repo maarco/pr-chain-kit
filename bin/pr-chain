@@ -778,9 +778,14 @@ def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
             if ff.returncode:
                 return failed("shared branch updates must be fast-forward")
         op = "branch:" + hashlib.sha256(f"{owner.generation}:{current_shared_operation_scope()}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
-        result = owner.authority.guarded_update_refs(
-            owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
-        )
+        from shared_visibility import reconcile_pending
+        with owner.authority.serialize_operation(owner.snapshot):
+            claim = owner.authority.read(owner.resource)
+            if claim is not None:  # a status comment without an answer must not cost the finished commit (#906)
+                reconcile_pending(owner.authority, claim, config.SHARED_CONFIG["github"], own_run=owner.run_id)
+            result = owner.authority.guarded_update_refs(
+                owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
+            )
         if result is False:
             return failed("remote branch changed before the guarded update")
         if hasattr(result, "record"):
