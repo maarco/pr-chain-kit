@@ -96,8 +96,9 @@ env = {}
 # "per-stage": every stage agent gets a fresh empty HOME under the work folder, removed when it finishes (it will not see
 # the parent's CLI logins). Unset = the parent's HOME.
 # home = "per-stage"
-# Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec with writes to the checkout denied.
-# Without sandbox-exec (Linux) they refuse to start unless this is false; then only the post-run clean-worktree check guards.
+# Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec or Linux bubblewrap (bwrap) with writes to
+# the checkout denied. Without either they refuse to start unless this is false; then only the post-run clean-worktree
+# check guards.
 require_sandbox = true
 # Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
 # recover_runs = true
