@@ -18,7 +18,8 @@ Terminal screenshots: {{TERM_SHOTS}}
 ## What the scratch stack can and cannot show (know this before you plan)
 - It has NO model provider: a prompt you send returns a provider error, never a reply.
 - It has ONE agent and no peer: nothing arrives from another agent by itself.
-- Starting a session can take up to 60 seconds the first time.
+- On a busy computer a session or a page loads for minutes. While you see a loading text, spinner or skeleton, wait up to
+  5 minutes before you take a screenshot or say that data is missing.
 - Never start your own engine, web UI or app daemon, even with a scratch HOME: the given stack runs in a sandbox that hides
   this machine's live agents, and a stack you start yourself puts them in public screenshots.
 So any behavior that needs a reply, a peer or a timed event must be STAGED. Staging is allowed and expected; see step 2.
@@ -38,17 +39,16 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    a. The PR's own recipe: follow `## How to see it` in pr.md literally.
    b. The PR's browser proof: `git -C {{WT}} diff --name-only {{MAIN}}...{{HEAD}} -- '{{FE}}/tests/*.mjs'`.
       A proof stages replies, peers and timing against the real built frontend and saves screenshots. Read its first 30 lines
-      and `grep -n "process.env" <proof file>` for its switches (a scenario filter, a build folder, a browser path). {{WT}} is your own
-      disposable worktree: building in it is allowed. From `{{WT}}/{{FE}}` run
-      `npm run build 2>&1 | tail -5` (skip when `dist/` exists) and
-      `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node tests/<proof>.mjs {{DIR}}/proof 2>&1 | tail -30`
-      (the scenario switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<scenario name>`; the browsers path is needed because the scratch HOME has no browser).
+      and `grep -n "process.env" <proof file>` for its switches (a scenario filter, a build folder, a browser path). Never build
+      in the worktree: it is read-only. A proof that needs a build gets {{DIR}}/stack/dist through its switch. From `{{WT}}/{{FE}}` run
+      `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node tests/<proof>.mjs {{DIR}}/proof > {{DIR}}/proof.log 2>&1; tail -30 {{DIR}}/proof.log`
+      (the switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<name>`).
+      It can take 15 minutes. Stop it only when its log and folder have not changed for 10 minutes.
       Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
       top level of {{SHOTS}} are posted on the PR.
-      Run only the scenario(s) this PR adds or changes. A proof needs no running stack, so it works even when the stack is broken.
-   c. Your own staging on the given stack: copy {{UI_SHOOT}} and `{{WT}}/chain/screenshot_quality.py` into {{DIR}}, edit
-      the shooter copy (the page object is `pg`), and use
-      Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
+      Run only the scenario(s) this PR adds or changes. A proof needs no running stack.
+   c. Your own staging on the given stack: copy {{UI_SHOOT}} and the `screenshot_quality.py` beside it into {{DIR}}, edit
+      the shooter copy (the page object is `pg`), and use Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
    d. Terminal (Kind C): the script already ran the tmux specs this PR adds or changes and saved every checked screen as
       {{SHOTS}}/term-*.png (see Terminal screenshots above). For a state those specs do not reach, write a spec: copy one
       from {{WT}}/tests/tmux/specs/, keep its config, add the steps that reach the state and a `capture` step there, save
@@ -57,17 +57,12 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
       never run the app in a terminal any other way.
    A staged shot counts. Say in the verdict how it was staged. When a shot shows the behavior missing, that is a finding only
    after you rule out your own staging: compare with the PR's proof for the same scenario, and say which one you trust and why.
-   Every screenshot, from the shooting script, an edited browser proof or your own script, passes `animations="disabled"`
-   (`animations: "disabled"` in JavaScript). It finishes running transitions first, so a screenshot taken right after a
-   resize or a theme change shows the settled page.
+   Every screenshot, also from an edited browser proof or your own script, passes `animations="disabled"`
+   (`animations: "disabled"` in JavaScript), so transitions end first.
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   A visible loading message, spinner or skeleton means the page is not ready. Wait for the expected content by name, up to
-   60 seconds, before taking a screenshot or saying that data is missing. The shooter waits up to 60 seconds per page for
-   visible loading indicators to disappear. If its result line still lists a shot under `loading`, stop and write
-   `STACK-BROKEN`; never use that screenshot as a finding against the PR. It also checks every PNG and reloads and re-shoots
-   a blank image once. If it still reports blank screenshots, stop without opening those PNGs or continuing the review; write
-   `NO-VERDICT`. It writes dark and light
+   It waits up to 5 minutes per page and lists one that is still loading under `loading`. It re-shoots a blank image once.
+   If it still reports blank screenshots, stop without opening those PNGs; write `NO-VERDICT`. It writes dark and light
    at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
    every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
@@ -90,17 +85,17 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 |---|---|
 | `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens. |
 | `FAIL` | a shot you took shows a P0, P1 or P2 that this PR's diff causes. |
-| `STACK-BROKEN` | The tools broke, not the PR: the terminal screenshot tool exited 2, or the shooter reports a screenshot still loading after its 60-second wait for every PR kind, or only after this: you waited 60 seconds and reloaded once, the stack still shows a version-mismatch banner, a session that never starts, or a blank or error page, AND you cannot tie that to a line in this PR's diff. Paste the last relevant line of engine.log and web.log. A broken stack is never a FAIL finding. For Kind B use the proof (2b) instead; other broken-stack cases do not stop it. |
+| `STACK-BROKEN` | The tools broke, not the PR: the terminal screenshot tool exited 2, or the shooter reports a screenshot still loading after its 5-minute wait for every PR kind, or, after you waited 5 minutes and reloaded once, the stack still shows a version-mismatch banner, a session that never starts, or a blank or error page, AND you cannot tie that to a line in this PR's diff. Paste the last relevant line of engine.log and web.log. A broken stack is never a FAIL finding. For Kind B use the proof (2b) instead; other broken-stack cases do not stop it. |
 
    There is no answer for "could not show it", and a person is never asked. No THE shot after every way in step 2 that
    fits this kind is a FAIL with exactly this finding (with the others you have):
    `- P2 none: THE shot - cannot be produced (<each attempt and its last output line>) - add a browser proof scenario in
    {{FE}}/tests/ or a tmux spec with capture steps in the specs folder the project section names, that stages <the behavior>`.
    The fixer adds it and the next UI review runs it. Never PASS without THE shot.
+   An attempt that you stopped while it was still working is no finding: with nothing else, write `STACK-BROKEN`.
 
    Cut off or out of reach? A still shot shows that content is clipped, never that it cannot be reached. Before you write
-   that something cannot scroll or cannot be reached, in a finding or a follow-up, scroll it for real at that viewport: wheel
-   over the region, and a touch drag with a coarse pointer, then read the scroll container's scrollTop and whether the hidden
+   that something cannot scroll or be reached, scroll it for real at that viewport: wheel over the region, and a touch drag with a coarse pointer, then read the scroll container's scrollTop and whether the hidden
    element's getBoundingClientRect() comes inside the viewport. Name the container and both readings in the bullet. Content
    that comes into view by wheel or by touch is no finding.
 
@@ -122,5 +117,5 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    the state>`. A follow-up with no Repro line is built blind and comes back "cannot reproduce". Before you list one,
    read {{DIR}}/open-issues.txt (the open issues; you cannot reach GitHub yourself). When an open issue already covers
    the same problem, keep the bullet and put `  Dup: #<number>` under it in place of the Repro line: nothing new is filed.
-   then `Summary:` two plain sentences a person can read next to the screenshots. Plain sentences. No AI attribution. Do not quote any person.
+   then `Summary:` two plain sentences a person can read next to the screenshots. No AI attribution. Do not quote any person.
 7. Your last output line: `UI VERDICT: ` and the same word as line 1, then a one-line reason.

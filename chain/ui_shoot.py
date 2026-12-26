@@ -45,9 +45,12 @@ LOADING_GONE = r"""() => {
 }"""
 
 
+LOADING_WAIT = 300  # seconds; one page load kept a busy computer working for more than a minute
+
+
 def wait_for_content(pg):
     try:
-        pg.wait_for_function(LOADING_GONE, timeout=60_000)
+        pg.wait_for_function(LOADING_GONE, timeout=LOADING_WAIT * 1000)
     except PlaywrightTimeoutError:
         return False
     return True
@@ -116,5 +119,5 @@ if blank or unchecked or loading:
     raise SystemExit("; ".join(part for part in (
         f"blank screenshots after one retry: {', '.join(blank)}" if blank else "",
         f"format not checkable after one retry (16-bit or interlaced PNG): {', '.join(unchecked)}" if unchecked else "",
-        f"loading screenshots after 60 seconds: {', '.join(loading)}" if loading else "",
+        f"loading screenshots after {LOADING_WAIT} seconds: {', '.join(loading)}" if loading else "",
     ) if part))

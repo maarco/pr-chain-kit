@@ -121,7 +121,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3).
-   `chain/ui_shoot.py` waits up to 60 seconds per screenshot for visible loading text, spinners, and skeletons to disappear.
+   `chain/ui_shoot.py` waits up to 5 minutes per screenshot for visible loading text, spinners, and skeletons to disappear.
    A screenshot that remains loading is named in the shooter's result and ends review as `STACK-BROKEN`, not as a PR finding.
    PASS → blank, unreadable, or malformed screenshots (including PNGs with extra decompressed image data) are re-shot once; if any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
