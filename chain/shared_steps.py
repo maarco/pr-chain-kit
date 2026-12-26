@@ -1691,11 +1691,8 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     preliminary = []
     for issue in rows:
         n, names = issue.get("number"), _label_names(issue)
-        if _REPRO_REQUIRED_LABEL in names and not _has_repro(ctx, issue):
-            continue
-        names = _label_names(issue)
         managed = managed_label in names
-        held = names & blocked
+        held = names & blocked - {_REPRO_REQUIRED_LABEL}  # this one is looked at last, below
         if managed and not dependency_blocked_is_general_hold:
             held.discard(dependency_blocked_label)
         qualifies = bool(names & eligible) or managed and dependency_blocked_label in names
@@ -1706,6 +1703,8 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         if pc.local_issue_work(n, history, skip_failed=policy.get("skip_previously_blocked_or_failed", True),
                                respect_cooldown=policy.get("respect_build_error_cooldown", True),
                                issue_updated_at=issue.get("updatedAt")):  # else one `gh issue view` per old failure (#733)
+            continue
+        if _REPRO_REQUIRED_LABEL in names and not _has_repro(ctx, issue):  # one read per issue, so only for a ready one
             continue
         preliminary.append(issue)
 
@@ -1798,11 +1797,14 @@ def _change_repro_mark(ctx, issue, *, add):
     if getattr(ctx.pc, "DRY", False):
         return False
     number = issue["number"]
-    option = "--add-label" if add else "--remove-label"
+    edit = ["issue", "edit", str(number), "-R", ctx.pc.REPO, "--add-label" if add else "--remove-label",
+            _REPRO_REQUIRED_LABEL]
     try:
-        ctx.pc.sh(
-            "gh", "issue", "edit", str(number), "-R", ctx.pc.REPO, option, _REPRO_REQUIRED_LABEL, check=True
-        )
+        gh = ctx.pc.github.run  # not pc.sh: it refuses a write without a claim, and the claim comes after the choice (#894)
+        if gh(edit, check=not add).returncode:  # the repository may not have this label yet
+            gh(["label", "create", _REPRO_REQUIRED_LABEL, "-R", ctx.pc.REPO, "--color", "fbca04",
+                "--description", "The text has no steps to reproduce and names no cause"])
+            gh(edit, check=True)
     except Exception as exc:  # noqa: BLE001 -- a failed mark must not let an incomplete bug start
         action = "add" if add else "remove"
         ctx.pc.log(f"issue #{number} not picked: could not {action} {_REPRO_REQUIRED_LABEL}: {str(exc)[:140]}")
@@ -1824,17 +1826,14 @@ def _change_repro_mark(ctx, issue, *, add):
 def _has_repro(ctx, issue):
     """Whether the automatic selector may build a bug, with a label explaining missing details."""
     names = _label_names(issue)
-    is_bug = "bug" in names
     is_marked = _REPRO_REQUIRED_LABEL in names
-    if not is_bug and not is_marked:
-        return True
+    if "bug" not in names:
+        return not is_marked  # the loop marks only bugs: a person set this one, and it stays
     number = issue["number"]
     body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
                                   project=lambda data: {"body": data.get("body")})["body"]
     if _REPRO.search(body or ""):
         return not is_marked or _change_repro_mark(ctx, issue, add=False)
-    if not is_bug:
-        return _change_repro_mark(ctx, issue, add=False)
     ctx.pc.log(f"issue #{number} not picked: its description has no reproduction steps and names no cause")
     if not is_marked:
         _change_repro_mark(ctx, issue, add=True)

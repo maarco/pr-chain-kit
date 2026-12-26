@@ -323,6 +323,7 @@ class SharedIntakeTest(unittest.TestCase):
             ),
             log=self.logs.append,
             sh=self.issue_edit,
+            github=SimpleNamespace(run=lambda args, **kwargs: self.issue_edit("gh", *args, **kwargs)),
         )
         self.pc.STOPFILE = self.root / "STOP"
         self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
