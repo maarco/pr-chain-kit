@@ -1,7 +1,10 @@
 """Issue #749: the Wiki's hand-written diagram names every step and every model role the program has, each once."""
 import hashlib
 import json
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +17,66 @@ LANE_IDS = re.findall(r"'([^']+)'", " ".join(re.findall(r"\['\w+','[^']+',\[([^\
 def names(card):
     listed = re.search(r"\bn:\[([^\]]*)\]", CARDS[card])
     return re.findall(r"'([^']+)'", listed[1]) if listed else []
+
+
+def render_wiki():
+    root = Path(os.environ.get("REVIEW_ROOT", ROOT))
+    script = textwrap.dedent(
+        """\
+        import fs from 'node:fs';
+        import vm from 'node:vm';
+        const root = process.argv[1];
+        const cardIds = JSON.parse(process.argv[2]);
+        const html = fs.readFileSync(`${root}/chain/board/wiki.html`, 'utf8');
+        const source = html.match(/<script>([\\s\\S]*?)<\\/script>/)[1];
+        const elements = new Map();
+        const document = {
+          getElementById(id) {
+            if (!elements.has(id)) {
+              elements.set(id, {
+                innerHTML: '', value: '', setAttribute() {}, querySelectorAll() { return []; },
+              });
+            }
+            return elements.get(id);
+          },
+        };
+        const roles = ['build', 'review', 'gate', 'ui', 'fix', 'redesign', 'escalate', 'addendum'];
+        const config = {
+          threads: 1,
+          build_issues: true,
+          land_mode: 'one',
+          labels: Object.fromEntries(roles.map(role => [role, `MODEL-${role}`])),
+          models: Object.fromEntries(roles.map(role => [role, [`MODEL-${role}`, 'source']])),
+          prompts: [],
+          named: {},
+        };
+        config.labels.build = '模型 <build>';
+        const workflow = JSON.parse(fs.readFileSync(
+          `${root}/docs/specs/github-coordination/proposed/workflow.json`, 'utf8',
+        ));
+        const fetch = async url => ({
+          json: async () => url === '/api/config' ? config : url === '/api/state' ? { loop_on: false } : workflow,
+        });
+        vm.runInNewContext(source, { document, fetch });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const flow = elements.get('flow').innerHTML;
+        const details = {};
+        for (const id of cardIds) {
+          elements.get('flow').onclick({
+            target: { closest: selector => selector === '[data-s]' ? { dataset: { s: id } } : null },
+          });
+          details[id] = elements.get('detail').innerHTML;
+        }
+        console.log(JSON.stringify({ flow, details }));
+        """
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(root), json.dumps(list(CARDS))],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(result.stdout)
 
 
 def test_every_step_of_the_program_is_on_exactly_one_card():
@@ -47,6 +110,28 @@ def test_additional_model_roles_are_visible_on_the_card():
     renderer = WIKI[WIKI.index("function flow()"):WIKI.index("function detail()")]
     role_markup = re.search(r"<i>(.*?)</i>", renderer)
     assert role_markup and "s.also" in role_markup[1], "secondary model roles are not rendered on the visible card"
+
+
+def test_additional_model_roles_appear_in_rendered_cards():
+    rendered = render_wiki()
+    for card, body in CARDS.items():
+        secondary = [
+            role
+            for group in re.findall(r"\balso:\[([^\]]*)\]", body)
+            for role in re.findall(r"'([^']+)'", group)
+        ]
+        if not secondary:
+            continue
+        card_markup = re.search(
+            rf'<button\b[^>]*data-s="{re.escape(card)}"[^>]*>(.*?)</button>',
+            rendered["flow"],
+            re.DOTALL,
+        )
+        assert card_markup, f"{card} card is missing from the rendered Wiki flow"
+        role_markup = re.search(r"<i>(.*?)</i>", card_markup[1])
+        assert role_markup and all(role in role_markup[1] for role in secondary), (
+            f"secondary model roles are not visible on rendered {card} card: {secondary}"
+        )
 
 
 def test_each_card_links_to_its_program_rows():
