@@ -128,12 +128,6 @@ def test_additional_model_roles_appear_in_rendered_cards():
         )
 
 
-def test_each_card_links_to_its_program_rows():
-    assert "own.map(link)" in WIKI
-    assert re.search(r"const link=t=>`<a href=\"#\$\{F\.nodes\[t\]\?'n':'e'\}-\$\{esc\(t\)\}\">", WIKI)
-    assert '<tr id="n-${esc(n)}">' in WIKI
-
-
 def test_each_card_links_to_its_program_rows_after_rendering():
     root = Path(os.environ.get("REVIEW_ROOT", ROOT))
     workflow = json.loads(
