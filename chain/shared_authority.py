@@ -49,7 +49,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
 GIT_TIMEOUT_RC = 124  # returncode a timed-out _git(check=False) call reports
 GIT_TIMEOUT_SECONDS = 60  # ponytail: one wall-clock ceiling for every git call; a healthy transfer slower than this gets cut, add per-call timeouts then
-READ_RETRY_PAUSES = (1, 3)  # seconds before the second and the third try of a remote read that failed
+RETRY_PAUSES = (1, 3)  # seconds before the second and the third try of a remote read or an exact ref push that failed
 
 
 class SharedAuthorityError(RuntimeError):
@@ -392,8 +392,8 @@ class GitPushRefStore:
         return result
 
     def _read_remote(self, *args: str) -> subprocess.CompletedProcess[str]:
-        """Run a git read and repeat it after a network fault (#913). Never for a push: its answer may be lost, not its effect."""
-        for pause in (*READ_RETRY_PAUSES, None):
+        """Run a git read and repeat it after a network fault (#913). A push has its own rule in compare_and_swap."""
+        for pause in (*RETRY_PAUSES, None):
             result = self._git(*args, check=False)
             if result.returncode in (0, GIT_TIMEOUT_RC) or pause is None:  # a timeout has waited a minute already
                 return result
@@ -607,8 +607,10 @@ class GitPushRefStore:
 
         A successful push response or a fresh remote read that finds every
         requested target installed is success.  If no target changed and the
-        expected values remain, the failure may be permissions, branch policy,
-        or unsupported atomic push, so it is surfaced as an error.
+        expected values remain, the same push is sent again: it names the exact
+        old and new values, so a first one that lands late only makes the second
+        one find its goal reached (#913).  A refusal by the remote (permissions,
+        branch policy) or a second timeout is surfaced as an error at once.
         """
         if not updates:
             raise ValueError("a ref transaction must contain at least one update")
@@ -644,35 +646,34 @@ class GitPushRefStore:
             f"{'' if new_oid is None else new_oid}:{ref}"
             for ref, (_, new_oid) in sorted(normalized.items())
         )
-        pushed = self._git(*push_args, check=False)
-        if pushed.returncode == 0:
-            return True
-        timed_out = pushed.returncode == GIT_TIMEOUT_RC
+        timeouts = 0
+        for pause in (*RETRY_PAUSES, None):
+            pushed = self._git(*push_args, check=False)
+            if pushed.returncode == 0:
+                return True
+            timeouts += pushed.returncode == GIT_TIMEOUT_RC
 
-        # Reconcile a dropped response, or establish that an expected-old check
-        # failed. Never translate an unrelated server/permission error to false.
-        try:
-            observed = {ref: self.read_ref(ref) for ref in normalized}
-        except RefStoreError as exc:
-            if timed_out:
-                raise UnknownRefOutcome(
-                    f"push to {self.remote} timed out and the remote could not be re-read"
-                ) from exc
-            raise
-        if all(observed[ref] == target for ref, (_, target) in normalized.items()):
-            return True
-        # A killed push may still land later, so after a timeout nothing short of
-        # the target proves the outcome: only a real rejection is a lost race.
-        if not timed_out and any(
-            observed[ref] not in (expected, target)
-            for ref, (expected, target) in normalized.items()
-        ):
-            return False
-        if not timed_out and any(
-            observed[ref] != expected
-            for ref, (expected, _) in normalized.items()
-        ):
-            return False
+            # Reconcile a dropped response, or establish that an expected-old check
+            # failed. Never translate an unrelated server/permission error to false.
+            try:
+                observed = {ref: self.read_ref(ref) for ref in normalized}
+            except RefStoreError as exc:
+                if timeouts:
+                    raise UnknownRefOutcome(
+                        f"push to {self.remote} timed out and the remote could not be re-read"
+                    ) from exc
+                raise
+            if all(observed[ref] == target for ref, (_, target) in normalized.items()):
+                return True
+            unchanged = all(observed[ref] == expected for ref, (expected, _) in normalized.items())
+            # A killed push may still land later, so after a timeout nothing short of
+            # the target proves the outcome: only a real rejection is a lost race.
+            if not timeouts and not unchanged:
+                return False
+            refused = any(line.startswith("!") for line in pushed.stdout.splitlines())  # --porcelain marks it so
+            if pause is None or not unchanged or refused or timeouts > 1:
+                break
+            time.sleep(pause)
         details = pushed.stderr.strip() or pushed.stdout.strip() or "no diagnostic"
         raise UnknownRefOutcome(
             f"atomic push to {self.remote} failed while refs remain unchanged: {details}"
