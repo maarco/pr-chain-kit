@@ -266,9 +266,13 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
-`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
+`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first; interrupted runs come last. `--count 0` skips resume work.
 A PR parked before its review (also `WAITING-CI`) is not reviewed inside the pass: `resume` looks at its checks once, marks the head whose checks have
-finished, and the next free `auto` thread takes it. With one thread, or with `--count`, `resume` runs the review itself.
+finished, and the next free `auto` thread takes it. A free thread that knows no finished one looks at the parked pull
+requests itself, because a `resume` pass can be busy with one pull request for hours (#902). A pull request that got a new
+commit while it waited for a person is left to a free thread too. A free thread also
+lands one that is still `READY` because its last save was lost (#918). With one thread, or with `--count`, `resume` runs the
+review itself. A pass lands what is finished before it retries an interrupted run (`RECOVERY-RETRY`) or a batch fixer.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
@@ -510,6 +514,12 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   `<work>/logs/resume.log`, `<work>/logs/resume2.log`, and `<work>/logs/batch-step.log`.
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
+- Places: a pull request or issue holds one of the `limits.prs_at_once` places while a run works on it and while an open
+  pull request is parked in `WAITING-CI` or has an unconfirmed GitHub write. Every other parked state gives the place
+  back. A pull request that a person
+  approved after its screenshots, at the head that has the approval, lands without a place when all are taken, and the log
+  says so. After a new push it needs a place for its new review. Free threads take an approved pull request, like one whose
+  checks have finished, before new issues; they do not wait for the `resume` pass.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   It skips valid JSON ledger lines whose top-level value is not an object, then continues reading later rows.
   The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.

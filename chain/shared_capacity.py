@@ -16,12 +16,14 @@ FILE = "reservations.json"
 ACTIVE = {ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.TRANSFERRING}
 
 
-def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count):
+def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over_limit=False):
     """Atomically place the verified owner in the finite-capacity set.
 
     open_pr_count() must perform an uncached GitHub read. It may return the
     numbers of open chain-owned PRs, allowing a closed CI wait to free its slot.
-    A released or superseded generation stops consuming a reservation.
+    A released or superseded generation stops consuming a reservation. A new one keeps it for one heartbeat interval,
+    until its own check.
+    over_limit records the owner although every place is taken: it finishes work that had its place before (#835).
     """
     owner = snapshot.record
     is_issue = owner.resource.kind == ResourceKind.ISSUE
@@ -57,8 +59,10 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count):
             if existing is None:
                 raise ClaimConflict("reserved resource disappeared while checking capacity")
             rec = existing.record
-            if rec.generation != entry["generation"]:
-                continue
+            if rec.generation != entry["generation"] and not (
+                    rec.lifecycle in ACTIVE
+                    and authority._utc_ms_clock() - rec.heartbeat_at_utc_ms <= authority.heartbeat_interval_seconds * 1000):
+                continue  # taken up again, it keeps its place until its own check, at most one heartbeat interval long (#909)
             if (resource in current.record.linked_resources and current.record.handoff_operation_id
                     and rec.handoff_operation_id == current.record.handoff_operation_id):
                 inherited = True
@@ -67,7 +71,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count):
                        and (type(open_prs) is int or resource.number in open_prs))
             if rec.lifecycle in ACTIVE or ci_wait or rec.pending_effect:
                 slots.append(entry)
-        if not inherited and (len(slots) >= max_focus or
+        if not inherited and not over_limit and (len(slots) >= max_focus or
                 (is_issue and count + sum(s["resource"]["kind"] == "issue" for s in slots) >= max_open_prs)):
             return False
         slots.append({"resource": owner.resource.to_dict(), "generation": owner.generation})
