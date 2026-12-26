@@ -262,6 +262,7 @@ def _safe_saved_state(ctx):
         return {}
     keep = (
         "status",
+        "limit_model",
         "head",
         "gate_head",
         "reviewer",
@@ -2107,6 +2108,15 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
         ):
             return True
         return _park_released(ctx, selected["number"], snapshot)
+    if parked == "MODEL-LIMIT":  # the account, not the PR: free when the pause ends, on a new head or a start by number (#810)
+        paused_until = getattr(ctx.pc, "model_limit_until", None)
+        if selected.get("requested") is True or not callable(paused_until) or not paused_until(state.get("limit_model") or ""):
+            return True
+        try:
+            current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
+        except Exception:  # noqa: BLE001 -- GitHub does not answer yet
+            return False
+        return bool(state.get("head") and current_head) and current_head != state.get("head")
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
         return None
     if state.get("status") in _HELD:
@@ -2458,7 +2468,7 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
-    wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
+    wakes = ("RESTING", "POLICY-HOLD", "STUCK", "MODEL-LIMIT", *getattr(ctx.pc, "RETRYABLE", ()))
     if ctx.external_entry in ("auto", "pick"):
         wakes = (*wakes, "AWAIT-HUMAN")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
@@ -3312,16 +3322,16 @@ def shared_pr_reconcile(ctx, args):
     return shared_reconcile(ctx, args)
 
 
-def _saved_issue_reason(ctx, number, status):
-    """Why `build_issue` stopped, as it saved it. finish() writes ctx.why over that reason, and a retry reads it."""
+def _saved_issue_state(ctx, number, status):
+    """The matching issue state saved by `build_issue`; finish() stores its reason and retry time there."""
     work = getattr(ctx.pc, "WORK", None)
     if work is None:
-        return ""
+        return {}
     try:
         state = json.loads((Path(work) / "issues" / str(number) / "STATE.json").read_text())
     except (OSError, ValueError):
-        return ""
-    return str(state.get("why") or "") if state.get("status") == status else ""
+        return {}
+    return state if isinstance(state, dict) and state.get("status") == status else {}
 
 
 def shared_build(ctx, args):
@@ -3347,8 +3357,15 @@ def shared_build(ctx, args):
         ctx.why = "issue resolved during pre-build review"
         return "closed"
     if result == "BUILD-ERROR":
-        ctx.shared.build_error_retry_at = int(time.time()) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
-        ctx.why = (_saved_issue_reason(ctx, owner.number, result)
+        saved = _saved_issue_state(ctx, owner.number, result)
+        now = time.time()
+        saved_retry_at = saved.get("retry_at")
+        ctx.shared.build_error_retry_at = (
+            int(saved_retry_at + 0.999)
+            if type(saved_retry_at) in (int, float) and math.isfinite(saved_retry_at) and saved_retry_at > 0
+            else int(now) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
+        )
+        ctx.why = (str(saved.get("why") or "")
                    or "issue review or builder could not start; retry after the cooldown")
         return "build_error"
     if isinstance(result, dict) and type(result.get("wait_pr")) is int:
@@ -3376,7 +3393,8 @@ def shared_build(ctx, args):
         }
         ctx.shared.pr_number = number
         return "pr_opened"
-    ctx.why = _saved_issue_reason(ctx, owner.number, result) or str(result or "issue builder did not open a PR")
+    saved = _saved_issue_state(ctx, owner.number, result)
+    ctx.why = str(saved.get("why") or "") or str(result or "issue builder did not open a PR")
     return "failed"
 
 
@@ -3728,6 +3746,9 @@ def shared_scout(ctx, args):
         ctx.shared.scout_result = ctx.pc.scout(scout_args)
         return "finished"
     except Exception as exc:  # noqa: BLE001 -- GitHub scout transport failures map to this explicit error outcome
+        model_limit = getattr(ctx.pc, "ModelLimit", None)
+        if isinstance(model_limit, type) and isinstance(exc, model_limit):
+            raise
         ctx.why = f"shared scout failed safely: {str(exc)[:160]}"
         return "error"
 

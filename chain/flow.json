@@ -56,6 +56,10 @@
    "value": 8,
    "what": "rest back-off doubles 1, 2, 4 hours up to this many"
   },
+  "model_limit_pause_minutes": {
+   "value": 10,
+   "what": "minutes between one-word checks after a model command is out of usage"
+  },
   "head_min_age_minutes": {
    "value": 5,
    "what": "brief quiet period after a human push so follow-up commits can land"
@@ -620,6 +624,12 @@
    "label": "chain/resting",
    "means": "agents could not finish this run",
    "then": "back after the rest back-off; a new head resets the back-off"
+  },
+  "MODEL-LIMIT": {
+   "group": "parked",
+   "means": "the account behind a stage's model command is out of usage",
+   "then": "taken up again at the same head when the pause ends; costs no retry and no label",
+   "exit_by": "taken up again by itself when the pause ends"
   },
   "MAIN-MOVING": {
    "group": "parked",

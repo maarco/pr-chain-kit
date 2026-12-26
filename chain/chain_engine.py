@@ -239,6 +239,16 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
         return _run_nodes(ctx, a, flow["start"], nodes, ends, activity)
 
 
+class ModelLimit(Exception):
+    """The account behind a stage's model command is out of usage. The run ends MODEL-LIMIT: no round, no retry, no label."""
+
+
+def _model_limit(ctx, ends, stop):
+    ctx.why = str(stop)[:300]
+    # A repository's own workflow file may be older than this end state; the run still ends with it.
+    return _finish(ctx, "MODEL-LIMIT", ends.get("MODEL-LIMIT", {"group": "parked", "means": ctx.why}))
+
+
 def _finish(ctx, status, end):
     result = shared_steps.finish(ctx, status, end)
     if getattr(ctx, "limited", None) is not None:
@@ -263,7 +273,10 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             ctx.why, at = f"workflow step {at} is disabled in the shared configuration", "STOPPED"
             continue
         if node.get("kind") == "agent":
-            why = pc.cap_stop(pr)
+            try:
+                why = pc.cap_stop(pr)  # at the cap this starts the escalation agent
+            except ModelLimit as stop:
+                return _model_limit(ctx, ends, stop)
             if why:
                 ctx.why = why
                 at = "NEEDS-PERSON"
@@ -299,6 +312,10 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         try:
             ctx.a = stage_arguments(a, node)
             outcome = handler(ctx, node.get("args") or {})
+        except ModelLimit as stop:  # the account, not the PR: this stage was not a round, an audit or a UI review (#810)
+            if node.get("count"):
+                ctx.counts[node["count"]] -= 1
+            return _model_limit(ctx, ends, stop)
         except Exception as exc:
             ctx.why = f"shared workflow step {at} failed safely: {str(exc)[:160]}"
             pc.log(f"#{pr} {ctx.why}")

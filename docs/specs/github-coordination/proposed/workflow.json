@@ -1098,6 +1098,12 @@
       "means": "agents could not finish this run",
       "then": "back after the rest back-off; a new head resets the back-off"
     },
+    "MODEL-LIMIT": {
+      "group": "parked",
+      "means": "the account behind a stage's model command is out of usage",
+      "then": "taken up again at the same head when the pause ends; costs no retry and no label",
+      "exit_by": "taken up again by itself when the pause ends"
+    },
     "MAIN-MOVING": {
       "group": "parked",
       "retryable": true,
