@@ -1,6 +1,7 @@
-"""#573: four things README.md says are compared with the code. Everything else in it is for the reviewer to read."""
+"""#573: five things README.md says are compared with the code. Everything else in it is for the reviewer to read."""
 import fixture_config  # noqa: F401,I001
 
+import inspect
 import json
 import os
 import re
@@ -8,8 +9,12 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from chain import shared_worker  # noqa: E402
+
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 
@@ -27,6 +32,7 @@ class ReadmeClaims(unittest.TestCase):
         line = " ".join(re.search(r"^- The shipped `models\.json`.*?(?=^- )", README, re.M | re.S).group(0).split())
         used = {value.removeprefix("cmd:") for value in models.values()}
         self.assertEqual(used - set(commands), set())
+        self.assertEqual(len(used), 1, "README.md names one command for all stages")
         self.assertEqual({name for name in {*models, *used} if not re.search(rf"\b{name}\b", line)}, set())
 
     def test_every_sandbox_of_a_reviewer_is_named(self):
@@ -34,6 +40,15 @@ class ReadmeClaims(unittest.TestCase):
         programs = re.findall(r'shutil\.which\("([^"]+)"\)', policy)
         self.assertEqual(len(programs), 2, "a new sandbox belongs in README.md too")
         self.assertEqual([name for name in [*programs, "clean-worktree check"] if name not in " ".join(README.split())], [])
+
+    def test_the_runner_that_is_the_default_and_what_it_needs(self):
+        line = " ".join(re.search(r"^- Choose where agents run\..*?(?=^- )", README, re.M | re.S).group(0).split())
+        default = inspect.signature(shared_worker.current_runner_supported).parameters["runner_type"].default
+        self.assertIn(f'The default, `[runner] type = "{default}"`, needs Linux with bubblewrap', line)
+        with patch.object(shared_worker.sys, "platform", "darwin"):  # "On a Mac"
+            with self.assertRaises(shared_worker.WorkerIsolationError):
+                shared_worker.current_runner_supported(default)
+            shared_worker.current_runner_supported("host")
 
     def test_the_merge_defaults_are_the_ones_of_the_code(self):
         table = dict(re.findall(r"^\| `(mode|max_base_age_hours|batch_branch_prefix)` \| `([^`]+)` \|", README, re.M))

@@ -467,7 +467,7 @@ is missing from this page or the README.
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
 | `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` runs only changed `test_*.py` scripts; none = ruff + pytest |
-| `[runner]` | `type` | `"local"` | stage execution location: `local`, `container` or `ssh` |
+| `[runner]` | `type` | `"local"` | stage execution location: `local` (Linux with `bwrap`), `host` (this computer's own commands, Linux or macOS) or `container` |
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
 | | `tools` | `[]` | tools available in the container image |

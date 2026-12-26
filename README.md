@@ -105,10 +105,12 @@ Edit `settings.json` in your configuration folder. Its sections and keys are the
   Codex (`codex-luna-max`). To use Claude or another model, edit the stage entries in the copied `models.json` to `cmd:` names from the adjacent
   `commands.json`, or use the board. Check the command, model, shell and CLI login work in your environment. See
   [model settings](docs/OPERATOR.md#commands).
-- Reviewers run under macOS `sandbox-exec` or Linux bubblewrap (`bwrap`) with writes to the checkout denied. When
+- Choose where agents run. The default, `[runner] type = "local"`, needs Linux with bubblewrap (`bwrap`), and pr-chain
+  takes no work without it. On a Mac, set `type = "host"`, which uses your own commands and logins, or `"container"`.
+- With `host`, reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. When
   neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the post-run
   clean-worktree check guards, and a reviewer that changed the worktree has its verdict thrown out. Optional named
-  sandbox profiles are described in the config template.
+  sandbox profiles need `bwrap`; the config template describes them.
 - Set `[ui] enabled = false` if you do not want UI review. Otherwise configure a project-specific stack script,
   frontend and screenshot settings; the template's example stack serves the kit's board, not your application.
 - Review `[changelog]`, `[labels]`, and `[limits]` for your repo. Agents run unattended with permission prompts off;
@@ -172,12 +174,12 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 |---|---|
 | `[repo] run_prefix` | Prefix for the merge-time lint and test commands, e.g. `["uv", "run", "--project", "{wt}", "--"]`. Empty: the configured python. |
 | `[paths] models_file` | Which model runs each stage (`commands.json` and `profiles.json` sit beside it). The board edits the same file. `init` points it at `~/.config/pr-chain/`. |
-| `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out. |
+| `[agent] require_sandbox` | For the `host` runner. Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
 | `[limits]` | Overrides any limit in `chain/flow.json`, e.g. `prs_at_once = 3` (PRs worked on at once) or `max_rounds = 4`. An unknown name is an error. |
-| `[runner]` | Opt-in local container or SSH execution for stage agents. The default `local` keeps the current controller execution. |
+| `[runner]` | Where stage agents run. The default `local` needs Linux with `bwrap`; `host` also works on a Mac; `container` needs a local Docker image. |
 
 Agents run unattended with permission prompts off (`--dangerously-skip-permissions` /
 `--dangerously-bypass-approvals-and-sandbox` in `chain/commands.json`). Run the chain on a machine
