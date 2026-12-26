@@ -706,9 +706,9 @@ with authority.serialize_resources((resource,)):
             self.assertIn("batch-timeline", current.record.effect_results)
 
     def test_expired_batch_timeline_keeps_all_members_pending_until_late_receipt(self):
-        import shared_timeline
         from unittest.mock import patch
 
+        import shared_timeline
         from shared_publisher import Confirmed, PendingEffect, reconcile_pending_command
 
         now = [1_800_000_000_000]
@@ -808,10 +808,15 @@ with authority.serialize_resources((resource,)):
                     self.assertEqual(len(sends), 1)
 
     def test_expired_unknown_timeline_confirms_late_post_without_resending(self):
-        import shared_timeline
         from unittest.mock import patch
 
-        from shared_publisher import PendingEffect, Publisher, Unknown, reconcile_pending_command
+        import shared_timeline
+        from shared_publisher import (
+            PendingEffect,
+            Publisher,
+            Unknown,
+            reconcile_pending_command,
+        )
 
         authority = self.hosts[0]
         now = [1_800_000_000_000]
