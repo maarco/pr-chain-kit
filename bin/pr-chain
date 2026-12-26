@@ -1997,7 +1997,7 @@ def model_limit_probe(model, role, cwd, pr):
         shutil.rmtree(outdir, ignore_errors=True)
 
 
-def model_limit_stop(model, role, pr, outdir=None, *, cwd=None):
+def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True):
     """Raise ModelLimit after quota output, or while its command's next health check is still pending."""
     name, now = model_key(model), limit_now()
     import fcntl
@@ -2058,9 +2058,10 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None):
                         row.update(until=until, next_check=until, since=row.get("since", now))
                         write_json_atomic(MODEL_LIMITS, rows, indent=1)
                 else:
-                    rows[name] = {"until": until, "next_check": until, "since": now}
-                    write_json_atomic(MODEL_LIMITS, rows, indent=1)
+                    return  # another check cleared this pause while the failed check was in flight
             log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
+    if not raise_stop:
+        return
     if str(pr).isdigit():
         set_state(pr, limit_model=name)
     stop = ModelLimit(f"model command {name} is out of usage; the chain tries it again at {limit_clock(until)}")
@@ -2098,11 +2099,16 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         finally:
             config.remove_stage_home(home)
 
+    last_model = model
+
     def invoke():
+        nonlocal last_model
         result = one_attempt(model)
         provider_name, provider = provider_for_model(model)
         visited = {provider_name} if provider_name else set()
         while allow_fallback and provider and result.get("rc") and _quota_output(outdir) and provider.get("fallbacks"):
+            if not DRY:
+                model_limit_stop(last_model, role, pr, outdir, raise_stop=False)
             fallback = next((name for name in provider["fallbacks"] if name not in visited), None)
             if fallback is None:
                 break
@@ -2118,6 +2124,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             visited.add(fallback)
             if not DRY:
                 model_limit_stop(selected, role, pr, cwd=cwd)
+            last_model = selected
             result = one_attempt(selected, check_cap=True)
             provider_name, provider = fallback, candidate
             result["provider"] = fallback
@@ -2133,7 +2140,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             check_daily_token_cap()
             result = invoke()
     if isinstance(result, dict) and result.get("rc") and not DRY:  # no fallback took it: the account's limit, not this stage's failure (#810)
-        model_limit_stop(model, role, pr, outdir)
+        model_limit_stop(last_model, role, pr, outdir)
     return result
 
 
