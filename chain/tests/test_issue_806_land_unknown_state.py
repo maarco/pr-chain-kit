@@ -66,7 +66,11 @@ elif args[0] == "api" and "/rules/branches/" in args[1]:
 elif args[0] == "api" and "/protection/required_status_checks" in args[1]:
     print("{}")
 elif args[0] == "api" and "/check-runs" in args[1]:
-    print(json.dumps({"check_runs": []}))
+    check_runs = []
+    if os.path.exists(folder + "/ready"):
+        check_runs = [{"id": 1, "started_at": "2026-12-25T00:00:00Z", "conclusion": "success",
+                       "output": {"summary": "ready check passed"}}]
+    print(json.dumps({"check_runs": check_runs}))
 elif args[:2] == ["pr", "view"]:
     world = json.load(open(folder + "/world.json"))
     pr = dict(world["pr"])
