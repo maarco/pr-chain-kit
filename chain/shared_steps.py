@@ -3848,7 +3848,7 @@ def shared_resume_dispatch(ctx, args):
         not checkpoint_head or checkpoint_head != current_head
     ):
         ctx.counts.clear()
-        if ctx.shared.over_limit:  # that place was for the landing: the retry asks for one like any other review (#835)
+        if getattr(ctx.shared, "over_limit", False):  # that place was for the landing: the retry asks for one like any other review (#835)
             ctx.why = "the head moved after its landing got a place beyond the limit; the new head waits for a place of its own"
             return "unknown"
         ctx.why = "saved gate/CI state belongs to a different PR head; restarting review on the current head"
