@@ -134,6 +134,21 @@ def test_each_card_links_to_its_program_rows():
     assert '<tr id="n-${esc(n)}">' in WIKI
 
 
+def test_each_card_links_to_its_program_rows_after_rendering():
+    root = Path(os.environ.get("REVIEW_ROOT", ROOT))
+    workflow = json.loads(
+        (root / "docs/specs/github-coordination/proposed/workflow.json").read_text(encoding="utf-8")
+    )
+    nodes = set(workflow.get("flow", workflow)["nodes"])
+    rendered = render_wiki()
+    missing = {
+        card: [name for name in names(card) if name in nodes and f'href="#n-{name}"' not in rendered["details"][card]]
+        for card in CARDS
+    }
+    missing = {card: rows for card, rows in missing.items() if rows}
+    assert not missing, f"rendered Wiki cards are missing links to program rows: {missing}"
+
+
 def test_checked_in_wiki_screenshot_matches_approved_digest():
     image = ROOT / "docs" / "images" / "loop-wiki.png"
     expected_path = image.with_suffix(".png.sha256")
