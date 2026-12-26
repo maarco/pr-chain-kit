@@ -178,6 +178,22 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         command("auto", "--land", "--no-post")
         command("auto", "--land", "--no-post")
         assert sorted(reviews) == [(81, "auto"), (82, "auto")], reviews
+    elif scenario == "resume-busy":  # #902: no resume pass gets to these pull requests
+        looks.clear()
+        command("auto", "--land", "--no-post")
+        assert reviews == [] and sorted(looks) == [81, 82], f"checks still run: {reviews}, looks {looks}"
+        checks.update({81: "SUCCESS", 82: "FAILURE"})
+        looks.clear()
+        command("auto", "--land", "--no-post")
+        assert reviews == [(81, "auto")], reviews
+        assert 82 not in looks, f"it looked further than the first finished one: {looks}"
+        command("auto", "--land", "--no-post")
+        assert reviews == [(81, "auto"), (82, "auto")], reviews
+    elif scenario == "one-thread-auto":  # #902: with one thread the review stays with resume
+        looks.clear()
+        checks.update({81: "SUCCESS", 82: "SUCCESS"})
+        command("auto", "--land", "--no-post")
+        assert reviews == [] and looks == [], (reviews, looks)
     elif scenario == "one-thread":
         checks.update({81: "SUCCESS", 82: "SUCCESS"})
         command("resume")
@@ -203,6 +219,8 @@ class SettledHandover(unittest.TestCase):
         with ThreadPoolExecutor() as pool:
             jobs = {name: pool.submit(run, name) for name in ("handover", "withdrawn", "other-host", "auto-without-local-state")}
             jobs["one-thread"] = pool.submit(run, "one-thread", threads=1)
+            jobs["resume-busy"] = pool.submit(run, "resume-busy")
+            jobs["one-thread-auto"] = pool.submit(run, "one-thread-auto", threads=1)
         cls.results = {name: job.result() for name, job in jobs.items()}
 
     def passed(self, name):
@@ -223,6 +241,12 @@ class SettledHandover(unittest.TestCase):
 
     def test_with_one_thread_resume_still_runs_it(self):
         self.passed("one-thread")
+
+    def test_a_free_thread_looks_itself_when_no_resume_pass_does(self):
+        self.passed("resume-busy")
+
+    def test_with_one_thread_auto_does_not_take_the_review(self):
+        self.passed("one-thread-auto")
 
 
 if __name__ == "__main__":
