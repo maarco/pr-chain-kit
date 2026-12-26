@@ -41,7 +41,7 @@ check("every config section is documented", sorted(s for s in sections if f"[{s}
 check("dependency config is documented",
       [name for name in ("[dependencies]", "`land_policy`", "`human_paths_regex`") if name not in docs], [])
 # Config helpers can read fresh values outside Cfg.load(), so scan the whole module.
-keys = set(re.findall(r'\b(?!data\b|env\b)[a-z_]+(?:\.get\(|\[)"([a-z_]+)"', cfg))
+keys = set(re.findall(r'\b(?!data\b|env\b|state\b)[a-z_]+(?:\.get\(|\[)"([a-z_]+)"', cfg))
 sandbox_profiles = next(node for node in ast.parse(cfg).body
                         if isinstance(node, ast.FunctionDef) and node.name == "_sandbox_profiles")
 profile_fields = next(ast.literal_eval(node.value) for node in sandbox_profiles.body

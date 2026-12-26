@@ -1139,6 +1139,8 @@ def chain_label_lock(pr):
 def set_state(pr, **kw):
     if not pr:  # no PR to record on (#348): nothing is written
         return {}
+    if kw.get("status") == "STOPPED" and str(kw.get("why") or "").startswith("STOP file"):
+        kw["operator_stopped"] = True
     p = state_path(pr)
     cur = json.loads(p.read_text()) if p.exists() else {}
     cur.update(kw, updated=now())
@@ -1455,7 +1457,11 @@ def owner_reason(p, ps_text):
     sp = state_path(n)
     if sp.exists():
         st = json.loads(sp.read_text())
-        if st.get("status") == "STOPPED" and st.get("operator_stopped"):
+        stop_why = str(st.get("why") or "")
+        if st.get("status") == "STOPPED" and (
+            stop_why.startswith("STOP file")
+            or (st.get("operator_stopped") and not stop_why.startswith("doctor:"))
+        ):
             return "stopped by operator; run the chain manually to resume"
         if st.get("chain_label_pending") == NEEDS_PERSON_LABEL and st.get("head") == p["headRefOid"]:
             try:

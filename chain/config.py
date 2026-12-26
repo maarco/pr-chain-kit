@@ -504,7 +504,10 @@ def migrate_legacy_config(old: Path, destination: Path) -> Path:
                         held = {state.get(field) for field in ("operator_stopped", "status")}
                     except (OSError, ValueError, TypeError, AttributeError):  # an unreadable save is not a hold
                         continue
-                    if held & {True, "NEEDS-PERSON", "STUCK", "POLICY-HOLD"}:
+                    if held & {True, "NEEDS-PERSON", "STUCK", "POLICY-HOLD"} or (
+                        state.get("status") == "STOPPED"
+                        and str(state.get("why") or "").startswith("STOP file")
+                    ):
                         (work / "prs" / saved.parent.name).mkdir(parents=True)
                         shutil.copy2(saved, work / "prs" / saved.parent.name / "STATE.json")
                 os.rename(manifest.parent, destination)
