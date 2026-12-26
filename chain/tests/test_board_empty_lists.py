@@ -20,7 +20,7 @@ const seen = {}, FLT = [], SORT = {updated:'Updated'};
 const esc = s => String(s), markSeen = () => {}, save = () => {};
 let cacheWrites = 0, prefetches = 0;
 const BoardActions = {buttons: () => ''};
-const BoardCache = {read: () => null, write(){cacheWrites++},prefetch(){prefetches++}};
+const BoardCache = {read: () => null, from: () => ' from today', write(){cacheWrites++},prefetch(){prefetches++}};
 let which = 'open', prs = [], items = [], sel = null;
 let pending = [];
 const fetch = () => new Promise(resolve => pending.push(resolve));
