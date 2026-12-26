@@ -630,7 +630,7 @@ def test_concurrent_gates_with_distinct_work_roots_post_only_one_reply():
     def process(worker):
         try:
             results.append(worker.review_thread_gate(1, "fix", "separate-work", required=True))
-        except BaseException as error:
+        except Exception as error:  # noqa: BLE001 - record ordinary worker failures without swallowing interrupts
             errors.append(repr(error))
 
     callers = [threading.Thread(target=process, args=(worker,)) for worker in workers]
