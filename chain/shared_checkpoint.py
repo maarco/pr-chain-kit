@@ -878,10 +878,15 @@ def capture_checkpoint(
         )
         working_index = temp / "working.index"
         shutil.copy2(staged_index, working_index)
+        # tracked_changed also names files that `git rm` took out of the index. Their removal is already in the copy,
+        # and one path that Git does not know would make `git add -u` refuse every other one (#895).
+        indexed = set(
+            _ls_names(root, "ls-files", "-z", env={"GIT_INDEX_FILE": str(staged_index)})
+        )
         include_tracked = [
             p
             for p in tracked_changed
-            if not _is_private_path(p) and not _excluded(p, exclusions)
+            if p in indexed and not _is_private_path(p) and not _excluded(p, exclusions)
         ]
         if include_tracked:
             _git(
@@ -894,8 +899,7 @@ def capture_checkpoint(
             )
         for rel in allowlisted:
             if (
-                rel in tracked_changed
-                or rel in _ls_tracked(root)
+                rel in indexed
                 or _is_private_path(rel)
                 or _excluded(rel, exclusions)
             ):
