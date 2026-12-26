@@ -134,6 +134,24 @@ def test_negated_ci_test_claim_is_rejected():
     )
 
 
+def test_trailing_negated_ci_claim_is_rejected():
+    def edit(root):
+        readme_path = root / "README.md"
+        readme = readme_path.read_text()
+        old = "and `starter-pack/tests`. The suite uses"
+        assert old in readme
+        readme_path.write_text(readme.replace(
+            old,
+            "and `starter-pack/tests`. The CI job does not run `starter-pack/tests`. The suite uses",
+            1,
+        ))
+
+    result = _gate_after_source_edit(edit)
+    assert result.returncode != 0 and "README CI test target statement is affirmative" in result.stdout, (
+        "docs gate accepted an explicitly negated CI target claim:\n" + result.stdout
+    )
+
+
 def test_negated_issue_command_claim_is_rejected():
     _negated_readme_claim_is_rejected(
         "Use `pr-chain issue <n>`",
@@ -150,4 +168,5 @@ if __name__ == "__main__":
     test_negated_sandbox_fallback_claim_is_rejected()
     test_negated_model_claim_is_rejected()
     test_negated_ci_test_claim_is_rejected()
+    test_trailing_negated_ci_claim_is_rejected()
     test_negated_issue_command_claim_is_rejected()
