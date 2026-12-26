@@ -1,4 +1,4 @@
-"""#913: one failed read from GitHub is repeated; a timeout and a push are not."""
+"""#913: a read or a push that fails for a moment is repeated; a refusal is not."""
 import subprocess
 import sys
 import tempfile
@@ -32,7 +32,7 @@ class RepeatFailedReads(unittest.TestCase):
         self.addCleanup(sleep.stop)
 
     @contextmanager
-    def broken(self, command, times, returncode=128, stderr=FAULT):
+    def broken(self, command, times, returncode=128, stderr=FAULT, stdout=""):
         """Let the first calls of one git command fail; the rest reach the real repository."""
         real, self.calls = shared_authority.run_git, []
 
@@ -40,7 +40,7 @@ class RepeatFailedReads(unittest.TestCase):
             if argv[3] == command:
                 self.calls.append(command)
                 if len(self.calls) <= times:
-                    return subprocess.CompletedProcess(argv, returncode, "", stderr)
+                    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
             return real(argv, **kwargs)
 
         with mock.patch.object(shared_authority, "run_git", side_effect=run):
@@ -65,11 +65,42 @@ class RepeatFailedReads(unittest.TestCase):
             self.store.read_ref(self.ref)
         self.assertEqual((len(self.calls), self.pauses), (1, []))
 
-    def test_a_push_is_sent_once(self):
+    def release(self):
         record = self.claim.record
-        with self.broken("push", 99), self.assertRaises(RefStoreError):
-            SharedAuthority(self.store).release(record.resource, record.generation, record.run_id)
-        self.assertEqual(len(self.calls), 1)
+        return SharedAuthority(self.store).release(record.resource, record.generation, record.run_id)
+
+    def test_a_push_that_github_did_not_take_is_sent_again(self):
+        for returncode in (128, shared_authority.GIT_TIMEOUT_RC):
+            with self.subTest(returncode), self.broken("push", 1, returncode):
+                self.claim = self.release()
+                self.assertEqual(self.store.read_ref(self.ref), self.claim.oid)
+                self.assertEqual(len(self.calls), 2)
+            self.claim = SharedAuthority(self.store).acquire(
+                self.claim.record.resource, "host", "again", expected_oid=self.claim.oid, allow_released=True)
+
+    def test_a_push_that_lands_late_counts_as_sent(self):
+        real, late = shared_authority.run_git, []
+
+        def run(argv, **kwargs):
+            if argv[3] == "push":
+                late.append(argv)
+                if len(late) == 1:
+                    return subprocess.CompletedProcess(argv, shared_authority.GIT_TIMEOUT_RC, "", "git push timed out after 60s")
+                real(argv, **kwargs)  # the first one lands now, just before the second
+            return real(argv, **kwargs)
+
+        with mock.patch.object(shared_authority, "run_git", side_effect=run):
+            released = self.release()
+        self.assertEqual((len(late), self.store.read_ref(self.ref)), (2, released.oid))
+
+    def test_a_push_stops_after_a_lasting_fault_a_refusal_or_a_second_timeout(self):
+        timeout = shared_authority.GIT_TIMEOUT_RC
+        refused = "!\tabc:refs/heads/x\t[remote rejected] (protected branch hook declined)\n"
+        for returncode, stdout, sent in ((128, "", 3), (1, refused, 1), (timeout, "", 2)):
+            with self.subTest(sent=sent), self.broken("push", 99, returncode, stdout=stdout), self.assertRaises(RefStoreError):
+                self.release()
+            self.assertEqual(len(self.calls), sent)
+            self.assertEqual(self.store.read_ref(self.ref), self.claim.oid)
 
 
 if __name__ == "__main__":
