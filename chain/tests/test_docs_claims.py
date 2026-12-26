@@ -494,5 +494,32 @@ if issues:
           issue_text == expected_issue_text
           and sorted((required_commands - issue_commands) | (issue_commands - supported_commands)) == [], True)
 
+# Keep the validated topics from reappearing elsewhere as conflicting README claims. The exact section checks above
+# accept one canonical statement for each topic; this check makes an added statement under another heading fail too.
+unvalidated_readme = readme
+for heading in ("Issues", "Tests"):
+    section = re.search(rf"(?ms)^## {heading}\n.*?(?=^## |\Z)", unvalidated_readme)
+    if section:
+        unvalidated_readme = unvalidated_readme.replace(section.group(), "", 1)
+for pattern in (
+        r"(?ms)^- The shipped `models\.json`.*?(?=^\s*-\s|\n\n|\Z)",
+        r"(?ms)^- Reviewers run under.*?(?=^\s*-\s|\n\n|\Z)",
+        r"(?m)^\| `\[agent\] require_sandbox` \|.*\|\n?",
+):
+    unvalidated_readme = re.sub(pattern, "", unvalidated_readme, count=1)
+claim_topics = {
+    "sandbox-exec",
+    "bwrap",
+    "require_sandbox",
+    "post-run clean-worktree check",
+    "starter-pack/tests",
+    "pr-chain auto",
+    "pr-chain issue",
+    "pr-chain scout",
+    *configured_commands,
+}
+extra_claim_topics = sorted(topic for topic in claim_topics if topic.casefold() in unvalidated_readme.casefold())
+check("README repeats validated claim topics outside checked sections", extra_claim_topics, [])
+
 print("\nFAILED: " + ", ".join(fails) if fails else "\nall docs claims checks passed")
 sys.exit(1 if fails else 0)
