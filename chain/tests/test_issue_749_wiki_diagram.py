@@ -106,12 +106,6 @@ def test_every_model_role_is_on_a_card():
     assert not incorrect, f"model roles must appear on exactly one Wiki card: {incorrect}"
 
 
-def test_additional_model_roles_are_visible_on_the_card():
-    renderer = WIKI[WIKI.index("function flow()"):WIKI.index("function detail()")]
-    role_markup = re.search(r"<i>(.*?)</i>", renderer)
-    assert role_markup and "s.also" in role_markup[1], "secondary model roles are not rendered on the visible card"
-
-
 def test_additional_model_roles_appear_in_rendered_cards():
     rendered = render_wiki()
     for card, body in CARDS.items():
