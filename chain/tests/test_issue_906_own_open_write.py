@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -158,6 +159,16 @@ class OwnOpenWrite(unittest.TestCase):
         ctx.shared.owner.run_id = "run-b"
         self.assertFalse(shared_steps._own_write_is_finished(ctx, ctx.shared.owner, 0))
         self.assertIsNotNone(self.claim().record.pending_effect)
+
+    def test_a_claim_that_was_taken_over_is_not_mistaken_for_its_own(self):
+        self.lose_a_comment()
+        ctx, _ = make_finish_context(self.root / "host", self.repo, self.authority, self.resource, self.policy, self.info,
+                                     self.head, "run-a", {"head": self.head})
+        mine = self.claim()
+        other = replace(mine, record=replace(mine.record, generation="another", run_id="run-b", pending_effect=None))
+        with patch.object(self.authority, "read", return_value=other):
+            self.assertFalse(shared_steps._reconcile_pending_effect(ctx, mine))
+        self.assertEqual(ctx.shared.owner.snapshot.record.run_id, "run-a")
 
 
 if __name__ == "__main__":
