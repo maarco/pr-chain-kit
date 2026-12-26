@@ -50,14 +50,7 @@ def note(pc, kind, number, event, reason, *, report=None, echo=True):
         reason = " ".join(str(reason).split())[:240]
         key = _name(kind, number)
         with open(pc.WORK / "places.lock", "a") as lock:
-            for attempt in range(20):
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if attempt == 19:
-                        return
-                    time.sleep(0.01)
+            fcntl.flock(lock, fcntl.LOCK_EX)
             _write(pc, key, event, reason, report, echo)
     except Exception:  # noqa: BLE001, S110 -- a log line never stops or changes a run
         pass

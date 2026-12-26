@@ -88,13 +88,21 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, repo
                 report["full"] = report["full"] or f"the limit of {max_open_prs} open chain pull requests is reached"
             return False
         slots.append({"resource": owner.resource.to_dict(), "generation": owner.generation})
-        if report is not None:
-            report.update(full=None, holders=[*holders, (owner.resource.kind.value, owner.resource.number, "being worked on")])
         if slots == registry["slots"]:
+            if report is not None:
+                report.update(
+                    full=None,
+                    holders=[*holders, (owner.resource.kind.value, owner.resource.number, "being worked on")],
+                )
             return True
         registry["slots"] = slots
         changed = authority.store.write_json(registry, FILE, parent_oid=before, message="Reserve scheduler capacity")
         revision = authority.store.write_record(replace(current.record, operation_id="reserve:" + uuid4().hex), current.oid)
         if authority.store.compare_and_swap({REF: (before, changed), current.ref: (current.oid, revision)}):
+            if report is not None:
+                report.update(
+                    full=None,
+                    holders=[*holders, (owner.resource.kind.value, owner.resource.number, "being worked on")],
+                )
             return True
     raise ClaimConflict("repository capacity changed repeatedly during reservation")
