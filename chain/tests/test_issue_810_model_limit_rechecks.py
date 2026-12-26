@@ -314,6 +314,18 @@ def test_unreadable_model_limit_state_blocks_agent_start(monkeypatch, tmp_path):
     assert not agent_calls, "an unreadable pause file must not let a stage start"
 
 
+def test_unreadable_pause_state_is_visible_in_status_and_board(monkeypatch, tmp_path):
+    path = tmp_path / "model-limits.json"
+    path.write_text("{corrupt")
+    monkeypatch.setattr(pc, "MODEL_LIMITS", path)
+    assert pc.model_limit_lines() == ["model pause state is unreadable; agent starts are blocked"]
+    board_work = tmp_path / "board-work"
+    board_work.mkdir()
+    (board_work / "model-limits.json").write_text(path.read_text())
+    monkeypatch.setattr(board, "WORK", board_work)
+    assert board.model_limit_rows() == [{"error": "Model pause state is unreadable; agent starts are blocked"}]
+
+
 def test_board_state_exposes_active_model_limit(monkeypatch):
     write_pause(clock[0] - 600, clock[0] + 600)
     work = TMP / "board-work"
