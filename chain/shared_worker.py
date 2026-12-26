@@ -1192,15 +1192,13 @@ class IsolatedCommand:
                 if source.exists() or source.is_symlink():
                     _sync_one(source, root / path, overwrite=overwrite, destination_root=root)
 
-    def changed_outputs(self, original: str | os.PathLike[str], *,
-                        scratch_dirs: Iterable[str] = ()) -> tuple[str, ...]:
-        """List changed/new regular files, ignoring links inside designated scratch directories."""
+    def changed_outputs(self, original: str | os.PathLike[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """List changed/new regular files, and apart from them the links, which are never followed or copied (#882)."""
         root = Path(original).expanduser().resolve()
         mount = next((item for item in self.mounts if item.writable and item.original == root), None)
         if mount is None:
             raise WorkerIsolationError(f"no writable worker mount for {root}")
-        changed = []
-        scratch_dirs = frozenset(scratch_dirs)
+        changed, links = [], []
         for path in mount.copied.rglob("*"):
             rel = path.relative_to(mount.copied)
             # pytest's own temporary tree is never a stage output (#541).
@@ -1209,9 +1207,8 @@ class IsolatedCommand:
             if "node_modules" in rel.parts:  # an agent's own package install is never a stage output either
                 continue
             if path.is_symlink():
-                if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
-                    continue
-                raise WorkerIsolationError(f"worker wrote a symlink in output: {rel}")
+                links.append(rel.as_posix())
+                continue
             if not path.is_file():
                 continue
             previous = root / rel
@@ -1220,7 +1217,7 @@ class IsolatedCommand:
             else:
                 if _file_digest(path) != _file_digest(previous):
                     changed.append(rel.as_posix())
-        return tuple(sorted(changed))
+        return tuple(sorted(changed)), tuple(sorted(links))
 
     @property
     def pass_fds(self) -> tuple[int, ...]:

@@ -129,6 +129,7 @@ jobs:
           test_sandbox_profiles
           test_shared_worker
           test_shared_worker_entry
+          test_issue_882_output_links
           test_shared_cli_build:test_preflight_closes_resolved_issue_before_starting_builder
           test_shared_cli_build:test_failed_preflight_parks_shared_retry_without_building
           test_shared_cli_build:test_crashed_builder_resumes_on_another_controller_and_opens_one_draft
