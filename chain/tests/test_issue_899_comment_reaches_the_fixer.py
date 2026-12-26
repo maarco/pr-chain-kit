@@ -38,14 +38,39 @@ class CommentReachesTheFixerTest(unittest.TestCase):
     def seed(self, *notes, **state):
         return Path(pc.prepare_shared_human_seed(7, {**WAITING, **state}, list(notes)))
 
-    def test_the_run_goes_on_with_the_comment(self):
-        ctx = SimpleNamespace(
-            pc=pc, pr=7, info={"headRefOid": "h0"}, counts={}, prev={}, external_entry="resume", external_context={}, why="",
+    def dispatch(self, saved, *, head="h0", signal=("feedback", [FIRST]), only_main=False):
+        """Where a resumed run goes on, with this saved state and this head on GitHub."""
+        pc.state_path(7).write_text(json.dumps(saved))
+        self.ctx = SimpleNamespace(
+            pc=pc, pr=7, info={"headRefOid": head}, counts={}, prev={}, external_entry="resume", external_context={}, why="", seed=None,
             shared=SimpleNamespace(verified=True, owner=SimpleNamespace(kind="pr"), restored_state={}, resume_status=None),
         )
-        with patch.object(pc, "branch_head", return_value="h0"), patch.object(pc, "human_signal", return_value=("feedback", [FIRST])):
-            self.assertEqual(shared_steps.shared_resume_dispatch(ctx, {}), "resume_seed_check", ctx.why)
-        self.assertIn(FIRST[1], ctx.seed.read_text())
+        with patch.object(pc, "branch_head", return_value=head), patch.object(pc, "human_signal", return_value=signal), \
+             patch.object(pc, "main_only_move", return_value=only_main):
+            return shared_steps.shared_resume_dispatch(self.ctx, {})
+
+    def test_the_run_goes_on_with_the_comment(self):
+        self.assertEqual(self.dispatch(WAITING), "resume_seed_check")
+        self.assertIn(FIRST[1], self.ctx.seed.read_text())
+
+    def test_a_fixer_that_could_not_start_does_not_lose_the_comment(self):
+        self.assertEqual(self.dispatch({**WAITING, "status": "RECOVERY-RETRY"}), "resume_seed_check")
+        self.assertIn(FIRST[1], self.ctx.seed.read_text())
+
+    def test_a_merge_of_main_does_not_lose_the_comment(self):
+        for status in ("AWAIT-HUMAN", "RECOVERY-RETRY"):
+            with self.subTest(status=status):
+                self.assertEqual(self.dispatch({**WAITING, "status": status}, head="h1", only_main=True), "resume_seed_check")
+                self.assertIn("head h1", self.ctx.seed.read_text())
+
+    def test_a_retry_without_an_open_comment_starts_a_review(self):
+        retry = {**WAITING, "status": "RECOVERY-RETRY"}
+        never_asked = {key: value for key, value in retry.items() if not key.startswith("gate_")}
+        for name, saved, more in (("a fix is on the branch", retry, {"head": "h1"}), ("no comment", retry, {"signal": (None, None)}),
+                                  ("approved", retry, {"signal": ("approved", "x")}), ("nobody was asked", never_asked, {})):
+            with self.subTest(name):
+                self.assertEqual(self.dispatch(saved, **more), "new_pr")
+                self.assertIsNone(self.ctx.seed)
 
     def test_the_fixer_gets_every_comment_as_one_finding(self):
         text = self.seed(FIRST, SECOND).read_text()
@@ -76,6 +101,8 @@ class CommentReachesTheFixerTest(unittest.TestCase):
         text = self.seed(("2026-01-01T00:03:00Z", "y" * 9000)).read_text()
         self.assertIn("y" * 4000, text)
         self.assertLess(len(text), 6000)
+        self.assertIn("cut at the end", text)
+        self.assertIn("cut at the end", "\n".join(self.logs))
 
 
 if __name__ == "__main__":
