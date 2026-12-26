@@ -159,8 +159,8 @@ def test_every_card_is_in_one_lane():
 if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
-    test_additional_model_roles_are_visible_on_the_card()
-    test_each_card_links_to_its_program_rows()
+    test_additional_model_roles_appear_in_rendered_cards()
+    test_each_card_links_to_its_program_rows_after_rendering()
     test_checked_in_wiki_screenshot_matches_approved_digest()
     test_every_card_is_in_one_lane()
     print("the Wiki diagram covers the program")
