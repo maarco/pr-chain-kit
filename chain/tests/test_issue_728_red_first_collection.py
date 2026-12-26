@@ -11,9 +11,9 @@ def test_place_log_concurrency_suite_has_no_eager_logger_import():
     tree = ast.parse(path.read_text())
     imports = []
     for node in tree.body:
-        if isinstance(node, ast.Import) and any(alias.name == "place_log" for alias in node.names):
-            imports.append(node.lineno)
-        elif isinstance(node, ast.ImportFrom) and node.module == "place_log":
+        if (
+            isinstance(node, ast.Import) and any(alias.name == "place_log" for alias in node.names)
+        ) or (isinstance(node, ast.ImportFrom) and node.module == "place_log"):
             imports.append(node.lineno)
     assert not imports, f"place_log imported at module scope on line(s) {imports}"
 
@@ -23,9 +23,9 @@ def test_place_log_recovery_suite_has_no_eager_logger_import():
     tree = ast.parse(path.read_text())
     imports = []
     for node in tree.body:
-        if isinstance(node, ast.Import) and any(alias.name == "place_log" for alias in node.names):
-            imports.append(node.lineno)
-        elif isinstance(node, ast.ImportFrom) and node.module == "place_log":
+        if (
+            isinstance(node, ast.Import) and any(alias.name == "place_log" for alias in node.names)
+        ) or (isinstance(node, ast.ImportFrom) and node.module == "place_log"):
             imports.append(node.lineno)
     assert not imports, f"place_log imported at module scope on line(s) {imports}"
 

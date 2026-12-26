@@ -13,8 +13,13 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
 
-import shared_steps  # noqa: E402
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind  # noqa: E402
+shared_steps = importlib.import_module("shared_steps")
+shared_authority = importlib.import_module("shared_authority")
+ClaimLifecycle, ResourceIdentity, ResourceKind = (
+    shared_authority.ClaimLifecycle,
+    shared_authority.ResourceIdentity,
+    shared_authority.ResourceKind,
+)
 
 NS = types.SimpleNamespace
 
