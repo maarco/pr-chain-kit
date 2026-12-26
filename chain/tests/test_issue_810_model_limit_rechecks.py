@@ -151,6 +151,45 @@ def test_concurrent_quota_pauses_keep_distinct_commands(monkeypatch, tmp_path):
     assert set(json.loads(limits_path.read_text())) == {"alpha", "beta"}
 
 
+def test_failed_overlapping_check_does_not_restore_a_cleared_pause(monkeypatch, tmp_path):
+    limits_path = tmp_path / "model-limits.json"
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "limit_now", lambda: clock[0])
+    write_pause(clock[0] - 600, clock[0])
+    failed_waiting, cleared = Event(), Event()
+    real_write = pc.write_json_atomic
+
+    def signal_clear(path, rows, **kwargs):
+        result = real_write(path, rows, **kwargs)
+        if "solo" not in rows:
+            cleared.set()
+        return result
+
+    monkeypatch.setattr(pc, "write_json_atomic", signal_clear)
+
+    def check(_model, _role, _cwd, pr):
+        if pr == "failed":
+            failed_waiting.set()
+            assert cleared.wait(timeout=3)
+            return False
+        return True
+
+    monkeypatch.setattr(pc, "model_limit_probe", check)
+
+    def failed_check():
+        try:
+            pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "failed")
+        except pc.ModelLimit:
+            return
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(failed_check)
+        assert failed_waiting.wait(timeout=3)
+        pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "passed")
+        pending.result(timeout=3)
+    assert "solo" not in pc.model_limits(), "a failed overlapping check restored the cleared pause"
+
+
 def test_issue_build_preflight_uses_model_pause_retry_time(monkeypatch, tmp_path):
     now = time.time()
     stop = pc.ModelLimit("model command solo is out of usage")
