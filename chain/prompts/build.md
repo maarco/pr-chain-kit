@@ -6,7 +6,7 @@ review it, try to break it, and (for UI) screenshot it. Build it so that they su
 
 Read first, in this order (read each once):
 1. {{DIR}}/issue.md (the issue text). 2. `{{WT}}/{{RULES_DOC}}` (skim the rules only).
-3. `{{WT}}/CLAUDE.md` section "Git Workflow" and `{{WT}}/changes/README.md`. For a bug: `{{WT}}/docs/specs/FIX_BRIEF.md`.
+3. When they exist: `{{WT}}/{{FRAG_DIR}}/README.md` and, for a bug, `{{WT}}/docs/specs/FIX_BRIEF.md`.
 
 ## Where you work
 Worktree {{WT}}, branch {{BRANCH}}, cut from {{BASE_BRANCH}} at {{MAIN}}. Edit only inside it. Your notes and report go in {{DIR}}.

@@ -1283,6 +1283,39 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "unknown")
         self.pc.sh.assert_not_called()
 
+    def test_existing_issue_branch_without_pr_reconciles_without_restored_state(self):
+        branch = "fix/issue-34-fixture"
+        self.ctx.shared.owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(
+                record=SimpleNamespace(owned_branch_ref=f"refs/heads/{branch}")
+            ),
+        )
+        self.ctx.shared.verified = True
+        self.pc.gh_json = lambda *_args: {"number": 34, "state": "OPEN"}
+        self.pc.shared_existing_issue_pr = lambda _number: None
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.sh = Mock(
+            return_value=SimpleNamespace(
+                stdout=f"{'a' * 40}\trefs/heads/{branch}\n"
+            )
+        )
+        self.pc.reconcile_issue_branch = Mock(return_value={"no_pr": True})
+
+        self.assertFalse(hasattr(self.ctx.shared, "restored_state"))
+        self.ctx.why = ""
+        self.assertEqual(
+            shared_steps.shared_reconcile(self.ctx, {}),
+            "issue_without_pr",
+            self.ctx.why,
+        )
+        self.assertEqual(
+            self.ctx.shared.restored_state,
+            {"issue": {"number": 34, "branch": branch}},
+        )
+        self.pc.reconcile_issue_branch.assert_called_once_with(34, branch)
+
     def test_handoff_recovery_rejects_changed_claim_checkpoint_or_pr_ownership(self):
         parked, remote = self.handoff_parked_issue()
         replacement = SimpleNamespace(record=parked.record, oid="newer-oid")
