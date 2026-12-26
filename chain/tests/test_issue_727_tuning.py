@@ -87,22 +87,23 @@ DEFAULTS = {
     "ui_screenshot_phone_width_pixels": 390, "ui_screenshot_phone_height_pixels": 844,
 }
 
-SCANNED = ("chain/*.py", "bin/pr-chain", "bin/pr-chain-loop", "bin/pr-chain-board", "bin/worktree-janitor")
-NAME = re.compile(r"(timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
+SCANNED = ("chain/*.py", "bin/*")
+NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
                   r"agents|slots|idle|strikes|reds|first|block|water|commits|sizes|interval|age|bytes|depth|pages|delay|grace|stale)",
                   re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
 
 
-def _number(node):
-    """A literal number, or arithmetic / a tuple made of them; 0 is never a limit."""
+def _number(node, *, include_zero=False):
+    """A literal number or arithmetic / tuple of them; named limits may be zero."""
     if isinstance(node, ast.UnaryOp):
-        return _number(node.operand)
+        return _number(node.operand, include_zero=include_zero)
     if isinstance(node, ast.BinOp):
-        return _number(node.left) and _number(node.right)
+        return _number(node.left, include_zero=include_zero) and _number(node.right, include_zero=include_zero)
     if isinstance(node, (ast.Tuple, ast.List)):
-        return bool(node.elts) and all(_number(e) for e in node.elts)
-    return isinstance(node, ast.Constant) and type(node.value) in (int, float) and node.value != 0
+        return bool(node.elts) and all(_number(e, include_zero=include_zero) for e in node.elts)
+    return (isinstance(node, ast.Constant) and type(node.value) in (int, float)
+            and (include_zero or node.value != 0))
 
 
 def scan(source):
@@ -120,15 +121,30 @@ def scan(source):
                 else:
                     yield from addends(operand)
 
+    def uses_clock(node):
+        return any(
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and isinstance(child.func.value, ast.Name)
+            and child.func.value.id == "time"
+            and child.func.attr in {"time", "monotonic"}
+            for child in ast.walk(node)
+        )
+
     for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and uses_clock(node):
+            for addend in addends(node):
+                hit(node, "deadline addend", addend)
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
             for kw in node.keywords:
-                if kw.arg and _number(kw.value) and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument")):
+                if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument")) \
+                        and _number(kw.value, include_zero=True):
                     hit(node, kw.arg, kw.value)
             if fn in CALLS and node.args and _number(node.args[0]):
                 hit(node, fn, node.args[0])
-            if fn == "range" and node.args and _number(node.args[-1]) and ast.unparse(node.args[-1]) not in ("1", "2"):
+            if fn == "range" and node.args and _number(node.args[-1], include_zero=True) \
+                    and ast.unparse(node.args[-1]) not in ("1", "2"):
                 hit(node, "range", node.args[-1])
             if fn in ("min", "max"):
                 for arg in node.args:
@@ -142,20 +158,30 @@ def scan(source):
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 name = getattr(target, "id", getattr(target, "attr", ""))
-                if NAME.search(name) and _number(node.value):
-                    hit(node, name, node.value)
+                if NAME.search(name):
+                    if _number(node.value, include_zero=True):
+                        hit(node, name, node.value)
+                    for addend in addends(node.value):
+                        hit(node, f"{name} addend", addend)
+        elif isinstance(node, ast.AugAssign):
+            name = getattr(node.target, "id", getattr(node.target, "attr", ""))
+            if NAME.search(name) and _number(node.value, include_zero=True):
+                hit(node, name, node.value)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             positional = a.posonlyargs + a.args
             pairs = list(zip(positional[len(positional) - len(a.defaults):], a.defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
             for arg, default in pairs:
-                if default is not None and _number(default) and NAME.search(arg.arg):
+                if default is not None and _number(default, include_zero=True) and NAME.search(arg.arg):
                     hit(node, f"{node.name}({arg.arg})", default)
             if NAME.search(node.name):
                 for child in ast.walk(node):
                     if isinstance(child, ast.Return) and child.value is not None:
-                        for addend in addends(child.value):
-                            hit(child, f"{node.name} addend", addend)
+                        if _number(child.value, include_zero=True):
+                            hit(child, f"{node.name} return", child.value)
+                        else:
+                            for addend in addends(child.value):
+                                hit(child, f"{node.name} addend", addend)
     return found
 
 
@@ -237,6 +263,25 @@ fixed("bin/pr-chain-loop", TICK, "sleep=5", "sleep=2", "nap=5", "min=60")
 fixed("bin/pr-chain-loop", THREADS, "min=8", "range=9")
 fixed("bin/pr-chain-board", POLL, "sleep=0.8", "sleep=0.25")
 fixed("bin/pr-chain-board", PAGES, "max_pages=10")
+fixed("chain/chain_steps.py", "increments one redesign attempt", "tries addend=1")
+fixed("chain/egress_proxy.py", "initializes or increments the blocked-message counter",
+      "blocked_log_count=0", "blocked_log_count=1")
+fixed("chain/github.py", "force a fresh read or reset the hourly counters", "max_age=0", "limited=0")
+fixed("chain/report.py", "initializes an elapsed-time accumulator", "agent_secs=0.0")
+fixed("chain/merge_flow.py", "GitHub merge result is an exit code",
+      "land_window return=0", "land_window return=1", "land_window return=2")
+fixed("chain/shared_checkpoint.py", STOP, "timeout=0")
+fixed("chain/shared_steps.py", "force fresh GitHub state or round cooldown to the next second",
+      "max_age=0", "build_error_retry_at addend=1", "deadline addend=1", "timeout=0")
+fixed("bin/pr-chain", "a launch failure or dry result has zero elapsed seconds", "secs=0", "max_age=0")
+fixed("bin/pr-chain", "an empty ledger has no agent runs or a retry count increments once",
+      "agent_run_count return=0", "retries=1")
+fixed("bin/pr-chain", "a batch land attempt increments once", "tries=1")
+fixed("bin/pr-chain", "a malformed worker limit falls back to serial work", "resume_worker_limit return=1")
+fixed("bin/pr-chain-board", "initializes or increments process and check counters", "agents=0", "agents=1", "wait=0")
+fixed("bin/pr-chain-board", "a manual update check bypasses the automatic interval", "min_interval=0")
+fixed("bin/pr-chain-board", "60 seconds allows a log timestamp just after midnight to resolve to yesterday",
+      "deadline addend=60")
 fixed("bin/pr-chain-board", TICK, "sleep=5")
 fixed("bin/pr-chain-board", FORMAT, "compare=120", "min=23", "range=24")
 fixed("bin/pr-chain-board", STOP, "timeout=3")
@@ -248,6 +293,8 @@ class EveryNumberIsASetting(unittest.TestCase):
         found, used = [], set()
         for pattern in SCANNED:
             for path in sorted(ROOT.glob(pattern)):
+                if not path.is_file():
+                    continue
                 name = path.relative_to(ROOT).as_posix()
                 for line, entry in scan(path.read_text(encoding="utf-8")):
                     if (name, entry) in FIXED:
@@ -259,10 +306,12 @@ class EveryNumberIsASetting(unittest.TestCase):
 
     def test_the_scan_sees_each_kind(self):
         source = ("X_CAP = 4\ndef f(timeout=9): time.sleep(7)\nrun(timeout=3 * 60)\n"
-                  "def fold_timeout(): return sum(checks) + 120\nfor _ in range(6): pass\n")
+                  "def fold_timeout(): return sum(checks) + 120\nfor _ in range(6): pass\n"
+                  "def wait_for_result(duration=0): return 0\n")
         self.assertEqual({entry for _, entry in scan(source)},
                          {"X_CAP=4", "f(timeout)=9", "sleep=7", "timeout=3 * 60",
-                          "fold_timeout addend=120", "range=6"})
+                          "fold_timeout addend=120", "range=6", "wait_for_result(duration)=0",
+                          "wait_for_result return=0"})
 
     def test_defaults_are_todays_values(self):
         self.assertEqual({name: row[0] for name, row in config.TUNING.items()}, DEFAULTS)
@@ -270,7 +319,8 @@ class EveryNumberIsASetting(unittest.TestCase):
             self.assertIs(type(config.TUNING[name][0]), type(value), name)
 
     def test_every_setting_is_read_by_the_code(self):
-        text = "".join(path.read_text(encoding="utf-8") for pattern in SCANNED for path in ROOT.glob(pattern))
+        text = "".join(path.read_text(encoding="utf-8") for pattern in SCANNED for path in ROOT.glob(pattern)
+                      if path.is_file())
         read = set(re.findall(r"""\btune\(\s*["'](\w+)["']""", text))
         self.assertEqual(sorted(set(DEFAULTS) - read), [])
 
