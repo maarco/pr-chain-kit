@@ -127,7 +127,7 @@ assert failure is None, failure
 assert not any(loading for page in browser.pages for loading, _shot in page.shots), (
     "loading page was screenshotted before content appeared"
 )
-assert all(page.waits == [60_000] for page in browser.pages), browser.pages
+assert all(page.waits == [300_000] for page in browser.pages), browser.pages
 assert all(
     "getComputedStyle(element).visibility" in page.predicates[0]
     and "style.visibility ===" not in page.predicates[0]
@@ -142,18 +142,18 @@ assert '"loading": []' in result, result
 
 browser, result, failure = run_shooter("timeout")
 assert failure is not None, "a page that never finishes loading must stop the shooter"
-assert "loading screenshots after 60 seconds" in str(failure), failure
+assert "loading screenshots after 300 seconds" in str(failure), failure
 loading = json.loads(result.splitlines()[-1])["loading"]
 assert len(loading) == 1, loading
 assert all(name in result for name in loading), loading
 assert all(page.shots and page.shots[0][0] for page in browser.pages), browser.pages
-assert all(page.waits == [60_000] for page in browser.pages), browser.pages
+assert all(page.waits == [300_000] for page in browser.pages), browser.pages
 assert len(browser.pages) == 1, "the shooter waited on more screenshots after the first timeout"
 
 browser, _result, failure = run_shooter("ready")
 assert failure is None, failure
 assert all(page.delays == [1500, 300] for page in browser.pages), browser.pages
-assert all(page.waits == [60_000] for page in browser.pages), browser.pages
+assert all(page.waits == [300_000] for page in browser.pages), browser.pages
 
 browser, result, failure = run_shooter("localized")
 assert failure is None, failure
