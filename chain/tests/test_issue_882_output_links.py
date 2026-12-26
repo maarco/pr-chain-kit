@@ -54,6 +54,14 @@ class OutputLinks(unittest.TestCase):
         self.assertEqual((self.outdir / "probes/probe.py").read_text(), "ordinary probe")
         self.assertFalse((self.outdir / "probes/outside").exists())
 
+    def test_a_probe_folder_that_is_a_link_itself_is_left_out(self):
+        result, err, _said = self.stage("review", (
+            "(out / 'probes').symlink_to(secret, target_is_directory=True)\n"
+            "(out / 'verdict.md').write_text('PASS\\n')\n"))
+        self.assertEqual(result["rc"], 0, err)
+        self.assertEqual((self.outdir / "verdict.md").read_text(), "PASS\n")
+        self.assertFalse((self.outdir / "probes").exists())
+
     def test_a_report_that_is_a_link_is_refused_by_name(self):
         for role, name in (("review", "verdict.md"), ("fix", "fix-report.md"), ("ui", "ui-verdict.md")):
             with self.subTest(role=role):
