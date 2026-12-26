@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import github
+import issue_branches
 import shared_steps
 from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
@@ -968,6 +969,40 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
 
         self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "issue_without_pr")
         self.pc.shared_existing_issue_pr.assert_called_once_with(34)
+        self.pc.issue_branch_statuses.assert_called_once_with([issue])
+
+    def test_shared_reconcile_skips_when_any_matching_branch_has_merged_pr(self):
+        issue = {"number": 34, "state": "OPEN", "title": "merged sibling", "labels": []}
+        branches = [
+            {"number": 34, "branch": "fix/issue-34-a-closed", "sha": "a" * 40},
+            {"number": 34, "branch": "fix/issue-34_z-merged", "sha": "b" * 40},
+        ]
+        pull_requests = [
+            {"number": 899, "headRefName": branches[0]["branch"], "state": "CLOSED", "isCrossRepository": False},
+            {"number": 900, "headRefName": branches[1]["branch"], "state": "MERGED",
+             "mergedAt": "2026-12-01T00:00:00Z", "isCrossRepository": False},
+        ]
+        statuses = issue_branches.classify_issue_branches(branches, pull_requests, {}, 3, {34: "OPEN"})
+        self.assertTrue(statuses[34]["merged"])
+        owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref=None)),
+        )
+        self.ctx.shared.owner = owner
+        self.ctx.shared.verified = True
+        self.pc.REPO = "sample/example"
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.gh_json = Mock(return_value=issue)
+        self.pc.shared_existing_issue_pr = Mock(return_value=None)
+        self.pc.issue_branch_statuses = Mock(return_value=statuses)
+        refs = "".join(f"{row['sha']}\trefs/heads/{row['branch']}\n" for row in branches)
+        self.pc.sh = Mock(return_value=SimpleNamespace(stdout=refs))
+
+        result = shared_steps.shared_reconcile(self.ctx, {})
+
+        self.assertEqual(result, "unknown")
+        self.assertIn("MERGED PR #900", self.ctx.why)
         self.pc.issue_branch_statuses.assert_called_once_with([issue])
 
     def test_issue_priority_and_tie_breaker_order_are_configurable(self):
