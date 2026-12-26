@@ -9,6 +9,7 @@ does not issue raw GitHub writes.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -19,13 +20,14 @@ import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager, nullcontext
 from copy import copy, deepcopy
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import config
-from github import Limited
+from github import Client, Limited, wait_at_most
 
 
 class SharedStepError(RuntimeError):
@@ -203,7 +205,7 @@ def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False)
     if isinstance(environments, dict):
         environments.pop("records", None)
     settings = data.setdefault("settings", {})
-    pop_sections = ("paths", "board", "notify", "updates", "compute")
+    pop_sections = ("paths", "board", "notify", "updates", "compute", "tuning")
     if not with_runner:
         pop_sections = (*pop_sections, "runner")
     for section in pop_sections:
@@ -492,13 +494,15 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
     if heartbeat:
         cadence = float(github.get("progress_update_interval_seconds", 900))
         now = time.monotonic()
-        if now - getattr(owner, "last_progress_comment", 0) < cadence:
+        if now - getattr(owner, "last_progress_comment", float("-inf")) < cadence:  # the clock starts with the computer (#742)
             if not any(key.endswith("_field_id") and value is not None for key, value in github.items()):
                 return False
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
+    import gh_line
     try:
-        visibility.event(event_id, stage=stage, message=message, fields=fields)
+        with wait_at_most(gh_line.setting("gh_heartbeat_wait_max_seconds")) if heartbeat else nullcontext():
+            visibility.event(event_id, stage=stage, message=message, fields=fields)
     except Limited as exc:
         # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
         # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
@@ -1188,9 +1192,38 @@ def _read_only_observer(ctx):
     )
 
 
+@contextmanager
+def _looking(ctx, age=None):
+    """While a pass looks for work: GitHub's lists may be `age` seconds old (stock gh_shared_read_seconds), so a list that
+    any process of this host just read costs nothing, and one list of the claims answers for all of them (#731)."""
+    import gh_line
+
+    seconds = gh_line.setting("gh_shared_read_seconds")
+    old = getattr(ctx.shared, "list_age", 0), getattr(ctx.shared, "claims_age", 0)
+    ctx.shared.list_age, ctx.shared.claims_age = seconds if age is None else age, seconds
+    try:
+        yield
+    finally:
+        ctx.shared.list_age, ctx.shared.claims_age = old
+
+
+def _list_age(ctx):
+    """How old a list from GitHub may be now: 0 for a decision, more inside a look."""
+    return getattr(getattr(ctx, "shared", None), "list_age", 0)
+
+
+def _claim_list(ctx, authority):
+    """The one list of claims a look may read from; outside a look every claim is read by itself."""
+    from shared_authority import GitPushRefStore
+
+    seconds, store = getattr(ctx.shared, "claims_age", 0), getattr(authority, "store", None)
+    return store.listed(seconds) if seconds and isinstance(store, GitPushRefStore) else nullcontext()
+
+
 def _read_authoritative_claim(ctx, authority, resource):
     try:
-        return authority.read(resource)
+        with _claim_list(ctx, authority):
+            return authority.read(resource)
     except Exception:
         if not _read_only_observer(ctx):
             authority.interrupt_observations(resource)
@@ -1244,7 +1277,8 @@ def _read_candidate_claim(ctx, kind, number):
         # a persisted observation clock that can later authorize takeover.
         if _read_only_observer(ctx):
             return "unavailable", snapshot, resource
-        observation = authority.observe_staleness(resource)
+        with _claim_list(ctx, authority):
+            observation = authority.observe_staleness(resource)
         if _is_stale(observation):
             if not _can_restore_claim(ctx, snapshot):
                 return ("unrestorable" if kind == "issue" else "unavailable"), snapshot, resource
@@ -1255,14 +1289,15 @@ def _read_candidate_claim(ctx, kind, number):
 
 
 def _open_prs(ctx, *, links=True, files=False):
-    # Shared selection must inspect current heads and links, so it deliberately bypasses the normal list TTL.
+    # Shared selection must inspect current heads and links, so it deliberately bypasses the normal list TTL. Only a first
+    # look for work does not, see _looking().
     return ctx.pc.gh_client().prs(
-        state="open", max_pages=1000, files=files, links=links, fresh_links=links, max_age=0
+        state="open", max_pages=1000, files=files, links=links, fresh_links=links, max_age=_list_age(ctx)
     )
 
 
 def _open_issues(ctx):
-    return ctx.pc.gh_client().issues(state="open", max_pages=1000, max_age=0)
+    return ctx.pc.gh_client().issues(state="open", max_pages=1000, max_age=_list_age(ctx))
 
 
 def _native_dependency_counts(ctx):
@@ -1270,7 +1305,7 @@ def _native_dependency_counts(ctx):
     read = getattr(client, "issue_dependency_counts", None)
     if not callable(read):
         raise SharedStepError("GitHub client cannot read native issue dependency state")
-    counts = read(max_pages=1000, max_age=0)
+    counts = read(max_pages=1000, max_age=_list_age(ctx))
     if not isinstance(counts, dict):
         raise SharedStepError("GitHub returned an invalid native issue dependency map")
     return counts
@@ -1535,7 +1570,15 @@ def _pr_is_candidate(ctx, pr):
 
 
 def remote_resume_candidates(ctx):
-    """Find parked PRs whose latest workflow state exists only in remote checkpoints."""
+    """Find parked PRs whose latest workflow state exists only in remote checkpoints. This only looks: the run that takes one
+    up reads its pull request and claim again (#731)."""
+    if getattr(ctx.shared, "claims_age", 0):  # already in a look, which says how old the lists may be
+        return _parked_candidates(ctx)
+    with _looking(ctx):
+        return _parked_candidates(ctx)
+
+
+def _parked_candidates(ctx):
     from shared_checkpoint import CheckpointConfigurationMismatch
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
@@ -1563,7 +1606,8 @@ def remote_resume_candidates(ctx):
         if ctx.pc.exclusion(number, pr.get("headRefName") or ""):
             continue
         resource = _resource(ctx, "pr", number)
-        snapshot = authority.read(resource)
+        with _claim_list(ctx, authority):
+            snapshot = authority.read(resource)
         if snapshot is None or _claim_lifecycle(snapshot) != "waiting":
             continue
         try:
@@ -1689,6 +1733,7 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     history = pc.build_history()
     rows = _open_issues(ctx) if issue_rows is None else issue_rows
     preliminary = []
+    read_base = functools.cache(lambda: pc.base_head())  # every old failure of this look compares with the same commit (#731)
     for issue in rows:
         n, names = issue.get("number"), _label_names(issue)
         if _REPRO_REQUIRED_LABEL in names and not _has_repro(ctx, issue):
@@ -1705,7 +1750,8 @@ def _eligible_issues(ctx, prs, issue_rows=None):
             continue
         if pc.local_issue_work(n, history, skip_failed=policy.get("skip_previously_blocked_or_failed", True),
                                respect_cooldown=policy.get("respect_build_error_cooldown", True),
-                               issue_updated_at=issue.get("updatedAt")):  # else one `gh issue view` per old failure (#733)
+                               issue_updated_at=issue.get("updatedAt"),  # else one `gh issue view` per old failure (#733)
+                               read_base=read_base):
             continue
         preliminary.append(issue)
 
@@ -1829,7 +1875,7 @@ def _has_repro(ctx, issue):
     if not is_bug and not is_marked:
         return True
     number = issue["number"]
-    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
+    body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=_list_age(ctx),
                                   project=lambda data: {"body": data.get("body")})["body"]
     if _REPRO.search(body or ""):
         return not is_marked or _change_repro_mark(ctx, issue, add=False)
@@ -1943,6 +1989,31 @@ def preview_prs(pc):
 
 
 def _choose(ctx):
+    """Choose this pass's work. A first look uses what any process of this host read within gh_shared_read_seconds: when that
+    holds no work, GitHub is not asked. What it does hold is chosen again on fresh answers (#731)."""
+    import gh_line
+    from shared_authority import GitPushRefStore
+
+    if (ctx.external_entry or "auto") not in ("auto", "resume") or not gh_line.setting("gh_shared_read_seconds"):
+        return _choose_now(ctx)
+
+    def look(age):
+        store = getattr(getattr(ctx.shared, "authority", None), "store", None)
+        if isinstance(store, GitPushRefStore):
+            store.forget_list()  # every look makes one new list of the claims
+        with _looking(ctx, age):
+            return _choose_now(ctx)
+    client, began = ctx.pc.gh_client(), time.time()
+    shares = isinstance(client, Client)
+    if shares:
+        client.oldest = math.inf
+    found = look(None)
+    if found is None or not shares or client.oldest >= began:  # nothing there, or chosen on what GitHub said just now
+        return found
+    return look(0)
+
+
+def _choose_now(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
     ctx.shared.candidate_prs = []
@@ -4225,8 +4296,7 @@ def before_node(ctx, node):
                 owner,
                 event_id,
                 stage=stage,
-                message=f"starting {stage} at {str(head)[:12]}",
-            )
+            )  # the stage's label shows it: a comment for each stage was nearly half of all comments (#742)
         return True
     except Exception as exc:  # noqa: BLE001 -- visibility verification includes authority and GitHub transports
         ctx.why = f"shared owner or stage visibility check failed before {ctx.node}: {str(exc)[:160]}"

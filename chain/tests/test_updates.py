@@ -52,6 +52,7 @@ def prompt_file(name): return Path('/tmp') / name
         "chain/recovery.py": (ROOT / "chain" / "recovery.py").read_text(),
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
         "chain/github.py": (ROOT / "chain" / "github.py").read_text(),  # the board imports it (#353)
+        "chain/gh_line.py": (ROOT / "chain" / "gh_line.py").read_text(),  # github.py needs it (#731)
         "chain/shared_config.py": (ROOT / "chain" / "shared_config.py").read_text(),  # the release probe builds the config folder
         **{f"chain/{name}": (ROOT / "chain" / name).read_text() for name in ("flow.json", "models.json", "commands.json", "profiles.json")},
         **{f"docs/specs/github-coordination/proposed/{name}.json": (ROOT / "docs/specs/github-coordination/proposed" / f"{name}.json").read_text()

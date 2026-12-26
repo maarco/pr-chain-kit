@@ -758,3 +758,74 @@ When a retryable error reaches the per-head retry cap, investigate the stop reas
 state has one row: a recovery proof (the test that reaches the state and the test that shows the chain taking the work up again), an
 exit reason, or a filed gap. A change that adds an end state adds its row in the same change. Every test a row names
 must live in a `test_*.py` file that CI runs.
+
+## GitHub calls wait in one line
+
+Every GitHub call the kit makes waits its turn in one line per account and host (`[tuning]`, #731). A call goes out when
+every limit GitHub documents has room for it. Landing and people go first, then the chain's work, then background reads.
+
+If GitHub still says stop, callers wait until the pause ends and then go on. A refused call is sent again. A caller hears
+of a limit only after `gh_wait_max_seconds`.
+
+`pr-chain status` shows the line: calls running and waiting, the calls of the last hour, how many of them create content, the
+longest wait and the busiest callers.
+
+- **Two computers on one account:** set `gh_host_share` on each so that the sum stays under 1, for example 0.7 on the
+  host that runs the loops and 0.2 on the other. The stock value is safe for two, but a host with four busy loops runs at
+  about two thirds of its speed with it.
+- **Fewer calls:** a pass that looks for work uses lists up to `gh_shared_read_seconds` old. When they hold no work, it asks
+  GitHub nothing. What it finds is decided on fresh lists, so new work is taken up at most that much later.
+- **Status comments:** a run comments on its pull request or issue when it takes it, when a checkpoint is saved, every
+  `github.progress_update_interval_seconds` while it works, and when it ends. The stage that is running is shown by its label
+  only, because GitHub allows 500 new comments an hour for the whole account. A comment is never edited: GitHub cannot refuse
+  an edit when a person changed the comment in the same moment, so an edit could remove their text.
+- **Not covered yet:** hand-typed `gh` commands, your own scripts and scheduled jobs. They do not wait in the line, so
+  leave room for them.
+- **If the line's files cannot be used,** a call fails at once with an error that names the file. It never goes out
+  uncounted. When a call has been sent and only its record cannot be saved, the caller still gets GitHub's answer; the
+  failure is printed, and the call's slot is free again when its longest run time is over.
+
+```toml
+[tuning]
+gh_host_share = 0.7
+gh_wait_max_seconds = 3600
+```
+
+| Setting | Stock | Range | Unit | Meaning |
+|---|---|---|---|---|
+| `gh_host_share` | 0.45 | 0.01 to 1 | part | part of the account's limits this host may use; keep the sum of all hosts under 1 |
+| `gh_limit_concurrent` | 100 | 1 to 10000 | calls | GitHub's limit: calls at once |
+| `gh_limit_rest_points` | 900 | 1 to 100000 | points | GitHub's limit: REST points a minute |
+| `gh_limit_rest_hour` | 5000 | 1 to 1000000 | calls | GitHub's primary REST request limit an hour for this account |
+| `gh_limit_graphql_points` | 2000 | 1 to 100000 | points | GitHub's limit: GraphQL points a minute |
+| `gh_limit_run_seconds` | 90 | 0.1 to 10000 | seconds | GitHub's limit: CPU time a minute, estimated from run time less the start |
+| `gh_limit_graphql_run_seconds` | 60 | 0.1 to 10000 | seconds | GitHub's limit: the part of that for GraphQL |
+| `gh_limit_content_minute` | 80 | 1 to 100000 | calls | GitHub's limit: calls that create content, a minute |
+| `gh_limit_content_hour` | 500 | 1 to 100000 | calls | GitHub's limit: calls that create content, an hour |
+| `gh_limit_graphql_hour` | 5000 | 1 to 1000000 | points | GitHub's limit: GraphQL points an hour; gh shows no counter for them, so the line counts |
+| `gh_minute_seconds` | 60 | 0.5 to 3600 | seconds | length of GitHub's minute window |
+| `gh_hour_seconds` | 3600 | 1 to 86400 | seconds | length of GitHub's hour window |
+| `gh_points_read` | 1 | 0 to 100 | points | cost of a read |
+| `gh_points_write` | 5 | 0 to 100 | points | cost of a write |
+| `gh_points_lookup` | 2 | 0 to 100 | points | extra cost of a gh command that looks things up before it writes |
+| `gh_parallel` | 10 | 1 to 1000 | calls | calls this host runs at once |
+| `gh_write_gap_seconds` | 1 | 0 to 60 | seconds | pause between two writes |
+| `gh_normal_part` | 0.85 | 0.01 to 1 | part | part of the host's share the chain's normal work may fill |
+| `gh_background_part` | 0.6 | 0.01 to 1 | part | part of the host's share background reads may fill |
+| `gh_normal_quota_floor` | 0.03 | 0 to 1 | part | hourly quota kept back from normal work |
+| `gh_background_quota_floor` | 0.1 | 0 to 1 | part | hourly quota kept back from background reads |
+| `gh_expected_seconds` | 0.5 | 0 to 60 | seconds | run time assumed for a call that has not ended |
+| `gh_run_seconds_least` | 0.1 | 0 to 60 | seconds | least run time counted for one call |
+| `gh_run_seconds_most` | 5 | 0.01 to 600 | seconds | most run time counted for one call; a long download uses little CPU |
+| `gh_start_window_seconds` | 600 | 1 to 86400 | seconds | how far back free calls tell how long a call takes before GitHub works on it |
+| `gh_poll_seconds` | 0.25 | 0.01 to 60 | seconds | how often a call in line looks again |
+| `gh_line_stale_seconds` | 30 | 1 to 3600 | seconds | a place in line not renewed for this long is dropped |
+| `gh_lock_seconds` | 60 | 0.01 to 3600 | seconds | longest wait for a file the processes share; then the call fails |
+| `gh_same_read_wait_seconds` | 5 | 0 to 3600 | seconds | how long a read waits for a process that makes the same one; then it gets in line itself |
+| `gh_shared_read_seconds` | 60 | 0 to 3600 | seconds | how old lists and claims may be while a pass looks for work; what it finds is decided on fresh ones |
+| `gh_wait_max_seconds` | 3600 | 0 to 86400 | seconds | longest wait for a turn or for a GitHub block to end |
+| `gh_board_wait_max_seconds` | 20 | 0 to 3600 | seconds | the same for the board, where a person waits |
+| `gh_heartbeat_wait_max_seconds` | 30 | 0 to 3600 | seconds | the same for the note a claim's heartbeat posts; it must not delay the next renewal |
+| `gh_block_min_seconds` | 60 | 0.1 to 3600 | seconds | shortest pause after GitHub says stop |
+| `gh_block_first_seconds` | 60 | 0.1 to 3600 | seconds | first pause when GitHub names no time; it doubles |
+| `gh_block_max_seconds` | 900 | 0.1 to 86400 | seconds | longest such pause |

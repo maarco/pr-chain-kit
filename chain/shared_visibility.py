@@ -23,6 +23,10 @@ from shared_publisher import (
 # comment or batch request.
 LABEL_RETRY_SECONDS = 3600
 
+# What this process knows of GitHub and need not ask again (#731). Keyed by the function that asks.
+_LOGIN: dict = {}  # the account's name
+_DEFINED: set = set()  # labels the repository has
+
 
 def worker_gone(record):
     """The worker has been silent long enough that none of its requests can still reach GitHub."""
@@ -192,10 +196,15 @@ class Visibility:
 
     def _ensure_label(self, event_key, name):
         path = f"repos/{self.record.resource.repository}/labels"
+        known = (self.request, path, name.casefold())
+        if known in _DEFINED:
+            return
+
         def observe(_):
             return _label_definition(self.request, path, name)
 
         if isinstance(observe(None), Confirmed):
+            _DEFINED.add(known)
             return
 
         def create():
@@ -207,6 +216,7 @@ class Visibility:
         key = hashlib.sha256(name.casefold().encode()).hexdigest()
         self.pub.perform(f"{event_key}/define/{key}", "label-definition",
                          {"path": path, "label": name}, create, observe)
+        _DEFINED.add(known)
 
     def _label(self, path, event_key, name, adding, present):
         action = "add" if adding else "remove"
@@ -217,9 +227,7 @@ class Visibility:
 
         def update():
             if adding:
-                labels = self.request("POST", path, {"labels": [name]})
-                if not isinstance(labels, list) or not any(row["name"].casefold() == name.casefold() for row in labels):
-                    raise PendingEffect("GitHub has not confirmed the stage label")
+                _add_label(self.request, path, name)
             else:
                 self.request("DELETE", path + "/" + quote(name, safe=""))
             return True
@@ -229,6 +237,8 @@ class Visibility:
         self.pub.perform(f"{event_key}/{number}/{action}/{label_id}", "stage-label", details, update, observe)
 
     def _comment(self, base, event_key, message):
+        """Post the event as a comment of its own. A comment is never edited: GitHub has no edit that fails when a person
+        changed the comment since the last look, so an edit can remove their text (#742)."""
         path = base + "/comments"
         digest = hashlib.sha256(f"{base}/{event_key}".encode()).hexdigest()
         marker = f"<!-- pr-chain-event:{digest} -->"
@@ -239,7 +249,9 @@ class Visibility:
         if app := self.config.get("publisher_app_slug"):
             details["app_slug"] = app
         else:
-            details["login"] = self.request("GET", "user")["login"]
+            if self.request not in _LOGIN:
+                _LOGIN[self.request] = self.request("GET", "user")["login"]
+            details["login"] = _LOGIN[self.request]
 
         def observe(intent):
             return _observe_comment(self.request, path, marker, intent)
@@ -256,6 +268,26 @@ def _label_definition(request, path, name):
     except github.NotFound:
         return Unknown
     return Confirmed(True) if isinstance(row, dict) and str(row.get("name")).casefold() == name.casefold() else Unknown
+
+
+def _add_label(request, path, name):
+    """Add one label to an issue or pull request. Somebody may have deleted it in the repository since this process last
+    saw it, so a refused change looks for the label, makes a missing one and adds it once more."""
+    def add():
+        labels = request("POST", path, {"labels": [name]})
+        if not isinstance(labels, list) or not any(row["name"].casefold() == name.casefold() for row in labels):
+            raise PendingEffect("GitHub has not confirmed the stage label")
+
+    try:
+        return add()
+    except github.NotCarriedOut:
+        raise
+    except Exception:
+        definitions = path.split("/issues/")[0] + "/labels"
+        if isinstance(_label_definition(request, definitions, name), Confirmed):
+            raise
+        request("POST", definitions, {"name": name, "color": "ededed"})
+    add()
 
 
 def _observe_comment(request, path, marker, intent):
@@ -300,7 +332,7 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request, r
             if current is not None and current.oid == snapshot.oid:
                 # Adding or removing one label twice has the same result as doing it once, unlike posting a comment.
                 if adding:
-                    request("POST", path, {"labels": [details["label"]]})
+                    _add_label(request, path, details["label"])
                 else:
                     request("DELETE", path + "/" + quote(details["label"], safe=""))
                 shown = present() == adding

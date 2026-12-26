@@ -240,14 +240,8 @@ def child_main(mode: str, root: Path, bare: Path, checkout: Path, config_path: P
     import shared_checkpoint
     import shared_steps
 
-    class NoopGuard:
-        def check(self, *_args):
-            return None
-
-        def observe(self, *_args):
-            return None
-
-    github.guard_for = lambda _env=None: NoopGuard()
+    guard_folder = os.path.join(os.environ["HOME"], "gh-limit")  # a fixed account, so no login is looked up
+    github.guard_for = lambda _env=None: github.Guard("fake", guard_folder)
     shared_steps._visibility = lambda *_args, **_kwargs: None
 
     class FakeGitHub:

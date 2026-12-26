@@ -50,7 +50,7 @@ class Publisher:
         if status.started:
             try:
                 value = send()
-            except github.Limited:
+            except (github.Limited, github.NotCarriedOut):
                 if kind == "stage-comment":  # one request, and a refused request was not carried out (#729)
                     self.authority.drop_effect(self.snapshot, operation_id)
                 raise

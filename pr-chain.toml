@@ -209,3 +209,7 @@ human_paths_regex = ""
 # label = "Prepare release"
 # scope = "global"
 # argv = ["./scripts/prepare-release.sh"]
+
+# [tuning]  # the line every GitHub call waits in; docs/OPERATOR.md lists all settings
+# gh_host_share = 0.45  # part of the account's limits this host may use; keep the sum of all hosts under 1
+# gh_wait_max_seconds = 3600  # longest wait for a turn or for a GitHub block to end
