@@ -1449,21 +1449,18 @@ class SharedAuthority:
     ) -> bool:
         if type(max_age_ms) is not int or max_age_ms < 1:
             raise ValueError("timeline effect age limit must be a positive integer")
-        for _ in range(self._max_state_retries):
-            current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
-            pending = current.record.pending_effect
-            if pending is None or pending.get("operation_id") != operation_id:
-                return False
-            if pending.get("kind") != "github-timeline":
-                return False
-            started_at = self._pending_effect_started_at(current, pending)
-            now = self._utc_ms_clock()
-            if started_at is None or now < started_at or now - started_at < max_age_ms:
-                return False
-            record = replace(current.record, pending_effect=None, operation_id=f"{operation_id}:expired")
-            if self._commit_one(current, record):
-                return True
-        raise ClaimConflict("claim changed repeatedly while expiring a timeline effect")
+        current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+        pending = current.record.pending_effect
+        if pending is None or pending.get("operation_id") != operation_id:
+            return False
+        if pending.get("kind") != "github-timeline":
+            return False
+        started_at = self._pending_effect_started_at(current, pending)
+        now = self._utc_ms_clock()
+        if started_at is None or now < started_at:
+            return False
+        # Let recovery resume after the limit but retain the marker and body so a later post can be confirmed.
+        return now - started_at >= max_age_ms
 
     @_serialize_resources("snapshot")
     def retry_pending_timeline_effect(
