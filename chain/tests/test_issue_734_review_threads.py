@@ -995,6 +995,50 @@ def test_late_batch_thread_is_attributed_before_any_member_is_replanned():
     )
 
 
+def test_generic_batch_landing_refusal_rechecks_threads_before_striking_members():
+    base, commit = "b" * 40, "c" * 40
+    batch = {"pr": 900, "base": base, "commit": commit, "branch": "merge-flow/batch-900",
+             "heads": {"1": "1" * 40, "2": "2" * 40}, "opened": "2026-01-01T00:00:00Z"}
+    ready = {1: {"gate_head": "1" * 40}, 2: {"gate_head": "2" * 40}}
+    live = {1: "1" * 40, 2: "2" * 40}
+    view = {"state": "OPEN", "isDraft": False, "headRefOid": commit, "baseRefName": pc.CFG.branch,
+            "statusCheckRollup": []}
+    gate_calls, ended = [], []
+
+    def api(*args):
+        if args[:2] == ("pr", "view"):
+            return view if args[2] == "900" else {"statusCheckRollup": []}
+        raise AssertionError(f"unexpected GitHub call: {args}")
+
+    def shell(*args, **_kwargs):
+        output = f"{base}\n" if "rev-parse" in args else ""
+        return types.SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+    def thread_gate(*_args, **_kwargs):
+        gate_calls.append(True)
+        return None if len(gate_calls) == 1 else (batch, False)
+
+    def close(batch_to_close, *_args):
+        ended.append(batch_to_close["pr"])
+        return batch_to_close
+
+    with patch.object(pc.kit, "check_results", lambda _rollup: {check: "SUCCESS" for check in pc.kit.CHECKS}), \
+            patch.object(pc.merge_flow, "verify", lambda *_args: []), \
+            patch.multiple(
+                pc, DRY=False, gh_json=api, sh=shell, batch_review_thread_gate=thread_gate,
+                land=lambda *_args, **_kwargs: "LAND-FAILED: STOP: BLOCKED", batch_end=close,
+                batch_strikes=lambda *_args, **_kwargs: {"strikes": []}, batch_save=lambda *_args: None,
+                ledger=lambda **_kwargs: None,
+                BATCH_LAND_TRIES=1,
+            ):
+        result = pc.batch_open_step(batch, live, ready, [], [], set(), skip=set(), fix_model="fix")
+
+    assert gate_calls == [True, True] and result == (batch, False) and not ended, (
+        f"generic merge refusal skipped the thread recheck and could strike every member: "
+        f"gate_calls={gate_calls}, result={result!r}, ended={ended}"
+    )
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -1016,3 +1060,4 @@ if __name__ == "__main__":
     test_bot_comment_after_fixer_snapshot_is_not_answered_or_resolved()
     test_batch_gate_keeps_threads_from_other_members_in_the_initial_snapshot()
     test_late_batch_thread_is_attributed_before_any_member_is_replanned()
+    test_generic_batch_landing_refusal_rechecks_threads_before_striking_members()
