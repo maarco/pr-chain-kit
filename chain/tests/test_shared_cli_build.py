@@ -147,7 +147,7 @@ def transport(args):
     if barrier and args[:2] == ["pr", "list"] and state.get("34/comments") and not state["pulls"]:
         gate = Path(barrier)
         gate.with_suffix(".claimed").touch()
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + 300
         while not gate.exists():
             if time.monotonic() > deadline:
                 raise SystemExit("fixture timed out waiting for the second controller")
@@ -160,7 +160,7 @@ def transport(args):
             if saved.returncode == 0 and saved.stdout == "scratch\n":
                 gate = Path(barrier)
                 gate.with_suffix(".checkpoint-accepted").write_text(match[1])
-                deadline = time.monotonic() + 135
+                deadline = time.monotonic() + 360
                 while not gate.with_suffix(".disconnect").exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
     if "-i" in args or "--include" in args:
@@ -238,7 +238,7 @@ class SharedBuildCLI(unittest.TestCase):
             models_path.write_text(json.dumps(models))
 
             result = subprocess.run([str(ROOT / "bin/pr-chain"), "issue", "34"], env=env, cwd=checkout,
-                                    text=True, capture_output=True, timeout=90, check=False)
+                                    text=True, capture_output=True, timeout=180, check=False)
             state = json.loads(database.read_text())
             errors = database.with_suffix(".errors")
             detail = result.stdout + result.stderr + (errors.read_text() if errors.exists() else "")
@@ -253,7 +253,7 @@ class SharedBuildCLI(unittest.TestCase):
                 other_env = dict(env, PR_CHAIN_ENVIRONMENT_ID="second-controller",
                                  PR_CHAIN_STATE_DIR=str(root / "state-two"))
                 other = subprocess.run([str(ROOT / "bin/pr-chain"), "issue", "34"], env=other_env, cwd=checkout,
-                                       text=True, capture_output=True, timeout=90, check=False)
+                                       text=True, capture_output=True, timeout=180, check=False)
                 other_detail = other.stdout + other.stderr
                 self.assertIn("retry cooldown", other_detail)
                 self.assertIn("RESULT: CLAIMED", other_detail)
@@ -366,22 +366,22 @@ class SharedBuildCLI(unittest.TestCase):
             first = subprocess.Popen(command, env={**env, "FIXTURE_BARRIER": str(gate)}, cwd=checkout,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                # CI runs these process-heavy scripts in parallel; allow for a busy runner.
-                deadline = time.monotonic() + 120
+                # These process-heavy fixtures allow for a busy CI runner.
+                deadline = time.monotonic() + 300
                 while not gate.with_suffix(".claimed").exists() and first.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.05)
                 if not gate.with_suffix(".claimed").exists():
                     first.kill()
                     self.fail("first controller never reached the post-claim barrier: " + "".join(first.communicate()))
                 second = subprocess.run(command, check=False, env=other_env, cwd=second_checkout, capture_output=True, text=True,
-                                        timeout=90)
+                                        timeout=180)
                 self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
                 self.assertIn("RESULT: CLAIMED", second.stdout)
                 self.assertNotIn("isolated worker start", second.stdout)
                 self.assertNotIn("[shared_issue_verify] verified", second.stdout)
                 self.assertFalse(json.loads(database.read_text())["pulls"])
                 gate.touch()
-                deadline = time.monotonic() + 120
+                deadline = time.monotonic() + 300
                 checkpoint = None
                 while time.monotonic() < deadline and first.poll() is None:
                     record = json.loads(git("--git-dir", bare, "show", "refs/heads/pr-chain-state/issue-34:record.json"))
@@ -427,7 +427,7 @@ class SharedBuildCLI(unittest.TestCase):
                         cwd=second_checkout,
                         capture_output=True,
                         text=True,
-                        timeout=300,
+                        timeout=600,
                     )
                 except subprocess.TimeoutExpired as exc:
                     output = "\n".join(
@@ -438,7 +438,7 @@ class SharedBuildCLI(unittest.TestCase):
                     error_file = database.with_suffix(".errors")
                     if error_file.exists():
                         output += "\n" + error_file.read_text()
-                    self.fail(f"observer restart timed out after 300 seconds: {output}")
+                    self.fail(f"observer restart timed out after 600 seconds: {output}")
                 attempts.append(continued.stdout + continued.stderr)
                 if "[shared_release_issue] released" in continued.stdout:
                     break
@@ -576,7 +576,7 @@ class SharedBuildCLI(unittest.TestCase):
 
             def select(elapsed):
                 result = subprocess.run(command, check=False, env=observer_env(elapsed), cwd=observer_checkout,
-                                        capture_output=True, text=True, timeout=30)
+                                        capture_output=True, text=True, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(current_claim()["generation"], owner.record.generation)
                 return current_observation()
@@ -587,7 +587,7 @@ class SharedBuildCLI(unittest.TestCase):
             self.assertEqual(select(interval)["observation_token"], initial["observation_token"])
 
             failed = subprocess.run(command, check=False, env={**observer_env(1.5 * interval), "FIXTURE_OFFLINE": "1"},
-                                    cwd=observer_checkout, capture_output=True, text=True, timeout=30)
+                                    cwd=observer_checkout, capture_output=True, text=True, timeout=90)
             self.assertIn("refs/heads/pr-chain-state/environments", failed.stdout + failed.stderr)
             self.assertEqual(transport_log.read_text().splitlines(), ["git-upload-pack fixture/example.git"])
             self.assertEqual(current_claim()["generation"], owner.record.generation)
@@ -604,7 +604,7 @@ class SharedBuildCLI(unittest.TestCase):
             takeover = subprocess.Popen(command, env=observer_env(5 * interval), cwd=observer_checkout,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + 90
                 while time.monotonic() < deadline:
                     replacement = current_claim()
                     if replacement["generation"] != owner.record.generation:

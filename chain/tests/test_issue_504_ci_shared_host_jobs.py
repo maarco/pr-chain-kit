@@ -1,7 +1,7 @@
 """#504: the two self-hosted macOS runners share one machine. With one test file per core on each runner, two
 overlapping runs started twice as many test files as the machine has cores, and tests that wait on a subprocess with
-a fixed limit ran out of time. The Tests step takes half the cores on a self-hosted runner, and the takeover wait in
-the resume integration test leaves room for a slow host."""
+a fixed limit ran out of time. The Tests step takes a quarter of the cores on a self-hosted runner, and the takeover
+wait in the resume integration test leaves room for a slow host."""
 import pathlib
 import re
 import subprocess
@@ -20,7 +20,7 @@ assert 'xargs -P "$(getconf' not in body, "the Tests step must not start one fil
 # Run the step's own job-count lines, so the arithmetic is checked and not only the text.
 count = "\n".join(line.strip() for line in body.splitlines() if re.match(r"\s*(jobs=|if \[ \"\$SELF_HOSTED\")", line))
 assert count.count("\n") == 1, f"expected the two job-count lines, found: {count!r}"
-for self_hosted, cores, expected in (("true", 12, 6), ("false", 12, 12), ("true", 1, 1), ("true", 3, 2)):
+for self_hosted, cores, expected in (("true", 12, 3), ("false", 12, 12), ("true", 1, 1), ("true", 3, 1)):
     script = f'getconf() {{ echo {cores}; }}\n{count}\necho "$jobs"'
     out = subprocess.run(["sh", "-c", script], env={"SELF_HOSTED": self_hosted, "PATH": "/usr/bin:/bin"},
                          capture_output=True, text=True, check=True).stdout.strip()
