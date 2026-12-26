@@ -249,7 +249,7 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         shared_steps._approved_landing = landing
         assert did == [], did
         prs[HOLDER]["state"] = "CLOSED"  # there is a free place
-        pc.set_state(APPROVED, status="READY", gate_kind=None, gate_at=None)  # it passed everything; only its last save is missing
+        pc.set_state(APPROVED, status="READY", head=heads[f"{APPROVED} first"], gate_kind=None, gate_at=None)  # the last save is lost
         command("auto", "--no-post")
         assert not [row for row in did if row[1] == APPROVED], f"a job that may not merge leaves it alone: {did}"
         did.clear()

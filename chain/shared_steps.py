@@ -1479,17 +1479,17 @@ def _park_released(ctx, number, snapshot):
 
 
 def _checks_finished_here(ctx, pr):
-    """Whether this host's resume pass saw every check of this exact head finish and left the review to a free thread (#772)."""
+    """Whether a free thread may go on with this exact head: every check finished before the review (#772), or it passed
+    everything and only its last save was lost, which leaves READY (#918)."""
     try:
         state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    return (
-        isinstance(state, dict)
-        and (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review")
-        and bool(pr.get("headRefOid"))
-        and state.get("ci_settled") == pr["headRefOid"]
-    )
+    if not isinstance(state, dict) or not pr.get("headRefOid"):
+        return False
+    if state.get("status") == "READY":
+        return getattr(getattr(ctx, "a", None), "land", True) and state.get("head") == pr["headRefOid"]
+    return (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review") and state.get("ci_settled") == pr["headRefOid"]
 
 
 def _has_approval_label(ctx, pr):
