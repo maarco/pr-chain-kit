@@ -402,6 +402,7 @@ class SharedWakeResumeTest(unittest.TestCase):
         route = self.select_waiting_human_gate(NEW_HEAD)
 
         self.assertEqual(route, "pr")
+        self.pc.fetch, self.pc.main_only_move = lambda info: None, lambda old, new: False
         self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), "new_pr")
         self.assertEqual(self.ctx.head, NEW_HEAD)
         self.assertEqual(self.ctx.counts, {})  # new code gets its own rounds (#804)
