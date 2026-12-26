@@ -262,6 +262,7 @@ def _safe_saved_state(ctx):
         return {}
     keep = (
         "status",
+        "limit_model",
         "head",
         "gate_head",
         "reviewer",
