@@ -2252,7 +2252,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             try:
                 controller_wait_timeout = (
                     None if AGENT_TIMEOUT is None
-                    else AGENT_TIMEOUT + (25 if runner_type == "container" else 0)
+                    else AGENT_TIMEOUT + (config.tune("worker_stop_timeout_seconds") if runner_type == "container" else 0)
                 )
                 proc.wait(timeout=controller_wait_timeout)
                 rc = proc.returncode

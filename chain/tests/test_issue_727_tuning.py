@@ -113,13 +113,38 @@ def scan(source):
     def hit(node, what, value):
         found.append((node.lineno, f"{what}={ast.unparse(value)}"))
 
-    def addends(node):
+    def fallback_parts(node, *, include_zero=False, inside=False):
+        if inside and _number(node, include_zero=include_zero):
+            yield node
+            return
+        if isinstance(node, ast.BoolOp):
+            children, inside = node.values, True
+        elif isinstance(node, ast.IfExp):
+            children, inside = (node.test, node.body, node.orelse), True
+        else:
+            children = ast.iter_child_nodes(node)
+        for child in children:
+            yield from fallback_parts(child, include_zero=include_zero, inside=inside)
+
+    def addends(node, *, include_zero=False):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            for operand in (node.left, node.right):
+                if _number(operand, include_zero=include_zero):
+                    yield operand
+                else:
+                    yield from addends(operand, include_zero=include_zero)
+        else:
+            yield from fallback_parts(node, include_zero=include_zero)
+
+    def deadline_addends(node):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             for operand in (node.left, node.right):
                 if _number(operand):
                     yield operand
                 else:
-                    yield from addends(operand)
+                    yield from deadline_addends(operand)
+        else:
+            yield from fallback_parts(node)
 
     def uses_clock(node):
         return any(
@@ -133,54 +158,76 @@ def scan(source):
 
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and uses_clock(node):
-            for addend in addends(node):
+            for addend in deadline_addends(node):
                 hit(node, "deadline addend", addend)
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
             for kw in node.keywords:
-                if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument")) \
-                        and _number(kw.value, include_zero=True):
-                    hit(node, kw.arg, kw.value)
-            if fn in CALLS and node.args and _number(node.args[0]):
-                hit(node, fn, node.args[0])
-            if fn == "range" and node.args and _number(node.args[-1], include_zero=True) \
-                    and ast.unparse(node.args[-1]) not in ("1", "2"):
-                hit(node, "range", node.args[-1])
+                if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument")):
+                    if _number(kw.value, include_zero=True):
+                        hit(node, kw.arg, kw.value)
+                    else:
+                        for value in fallback_parts(kw.value, include_zero=True):
+                            hit(node, kw.arg, value)
+            if fn in CALLS and node.args:
+                if _number(node.args[0]):
+                    hit(node, fn, node.args[0])
+                elif isinstance(node.args[0], (ast.BoolOp, ast.IfExp)):
+                    for value in fallback_parts(node.args[0]):
+                        hit(node, fn, value)
+            if fn == "range" and node.args:
+                values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
+                          else fallback_parts(node.args[-1], include_zero=True))
+                for value in values:
+                    if ast.unparse(value) not in ("1", "2"):
+                        hit(node, "range", value)
             if fn in ("min", "max"):
                 for arg in node.args:
-                    if _number(arg) and ast.unparse(arg) not in ("1", "2", "3"):
-                        hit(node, fn, arg)
+                    values = [arg] if _number(arg) else fallback_parts(arg)
+                    for value in values:
+                        if ast.unparse(value) not in ("1", "2", "3"):
+                            hit(node, fn, value)
         elif isinstance(node, ast.Compare):
             if re.search(r"time|age|elapsed|since|tries|attempt|retr|count|deadline|monotonic|streak|rounds", ast.unparse(node), re.IGNORECASE):
                 for side in [node.left, *node.comparators]:
-                    if _number(side) and ast.unparse(side) not in ("1", "2"):
-                        hit(node, "compare", side)
+                    values = [side] if _number(side) else fallback_parts(side)
+                    for value in values:
+                        if ast.unparse(value) not in ("1", "2"):
+                            hit(node, "compare", value)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 name = getattr(target, "id", getattr(target, "attr", ""))
                 if NAME.search(name):
                     if _number(node.value, include_zero=True):
                         hit(node, name, node.value)
-                    for addend in addends(node.value):
+                    for addend in addends(node.value, include_zero=True):
                         hit(node, f"{name} addend", addend)
         elif isinstance(node, ast.AugAssign):
             name = getattr(node.target, "id", getattr(node.target, "attr", ""))
-            if NAME.search(name) and _number(node.value, include_zero=True):
-                hit(node, name, node.value)
+            if NAME.search(name):
+                if _number(node.value, include_zero=True):
+                    hit(node, name, node.value)
+                else:
+                    for value in fallback_parts(node.value, include_zero=True):
+                        hit(node, f"{name} addend", value)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             positional = a.posonlyargs + a.args
             pairs = list(zip(positional[len(positional) - len(a.defaults):], a.defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
             for arg, default in pairs:
-                if default is not None and _number(default, include_zero=True) and NAME.search(arg.arg):
-                    hit(node, f"{node.name}({arg.arg})", default)
+                if default is not None and NAME.search(arg.arg):
+                    if _number(default, include_zero=True):
+                        hit(node, f"{node.name}({arg.arg})", default)
+                    else:
+                        for value in fallback_parts(default, include_zero=True):
+                            hit(node, f"{node.name}({arg.arg})", value)
             if NAME.search(node.name):
                 for child in ast.walk(node):
                     if isinstance(child, ast.Return) and child.value is not None:
                         if _number(child.value, include_zero=True):
                             hit(child, f"{node.name} return", child.value)
                         else:
-                            for addend in addends(child.value):
+                            for addend in addends(child.value, include_zero=True):
                                 hit(child, f"{node.name} addend", addend)
     return found
 
@@ -286,6 +333,43 @@ fixed("bin/pr-chain-board", TICK, "sleep=5")
 fixed("bin/pr-chain-board", FORMAT, "compare=120", "min=23", "range=24")
 fixed("bin/pr-chain-board", STOP, "timeout=3")
 fixed("bin/pr-chain-board", THREADS, "min=8")
+fixed("chain/chain_engine.py", SENTINEL, "limit_of addend=-1", "limits addend=-1")
+fixed("chain/config.py", "workflow timeout sentinel, update-setting defaults, and seconds-per-hour conversion",
+      "agent_timeout addend=-1", "agent_timeout addend=60", "raw_interval addend=6", "raw_minutes addend=20",
+      "updates_drain_resume_minutes addend=1440", "updates_drain_resume_minutes addend=20")
+fixed("chain/github.py", "HTTP status codes and an event counter", "_limit_answer addend=(403, 429)", "strikes addend=1")
+fixed("chain/shared_capacity.py", SENTINEL, "max_focus addend=-1", "max_open_prs addend=-1")
+fixed("chain/shared_steps.py", STORED, "max_hours addend=8", "delay_seconds=10")
+fixed("chain/shared_steps.py", "lifecycle claim IDs use milliseconds", "stage addend=1000")
+fixed("chain/shared_worker.py", POLL, "deadline addend=0.1")
+fixed("bin/pr-chain", SENTINEL, "AGENT_TIMEOUT addend=-1", "agent_tokens addend=-1")
+fixed("bin/pr-chain", "the Python suite gets three check-timeout allowances; other checks get one",
+      "fold_timeout addend=3", "fold_timeout addend=1")
+fixed("bin/pr-chain", STORED, "max_issues addend=5")
+fixed("bin/pr-chain", "priority labels use their final digit and 9 means no priority", "min=-1", "min=[9]")
+fixed("bin/pr-chain", "a large finite loop bound represents the configured no-limit drift sentinel", "range=10 ** 9")
+fixed("bin/pr-chain", "a thread pool needs one worker when the candidate list is empty", "max_workers=1")
+fixed("bin/pr-chain-board", "Codex usage reads capture group one", "codex_usage addend=1")
+fixed("bin/pr-chain-board", "the result summary previews at most 80 characters", "first addend=80")
+fixed("bin/pr-chain-board", "closed pull requests keep the newest 100 rows to bound detail reads (#353)",
+      "max_pages=1", "limit=100")
+fixed("bin/pr-chain-board", "cache age cannot be negative", "merges_age=0")
+fixed("bin/pr-chain-board", "fallback for the existing [updates] interval setting", "interval addend=6 * 3600")
+fixed("bin/pr-chain-loop", "the configured backoff doubles until its maximum", "backoff_secs addend=2")
+fixed("bin/pr-chain-loop", "range endpoint includes the configured number of resume slots", "RESUME_SLOTS addend=1")
+fixed("chain/chain_steps.py", "the redesign attempt counter starts at zero before it increments", "tries addend=0")
+fixed("chain/config.py", "zero is valid for the existing update drain setting", "updates_drain_resume_minutes addend=0")
+fixed("chain/github.py", "a rate-limit strike counter starts at zero", "strikes addend=0")
+fixed("chain/report.py", "an elapsed-seconds accumulator starts at zero", "secs addend=0")
+fixed("chain/shared_config.py", "zero is a valid existing update interval", "valid_interval addend=0")
+fixed("chain/shared_steps.py", "zero means the workflow opens no issues, or initializes a retry counter",
+      "max_issues addend=0", "retry_cap_hit addend=0")
+fixed("bin/pr-chain", "zero initializes a call budget, wait, or remaining retry count",
+      "CAPS addend=0", "caps addend=0", "review_wait addend=0", "retries_left addend=0", "max_issues addend=0")
+fixed("bin/pr-chain", "local workers receive no container grace period", "controller_wait_timeout addend=0")
+fixed("bin/pr-chain-board", "zero initializes a retry or stale-count value; the first line is indexed at zero and capped at 80 characters",
+      "retry_capped addend=0", "first addend=0", "first addend=80", "stale_counts addend=0")
+fixed("bin/pr-chain-loop", "zero is the initial retry backoff and waited-time value", "backoff_secs addend=0", "waited addend=0")
 
 
 class EveryNumberIsASetting(unittest.TestCase):
