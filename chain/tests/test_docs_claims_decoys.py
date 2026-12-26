@@ -152,6 +152,25 @@ def test_trailing_negated_ci_claim_is_rejected():
     )
 
 
+def test_claim_conflicts_outside_canonical_sections_are_rejected():
+    def edit(root):
+        readme_path = root / "README.md"
+        readme_path.write_text(
+            readme_path.read_text()
+            + "\n## Maintainer note\n"
+            + "The shipped model configuration does not use `codex-luna-max`.\n"
+            + "Linux requires `require_sandbox = false` even with `bwrap`.\n"
+            + "The CI job does not run `starter-pack/tests`.\n"
+            + "Do not use `pr-chain scout`.\n"
+        )
+
+    result = _gate_after_source_edit(edit)
+    assert (result.returncode != 0
+            and "README repeats validated claim topics outside checked sections" in result.stdout), (
+        "docs gate accepted contradictory claims outside the canonical sections:\n" + result.stdout
+    )
+
+
 def test_negated_issue_command_claim_is_rejected():
     _negated_readme_claim_is_rejected(
         "Use `pr-chain issue <n>`",
@@ -169,4 +188,5 @@ if __name__ == "__main__":
     test_negated_model_claim_is_rejected()
     test_negated_ci_test_claim_is_rejected()
     test_trailing_negated_ci_claim_is_rejected()
+    test_claim_conflicts_outside_canonical_sections_are_rejected()
     test_negated_issue_command_claim_is_rejected()
