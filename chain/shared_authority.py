@@ -609,8 +609,8 @@ class GitPushRefStore:
         requested target installed is success.  If no target changed and the
         expected values remain, the same push is sent again: it names the exact
         old and new values, so a first one that lands late only makes the second
-        one find its goal reached (#913).  A refusal by the remote (permissions,
-        branch policy) or a second timeout is surfaced as an error at once.
+        one find its goal reached (#913).  A ref that git marks as refused (branch
+        policy, a hook) or a second timeout is surfaced as an error at once.
         """
         if not updates:
             raise ValueError("a ref transaction must contain at least one update")
