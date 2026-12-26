@@ -190,6 +190,8 @@ def scan(source):
                 hit(node, "deadline addend", addend)
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            text_join = (fn == "join" and isinstance(node.func, ast.Attribute)
+                         and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))
             for kw in node.keywords:
                 if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument")):
                     if _number(kw.value, include_zero=True):
@@ -203,8 +205,7 @@ def scan(source):
             if fn in CALLS and node.args:
                 if _number(node.args[0]):
                     hit(node, fn, node.args[0])
-                elif (fn != "join" or isinstance(node.args[0], (ast.BoolOp, ast.IfExp))
-                      or wrapped_number(node.args[0])):
+                elif not text_join:
                     for value in number_parts(node.args[0]):
                         hit(node, fn, value)
             if fn == "range" and node.args:
