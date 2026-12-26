@@ -507,7 +507,10 @@ for pattern in (
         r"(?m)^\| `\[agent\] require_sandbox` \|.*\|\n?",
 ):
     unvalidated_readme = re.sub(pattern, "", unvalidated_readme, count=1)
+unvalidated_readme = unvalidated_readme.replace("Claude Code", "").replace("Codex CLI", "")
 claim_topics = {
+    "Codex",
+    "Claude",
     "sandbox-exec",
     "bwrap",
     "require_sandbox",
