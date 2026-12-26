@@ -705,6 +705,70 @@ with authority.serialize_resources((resource,)):
             current = self.hosts[0].read(member.record.resource)
             self.assertIn("batch-timeline", current.record.effect_results)
 
+    def test_legacy_batch_timeline_without_body_retries_after_a_day(self):
+        import hashlib
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        import shared_timeline
+        from shared_publisher import Unknown, reconcile_pending_command
+
+        authority = self.hosts[0]
+        members = [self.claim(807), self.claim(808)]
+        operation_id, body = "legacy-batch", "legacy batch audit"
+        digest = hashlib.sha256(json.dumps(
+            [self.slug, "pr", "comment", 807, operation_id, body]
+        ).encode()).hexdigest()
+        details = {
+            "repository": self.slug,
+            "action": "comment",
+            "number": 807,
+            "marker": f"<!-- pr-chain-publication:{digest} -->",
+            "login": "controller",
+        }
+        BatchPublisher(authority, members).authority.begin_effect(
+            None, operation_id, "github-timeline", details
+        )
+        for member in members:
+            current = authority.read(member.record.resource)
+            legacy = {
+                key: value
+                for key, value in current.record.pending_effect.items()
+                if key != "started_at_utc_ms"
+            }
+            self.assertTrue(authority._commit_one(
+                current, replace(current.record, pending_effect=legacy)
+            ))
+
+        snapshots = [authority.read(member.record.resource) for member in members]
+        now = [max(authority.store.commit_time_utc_ms(snapshot.oid) for snapshot in snapshots)
+               + 24 * 60 * 60 * 1000]
+        for host in self.hosts:
+            host._utc_ms_clock = lambda now=now: now[0]
+        argv = ["gh", "pr", "comment", "807", "-R", self.slug, "--body", body]
+        url = f"https://github.com/{self.slug}/pull/807#issuecomment-1807"
+        sends = []
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            sends.append(args)
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with patch.object(shared_timeline, "observe", return_value=Unknown):
+            self.assertTrue(reconcile_pending_command(authority, snapshots[0]))
+        receipt = shared_timeline.publish(
+            BatchPublisher(authority, snapshots), argv, send, repo=self.slug,
+            operation_id=operation_id, read=read,
+        )
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 1)
+        for member in members:
+            current = authority.read(member.record.resource)
+            self.assertIn(operation_id, current.record.effect_results)
+
     def test_single_claim_cannot_retry_expired_batch_timeline_effect(self):
         import shared_timeline
         from shared_publisher import PendingEffect as PublisherPendingEffect
