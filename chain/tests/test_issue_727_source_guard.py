@@ -27,6 +27,10 @@ class SourceGuard(unittest.TestCase):
         self.assertIn((2, "timeout=30"), found)
         self.assertIn((4, "deadline addend=120"), found)
 
+    def test_nested_zero_cap_fallback_is_reported(self):
+        source = "TRANSIENT_CAP = configured_cap or 0\n"
+        self.assertIn((1, "TRANSIENT_CAP addend=0"), scan(source))
+
 
 if __name__ == "__main__":
     unittest.main()
