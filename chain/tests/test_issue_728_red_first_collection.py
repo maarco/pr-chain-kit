@@ -3,6 +3,8 @@
 import ast
 from pathlib import Path
 
+import pytest
+
 
 def test_place_log_concurrency_suite_has_no_eager_logger_import():
     path = Path(__file__).with_name("test_issue_728_place_log_concurrency.py")
@@ -14,3 +16,7 @@ def test_place_log_concurrency_suite_has_no_eager_logger_import():
         elif isinstance(node, ast.ImportFrom) and node.module == "place_log":
             imports.append(node.lineno)
     assert not imports, f"place_log imported at module scope on line(s) {imports}"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import place_log  # noqa: E402
 
@@ -28,3 +30,7 @@ def test_giveback_recovers_known_count_after_state_write_failure(tmp_path):
     lines = (tmp_path / "places.log").read_text().splitlines()
     assert len(lines) == 2, lines
     assert "places 0 of 2" in lines[-1], lines[-1]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
