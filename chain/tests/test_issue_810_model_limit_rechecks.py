@@ -303,6 +303,17 @@ def test_status_shows_pause_start_and_next_check():
     assert f"next check {pc.limit_clock(clock[0] + 600)}" in line, line
 
 
+def test_unreadable_model_limit_state_blocks_agent_start(monkeypatch, tmp_path):
+    path = tmp_path / "model-limits.json"
+    path.write_text("{corrupt")
+    monkeypatch.setattr(pc, "MODEL_LIMITS", path)
+    failure[0] = ""
+    agent_calls.clear()
+    with pytest.raises(pc.ModelLimit):
+        start()
+    assert not agent_calls, "an unreadable pause file must not let a stage start"
+
+
 def test_board_state_exposes_active_model_limit(monkeypatch):
     write_pause(clock[0] - 600, clock[0] + 600)
     work = TMP / "board-work"
