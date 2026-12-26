@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import config
+import issue_branches
 from github import Limited
 
 
@@ -3297,20 +3298,28 @@ def shared_reconcile(ctx, args):
             for name in re.findall(r"[0-9a-f]+\s+refs/heads/([^\s]+)", head)
             if not _reserved_branch(name)
         ]
+        status_reader = getattr(ctx.pc, "issue_branch_statuses", None)
+        status = status_reader([issue]).get(owner.number) if callable(status_reader) else None
+        if status and status.get("merged"):
+            ctx.why = status.get("reason") or (
+                f"issue #{owner.number} has a merged issue branch; leaving it out of the build queue"
+            )
+            return "unknown"
         bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
         bound_branch = bound_ref.removeprefix("refs/heads/") if bound_ref else None
         branch = bound_branch if bound_branch in branches else next(
             (
-                name
-                for name in branches
-                if re.search(rf"(?:^|/)issue-{owner.number}(?:-|$)", name)
+                row["branch"]
+                for row in issue_branches.remote_issue_branches(head, {owner.number: "OPEN"})
+                if row["branch"] in branches
             ),
             None,
         )
         if branch:
             if branch != bound_branch:
-                status_reader = getattr(ctx.pc, "issue_branch_statuses", None)
-                status = status_reader([issue]).get(owner.number) if callable(status_reader) else None
+                if status and status.get("held"):
+                    ctx.why = status.get("reason") or f"issue #{owner.number} still has a held issue branch"
+                    return "unknown"
                 branch_status = next(
                     (row for row in (status or {}).get("branches", []) if row.get("branch") == branch), None
                 )
