@@ -923,6 +923,78 @@ def test_batch_gate_keeps_threads_from_other_members_in_the_initial_snapshot():
     assert not skip and not chains, f"members were replanned after their existing bot threads were handled: {skip}, {chains}"
 
 
+def test_late_batch_thread_is_attributed_before_any_member_is_replanned():
+    work = SCRATCH / "late-batch-member-work"
+    threads = [
+        {"id": f"PRRT_late_member_{member}", "isResolved": False, "path": f"f{member}.py", "line": 1,
+         "originalLine": 1, "comments": {"nodes": [{"id": f"bot_{member}", "body": "Please explain.",
+         "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+        for member in (1, 2)
+    ]
+    late = {"id": "PRRT_late_member_3", "isResolved": False, "path": "f2.py", "line": 2,
+            "originalLine": 2, "comments": {"nodes": [{"id": "bot_3", "body": "One more question.",
+            "author": {"login": "scanner[bot]", "__typename": "Bot"}}]}}
+    replies, resolved, closed = [], [], []
+    known_reply_ids = {}
+    added = False
+
+    def fix(pr, tag, *_args, **_kwargs):
+        nonlocal added
+        report = work / "prs" / str(pr) / f"r{tag}-fix" / "fix-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(
+            "Review thread reply 1: Already addressed.\n"
+            "Review thread reply 2: Already addressed.\nFIXED\n"
+        )
+        if pr == 1 and not added:
+            threads.append(copy.deepcopy(late))
+            added = True
+        return None, "fixer made no commit"
+
+    def reply(pr, thread_id, body):
+        reply_id = f"reply_{thread_id}"
+        replies.append(thread_id)
+        next(thread for thread in threads if thread["id"] == thread_id)["comments"]["nodes"].append({
+            "id": reply_id, "body": body, "viewerDidAuthor": True,
+            "author": {"login": "maintainer", "__typename": "User"},
+        })
+        return reply_id
+
+    def remember(thread_id, reply_id):
+        known_reply_ids.setdefault(thread_id, set()).add(reply_id)
+
+    def resolve(_pr, thread_id, **_kwargs):
+        resolved.append(thread_id)
+        next(thread for thread in threads if thread["id"] == thread_id)["isResolved"] = True
+        return True
+
+    batch = {"pr": 900, "base": "b" * 40, "commit": "c" * 40,
+             "heads": {"1": "1" * 40, "2": "2" * 40}}
+    ready = {1: {"gate_head": "1" * 40}, 2: {"gate_head": "2" * 40}}
+    live = {1: "1" * 40, 2: "2" * 40}
+    rows, chains, skip = [], [], set()
+
+    with patch.multiple(
+        pc, DRY=False, WORK=work, conversation_resolution_required=lambda _branch: True,
+        review_threads=lambda _pr: copy.deepcopy([thread for thread in threads if not thread["isResolved"]]),
+        batch_review_thread_member=lambda _batch, thread: 1 if thread["id"].endswith("_1") else 2,
+        pr_info=lambda pr: {"number": pr, "state": "OPEN", "isCrossRepository": False, "baseRefName": "main"},
+        branch_head=lambda info: "1" * 40 if info["number"] == 1 else "2" * 40,
+        review_thread_reply_ids=lambda thread_id: known_reply_ids.get(thread_id, set()),
+        remember_review_thread_reply=remember, fix=fix, reply_review_thread=reply, resolve_review_thread=resolve,
+        batch_end=lambda batch, _reason, _rows, _red=None: closed.append(batch["pr"]) or dict(batch, pr=None),
+    ):
+        result = pc.batch_review_thread_gate(
+            batch, {"baseRefName": "main"}, live, ready, rows, chains, skip, "fix"
+        )
+
+    expected = {thread["id"] for thread in (threads[0], threads[1], late)}
+    assert result is None and set(resolved) == expected and not closed and not skip and not chains, (
+        f"the late member-2 thread caused unrelated member replanning: result={result!r}, "
+        f"replies={replies}, resolved={resolved}, closed={closed}, skip={skip}, chains={chains}"
+    )
+
+
 if __name__ == "__main__":
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
@@ -943,3 +1015,4 @@ if __name__ == "__main__":
     test_human_comment_with_chain_marker_stays_open()
     test_bot_comment_after_fixer_snapshot_is_not_answered_or_resolved()
     test_batch_gate_keeps_threads_from_other_members_in_the_initial_snapshot()
+    test_late_batch_thread_is_attributed_before_any_member_is_replanned()
