@@ -3263,16 +3263,16 @@ def shared_pr_reconcile(ctx, args):
     return shared_reconcile(ctx, args)
 
 
-def _saved_issue_reason(ctx, number, status):
-    """Why `build_issue` stopped, as it saved it. finish() writes ctx.why over that reason, and a retry reads it."""
+def _saved_issue_state(ctx, number, status):
+    """The matching issue state saved by `build_issue`; finish() stores its reason and retry time there."""
     work = getattr(ctx.pc, "WORK", None)
     if work is None:
-        return ""
+        return {}
     try:
         state = json.loads((Path(work) / "issues" / str(number) / "STATE.json").read_text())
     except (OSError, ValueError):
-        return ""
-    return str(state.get("why") or "") if state.get("status") == status else ""
+        return {}
+    return state if isinstance(state, dict) and state.get("status") == status else {}
 
 
 def shared_build(ctx, args):
@@ -3298,8 +3298,15 @@ def shared_build(ctx, args):
         ctx.why = "issue resolved during pre-build review"
         return "closed"
     if result == "BUILD-ERROR":
-        ctx.shared.build_error_retry_at = int(time.time()) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
-        ctx.why = (_saved_issue_reason(ctx, owner.number, result)
+        saved = _saved_issue_state(ctx, owner.number, result)
+        now = time.time()
+        saved_retry_at = saved.get("retry_at")
+        ctx.shared.build_error_retry_at = (
+            int(saved_retry_at + 0.999)
+            if type(saved_retry_at) in (int, float) and math.isfinite(saved_retry_at) and saved_retry_at > 0
+            else int(now) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
+        )
+        ctx.why = (str(saved.get("why") or "")
                    or "issue review or builder could not start; retry after the cooldown")
         return "build_error"
     if isinstance(result, dict) and type(result.get("wait_pr")) is int:
@@ -3327,7 +3334,8 @@ def shared_build(ctx, args):
         }
         ctx.shared.pr_number = number
         return "pr_opened"
-    ctx.why = _saved_issue_reason(ctx, owner.number, result) or str(result or "issue builder did not open a PR")
+    saved = _saved_issue_state(ctx, owner.number, result)
+    ctx.why = str(saved.get("why") or "") or str(result or "issue builder did not open a PR")
     return "failed"
 
 
