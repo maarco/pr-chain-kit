@@ -705,6 +705,44 @@ with authority.serialize_resources((resource,)):
             current = self.hosts[0].read(member.record.resource)
             self.assertIn("batch-timeline", current.record.effect_results)
 
+    def test_single_claim_cannot_retry_expired_batch_timeline_effect(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect, Publisher
+
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(803), self.claim(804)]
+        batch = BatchPublisher(self.hosts[0], members)
+        argv = ["gh", "pr", "comment", "803", "-R", self.slug, "--body", "batch audit"]
+        sends = []
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            sends.append(args)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            return subprocess.CompletedProcess(
+                args, 0, f"https://github.com/{self.slug}/pull/803#issuecomment-1803\n", ""
+            )
+
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(batch, argv, send, repo=self.slug,
+                                    operation_id="single-batch-timeline", read=read)
+        now[0] += 24 * 60 * 60 * 1000
+        current = self.hosts[1].read(members[0].record.resource)
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(Publisher(self.hosts[1], current), argv, send, repo=self.slug,
+                                    operation_id="single-batch-timeline", read=read)
+
+        self.assertEqual(len(sends), 1)
+        for member in members:
+            current = self.hosts[1].read(member.record.resource)
+            self.assertIsNotNone(current.record.pending_effect)
+            self.assertNotIn("single-batch-timeline", current.record.effect_results)
+
     def test_expired_batch_timeline_keeps_all_members_pending_until_late_receipt(self):
         from unittest.mock import patch
 
