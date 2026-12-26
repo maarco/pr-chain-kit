@@ -32,6 +32,19 @@ class SourceGuard(unittest.TestCase):
         source = "TRANSIENT_CAP = configured_cap or 0\n"
         self.assertIn((1, "TRANSIENT_CAP addend=0"), scan(source))
 
+    def test_literals_inside_wrappers_are_reported_in_tuning_contexts(self):
+        source = (
+            "time.sleep(float(30))\n"
+            "run(timeout=int(45))\n"
+            "deadline = time.monotonic() + float(120)\n"
+            "TRANSIENT_CAP = int(5)\n"
+        )
+        found = set(scan(source))
+        self.assertIn((1, "sleep=30"), found)
+        self.assertIn((2, "timeout=45"), found)
+        self.assertIn((3, "deadline addend=120"), found)
+        self.assertIn((4, "TRANSIENT_CAP addend=5"), found)
+
     def test_container_controller_grace_uses_worker_stop_setting(self):
         tree = ast.parse((ROOT / "bin" / "pr-chain").read_text(encoding="utf-8"))
         assignment = next(node for node in ast.walk(tree)
