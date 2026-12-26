@@ -53,6 +53,7 @@ assert calls == ["primary", "backup"], calls
 assert result["rc"] == 0 and result["provider"] == "backup", result
 
 calls.clear()
+pc.MODEL_LIMITS.write_text("{}")
 
 
 def ordinary_failure(role, model, brief, cwd, outdir, pr, _home):
@@ -68,6 +69,7 @@ assert calls == ["primary"], calls
 assert result["rc"] == 1
 
 calls.clear()
+pc.MODEL_LIMITS.write_text("{}")
 
 
 def http_429(role, model, brief, cwd, outdir, pr, _home):
@@ -85,6 +87,7 @@ assert result["rc"] == 0 and result["provider"] == "backup", result
 
 # A fallback with an active pause must not start when the primary quota opens the fallback path.
 next_check = pc.limit_now() + 600
+pc.MODEL_LIMITS.write_text("{}")
 pc.MODEL_LIMITS.write_text(json.dumps({"backup": {"since": next_check - 600, "next_check": next_check}}))
 calls.clear()
 
@@ -105,4 +108,28 @@ except pc.ModelLimit:
 else:
     raise AssertionError("paused fallback command must not start")
 assert calls == ["primary"], calls
+
+# A successful fallback must not make later stages retry the quota-limited primary command.
+pc.MODEL_LIMITS.write_text("{}")
+calls.clear()
+
+
+def quota_then_fallback(role, model, brief, cwd, outdir, pr, _home):
+    selected = getattr(model, "name", "")
+    calls.append(selected)
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "err.txt").write_text("You've hit your usage limit.\n" if selected == "primary" else "")
+    return {"rc": 1 if selected == "primary" else 0}
+
+
+pc._run_agent = quota_then_fallback
+result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-first", 21)
+assert result["rc"] == 0, result
+try:
+    pc.run_agent("fix", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-next", 21)
+except pc.ModelLimit:
+    pass
+else:
+    raise AssertionError("a quota-limited command must not start in a later stage")
+assert calls == ["primary", "backup"], calls
 print("PASS")
