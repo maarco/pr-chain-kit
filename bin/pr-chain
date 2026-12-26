@@ -1027,7 +1027,7 @@ def resolve_review_thread(pr, thread_id, *, resolved=True, expected_snapshot_ids
     return True
 
 
-def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required=None):
+def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required=None, known_thread_ids=None):
     """Send required unresolved threads to the fixer; resolve bot-only threads and leave people-authored threads open."""
     if DRY:
         return {"state": "clear"}
@@ -1121,6 +1121,7 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
         return {"state": "blocked", "details": f"fixer did not clear {review_thread_description(source_pr, threads[0], pr if source_pr != pr else None)}"}
 
     original_ids = {thread.get("id") for thread in threads}
+    original_ids.update(known_thread_ids or ())
     if any(not thread.get("isResolved") and thread.get("id") not in original_ids for thread in fresh.values()):
         return {"state": "changed", "head": new_head or head}
     for index, original in enumerate(threads, 1):
@@ -7450,6 +7451,7 @@ def batch_review_thread_gate(b, view, live, ready, rows, chains, skip, fix_model
     threads = review_threads(b["pr"])
     if not threads:
         return None
+    known_thread_ids = {thread["id"] for thread in threads}
     by_member = {}
     for thread in threads:
         member = batch_review_thread_member(b, thread)
@@ -7462,7 +7464,7 @@ def batch_review_thread_gate(b, view, live, ready, rows, chains, skip, fix_model
     changed, held, descriptions = {}, {}, []
     for member, member_threads in sorted(by_member.items()):
         result = review_thread_gate(member, fix_model, f"batch{b['pr']}", source_pr=b["pr"],
-                                    threads=member_threads, required=True)
+                                    threads=member_threads, required=True, known_thread_ids=known_thread_ids)
         if result.get("state") == "clear":
             continue
         details = [review_thread_description(b["pr"], thread, member) for thread in member_threads]
