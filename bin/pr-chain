@@ -910,15 +910,41 @@ def review_thread_comments(thread):
     return comments.get("nodes") or [] if isinstance(comments, dict) else comments
 
 
-def own_review_reply(comment):
-    """Whether this chain wrote the comment. It writes with a person's account, so GitHub never calls it a Bot."""
-    return (isinstance(comment, dict) and comment.get("viewerDidAuthor") is True
-            and "pr-chain-review-thread:" in str(comment.get("body") or ""))
+def review_thread_reply_ids(thread_id):
+    """Comment IDs returned by this chain's reply mutations; marker text alone is not proof of authorship."""
+    key = hashlib.sha256(thread_id.encode()).hexdigest()
+    path = config.state_home() / "locks" / "review-thread-replies" / f"{key}.json"
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"could not read saved review replies for thread {thread_id}") from exc
+    ids = data.get("comment_ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or any(not isinstance(comment_id, str) or not comment_id for comment_id in ids):
+        raise RuntimeError(f"saved review replies are invalid for thread {thread_id}")
+    return set(ids)
 
 
-def from_a_person(comment):
+def remember_review_thread_reply(thread_id, comment_id):
+    """Persist the mutation's confirmed comment ID so later gates can distinguish it from a person's reply."""
+    if not isinstance(comment_id, str) or not comment_id:
+        raise RuntimeError(f"GitHub did not confirm a reply on review thread {thread_id}")
+    key = hashlib.sha256(thread_id.encode()).hexdigest()
+    path = config.state_home() / "locks" / "review-thread-replies" / f"{key}.json"
+    ids = review_thread_reply_ids(thread_id)
+    ids.add(comment_id)
+    write_json_atomic(path, {"comment_ids": sorted(ids)}, newline=True)
+
+
+def own_review_reply(comment, known_ids):
+    """A chain reply is known only when its GraphQL comment ID was returned by our reply mutation."""
+    return isinstance(comment, dict) and isinstance(comment.get("id"), str) and comment["id"] in known_ids
+
+
+def from_a_person(comment, known_ids):
     """Whether a comment came from neither a bot nor this chain; one that says too little counts as a person's."""
-    return not own_review_reply(comment) and not (
+    return not own_review_reply(comment, known_ids) and not (
         isinstance(comment, dict) and (comment.get("author") or {}).get("__typename") == "Bot")
 
 
@@ -946,7 +972,10 @@ def reply_review_thread(pr, thread_id, body):
              "{pullRequestReviewThreadId: $threadId, body: $body}) { comment { id } } }")
     result = gh_json("api", "graphql", "-f", f"threadId={thread_id}", "-f", f"body={body}", "-f", f"query={query}")
     try:
-        return bool(result["data"]["addPullRequestReviewThreadReply"]["comment"]["id"])
+        comment_id = result["data"]["addPullRequestReviewThreadReply"]["comment"]["id"]
+        if isinstance(comment_id, str) and comment_id:
+            return comment_id
+        raise TypeError("empty comment ID")
     except (KeyError, TypeError) as exc:
         raise RuntimeError(f"GitHub did not confirm a reply on PR #{pr}") from exc
 
@@ -963,8 +992,9 @@ def resolve_review_thread(pr, thread_id, *, resolved=True, expected_snapshot_ids
         if before is None:
             return True
         comments = review_thread_comments(before)
+        known_ids = review_thread_reply_ids(thread_id)
         if (not before.get("commentsComplete", True) or not comments
-                or any(from_a_person(comment) or not isinstance(comment.get("id"), str) or not comment["id"]
+                or any(from_a_person(comment, known_ids) or not isinstance(comment.get("id"), str) or not comment["id"]
                        for comment in comments)):
             return False
         before_ids = [comment["id"] for comment in comments]
@@ -982,7 +1012,8 @@ def resolve_review_thread(pr, thread_id, *, resolved=True, expected_snapshot_ids
         comments = thread["comments"]
         comment_count = comments["totalCount"]
         comment_ids = [comment["id"] for comment in comments["nodes"]]
-        person = any(from_a_person(comment) for comment in comments["nodes"])
+        known_ids = review_thread_reply_ids(thread_id)
+        person = any(from_a_person(comment, known_ids) for comment in comments["nodes"])
     except (KeyError, TypeError) as exc:
         raise RuntimeError(f"GitHub did not confirm resolution on PR #{pr}") from exc
     if (type(comment_count) is not int or comment_count < 0
@@ -1010,6 +1041,18 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
     threads = [thread for thread in threads if not thread.get("isResolved")]
     if not threads:
         return {"state": "clear"}
+    for thread in threads:
+        known_ids = review_thread_reply_ids(thread["id"])
+        ambiguous_reply = any(
+            isinstance(comment, dict) and comment.get("viewerDidAuthor") is True
+            and "pr-chain-review-thread:" in str(comment.get("body") or "")
+            and not own_review_reply(comment, known_ids)
+            for comment in review_thread_comments(thread)
+        )
+        if ambiguous_reply:
+            return {"state": "needs-person", "details": review_thread_description(
+                source_pr, thread, pr if source_pr != pr else None
+            )}
     info = pr_info(pr)
     if info.get("state") != "OPEN" or info.get("isCrossRepository"):
         return {"state": "blocked", "details": f"cannot fix review threads on PR #{pr}: it is not an open same-repository PR"}
@@ -1033,30 +1076,43 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
     replies = {int(match.group(1)): match.group(2).strip() for match in
                re.finditer(r"(?m)^Review thread reply (\d+):\s*(.+?)\s*$", report) if match.group(2).strip()}
 
-    def thread_reply_marker(thread_id, comments):
+    def thread_reply_marker(thread_id, comments, known_ids=None):
+        known_ids = review_thread_reply_ids(thread_id) if known_ids is None else known_ids
         legacy_marker = "<!-- pr-chain-review-thread:" + hashlib.sha256(thread_id.encode()).hexdigest()[:16] + " -->"
-        source = next(((index, comment) for index, comment in reversed(list(enumerate(comments)))
-                       if isinstance(comment, dict) and not own_review_reply(comment)), (0, {}))
-        source_index, source_comment = source
-        source_id = str(source_comment.get("id") or "")
-        if not source_id:
-            source_body = str(source_comment.get("body") or "")
-            source_author = (source_comment.get("author") or {}).get("login") or "unknown"
-            source_id = hashlib.sha256(f"{source_index}\0{source_author}\0{source_body}".encode()).hexdigest()
-        marker_key = hashlib.sha256(f"{thread_id}\0{source_id}".encode()).hexdigest()[:16]
+        source_comments = []
+        for index, comment in enumerate(comments):
+            if own_review_reply(comment, known_ids):
+                continue
+            if not isinstance(comment, dict):
+                source_comments.append([index, "invalid", str(comment)])
+                continue
+            source_id = str(comment.get("id") or "")
+            author = comment.get("author") or {}
+            if not source_id:
+                source_id = hashlib.sha256(
+                    f"{index}\0{author.get('login') or 'unknown'}\0{comment.get('body') or ''}".encode()
+                ).hexdigest()
+            source_comments.append([
+                source_id, str(comment.get("body") or ""), str(author.get("login") or "unknown"),
+                str(author.get("__typename") or "unknown"),
+            ])
+        source_key = json.dumps(source_comments, ensure_ascii=False, separators=(",", ":"))
+        marker_key = hashlib.sha256(f"{thread_id}\0{source_key}".encode()).hexdigest()[:16]
         marker = f"<!-- pr-chain-review-thread:v2-{marker_key} -->"
         already_replied = any(marker in str(comment.get("body") or "") for comment in comments
-                              if own_review_reply(comment))
+                              if own_review_reply(comment, known_ids))
         legacy_positions = [index for index, comment in enumerate(comments)
-                            if own_review_reply(comment) and legacy_marker in str(comment.get("body") or "")]
+                            if own_review_reply(comment, known_ids)
+                            and legacy_marker in str(comment.get("body") or "")]
         if legacy_positions:
             last_legacy = max(legacy_positions)
             already_replied = already_replied or not any(
-                not own_review_reply(comment) for comment in comments[last_legacy + 1:]
+                not own_review_reply(comment, known_ids) for comment in comments[last_legacy + 1:]
             )
         return marker, legacy_marker, already_replied
 
     fresh = {thread["id"]: thread for thread in review_threads(source_pr)}
+    known_reply_ids = {thread["id"]: review_thread_reply_ids(thread["id"]) for thread in threads}
     active = {index for index, thread in enumerate(threads, 1) if thread.get("id") in fresh}
     if (new_head is None and note == "fixer made no commit" and status == "FIXED"
             and all(index in replies for index in active)):
@@ -1064,10 +1120,19 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
     if not new_head or new_head in ("DISPUTE", "FETCH-FAILED") or status != "FIXED":
         return {"state": "blocked", "details": f"fixer did not clear {review_thread_description(source_pr, threads[0], pr if source_pr != pr else None)}"}
 
+    original_ids = {thread.get("id") for thread in threads}
+    if any(not thread.get("isResolved") and thread.get("id") not in original_ids for thread in fresh.values()):
+        return {"state": "changed", "head": new_head or head}
     for index, original in enumerate(threads, 1):
         thread = fresh.get(original.get("id"))
         if not thread:
             continue
+        expected_marker = thread_reply_marker(
+            thread["id"], review_thread_comments(thread), known_reply_ids[thread["id"]]
+        )[0]
+        if expected_marker != thread_reply_marker(
+                original["id"], review_thread_comments(original), known_reply_ids[original["id"]])[0]:
+            return {"state": "changed", "head": new_head or head}
         reply = replies.get(index)
         if not reply and new_head != head:
             reply = f"Addressed in commit {new_head[:8]}."
@@ -1083,15 +1148,22 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
             if current is None:
                 continue
             comments = review_thread_comments(current)
-            marker, legacy_marker, already_replied = thread_reply_marker(current["id"], comments)
+            current_ids = review_thread_reply_ids(current["id"])
+            if thread_reply_marker(current["id"], comments, current_ids)[0] != expected_marker:
+                return {"state": "changed", "head": new_head or head}
+            marker, legacy_marker, already_replied = thread_reply_marker(current["id"], comments, current_ids)
             if not already_replied:
                 clean_reply = scrub(reply)[:1000].rstrip()
                 if not clean_reply:
                     return {"state": "blocked", "details": f"fixer gave no usable reason for {review_thread_description(source_pr, current, pr if source_pr != pr else None)}"}
-                # The v1 suffix lets a still-running previous process recognize this reply as a duplicate.
+                # Keep the legacy marker for old chain versions; this version trusts the saved comment ID.
                 body = clean_reply + "\n\n" + marker + "\n" + legacy_marker
-                if reply_review_thread(source_pr, current["id"], body) is False:
+                comment_id = reply_review_thread(source_pr, current["id"], body)
+                if not isinstance(comment_id, str) or not comment_id:
                     raise RuntimeError(f"GitHub did not confirm a reply on PR #{source_pr}")
+                remember_review_thread_reply(current["id"], comment_id)
+                current_ids.add(comment_id)
+                known_reply_ids[current["id"]] = current_ids
 
     latest = {thread["id"]: thread for thread in review_threads(source_pr)}
     human, bot_changed = [], False
@@ -1100,9 +1172,13 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
         if not thread:
             continue
         comments = review_thread_comments(thread)
-        bot_only = bool(comments) and thread.get("commentsComplete", True) and not any(map(from_a_person, comments))
+        known_ids = known_reply_ids.get(thread["id"], set()) | review_thread_reply_ids(thread["id"])
+        known_reply_ids[thread["id"]] = known_ids
+        bot_only = bool(comments) and thread.get("commentsComplete", True) and not any(
+            from_a_person(comment, known_ids) for comment in comments
+        )
         if bot_only:
-            _, _, replied_to_latest = thread_reply_marker(thread["id"], comments)
+            _, _, replied_to_latest = thread_reply_marker(thread["id"], comments, known_ids)
             if not replied_to_latest:
                 bot_changed = True
                 continue
@@ -1114,7 +1190,9 @@ def review_thread_gate(pr, model, tag, *, source_pr=None, threads=None, required
                 current = latest.get(thread["id"])
                 if current:
                     current_comments = review_thread_comments(current)
-                    if current_comments and current.get("commentsComplete", True) and not any(map(from_a_person, current_comments)):
+                    current_ids = review_thread_reply_ids(current["id"])
+                    if (current_comments and current.get("commentsComplete", True)
+                            and not any(from_a_person(comment, current_ids) for comment in current_comments)):
                         bot_changed = True
                     else:
                         human.append(review_thread_description(source_pr, current,

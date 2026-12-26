@@ -715,6 +715,7 @@ with section("issue 734: bot comment arrives on a green open batch"):
         replies.append((pr, thread_id, body))
         thread["comments"]["nodes"].append({"id": "own", "body": body, "viewerDidAuthor": True,
                                             "author": {"login": "maintainer", "__typename": "User"}})
+        return "own"
 
     pc.reply_review_thread = reply_review_thread
     pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolved.append((pr, thread_id))
@@ -745,7 +746,15 @@ with section("issue 734: a person-authored batch thread stays unresolved"):
         return None, "fixer made no commit"
 
     pc.fix = answer_member
-    pc.reply_review_thread = lambda pr, thread_id, body: replies.append((pr, thread_id, body))
+    def reply_to_person(pr, thread_id, body):
+        replies.append((pr, thread_id, body))
+        thread["comments"]["nodes"].append({
+            "id": "chain-reply", "body": body, "viewerDidAuthor": True,
+            "author": {"login": "maintainer", "__typename": "User"},
+        })
+        return "chain-reply"
+
+    pc.reply_review_thread = reply_to_person
     pc.resolve_review_thread = lambda pr, thread_id, **_kwargs: resolved.append((pr, thread_id))
     pc.batch_step(ARGS)
     reasons = closes(w)
@@ -803,7 +812,11 @@ with section("issue 734: retry after a thread reply does not duplicate it"):
 
     def post_retry(pr, thread_id, body):
         replies.append(body)
-        thread["comments"]["nodes"].append({"body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}})
+        thread["comments"]["nodes"].append({
+            "id": "chain-retry-reply", "body": body, "viewerDidAuthor": True,
+            "author": {"login": "maintainer", "__typename": "User"},
+        })
+        return "chain-retry-reply"
 
     def resolve_retry(pr, thread_id, **_kwargs):
         resolves.append(thread_id)
@@ -847,9 +860,11 @@ with section("issue 734: a person joining a bot thread during its reply is not r
     def post_late_person(pr, thread_id, body):
         replies.append(body)
         thread["comments"]["nodes"].extend([
-            {"body": body, "viewerDidAuthor": True, "author": {"login": "maintainer", "__typename": "User"}},
+            {"id": "chain-reply", "body": body, "viewerDidAuthor": True,
+             "author": {"login": "maintainer", "__typename": "User"}},
             {"body": "Please leave this open for review.", "author": {"login": "reviewer", "__typename": "User"}},
         ])
+        return "chain-reply"
 
     pc.fix = answer_late_person
     pc.reply_review_thread = post_late_person
