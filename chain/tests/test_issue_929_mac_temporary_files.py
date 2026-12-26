@@ -17,7 +17,7 @@ import template_config
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from chain.shared_worker import isolated_command  # noqa: E402
+from chain.shared_worker import _copy_tree, isolated_command  # noqa: E402
 
 OLD = time.time() - 10 * 24 * 60 * 60
 
@@ -47,6 +47,18 @@ class FreshCopies(unittest.TestCase):
             self.assert_read_now(worker.root)
             for copy in copies:  # Git and build tools compare this one
                 self.assertAlmostEqual(copy.stat().st_mtime, OLD, delta=2)
+
+    def test_a_copy_for_an_agent_never_looks_old_while_it_is_made(self):
+        looked_old, real = [], os.utime
+
+        def utime(path, *args, **kwargs):
+            real(path, *args, **kwargs)
+            if os.stat(path).st_atime < time.time() - 3600:  # the nightly clean-up could look at this moment
+                looked_old.append(str(path))
+
+        with patch.object(os, "utime", utime):
+            _copy_tree(self.source, self.base / "copy")
+        self.assertEqual(looked_old, [])
 
     def test_the_settings_a_test_copies_count_as_read_now(self):
         with patch.object(template_config, "TEMPLATE", self.source):
