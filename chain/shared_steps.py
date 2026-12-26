@@ -1477,6 +1477,7 @@ def _pr_is_candidate(ctx, pr):
     except (OSError, ValueError):
         return False
     status = state.get("status")
+    stop_why = str(state.get("why") or "")
     saved_head = state.get("head")
     current_head = pr.get("headRefOid")
     new_head_lift = (
@@ -1499,8 +1500,8 @@ def _pr_is_candidate(ctx, pr):
         or (
             status == "STOPPED"
             and (
-                str(state.get("why") or "").startswith("STOP file")
-                or (state.get("operator_stopped") and not state.get("why"))
+                stop_why.startswith("STOP file")
+                or (state.get("operator_stopped") and not stop_why.startswith("doctor:"))
             )
         )
         or (status in ("STUCK", "POLICY-HOLD") and not new_head_lift)

@@ -1460,7 +1460,7 @@ def owner_reason(p, ps_text):
         stop_why = str(st.get("why") or "")
         if st.get("status") == "STOPPED" and (
             stop_why.startswith("STOP file")
-            or (st.get("operator_stopped") and not stop_why)
+            or (st.get("operator_stopped") and not stop_why.startswith("doctor:"))
         ):
             return "stopped by operator; run the chain manually to resume"
         if st.get("chain_label_pending") == NEEDS_PERSON_LABEL and st.get("head") == p["headRefOid"]:
