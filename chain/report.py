@@ -18,8 +18,8 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-FOLLOWUP_DAYS = 14  # a fix commit on main this soon after a merge, touching the PR's files, counts as a follow-up (guess)
-HOT_FILE_COMMITS = 8  # a file touched by more commits than this in the history is too shared to link a fix to one PR (guess)
+import config
+
 DAY = 86400
 
 
@@ -242,7 +242,7 @@ def git_history(checkout, branch="main", since=None):
         cmd.append(f"--since={since}")
     cmd.extend(["--end-of-options", branch])
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=config.tune("report_timeout_seconds"), check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if p.returncode != 0:
@@ -267,11 +267,11 @@ REVERT_PR = re.compile(r"#(\d{1,18})\b")
 
 
 def followups(merged_prs, merged_ts, commits):
-    """Per merged PR: a revert on main, and fix commits within FOLLOWUP_DAYS that touch the PR's files (both guesses).
+    """Per merged PR: a revert on main, and fix commits within config.tune("followup_days") that touch the PR's files (both guesses).
     The PR's own commit is the oldest commit on main that carries its number (squash or merge commit).
-    Files touched by more than HOT_FILE_COMMITS commits are ignored for the match: a shared file links everything."""
+    Files touched by more than config.tune("hot_file_commits") commits are ignored for the match: a shared file links everything."""
     touched = Counter(f for c in commits for f in c["files"])
-    hot = {f for f, k in touched.items() if k > HOT_FILE_COMMITS}
+    hot = {f for f, k in touched.items() if k > config.tune("hot_file_commits")}
     by_number = {}
     for c in reversed(commits):  # oldest first: the commit that first landed the number is the PR's own
         m = PR_COMMIT.search(c["subject"])
@@ -290,14 +290,14 @@ def followups(merged_prs, merged_ts, commits):
         if commit and t0:
             files = commit["files"] - hot
             for c in commits:
-                if c is commit or not (t0 < c["epoch"] <= t0 + FOLLOWUP_DAYS * DAY):
+                if c is commit or not (t0 < c["epoch"] <= t0 + config.tune("followup_days") * DAY):
                     continue
                 if files and re.search(r"\bfix", c["subject"], re.I) and (c["files"] - hot) & files:
                     item["fix_followups"].append({"sha": c["sha"][:10], "subject": c["subject"][:100]})
         res.append(item)
     return {
-        "window_days": FOLLOWUP_DAYS,
-        "hot_file_commits": HOT_FILE_COMMITS,
+        "window_days": config.tune("followup_days"),
+        "hot_file_commits": config.tune("hot_file_commits"),
         "merged_with_commit": sum(1 for r in res if r["commit"]),
         "reverted": sum(1 for r in res if r["reverted_by"]),
         "with_fix_followup": sum(1 for r in res if r["fix_followups"]),

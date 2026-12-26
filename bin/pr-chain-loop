@@ -52,7 +52,7 @@ SCRATCH_HOME.mkdir(parents=True, exist_ok=True)
 CHAIN = str(Path(__file__).resolve().with_name("pr-chain"))
 CFG = Path(os.environ.get("PR_CHAIN_BOARD_CONFIG") or (CONF.board_config or WORK / "board-config.json"))
 STOP = WORK / "STOP"
-IDLE = 20  # seconds between looks when nothing is free (was 10 min; 11-14)
+IDLE = config.tune("loop_idle_seconds")  # seconds between looks when nothing is free (was 10 min; 11-14)
 NOTED_PAUSE = 0  # the GitHub block end the loop last announced: each block is announced once (#353)
 UPDATE_ROOT = None
 UPDATE_MODULE = None
@@ -250,7 +250,7 @@ def ended(pr, p, log, pos):
 
 def backoff_secs(streak):
     """Wait after `streak` no-RESULT ends in a row: none for the first, then 30 s, 60, 120..., 600 s at most (#353)."""
-    return 0 if streak < 2 else min(30 * 2 ** (streak - 2), 600)
+    return 0 if streak < 2 else min(config.tune("slot_backoff_first_seconds") * 2 ** (streak - 2), config.tune("slot_backoff_max_seconds"))
 
 
 def slot_health():
@@ -266,13 +266,13 @@ def backoff_until(slot):
     return slot_health().get(slot, {}).get("next_start", 0)
 
 
-RESUME_SLOTS = ("resume", "resume2")  # #388: at most two resume children; the second starts only while the first is busy
+RESUME_SLOTS = tuple(f"resume{n}" if n > 1 else "resume" for n in range(1, config.tune("resume_processes") + 1))  # #388: another starts only while the others are busy
 
 
 def resume_slot(running, last_resume, now, backoff_of):
     """The resume slot a new `pr-chain resume` child may start in, or None. One start per 180 s. A second child runs only
     while the first is still busy, so a resume stuck on one PR's fixer does not stop the rest (#388)."""
-    if now - last_resume <= 180:
+    if now - last_resume <= config.tune("resume_gap_seconds"):
         return None
     slot = next((s for s in RESUME_SLOTS if s not in running), None)  # lowest free slot; one on cooldown is not skipped past
     return slot if slot and now >= backoff_of(slot) else None
@@ -384,7 +384,7 @@ def main():
                         say(f"no work from auto; next look in {IDLE} s")  # once per backoff, not per lap
                     else:
                         next_auto = 0.0
-            if time.time() - last_budget >= 60:  # the budgets for low water: one free GET /rate_limit a minute (#353)
+            if time.time() - last_budget >= config.tune("github_budget_poll_seconds"):  # the budgets for low water: one free GET /rate_limit a minute (#353)
                 last_budget = time.time()
                 poll_budget()
             active_now = max(len(running), chains_out())
@@ -431,7 +431,7 @@ def main():
                 nap(min(60, until - time.time()))
                 continue
             limit = threads()
-            # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: each child takes
+            # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most once per batch gap: each child takes
             # its own lock and lands each PR under that PR's claim, so a second child may start while one is stuck on a fixer
             # (#388). It used to wait for every chain to end, so approvals sat for hours (11-14).
             # A resume child never waits for a free thread, so approved PRs do not wait for a long chain to end.
@@ -447,7 +447,7 @@ def main():
                     last_resume = time.time()
             # Batch planning and landing has a turn of its own. It does not use a resume slot or wait for a thread;
             # its batch-step lock serializes turns, and the command queues any long chain for a normal resume pass.
-            if "batch-step" not in running and time.time() - last_batch_step >= 180:
+            if "batch-step" not in running and time.time() - last_batch_step >= config.tune("batch_gap_seconds"):
                 log = WORK / "logs" / "batch-step.log"
                 launched = spawn_logged_current(log, "batch-step", allow_exec=not running, allow_during_drain=True)
                 if launched is not None:
@@ -467,8 +467,10 @@ def main():
                 (n_out := max(len(running) - int("batch-step" in running), chains_out())) - resuming
                 < max(limit - resuming, 1) and time.time() >= next_auto
             ):
-                if last_batch_step and time.time() - last_batch_step >= 170:
-                    break  # leave one loop nap to reach the 180 s batch deadline on time
+                if last_batch_step and time.time() - last_batch_step >= max(
+                    1, config.tune("batch_gap_seconds") - config.tune("loop_busy_wait_seconds")
+                ):
+                    break  # leave one loop nap to reach the batch deadline on time
                 slot = auto_slot(running)
                 if slot is None or start_pause():
                     break
@@ -486,12 +488,12 @@ def main():
             last_others = others
             _reexec_if_selected(idle=not running and not others)
             if running or others:
-                wait = 10
+                wait = config.tune("loop_busy_wait_seconds")
             else:
                 say(f"no free PR; next look in {IDLE} s")
                 wait = IDLE
             if last_batch_step:
-                wait = min(wait, max(1, last_batch_step + 180 - time.time()))
+                wait = min(wait, max(1, last_batch_step + config.tune("batch_gap_seconds") - time.time()))
             nap(wait)
         say("STOP file present; stopped")
     finally:

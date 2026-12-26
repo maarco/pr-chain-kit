@@ -26,15 +26,12 @@ from pathlib import Path
 from typing import Any
 
 import github  # the one gh runner (#353): its per-account rate-limit guard covers every gh start
+import config
 from config import parse_required_checks
 
 logger = logging.getLogger(__name__)
 
 IGNORED_PREFIXES = ("changes/",)  # one fragment per PR, never shared
-CI_MINUTES = 7.2  # estimate: one CI run on the window
-FIX_MINUTES = 8.4  # estimate: one fix agent run
-FIX_AGENTS = 4
-OPEN_PR_LIMIT = 1000
 _ENV = {
     # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection (#524).
     "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
@@ -143,11 +140,12 @@ def _reject_duplicate_prs(numbers: list[int]) -> None:
         raise ValueError("duplicate PR numbers: " + ", ".join(f"#{n}" for n in dups))
 
 
-def plan(repo: Path, base: str, heads: list[Head], agents: int = FIX_AGENTS) -> dict[str, Any]:
+def plan(repo: Path, base: str, heads: list[Head], agents: int | None = None) -> dict[str, Any]:
     """Plan one window: what clashes, what needs a fix and in which order, what lands now.
 
     ``heads`` are in ready order; of two clashing PRs the later one takes the fix.
     """
+    agents = config.tune("fix_agents_estimate") if agents is None else agents
     _reject_duplicate_prs([h.number for h in heads])
     already = [h.number for h in heads if git(repo, "merge-base", "--is-ancestor", h.sha, base, ok=(0, 1))[0] == 0]
     prs = [h.number for h in heads]
@@ -196,7 +194,7 @@ def plan(repo: Path, base: str, heads: list[Head], agents: int = FIX_AGENTS) -> 
         "landed": sorted(landed),
         "held": sorted(held),
         "window_commit": window_commit,
-        "minutes_to_land": round(fix_rounds * FIX_MINUTES + CI_MINUTES, 1),
+        "minutes_to_land": round(fix_rounds * config.tune("fix_minutes_estimate") + config.tune("ci_minutes_estimate"), 1),
     }
 
 
@@ -477,15 +475,15 @@ def _client_for(repo: str) -> github.Client:
 def _gh_open_prs(repo: str) -> list[dict[str, Any]]:
     """Open PRs and their readiness data through the shared conditional client."""
     client = _client_for(repo)
-    items = client.prs(state="open", max_pages=10, limit=OPEN_PR_LIMIT, links=True, max_age=60)
-    if len(items) >= OPEN_PR_LIMIT:
-        raise SystemExit(f"open PR list reached the {OPEN_PR_LIMIT}-PR limit; the list may be incomplete")
+    items = client.prs(state="open", max_pages=max(10, math.ceil(config.tune("open_pr_scan_limit") / 100)), limit=config.tune("open_pr_scan_limit"), links=True, max_age=config.tune("gh_list_cache_seconds"))
+    if len(items) >= config.tune("open_pr_scan_limit"):
+        raise SystemExit(f"open PR list reached the {config.tune("open_pr_scan_limit")}-PR limit; the list may be incomplete")
     for item in items:
-        item["statusCheckRollup"] = client.checks(item.get("headRefOid"), max_age=60)
+        item["statusCheckRollup"] = client.checks(item.get("headRefOid"), max_age=config.tune("gh_list_cache_seconds"))
         if item.get("reviewDecision") == "APPROVED" and not item.get("isDraft"):
             reviews = client.get_pages(
                 f"repos/{repo}/pulls/{item['number']}/reviews?per_page=100",
-                max_pages=10, max_age=600,
+                max_pages=10, max_age=config.tune("gh_links_cache_seconds"),
                 project=lambda body: [{"state": row.get("state"), "commit_id": row.get("commit_id")} for row in body],
             )
             item["approvedCommits"] = [row["commit_id"] for row in reviews if row.get("state") == "APPROVED"]

@@ -15,6 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
+import config
 
 def _environment_buffer(stdout):
     """Keep the filtered environment off argv and prefer memory over system temp."""
@@ -45,7 +46,7 @@ class AgentScope:
     def _state(self):
         try:
             result = subprocess.run(["systemctl", "--user", "show", self.unit, "--property=ActiveState", "--value"],
-                                    capture_output=True, text=True, timeout=5, check=False)
+                                    capture_output=True, text=True, timeout=config.tune("service_query_timeout_seconds"), check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ScopeError(f"cannot inspect agent scope: {exc}") from exc
         if result.returncode != 0:
@@ -55,7 +56,7 @@ class AgentScope:
     def _group(self):
         try:
             result = subprocess.run(["systemctl", "--user", "show", self.unit, "--property=ControlGroup", "--value"],
-                                    capture_output=True, text=True, timeout=5, check=False)
+                                    capture_output=True, text=True, timeout=config.tune("service_query_timeout_seconds"), check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ScopeError(f"cannot inspect agent cgroup: {exc}") from exc
         group_path = result.stdout.strip()
@@ -64,7 +65,7 @@ class AgentScope:
             raise ScopeError("agent cgroup could not be identified")
         return group_path
 
-    def start(self, command, *, cwd, env, stdout, stderr, startup_timeout=10):
+    def start(self, command, *, cwd, env, stdout, stderr, startup_timeout=None):
         if self.process is not None:
             raise ScopeError("agent scope has already been started")
         # The scope launcher needs the user's bus even when the agent allowlist omits it.
@@ -88,6 +89,8 @@ class AgentScope:
                                                 pass_fds=(environment.fileno(),))
         except (OSError, TypeError, ValueError) as exc:
             raise ScopeError(f"cannot start agent scope: {exc}") from exc
+        if startup_timeout is None:
+            startup_timeout = config.tune("agent_start_timeout_seconds")
         deadline = time.monotonic() + startup_timeout
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -107,13 +110,13 @@ class AgentScope:
         events = Path("/sys/fs/cgroup") / group_path.lstrip("/") / "cgroup.events"
         try:
             result = subprocess.run(["systemctl", "--user", "stop", self.unit], capture_output=True, text=True,
-                                    timeout=10, check=False)
+                                    timeout=config.tune("agent_start_timeout_seconds"), check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ScopeError(f"cannot stop agent scope: {exc}") from exc
         if result.returncode and (self.process.poll() is None or self._state() not in ("inactive", "failed")):
             raise ScopeError("cannot stop agent scope: " + result.stderr.strip()[:200])
         try:
-            self.process.wait(timeout=5)
+            self.process.wait(timeout=config.tune("service_query_timeout_seconds"))
         except subprocess.TimeoutExpired as exc:
             raise ScopeError("agent scope stopped but its launcher is still running") from exc
         if self._state() not in ("inactive", "failed"):

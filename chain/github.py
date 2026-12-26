@@ -18,17 +18,13 @@ import shutil
 import subprocess
 import sys
 import time
+import config
 from contextlib import contextmanager
 from pathlib import Path
 
 from atomic import write_json_atomic
 
 EX_LIMITED = 75  # EX_TEMPFAIL: GitHub said stop; try again after the block
-SECONDARY_FIRST = 60  # seconds: GitHub asks for at least a minute when it gives no Retry-After
-SECONDARY_MAX = 900
-MIN_BLOCK = 60  # a block never ends sooner than this from when it was set: an early retry extends GitHub's block
-CORRUPT_BLOCK = 60
-LOW_WATER = 0.10
 RESOURCES = ("core", "graphql")
 
 LIMIT_RE = re.compile(r"API rate limit|rate limit (?:already )?exceeded|secondary rate limit|abuse detection|"
@@ -110,7 +106,9 @@ def gh_bin() -> str:
         return shutil.which("gh") or "gh"
 
 
-def _default_spawn(argv, env=None, cwd=None, timeout=300, input=None):
+def _default_spawn(argv, env=None, cwd=None, timeout=None, input=None):
+    if timeout is None:
+        timeout = config.tune("gh_call_timeout_seconds")
     try:
         return subprocess.run(argv, env=env, cwd=cwd, timeout=timeout, input=input, capture_output=True, text=True,
                               check=False)
@@ -145,7 +143,7 @@ def _token(env) -> str:
         return tok
     memo = "active:" + e.get("GH_CONFIG_DIR", "") + ":" + e.get("GH_HOST", "")
     if memo not in _LOGIN_MEMO:
-        p = _SPAWN[0]([gh_bin(), "auth", "token"], env=e, timeout=20)
+        p = _SPAWN[0]([gh_bin(), "auth", "token"], env=e, timeout=config.tune("gh_auth_timeout_seconds"))
         _LOGIN_MEMO[memo] = (p.stdout or "").strip() if p.returncode == 0 else ""
     return _LOGIN_MEMO[memo]
 
@@ -169,7 +167,7 @@ def login_for(env=None) -> str:
         return known[key]
     e = _merged_env(env)
     e["GH_TOKEN"] = tok
-    p = _SPAWN[0]([gh_bin(), "api", "user", "--jq", ".login"], env=e, timeout=30)
+    p = _SPAWN[0]([gh_bin(), "api", "user", "--jq", ".login"], env=e, timeout=config.tune("gh_quick_timeout_seconds"))
     login = (p.stdout or "").strip()
     if p.returncode or not re.fullmatch(r"[A-Za-z0-9-]+(\[bot\])?", login):
         _LOGIN_MEMO[key] = "token-" + key  # stable for this token; looked up again by the next process, not every call
@@ -217,7 +215,7 @@ class Guard:
             return {}
         except (OSError, ValueError):  # corrupt: block briefly and say so; never block forever
             now = time.time()
-            data = {"blocked_until": now + CORRUPT_BLOCK, "kind": "secondary", "reason": "guard file unreadable",
+            data = {"blocked_until": now + config.tune("github_corrupt_block_seconds"), "kind": "secondary", "reason": "guard file unreadable",
                     "strikes": 0}
             try:
                 private_dir(self.root)
@@ -278,13 +276,13 @@ class Guard:
         self._update(resource, f)
 
     def trip(self, resource, kind, until=None, reason=""):
-        """Start or extend a block. Never shortens one, and never ends sooner than MIN_BLOCK from now."""
+        """Start or extend a block. Never shortens one, and never ends sooner than config.tune("github_min_block_seconds") from now."""
         out = {}
 
         def f(d, now):
             strikes = d.get("strikes", 0) + (1 if kind == "secondary" else 0)
-            end = until if until is not None else now + min(SECONDARY_FIRST * 2 ** max(strikes - 1, 0), SECONDARY_MAX)
-            end = max(end, now + MIN_BLOCK, d.get("blocked_until", 0))
+            end = until if until is not None else now + min(config.tune("github_secondary_first_wait_seconds") * 2 ** max(strikes - 1, 0), config.tune("github_secondary_max_wait_seconds"))
+            end = max(end, now + config.tune("github_min_block_seconds"), d.get("blocked_until", 0))
             d.update(blocked_until=end, kind=kind, reason=scrub(reason)[-200:], strikes=strikes, tripped=now,
                      limited=d.get("limited", 0) + 1)
             out["until"] = end
@@ -292,10 +290,10 @@ class Guard:
         return out["until"]
 
     def low(self, resource):
-        """Under LOW_WATER of the resource's budget left (as last seen), before its reset."""
+        """Under config.tune("github_low_water_fraction") of the resource's budget left (as last seen), before its reset."""
         d = self._read(resource)
         lim, rem = d.get("limit"), d.get("remaining")
-        return bool(lim) and rem is not None and rem < LOW_WATER * lim and d.get("reset", 0) > time.time()
+        return bool(lim) and rem is not None and rem < config.tune("github_low_water_fraction") * lim and d.get("reset", 0) > time.time()
 
     def state(self):
         return {r: self._read(r) for r in RESOURCES}
@@ -378,7 +376,7 @@ def rate_limit(env=None) -> dict:
     """GET /rate_limit, which counts against no limit; records both resources' budgets in the guard.
     {} when it cannot be read."""
     e = _merged_env(env)
-    p = _SPAWN[0]([gh_bin(), "api", "rate_limit"], env=e, timeout=30)
+    p = _SPAWN[0]([gh_bin(), "api", "rate_limit"], env=e, timeout=config.tune("gh_quick_timeout_seconds"))
     try:
         res = json.loads(p.stdout or "")["resources"] if p.returncode == 0 else {}
     except (ValueError, KeyError, TypeError):
@@ -415,11 +413,13 @@ def trip_from_answer(resource, status, headers, text, env=None):
     return out
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None, rate_guard=True):
+def run(args, env=None, cwd=None, check=False, timeout=None, input=None, rate_guard=True):
     """Run `gh <args>`. While the account's budget for this command is blocked, gh is not started: check=True raises
     Limited, check=False returns a CompletedProcess with return code 75. A limit answer trips the guard and is
     reported the same way. Other failures: check=True raises GitHubError with a scrubbed message. Set rate_guard=False
     for read-only detection that must not create or update local rate-limit state."""
+    if timeout is None:
+        timeout = config.tune("gh_call_timeout_seconds")
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
     guard = guard_for(env) if rate_guard else None
@@ -528,13 +528,14 @@ class Client:
 
     # -- reads --
 
-    def get(self, path, max_age=15, project=None, stale=None):
+    def get(self, path, max_age=None, project=None, stale=None):
         """GET `path` (a REST path under the API root). An answer younger than max_age is returned without a request;
         otherwise the request carries the stored ETag and a 304 returns the stored body at no rate-limit cost.
         project(body) keeps only what callers read; stale(body) forces a re-read (e.g. mergeable_state unknown)."""
         return self._get(path, max_age, project, stale)["body"]
 
     def _get(self, path, max_age, project, stale):
+        max_age = config.tune("gh_read_cache_seconds") if max_age is None else max_age
         key = path + "#" + _shape_id(project)  # one key per shape: a changed projection never serves an old shape
         entry = self._load(key)
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age \
@@ -552,7 +553,7 @@ class Client:
             if p.returncode == EX_LIMITED:
                 g = guard_for(self.env)
                 g.check("core")  # raises Limited with the block's end
-                raise Limited("core", time.time() + MIN_BLOCK)
+                raise Limited("core", time.time() + config.tune("github_min_block_seconds"))
             status, headers, body = _parse_include(p.stdout)
             if status == 304 and entry and "body" in entry:
                 entry["fetched"] = time.time()
@@ -576,7 +577,7 @@ class Client:
         self._store("forever:" + path, {"fetched": time.time(), "body": body})
         return body
 
-    def get_pages(self, path, max_pages, max_age=15, project=None, items=None, limit=None):
+    def get_pages(self, path, max_pages, max_age=None, project=None, items=None, limit=None):
         """Every page of a list, each page its own conditional read. items: the key holding the list when the
         answer is an object (check runs). limit: the first `limit` items, like `gh ... --limit`. A list that still
         has a next page after max_pages, short of limit, raises: never a silently short list."""
@@ -644,14 +645,14 @@ class Client:
         self._store("forever:" + key, {"fetched": time.time(), "body": rows})
         return rows
 
-    def pr(self, n, max_age=15):
+    def pr(self, n, max_age=None):
         """One PR in `gh pr view --json` shape: state, mergeStateStatus, labels, heads, dates."""
         entry = self._get(f"repos/{self.repo}/pulls/{n}", max_age, self._pr_item, None)
-        if entry["body"].get("mergeable_state") in (None, "unknown") and time.time() - entry.get("fetched", 0) > 30:
+        if entry["body"].get("mergeable_state") in (None, "unknown") and time.time() - entry.get("fetched", 0) > config.tune("gh_unknown_merge_retry_seconds"):
             entry = self._get(f"repos/{self.repo}/pulls/{n}", 0, self._pr_item, None)
         return self._shape(entry["body"])
 
-    def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=15, limit=None, *, fresh_links=False):
+    def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=None, limit=None, *, fresh_links=False):
         """PRs in `gh pr list --json` shape. files: add files/additions/deletions/changedFiles (per head SHA, read
         once). merge_state: add mergeStateStatus (one conditional read per PR). links: add closingIssuesReferences,
         reviewDecision and (unless merge_state) mergeStateStatus from pr_links() (GraphQL, open PRs, up to 10 min old)."""
@@ -665,7 +666,7 @@ class Client:
                 pr.update(files=fl, additions=sum(f["additions"] for f in fl),
                           deletions=sum(f["deletions"] for f in fl), changedFiles=len(fl))
             if merge_state:
-                pr["mergeStateStatus"] = self.pr(pr["number"], max_age=120).get("mergeStateStatus") or "UNKNOWN"
+                pr["mergeStateStatus"] = self.pr(pr["number"], max_age=config.tune("gh_merge_state_cache_seconds")).get("mergeStateStatus") or "UNKNOWN"
             if links:  # a PR newer than the last links read has none yet: no closing refs, merge state unknown
                 extra = {"closingIssuesReferences": [], "reviewDecision": None, "mergeStateStatus": "UNKNOWN",
                          **link_map.get(pr["number"], {})}
@@ -673,11 +674,12 @@ class Client:
                 pr["mergeStateStatus"] = pr["mergeStateStatus"] or "UNKNOWN"
         return out
 
-    def checks(self, sha, max_age=15, settled_max_age=None):
+    def checks(self, sha, max_age=None, settled_max_age=None):
         """Check runs and commit statuses for a head SHA in statusCheckRollup shape, values upper-cased to GraphQL's
         names; a running check keeps conclusion None. Every page is read; a short read raises.
         settled_max_age: once every check of this SHA had finished, re-read it at most this often (the board's lists;
         the chain's CI waits leave it None and stay at max_age)."""
+        max_age = config.tune("gh_read_cache_seconds") if max_age is None else max_age
         if settled_max_age and self._load(f"settled:{sha}"):
             max_age = max(max_age, settled_max_age)
         def runs_page(body):
@@ -708,7 +710,7 @@ class Client:
                  "createdAt": s["created_at"], "targetUrl": s["target_url"]} for s in stats]
         return out
 
-    def issues(self, state="open", max_pages=10, max_age=15, limit=None):
+    def issues(self, state="open", max_pages=10, max_age=None, limit=None):
         """Issues (not PRs) in `gh issue list --json` shape: number, title, state, stateReason, labels, assignees,
         author, createdAt, updatedAt, closedAt. Never the body (lists stay small on disk)."""
         def project(body):
@@ -722,7 +724,7 @@ class Client:
         return self.get_pages(f"repos/{self.repo}/issues?state={state}&per_page=100", max_pages, max_age,
                               project=project, limit=limit)
 
-    def issue(self, number, max_age=15):
+    def issue(self, number, max_age=None):
         """One issue's current state, labels, and assignees in the shape the shared picker reads."""
         if type(number) is not int or number < 1:
             raise ValueError("issue number must be a positive integer")
@@ -740,12 +742,13 @@ class Client:
                                 "issues(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
                                 "nodes{number issueDependenciesSummary{blockedBy}}}}}")
 
-    def issue_dependency_counts(self, max_pages=1000, max_age=15):
+    def issue_dependency_counts(self, max_pages=1000, max_age=None):
         """Map every open issue to its open native blocker count, bounded to 1,000 pages of 100 issues."""
         if type(max_pages) is not int or not 1 <= max_pages <= 1000:
             raise ValueError("issue dependency page limit must be from 1 through 1000")
         key = f"graphql:issue-dependency-counts:{self.repo}"
         entry = self._load(key)
+        max_age = config.tune("gh_read_cache_seconds") if max_age is None else max_age
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
             return {int(number): count for number, count in entry["body"].items()}
         owner, name = self.repo.split("/", 1)
@@ -789,19 +792,20 @@ class Client:
                    "nodes{number reviewDecision mergeStateStatus closingIssuesReferences(first:25){"
                    "nodes{number repository{nameWithOwner}}}}}}}")
 
-    def pr_links(self, max_age=600, *, allow_stale=True):
+    def pr_links(self, max_age=None, *, allow_stale=True):
         """{pr number: {closingIssuesReferences, reviewDecision, mergeStateStatus}} for open PRs. REST has the first
         two nowhere and the last one PR at a time, so this is one
         GraphQL query, read at most every max_age seconds. While GraphQL is blocked the last good answer is used;
         with none, Limited is raised, never an empty answer."""
         key = f"graphql:pr-links:{self.repo}"
         entry = self._load(key)
+        max_age = config.tune("gh_links_cache_seconds") if max_age is None else max_age
         if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
             return {int(k): v for k, v in entry["body"].items()}
         owner, name = self.repo.split("/", 1)
         out, after = {}, None
         try:
-            for _ in range(20):
+            for _ in range(config.tune("link_scan_max_pages")):
                 args = ["api", "graphql", "-f", f"query={self.LINKS_QUERY}", "-f", f"owner={owner}", "-f",
                         f"name={name}"] + (["-f", f"after={after}"] if after else [])
                 p = run(args, env=self.env, check=True)

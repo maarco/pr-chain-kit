@@ -8,6 +8,7 @@ from contextlib import nullcontext
 from urllib.parse import quote
 
 import github
+import config
 from shared_authority import LostOwnership, ResourceIdentity, ResourceKind
 from shared_publisher import (
     Confirmed,
@@ -20,13 +21,12 @@ from shared_publisher import (
 
 
 # How long a claim must be without a heartbeat before another controller sends its lost label again, or drops its lost
-# comment or batch request.
-LABEL_RETRY_SECONDS = 3600
+# comment or batch request: [tuning] label_retry_seconds.
 
 
 def worker_gone(record):
     """The worker has been silent long enough that none of its requests can still reach GitHub."""
-    return time.time() * 1000 - record.heartbeat_at_utc_ms >= LABEL_RETRY_SECONDS * 1000
+    return time.time() * 1000 - record.heartbeat_at_utc_ms >= config.tune("label_retry_seconds") * 1000
 
 
 def _request(method, path, body=None, *, pages=False):

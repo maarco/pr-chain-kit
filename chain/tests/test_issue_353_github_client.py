@@ -286,6 +286,13 @@ assert p.returncode == github.EX_LIMITED
 assert github.Guard("chainbot").state()["graphql"]["kind"] == "secondary"
 assert github.Guard("chainbot").state()["core"].get("blocked_until", 0) < time.time(), "GraphQL limit blocked REST"
 
+# A read-only probe can bypass stale local rate-limit state without changing the normal guarded path.
+fake = fresh()
+github.Guard("chainbot").trip("core", "primary", time.time() + 600, "test")
+before = len(fake.calls)
+p = github.run(["api", "repos/o/r"], rate_guard=False)
+assert p.returncode == 0 and len(fake.calls) == before + 1, p
+
 # 9. One account through an inherited and an explicit token: one guard; another account: its own guard.
 fake = fresh()
 tok_a, tok_b = "ghp_" + "A" * 36, "ghp_" + "B" * 36
@@ -331,7 +338,7 @@ gl = pathlib.Path(STATE) / "gh-limit" / "chainbot.core.json"
 gl.parent.mkdir(parents=True, exist_ok=True)
 gl.write_text("{not json")
 lim = expect_limited(lambda: github.Guard("chainbot").check("core"))
-assert lim.until - time.time() <= github.CORRUPT_BLOCK + 1
+assert lim.until - time.time() <= github.config.tune("github_corrupt_block_seconds") + 1
 
 # 13. Classification of gh commands by the budget they spend.
 assert github.resource_of(["api", "-i", "-H", "If-None-Match: x", "repos/o/r/pulls"]) == "core"

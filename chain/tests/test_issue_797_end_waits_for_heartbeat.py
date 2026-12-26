@@ -18,7 +18,7 @@ WAITS = {"group": "waiting", "means": "waits"}
 
 
 def waits(seconds):
-    return patch.object(shared_checkpoint, "OWNERSHIP_WAIT", seconds, create=True)
+    return patch.dict(shared_checkpoint.config.CFG.tuning, {"ownership_wait_seconds": seconds})
 
 
 class OneFailedHeartbeatTest(unittest.TestCase):
@@ -166,7 +166,7 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
                 patch.object(shared_steps, "_read_remote_checkpoint", side_effect=remote_checkpoint), \
                 patch.object(shared_steps, "_publish_checkpoint_from_worktree", side_effect=publish), \
                 patch.object(shared_steps, "time") as time_mock, \
-                patch.object(shared_checkpoint, "OWNERSHIP_WAIT", 60):
+                patch.dict(shared_checkpoint.config.CFG.tuning, {"ownership_wait_seconds": 60}):
             time_mock.monotonic.side_effect = real_monotonic
             time_mock.sleep.side_effect = finish_on_poll
             result = shared_steps._final_parked_checkpoint(ctx, owner)

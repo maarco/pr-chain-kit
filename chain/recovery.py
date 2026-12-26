@@ -13,7 +13,7 @@ from pathlib import Path
 
 from atomic import write_json_atomic
 
-LOCK_WAIT_FALLBACK = 60.0
+import config
 
 
 def instance_id() -> str:
@@ -56,7 +56,7 @@ def process_alive(record: dict) -> bool:
 def acquire_stage_lock(outdir: Path, timeout: float | None):
     """Lock a stage across controller restarts; the spawned agent inherits this descriptor."""
     lock = open(outdir / "run.lock", "a")  # noqa: SIM115 - the caller passes this descriptor to the agent process
-    deadline = time.monotonic() + (timeout if timeout is not None else LOCK_WAIT_FALLBACK)
+    deadline = time.monotonic() + (timeout if timeout is not None else config.tune("lock_wait_seconds"))
     waited = False
     while True:
         try:

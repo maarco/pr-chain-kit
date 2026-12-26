@@ -39,6 +39,7 @@ CFG=C(); CFG_PATH=Path('/dev/null'); CONFIGURED=True; PROMPTS_USER=Path('/tmp');
 def ensure_standalone(): pass
 def load_flow(): return {'limits': {'prs_at_once': {'value': 1}}}
 def gh_bin(): return 'gh'
+def tune(name): return 60
 def prompt_names(): return []
 def prompt_file(name): return Path('/tmp') / name
 """,

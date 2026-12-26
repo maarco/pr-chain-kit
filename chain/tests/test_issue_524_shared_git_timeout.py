@@ -36,7 +36,7 @@ class GitHangTest(unittest.TestCase):
         fake_git.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
         fake_git.chmod(0o755)
         for patch in (
-            mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1),
+            mock.patch.dict(shared_authority.config.CFG.tuning, {"git_timeout_seconds": 1}),
             mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}),
         ):
             patch.start()
@@ -125,7 +125,7 @@ class TimedOutOutcomeTest(unittest.TestCase):
         fake_git = fake_bin / "git"
         fake_git.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\nwait\n", encoding="utf-8")
         fake_git.chmod(0o755)
-        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
+        with mock.patch.dict(shared_authority.config.CFG.tuning, {"git_timeout_seconds": 1}), \
                 mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}):
             self.store._git("push", "origin", check=False)
         child = int(pidfile.read_text())
@@ -181,7 +181,7 @@ class GitProcessTreeTest(unittest.TestCase):
             started.append(time.monotonic())
             return communicate(proc, *args, **kwargs)
 
-        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
+        with mock.patch.dict(shared_authority.config.CFG.tuning, {"git_timeout_seconds": 1}), \
                 mock.patch.object(subprocess.Popen, "communicate", once_the_grandchild_runs):
             result = self.store._git("push", "origin", check=False)
         self.assertLess(time.monotonic() - started[0], 120)  # the grandchild sleeps for 300
@@ -273,7 +273,7 @@ class CheckpointFetchTimeoutTest(unittest.TestCase):
 
         plain_authority = importlib.import_module("shared_authority")
         started = time.monotonic()
-        with mock.patch.object(plain_authority, "GIT_TIMEOUT_SECONDS", 1), \
+        with mock.patch.dict(plain_authority.config.CFG.tuning, {"git_timeout_seconds": 1}), \
                 mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}), \
                 mock.patch.object(shared_checkpoint, "_resource_payload",
                                   return_value={"repository": "o/r", "kind": "pr", "number": 1}), \

@@ -207,14 +207,14 @@ def command_available(command):
         return False
     try:
         version = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=8)
+                                 capture_output=True, text=True, timeout=config.tune("agent_probe_timeout_seconds"))
         probe = subprocess.run([executable, *probe_words[1:], "--help"], stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=8)
+                               capture_output=True, text=True, timeout=config.tune("agent_probe_timeout_seconds"))
         invalid_option = f"--pr-chain-validation-{secrets.token_hex(8)}-invalid-option"
         invalid_args = ([executable, invalid_option] if name == "claude"
                         else [executable, invalid_option, *probe_words[1:], "--help"])
         invalid = subprocess.run(invalid_args, stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=8)
+                                 capture_output=True, text=True, timeout=config.tune("agent_probe_timeout_seconds"))
     except (OSError, subprocess.TimeoutExpired):
         return False
     version_text = f"{version.stdout}\n{version.stderr}"
@@ -254,7 +254,7 @@ def provider_state(today=None):
         if warning is None:
             try:
                 age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(updated).date()).days
-                if age > 30:
+                if age > config.tune("price_age_warning_days"):
                     warning = f"prices are {age} days old"
             except (TypeError, ValueError):
                 warning = "price date missing or invalid"
@@ -829,13 +829,13 @@ def log_epoch(line):
 
 
 def refresh_pick():
-    if pick_cache["busy"] or time.time() - pick_cache["at"] < 180:
+    if pick_cache["busy"] or time.time() - pick_cache["at"] < config.tune("board_pick_cache_seconds"):
         return
     pick_cache["busy"] = True
 
     def work():
         try:
-            out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=120).stdout
+            out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=config.tune("board_pick_timeout_seconds")).stdout
             rows = []
             for ln in out.splitlines():
                 m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
@@ -905,7 +905,7 @@ def table_fetch():
     """Background thread: download the price table, keep a slim copy on disk. A failed download keeps the old table."""
     try:
         req = urllib.request.Request(LITELLM_URL, headers={"User-Agent": "rate-table-reader"})
-        data = table_parse(json.loads(urllib.request.urlopen(req, timeout=60).read()))
+        data = table_parse(json.loads(urllib.request.urlopen(req, timeout=config.tune("http_timeout_seconds")).read()))
         if len(data) > 100:
             tmp = LITELLM_FILE.with_suffix(".tmp")
             tmp.write_text(json.dumps({"fetched": time.time(), "source": LITELLM_URL, "rates": data}))
@@ -919,7 +919,7 @@ def table_fetch():
 def rates():
     """Hand-entered dollars per million tokens per model, from rates.json; these win over the downloaded table.
     Also keeps the downloaded LiteLLM table fresh (once a day, in the background). Checked at most once a minute."""
-    if time.time() - rates_cache["at"] > 60:
+    if time.time() - rates_cache["at"] > config.tune("board_cache_seconds"):
         rates_cache["at"] = time.time()
         changed = False
         try:
@@ -941,7 +941,7 @@ def rates():
         if table["new"]:
             (table["at"], table["data"]), table["new"] = table["new"], None
             changed = True
-        if time.time() - table["at"] > 86400 and not table["busy"] and time.time() - table["tried"] > 3600:
+        if time.time() - table["at"] > config.tune("price_table_max_age_seconds") and not table["busy"] and time.time() - table["tried"] > config.tune("price_table_retry_seconds"):
             table.update(busy=True, tried=time.time())
             threading.Thread(target=table_fetch, daemon=True).start()
         if changed:
@@ -981,7 +981,7 @@ def priced(rate, fresh, cached, write, out):
 
 def codex_rollout(sid):
     """The Codex session file for one session id. The folder is walked once, and again (at most once a minute) for an unknown id."""
-    if sid not in rollouts["map"] and time.time() - rollouts["at"] > 60:
+    if sid not in rollouts["map"] and time.time() - rollouts["at"] > config.tune("board_cache_seconds"):
         rollouts["at"] = time.time()
         for root, _, files in os.walk(Path.home() / ".codex/sessions"):
             for fn in files:
@@ -1727,8 +1727,10 @@ def gh_save():
         pass
 
 
-def _gh_spawn(argv, env=None, cwd=None, timeout=300, input=None):
+def _gh_spawn(argv, env=None, cwd=None, timeout=None, input=None):
     """The process runner github.py uses here: subprocess.run, undecodable bytes replaced (pr_diff always read them so)."""
+    if timeout is None:
+        timeout = config.tune("gh_call_timeout_seconds")
     return subprocess.run(argv, env=env, cwd=cwd, timeout=timeout, input=input, capture_output=True, text=True,
                           errors="replace", check=False)
 
@@ -1740,7 +1742,7 @@ def gh_fetch(key, args):
         data = args()
     else:
         list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
-        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=300 if list_read else 60, check=True).stdout or "null")
+        data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=config.tune("gh_call_timeout_seconds") if list_read else config.tune("gh_api_timeout_seconds"), check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
     gh_errors.discard(key)
     gh_errors.discard(key)
@@ -1771,7 +1773,7 @@ def gh_refresh(key, args):
         gh_busy.discard(key)
 
 
-STALE_MAX = 600  # a saved GitHub answer older than this is never shown first: the request waits for GitHub (the old answer is the fallback on a gh failure)
+STALE_MAX = config.tune("board_stale_max_seconds")  # a saved GitHub answer older than this is never shown first: the request waits for GitHub (the old answer is the fallback on a gh failure)
 
 
 def gh_json(key, ttl, args, fresh=False):
@@ -1797,10 +1799,10 @@ def pr_diff(n, fresh=False):
     """Unified diff of one PR, split per file (read-only `gh pr diff`, cached 60 s)."""
     key = f"diff:{n}"
     hit = gh_cache.get(key)
-    if hit and not fresh and time.time() - hit[0] < 60:
+    if hit and not fresh and time.time() - hit[0] < config.tune("board_cache_seconds"):
         return hit[1]
     try:
-        p = github.run(["pr", "diff", str(n)], cwd=str(CHECKOUT), timeout=90, check=True)
+        p = github.run(["pr", "diff", str(n)], cwd=str(CHECKOUT), timeout=config.tune("gh_diff_timeout_seconds"), check=True)
     except (Exception, github.Limited):
         if hit:
             return hit[1]
@@ -1873,7 +1875,7 @@ def pr_rows(which):
     if which == "merged":
         rows = [r for r in rows if r["state"] == "MERGED"]
     for r in rows:
-        r["statusCheckRollup"] = client.checks(r["headRefOid"], settled_max_age=600)
+        r["statusCheckRollup"] = client.checks(r["headRefOid"], settled_max_age=config.tune("board_settled_checks_cache_seconds"))
     return rows
 
 
@@ -2055,7 +2057,7 @@ def pr_detail(n, fresh=False):
     commits = d.get("commits") or []
     led = [r for r in ledger_rows(3000) if str(r.get("pr")) == str(n)][-14:]
     gate = subprocess.run(["git", "-C", str(CHECKOUT), "show", "origin/main:scripts/pr_gates_dod.py"],
-                          capture_output=True, text=True, timeout=60).returncode == 0
+                          capture_output=True, text=True, timeout=config.tune("git_timeout_seconds")).returncode == 0
     issues = [dict(n=i["number"], url=i["url"]) for i in d.get("closingIssuesReferences") or []]
     seen = {i["n"] for i in issues}
     for match in re.finditer(r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|references?|refs?)\s+#(\d{1,18})\b", d.get("body") or "", re.I):
@@ -2118,7 +2120,7 @@ def shot_file(n, round_name, file_name):
 def gh_write(args):
     """Run a board-owned GitHub write. github.run checks the rate-limit guard first: while it is blocked this raises
     github.Limited and no gh process starts. Any other failure raises with the command's failure reason."""
-    return github.run(args, cwd=str(CHECKOUT), timeout=60, check=True).stdout
+    return github.run(args, cwd=str(CHECKOUT), timeout=config.tune("gh_api_timeout_seconds"), check=True).stdout
 
 
 def approve(n, body, origin=None, host=None):
@@ -2291,10 +2293,10 @@ def issue_pr_references(fresh=False):
     """Open PRs explicitly referencing issues in their bodies, including non-closing Refs lines."""
     try:
         cached_counts = gh_cache.get("repocounts")
-        stale_counts = bool(cached_counts and time.time() - cached_counts[0] >= 60)
+        stale_counts = bool(cached_counts and time.time() - cached_counts[0] >= config.tune("board_cache_seconds"))
         limit = repo_view().get("prs")
         cached_counts = gh_cache.get("repocounts")
-        stale_counts = stale_counts or not cached_counts or time.time() - cached_counts[0] >= 60
+        stale_counts = stale_counts or not cached_counts or time.time() - cached_counts[0] >= config.tune("board_cache_seconds")
         if isinstance(limit, int) and limit > 0 and not stale_counts:
             prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", str(limit),
                                                         "--json", "number,body"], fresh)
@@ -2338,7 +2340,7 @@ def issue_rows(which):
     if which == "open":
         return gh_client().issues(state="open", max_pages=10)
     return json.loads(github.run(["issue", "list", "--state", which, "--limit", ALL_ITEMS, "--json", ILIST_FIELDS],
-                                 cwd=str(CHECKOUT), timeout=300, check=True).stdout or "[]")
+                                 cwd=str(CHECKOUT), timeout=config.tune("gh_call_timeout_seconds"), check=True).stdout or "[]")
 
 
 def issue_list(which, fresh=False):
@@ -2814,7 +2816,7 @@ table_cache = {"at": 0, "data": None}
 def spend_table():
     """Tokens per pull request and per issue, all time, from the ledger. An issue's figure is its build run plus every PR tied to it
     (GitHub's closing link, an issue-<n> branch name, or 'refs #n' in the PR title). Titles come from one GitHub read, cached 10 min."""
-    if table_cache["data"] and time.time() - table_cache["at"] < 5:
+    if table_cache["data"] and time.time() - table_cache["at"] < config.tune("board_table_cache_seconds"):
         return table_cache["data"]
     today = time.strftime("%Y-%m-%d")
     per, days, dusd, days_unpriced, by_model = {}, {}, {}, {}, {}

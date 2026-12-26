@@ -9,6 +9,7 @@ import subprocess
 import time
 
 import github
+import config
 
 APP_REQUIRED = {
     "contents": "write",
@@ -36,7 +37,7 @@ def _sign_jwt(message: bytes, private_key: str) -> bytes:
     try:
         proc = subprocess.run(["openssl", "dgst", "-sha256", "-sign", "/dev/stdin", "-binary", f"/dev/fd/{read_fd}"],
                               input=private_key.encode(), capture_output=True, check=False,
-                              pass_fds=(read_fd,), timeout=10)
+                              pass_fds=(read_fd,), timeout=config.tune("signing_timeout_seconds"))
     except (OSError, subprocess.TimeoutExpired):
         raise RuntimeError("OpenSSL could not sign the GitHub App token") from None
     finally:
@@ -106,9 +107,9 @@ def _gh(args, env, run=None):
     """One gh call for the doctor, through github.run() so the account's rate-limit guard covers it. `run` is a test
     seam: a subprocess.run-like function that replaces the gh start; production never passes it."""
     if run is None:
-        return github.run(args, env=env, check=False, timeout=20)
+        return github.run(args, env=env, check=False, timeout=config.tune("gh_auth_timeout_seconds"))
     argv = [github.gh_bin(), *args]
-    return run(argv, capture_output=True, text=True, check=False, env=env, timeout=20)
+    return run(argv, capture_output=True, text=True, check=False, env=env, timeout=config.tune("gh_auth_timeout_seconds"))
 
 
 def run_doctor(slug: str, *, run=None, printer=print, environ=None, signer=_sign_jwt) -> dict:

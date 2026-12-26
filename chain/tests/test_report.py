@@ -116,7 +116,7 @@ check("merge-commit subject maps to its PR", report.followups([21], {21: 0}, [{"
 check("PR's own commit is the oldest with its number", report.followups([13], {13: report._epoch(ts(12, 1, 30))}, COMMITS)["items"][0]["commit"], "c1" * 5)
 
 # A shared file touched by many commits does not link a fix to a PR
-busy = [{"sha": f"{i:040x}", "epoch": 10 + i, "subject": f"Touch shared (#{100 + i})", "files": {"shared.py"}} for i in range(report.HOT_FILE_COMMITS + 2)]
+busy = [{"sha": f"{i:040x}", "epoch": 10 + i, "subject": f"Touch shared (#{100 + i})", "files": {"shared.py"}} for i in range(report.config.tune("hot_file_commits") + 2)]
 busy.append({"sha": "f" * 40, "epoch": 100, "subject": "Fix something (#999)", "files": {"shared.py"}})
 busy.append({"sha": "e" * 40, "epoch": 50, "subject": "Own change (#500)", "files": {"shared.py"}})
 hot_fu = report.followups([500], {500: 50}, sorted(busy, key=lambda c: -c["epoch"]))

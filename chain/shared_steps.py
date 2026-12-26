@@ -203,7 +203,7 @@ def checkpoint_config_version(manifest, *, with_checks=False, with_runner=False)
     if isinstance(environments, dict):
         environments.pop("records", None)
     settings = data.setdefault("settings", {})
-    pop_sections = ("paths", "board", "notify", "updates", "compute")
+    pop_sections = ("paths", "board", "notify", "updates", "compute", "tuning")
     if not with_runner:
         pop_sections = (*pop_sections, "runner")
     for section in pop_sections:
@@ -394,18 +394,20 @@ def _register_environment(ctx):
     authority = _authority(ctx)
     environment_id, _run_id = _run_identity(ctx)
     heartbeat_config = (
-        ((ctx.shared.workflow or {}).get("parallel_services") or {}).get("heartbeat")
-        or {}
+        ((ctx.shared.workflow or {}).get("parallel_services") or {}).get("heartbeat") or {}
     )
-    heartbeat = float(heartbeat_config.get("interval_seconds", 900))
+    heartbeat = float(heartbeat_config.get("interval_seconds", config.TUNING["environment_refresh_seconds"][0]))
     missed = int(heartbeat_config.get("missed_before_stale", 3))
+    tuning = getattr(config.CFG, "tuning", {})
+    refresh_seconds = config.tune("environment_refresh_seconds") if "environment_refresh_seconds" in tuning else heartbeat
+    stale_after_seconds = config.tune("environment_stale_seconds") if "environment_stale_seconds" in tuning else heartbeat * missed
     register(
         authority.store,
         ctx.pc.REPO,
         environment_id,
         env_path,
-        refresh_seconds=heartbeat,
-        stale_after_seconds=heartbeat * missed,
+        refresh_seconds=refresh_seconds,
+        stale_after_seconds=stale_after_seconds,
         policy_sha256=checkpoint_config_version(ctx.shared.config),
     )
 
@@ -722,7 +724,7 @@ def _own_write_is_finished(ctx, owner, seconds):
             return False  # not the heartbeat's: this run sent it itself, so nobody finishes it while we wait
         if time.monotonic() >= deadline:
             return bool(latest.record.pending_effect) and _reconcile_pending_effect(ctx, latest)
-        time.sleep(1)
+        time.sleep(config.tune("pending_effect_poll_seconds"))
 
 
 def _final_parked_checkpoint(ctx, owner):
@@ -754,7 +756,7 @@ def _final_parked_checkpoint(ctx, owner):
         repo = Path(owner.authority.store.repo_path).resolve()
         _checkpoint_git(repo, "cat-file", "-e", f"{head}^{{commit}}")
 
-        if not _own_write_is_finished(ctx, owner, shared_checkpoint.OWNERSHIP_WAIT):
+        if not _own_write_is_finished(ctx, owner, config.tune("ownership_wait_seconds")):
             raise SharedStepError("claim is missing or has an unresolved provider effect")
         try:
             previous = _read_remote_checkpoint(ctx, owner.resource)
@@ -3952,8 +3954,8 @@ def _resting_state_fields(ctx):
         rest_total = 0
     limits = getattr(ctx.pc, "LIM", {})
     max_hours = limits.get("rest_hours_max", 8) if isinstance(limits, dict) else 8
-    if not isinstance(max_hours, (int, float)) or max_hours < 1:
-        max_hours = 8
+    if "build_rest_max_hours" in getattr(config.CFG, "tuning", {}) or not isinstance(max_hours, (int, float)) or max_hours < 1:
+        max_hours = config.tune("build_rest_max_hours")
     fields = {
         "head": head,
         "rests": {head: rest_count},

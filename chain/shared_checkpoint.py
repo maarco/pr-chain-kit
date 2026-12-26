@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Self
 
+import config
 SCHEMA_VERSION = 1
 DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_TOTAL_BYTES = 64 * 1024 * 1024
@@ -1681,7 +1682,7 @@ def _authority_has_checkpoint(
 
 
 # Seconds a run waits for its next ownership heartbeat or its own in-flight comment before reconciliation.
-OWNERSHIP_WAIT = 60.0
+OWNERSHIP_WAIT = config.tune("ownership_wait_seconds")
 
 
 class WorkerSupervisor:
@@ -1703,8 +1704,10 @@ class WorkerSupervisor:
         worker_alive: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = time.monotonic,
         poll_interval: float = 0.25,
-        heartbeat_retry_interval: float = 30.0,
+        heartbeat_retry_interval: float | None = None,
     ):
+        if heartbeat_retry_interval is None:
+            heartbeat_retry_interval = config.tune("heartbeat_retry_seconds")
         if (
             heartbeat_interval <= 0
             or checkpoint_interval <= 0
@@ -1748,7 +1751,7 @@ class WorkerSupervisor:
         One failed heartbeat call says nothing about the claim, so this waits for the next one (#797). A lost claim, a stopped
         supervisor and one without a heartbeat thread are refused at once.
         """
-        deadline = time.monotonic() + OWNERSHIP_WAIT
+        deadline = time.monotonic() + config.tune("ownership_wait_seconds")
         while not self.ownership_verified:
             thread = self._thread
             answer_comes = thread is not None and thread.is_alive() and thread is not threading.current_thread()
@@ -1901,7 +1904,9 @@ class WorkerSupervisor:
         while not self._stop.wait(self.poll_interval):
             self.tick()
 
-    def stop(self, *, timeout: float | None = 5.0) -> None:
+    def stop(self, *, timeout: float | None = ...) -> None:
+        if timeout is ...:
+            timeout = config.tune("checkpoint_stop_timeout_seconds")
         self._stop.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():

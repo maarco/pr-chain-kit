@@ -47,7 +47,7 @@ def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
     waiter = None
     try:
         assert holder.stdout.readline().strip() == "ready"
-        waiter_code = "import pathlib,sys; sys.path.insert(0, sys.argv[1]); import recovery; recovery.LOCK_WAIT_FALLBACK=0.15; recovery.acquire_stage_lock(pathlib.Path(sys.argv[2]), None)"
+        waiter_code = "import pathlib,sys; sys.path.insert(0, sys.argv[1]); import recovery; recovery.config.CFG.tuning['lock_wait_seconds']=0.15; recovery.acquire_stage_lock(pathlib.Path(sys.argv[2]), None)"
         waiter = subprocess.Popen(
             [sys.executable, "-c", waiter_code, str(pathlib.Path(__file__).resolve().parents[1]), str(tmp_path)],
             stdout=subprocess.PIPE,

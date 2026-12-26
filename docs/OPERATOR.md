@@ -758,3 +758,124 @@ When a retryable error reaches the per-head retry cap, investigate the stop reas
 state has one row: a recovery proof (the test that reaches the state and the test that shows the chain taking the work up again), an
 exit reason, or a filed gap. A change that adds an end state adds its row in the same change. Every test a row names
 must live in a `test_*.py` file that CI runs.
+
+## Tuning settings
+
+Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting (`settings.tuning` in the shared JSON configuration). An unknown name, a wrong type or an out-of-range value stops the command with one line that names the setting. A command-line `--count` wins over the two `_prs_per_pass` settings. Changing these does not change the checkpoint fingerprint, so parked work stays resumable. A running loop or board reads them when it starts, so restart it after a change.
+
+| Setting | Default | Range | Unit | Meaning |
+|---|---|---|---|---|
+| `auto_prs_per_pass` | 1 | 0 to 1000 | pull requests | pull requests one `auto` command takes (--count wins) |
+| `resume_prs_per_pass` | -1 | -1 to 1000 | pull requests | parked pull requests one `resume` pass takes; -1 = every one (--count wins) |
+| `resume_processes` | 2 | 1 to 8 | processes | resume commands the loop runs at once; a second starts only while the first is busy |
+| `transient_retry_cap` | 10 | 0 to 1000 | times | temporary failures at one head that do not use a retry |
+| `rate_limit_retry_cap` | 50 | 0 to 1000 | times | GitHub rate limits at one head that do not use a retry |
+| `issue_reconsider_cap` | 2 | 0 to 100 | times | times a closed or waiting issue is reconsidered |
+| `batch_land_tries` | 2 | 1 to 100 | tries | failed lands of one batch commit before the batch closes |
+| `batch_red_cap` | 2 | 1 to 100 | batches | red batches of one for one head before the pull request rests |
+| `batch_strike_cap` | 2 | 1 to 100 | closes | repeating batch closes at one head before the pull request rests |
+| `fix_agents_estimate` | 4 | 1 to 1000 | agents | fix agents the merge-flow estimate assumes |
+| `ci_minutes_estimate` | 7.2 | 0 to 10000 | minutes | one CI run, for the merge-flow estimate |
+| `fix_minutes_estimate` | 8.4 | 0 to 10000 | minutes | one fix agent run, for the merge-flow estimate |
+| `open_pr_scan_limit` | 1000 | 1 to 100000 | pull requests | open pull requests the merge-flow view reads |
+| `batch_pr_scan_limit` | 500 | 1 to 100000 | pull requests | open pull requests a batch landing reads |
+| `ready_pr_scan_limit` | 200 | 1 to 100000 | pull requests | open pull requests the repair pass reads |
+| `pick_pr_scan_limit` | 100 | 1 to 100000 | pull requests | open pull requests `pick` reads |
+| `pick_issue_scan_limit` | 500 | 1 to 100000 | issues | open issues `pick` reads |
+| `open_issue_scan_limit` | 400 | 1 to 100000 | issues | issues the scout and duplicate checks read |
+| `link_scan_max_pages` | 20 | 1 to 1000 | pages | pages of 100 read for pull request to issue links |
+| `hot_file_commits` | 8 | 1 to 100000 | commits | a file in more commits than this links no follow-up fix |
+| `followup_days` | 14 | 1 to 3650 | days | a fix on main this soon after a merge counts as a follow-up |
+| `finding_history_limit` | 15 | 1 to 1000 | findings | earlier findings given to an agent |
+| `repeated_findings_limit` | 5 | 1 to 1000 | findings | repeated findings given to an agent |
+| `error_tail_chars` | 3000 | 100 to 1000000 | characters | end of a failed check's output that is kept |
+| `build_rest_max_hours` | 8 | 1 to 720 | hours | longest rest after repeated build failures of one issue |
+| `gh_retry_first_wait_seconds` | 10 | 0 to 3600 | seconds | wait before the second try of a failed GitHub read |
+| `gh_retry_second_wait_seconds` | 30 | 0 to 3600 | seconds | wait before the third try of a failed GitHub read |
+| `gh_list_cache_seconds` | 60 | 0 to 3600 | seconds | how long a list of pull requests or issues is shared |
+| `gh_read_cache_seconds` | 15 | 0 to 3600 | seconds | how long one GitHub read is reused |
+| `gh_links_cache_seconds` | 600 | 0 to 86400 | seconds | how long issue links and merge-flow reviews are reused |
+| `gh_merge_state_cache_seconds` | 120 | 0 to 3600 | seconds | how long a pull request's merge state is reused |
+| `gh_unknown_merge_retry_seconds` | 30 | 0 to 3600 | seconds | age at which an unknown merge state is read again |
+| `build_error_cooldown_seconds` | 900 | 0 to 604800 | seconds | rest after a build error before the issue is tried again |
+| `legacy_reconsider_window_seconds` | 86400 | 0 to 31536000 | seconds | age window for reconsidering issues saved by an old version |
+| `ci_rerun_wait_seconds` | 90 | 0 to 3600 | seconds | wait after a CI rerun before the checks are read |
+| `ci_poll_seconds` | 60 | 1 to 3600 | seconds | gap between CI status reads |
+| `ci_wait_minutes` | 45 | 1 to 1440 | minutes | longest wait for CI to finish |
+| `loop_idle_seconds` | 20 | 1 to 3600 | seconds | loop pause when nothing is free |
+| `loop_busy_wait_seconds` | 10 | 1 to 3600 | seconds | loop pause while chains are running |
+| `resume_gap_seconds` | 180 | 0 to 86400 | seconds | shortest gap between two resume starts |
+| `batch_gap_seconds` | 180 | 1 to 86400 | seconds | gap between two batch steps inside one long resume pass |
+| `slot_backoff_first_seconds` | 30 | 0 to 86400 | seconds | first wait of a loop slot that ends with no result twice; it doubles |
+| `slot_backoff_max_seconds` | 600 | 0 to 86400 | seconds | longest such wait |
+| `janitor_interval_seconds` | 3600 | 0 to 604800 | seconds | gap between worktree clean-ups |
+| `quiet_stage_minutes` | 45 | 1 to 10080 | minutes | a running stage this long without change is reported |
+| `lane_status_fresh_hours` | 3 | 0 to 8760 | hours | a lane STATUS.md younger than this keeps its pull request off-limits |
+| `stale_work_hours` | 24 | 1 to 8760 | hours | an abandoned worker folder this old is removed |
+| `github_secondary_first_wait_seconds` | 60 | 1 to 86400 | seconds | first block after a secondary rate limit with no Retry-After |
+| `github_secondary_max_wait_seconds` | 900 | 1 to 86400 | seconds | longest such block |
+| `github_min_block_seconds` | 60 | 1 to 86400 | seconds | shortest GitHub block |
+| `github_corrupt_block_seconds` | 60 | 1 to 86400 | seconds | block used when the saved block cannot be read |
+| `github_low_water_fraction` | 0.1 | 0 to 1 | fraction | share of the GitHub budget below which the chain slows down |
+| `label_retry_seconds` | 3600 | 1 to 604800 | seconds | gap before a label that did not show is sent again |
+| `lock_wait_seconds` | 60.0 | 0 to 86400 | seconds | wait for a recovery lock when no other limit applies |
+| `heartbeat_retry_seconds` | 30.0 | 1 to 3600 | seconds | gap before a failed heartbeat is tried again |
+| `ownership_wait_seconds` | 60.0 | 1 to 60 | seconds | longest wait for an ownership heartbeat or in-flight provider write |
+| `pending_effect_poll_seconds` | 1 | 0.01 to 60 | seconds | gap between reads while waiting for an owned provider write |
+| `environment_refresh_seconds` | 900 | 1 to 604800 | seconds | gap between environment registry refreshes |
+| `environment_stale_seconds` | 2700 | 1 to 604800 | seconds | age at which an environment counts as gone |
+| `board_cache_seconds` | 60 | 0 to 3600 | seconds | how long the board reuses diffs, counts and price data |
+| `board_table_cache_seconds` | 5 | 0 to 3600 | seconds | how long the board reuses its main table |
+| `board_pick_cache_seconds` | 180 | 0 to 3600 | seconds | how long the board reuses the pick list |
+| `board_stale_max_seconds` | 600 | 0 to 86400 | seconds | oldest saved GitHub answer the board shows first |
+| `board_settled_checks_cache_seconds` | 600 | 0 to 86400 | seconds | how long the board reuses finished check results |
+| `price_table_max_age_seconds` | 86400 | 60 to 2592000 | seconds | age at which the board refreshes model prices |
+| `price_table_retry_seconds` | 3600 | 60 to 604800 | seconds | gap between price refresh tries |
+| `price_age_warning_days` | 30 | 1 to 3650 | days | age at which the board warns that prices are old |
+| `git_timeout_seconds` | 60 | 1 to 86400 | seconds | time limit for local git commands that do not set their own |
+| `git_push_timeout_seconds` | 300 | 1 to 86400 | seconds | time limit for a git push |
+| `command_timeout_seconds` | 300 | 1 to 86400 | seconds | time limit for a command with no limit of its own |
+| `gh_call_timeout_seconds` | 300 | 1 to 86400 | seconds | time limit for a GitHub call with no limit of its own |
+| `gh_quick_timeout_seconds` | 30 | 1 to 86400 | seconds | time limit for a small GitHub call |
+| `gh_auth_timeout_seconds` | 20 | 1 to 86400 | seconds | time limit for reading the GitHub token and permissions |
+| `gh_api_timeout_seconds` | 60 | 1 to 86400 | seconds | time limit for a single GitHub API read |
+| `gh_diff_timeout_seconds` | 90 | 1 to 86400 | seconds | time limit for the board reading a diff |
+| `gh_log_timeout_seconds` | 120 | 1 to 86400 | seconds | time limit for reading one CI job log or asking for a rerun |
+| `gh_slow_timeout_seconds` | 180 | 1 to 86400 | seconds | time limit for reading a whole CI run log or all pull requests |
+| `npm_install_timeout_seconds` | 900 | 1 to 86400 | seconds | time limit for npm ci |
+| `node_check_timeout_seconds` | 30 | 1 to 86400 | seconds | time limit for checking installed frontend modules |
+| `fold_timeout_floor_seconds` | 900 | 1 to 86400 | seconds | shortest total time limit for the merge checks |
+| `fold_timeout_overhead_seconds` | 120 | 0 to 86400 | seconds | extra time allowed after merge checks for fold command overhead |
+| `merge_check_timeout_seconds` | 900 | 1 to 86400 | seconds | time limit for a merge check that names none |
+| `quick_build_failure_seconds` | 60 | 0 to 3600 | seconds | a builder that ends sooner than this with no report counts as broken |
+| `process_term_grace_seconds` | 30 | 1 to 3600 | seconds | wait after asking a chain to stop, before it is killed |
+| `branch_update_wait_seconds` | 60 | 5 to 3600 | seconds | wait for GitHub to update a fork's branch |
+| `branch_update_poll_seconds` | 5 | 1 to 60 | seconds | gap between checks while GitHub updates a fork branch |
+| `github_budget_poll_seconds` | 60 | 1 to 3600 | seconds | gap between the loop's reads of the GitHub budget |
+| `container_start_wait_seconds` | 8 | 1 to 3600 | seconds | wait for the egress proxy container to be ready |
+| `land_timeout_seconds` | 1500 | 1 to 86400 | seconds | time limit for landing one pull request |
+| `term_shots_timeout_seconds` | 1800 | 1 to 86400 | seconds | time limit for terminal screenshots |
+| `ui_stack_timeout_seconds` | 1200 | 1 to 86400 | seconds | time limit for starting the UI stack |
+| `janitor_timeout_seconds` | 120 | 1 to 86400 | seconds | time limit for the worktree janitor's git commands |
+| `process_scan_timeout_seconds` | 60 | 1 to 86400 | seconds | time limit for listing processes and folder sizes |
+| `report_timeout_seconds` | 120 | 1 to 86400 | seconds | time limit for one report command |
+| `board_pick_timeout_seconds` | 120 | 1 to 86400 | seconds | time limit for the board's pick command |
+| `http_timeout_seconds` | 60 | 1 to 86400 | seconds | time limit for the board's price download |
+| `agent_probe_timeout_seconds` | 8 | 1 to 3600 | seconds | time limit for testing an agent command on the board |
+| `signing_timeout_seconds` | 10 | 1 to 3600 | seconds | time limit for signing a GitHub App token |
+| `remote_cleanup_timeout_seconds` | 30 | 1 to 3600 | seconds | time limit for removing files on a remote runner |
+| `agent_start_timeout_seconds` | 10 | 1 to 3600 | seconds | time limit for starting or stopping an agent service |
+| `service_query_timeout_seconds` | 5 | 1 to 3600 | seconds | time limit for querying or waiting on an agent service |
+| `worker_scan_timeout_seconds` | 5 | 1 to 3600 | seconds | time limit for checking whether an old worker is alive |
+| `container_command_timeout_seconds` | 15 | 1 to 3600 | seconds | time limit for a container command |
+| `container_cleanup_timeout_seconds` | 8 | 1 to 3600 | seconds | time limit for removing containers and networks |
+| `container_logs_timeout_seconds` | 10 | 1 to 3600 | seconds | time limit for reading container logs |
+| `container_worker_timeout_seconds` | 3600 | 1 to 604800 | seconds | time limit for a container worker given none |
+| `worker_stop_timeout_seconds` | 25 | 1 to 3600 | seconds | time limit for stopping a worker |
+| `checkpoint_stop_timeout_seconds` | 5.0 | 1 to 3600 | seconds | wait for the checkpoint thread to stop |
+| `ui_screenshot_desktop_width_pixels` | 1440 | 320 to 7680 | pixels | width of the desktop screenshot viewport |
+| `ui_screenshot_desktop_height_pixels` | 900 | 240 to 4320 | pixels | height of the desktop screenshot viewport |
+| `ui_screenshot_tablet_width_pixels` | 820 | 320 to 7680 | pixels | width of the tablet screenshot viewport |
+| `ui_screenshot_tablet_height_pixels` | 1180 | 240 to 4320 | pixels | height of the tablet screenshot viewport |
+| `ui_screenshot_phone_width_pixels` | 390 | 320 to 7680 | pixels | width of the phone screenshot viewport |
+| `ui_screenshot_phone_height_pixels` | 844 | 240 to 4320 | pixels | height of the phone screenshot viewport |
