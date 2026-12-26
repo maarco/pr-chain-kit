@@ -2369,7 +2369,7 @@ def issue_row(r, referenced_prs=(), branch_status=""):
     build = issue_chain(r["number"]) or {}
     numbers = {q["number"] for q in r.get("closedByPullRequestsReferences") or []}
     numbers.update(referenced_prs)
-    numbers.update(int(number) for number in re.findall(r"(?:Merged|Open|Closed) PR #(\d+)", branch_status))
+    numbers.update(int(number) for number in re.findall(r"(?:Merged|Open|Closed) PR #(\d{1,18})(?!\d)", branch_status))
     recorded = build.get("pr")
     if str(recorded).isdigit() and int(recorded) > 0:
         numbers.add(int(recorded))
