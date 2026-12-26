@@ -99,7 +99,7 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
     dispatch_saved = shared_steps.STEPS["shared_resume_dispatch"]
 
     def dispatch(ctx, args):
-        if scenario == "moves-after-the-place" and ctx.pr == APPROVED:  # a push lands between the place and the landing
+        if scenario == "moves-after-the-place" and prs[APPROVED]["labels"]:  # a push lands between the place and the landing
             prs[APPROVED]["headRefOid"] = heads[f"{APPROVED} moved"]
             ctx.info = None
         return dispatch_saved(ctx, args)
@@ -240,8 +240,8 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
         auto()
         assert did == [], f"the place was for the landing, not for a new review: {did}"
         prs[HOLDER]["state"] = "CLOSED"  # frees the only place
-        auto()
-        assert did == [("review", APPROVED, "auto")], f"with a place of its own the new head is reviewed: {did}"
+        command("resume")  # a retry belongs to the resume pass
+        assert did == [("review", APPROVED, "resume")], f"with a place of its own the new head is reviewed: {did}"
     print("SCENARIO PASSED")
 
 

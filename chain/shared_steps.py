@@ -80,6 +80,7 @@ def init(ctx):
         resume_status=None,
         candidate_pr=None,
         candidate_prs=[],
+        over_limit=False,  # this claim got its place beyond the limit, for the landing only (#835)
         approved_prs=set(),  # approved PRs this host saw while it filtered the list
         candidate_issue=None,
         issue_snapshot=None,
@@ -957,7 +958,7 @@ def _verify(ctx, kind, *, delay=True):
                 capacity = reserve()
                 if not capacity and kind == "pr" and _approved_landing(ctx, snapshot, number):
                     ctx.pc.log(f"#{number} every place is taken, but a person approved this head: its landing goes on without one")
-                    capacity = reserve(over_limit=True)
+                    capacity = ctx.shared.over_limit = reserve(over_limit=True)
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
                 return None
@@ -3847,6 +3848,9 @@ def shared_resume_dispatch(ctx, args):
         not checkpoint_head or checkpoint_head != current_head
     ):
         ctx.counts.clear()
+        if ctx.shared.over_limit:  # that place was for the landing: the retry asks for one like any other review (#835)
+            ctx.why = "the head moved after its landing got a place beyond the limit; the new head waits for a place of its own"
+            return "unknown"
         ctx.why = "saved gate/CI state belongs to a different PR head; restarting review on the current head"
         ctx.prev = {}
         ctx.shared.resume_status = None
