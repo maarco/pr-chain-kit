@@ -1,0 +1,82 @@
+"""#899: a comment instead of an approval goes to the fixer, and a disputed one is put aside."""
+import fixture_config  # noqa: I001
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+loader = importlib.machinery.SourceFileLoader("issue899_chain", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+import shared_steps  # noqa: E402
+
+WAITING = {"status": "AWAIT-HUMAN", "head": "h0", "gate_head": "h0", "gate_at": "2026-01-01T00:00:00Z", "gate_kind": "ui"}
+FIRST = ("2026-01-01T00:01:00Z", "Move the button to the left.")
+SECOND = ("2026-01-01T00:02:00Z", "The red text is wrong here.")
+
+
+class CommentReachesTheFixerTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.logs = []
+        for name, value in (("WORK", Path(scratch.name)), ("STOPFILE", Path(scratch.name) / "STOP"), ("log", self.logs.append)):
+            patcher = patch.object(pc, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        pc.state_path(7).write_text(json.dumps(WAITING))
+
+    def seed(self, *notes, **state):
+        return Path(pc.prepare_shared_human_seed(7, {**WAITING, **state}, list(notes)))
+
+    def test_the_run_goes_on_with_the_comment(self):
+        ctx = SimpleNamespace(
+            pc=pc, pr=7, info={"headRefOid": "h0"}, counts={}, prev={}, external_entry="resume", external_context={}, why="",
+            shared=SimpleNamespace(verified=True, owner=SimpleNamespace(kind="pr"), restored_state={}, resume_status=None),
+        )
+        with patch.object(pc, "branch_head", return_value="h0"), patch.object(pc, "human_signal", return_value=("feedback", [FIRST])):
+            self.assertEqual(shared_steps.shared_resume_dispatch(ctx, {}), "resume_seed_check", ctx.why)
+        self.assertIn(FIRST[1], ctx.seed.read_text())
+
+    def test_the_fixer_gets_every_comment_as_one_finding(self):
+        text = self.seed(FIRST, SECOND).read_text()
+        self.assertEqual(text.splitlines()[:2], ["FAIL", "head h0"])
+        self.assertRegex(text, r"(?m)^- P1 human-feedback:0 - .*screenshots")
+        self.assertIn(FIRST[1], text)
+        self.assertIn(SECOND[1], text)
+
+    def test_a_dependency_update_is_named_as_such(self):
+        self.assertIn("this dependency update", self.seed(FIRST, gate_kind="dependency").read_text())
+
+    def test_a_disputed_comment_is_put_aside(self):
+        pc.dismiss_human_feedback(7, self.seed(FIRST, SECOND))
+        saved = json.loads(pc.state_path(7).read_text())["dismissed_feedback"]
+        self.assertEqual(saved, sorted([pc.feedback_key(FIRST), pc.feedback_key(SECOND)]))
+
+    def test_comments_that_do_not_fit_are_counted_and_not_put_aside(self):
+        long_one = ("2026-01-01T00:03:00Z", "x" * 5600)
+        path = self.seed(FIRST, long_one, SECOND)
+        text = path.read_text()
+        self.assertIn("2 more comments did not fit", text)
+        self.assertIn("2 more comments did not fit", "\n".join(self.logs))
+        self.assertIn(pc.feedback_key(FIRST), text)
+        self.assertNotIn(pc.feedback_key(long_one), text)
+        self.assertLess(len(text), 6000, "the fixer's brief holds 6,000 characters of a verdict")
+
+    def test_one_very_long_comment_is_cut_and_still_sent(self):
+        text = self.seed(("2026-01-01T00:03:00Z", "y" * 9000)).read_text()
+        self.assertIn("y" * 4000, text)
+        self.assertLess(len(text), 6000)
+
+
+if __name__ == "__main__":
+    unittest.main()
