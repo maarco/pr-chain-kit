@@ -496,6 +496,8 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
             if not any(key.endswith("_field_id") and value is not None for key, value in github.items()):
                 return False
             message = None
+    if message:
+        message = ctx.pc.scrub(message)  # the reason of a stop can name a folder of this computer
     visibility = Visibility(owner.authority, owner.snapshot, github)
     try:
         visibility.event(event_id, stage=stage, message=message, fields=fields)

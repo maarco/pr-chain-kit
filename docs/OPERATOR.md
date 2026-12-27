@@ -137,6 +137,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    statuses, `land` posts `review/independent` as the merger account instead. The approver still approves
    the PR, and the merger account must have write access. If GitHub CLI refuses the final merge because
    the head is behind the base, the run treats that as main moving and folds the base in before retrying.
+   After the merge bot's four-minute turn, a temporary `UNKNOWN` merge state is retried every five seconds
+   for up to two minutes. `BEHIND` and `DIRTY` return through the base-move path; `CLEAN` and `UNSTABLE`
+   continue landing. If it remains `UNKNOWN` for two minutes, landing stops with the existing not-ready
+   message. A changed head, closed PR or completed merge ends the wait immediately.
    If a merge reply is lost, reconciliation clears its pending request when GitHub reports the PR open at
    a different head; `--match-head-commit` means the old request cannot merge that head. Disconnects and
    server errors stay pending until GitHub confirms an outcome.
@@ -374,6 +378,8 @@ In `workflow.json`, `parallel_services.checkpoint` controls how often the worker
 When a fixer advances the PR head before a run parks, final parking snapshots the new head and drops leftover uncommitted files from the finished stage. If the prior checkpoint is based on a commit outside the current branch, its commits that are not reachable from the new head are logged before the checkpoint is replaced. Final parking proceeds only when workflow state is pinned to the current PR head.
 
 Pre-node visibility checks wait for a same-resource checkpoint or heartbeat post already in progress. A write left pending by another controller still needs provider reconciliation before the chain continues.
+
+Comments and issue posts with unconfirmed outcomes stay pending for 24 hours. Recovery checks their marker first; after that limit, work can resume while the marker and replayable body remain saved. The next publisher pass confirms a late post or retries it. While a post is pending, `pr-chain status` names its PR and says it is waiting on an unconfirmed GitHub post.
 
 In the generated `github.json`, map the claim time, worker, heartbeat, checkpoint and PR number to issue field IDs belonging to the repository owner. The run ID and working branch have optional mappings. Use a `text` field for UTC millisecond timestamps to preserve every digit. The live sandbox recovered all 13 digits from its Text field. Its Number field accepted 42 but returned an error for the same kind of millisecond timestamp. The authoritative claim keeps its integer timestamp. Use `number` or `text` for PR numbers and `text` for the other values. A null ID skips that field. The controller updates only the mapped fields. After handoff the issue keeps its original claim timestamp and receives updates from the active PR. [Manage issue fields](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-and-managing-issue-fields) and [issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#add-issue-field-values-to-an-issue).
 
