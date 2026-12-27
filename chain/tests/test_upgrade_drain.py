@@ -245,7 +245,7 @@ def check_second_repo_cannot_take_over_a_drain():
         updates.register_loop(root, pid=81001, slug="org/app", release="v0.1.0", active_chains=1)
         updates.register_loop(root, pid=81002, slug="org/other", release="v0.1.0", active_chains=0)
 
-        updates.request_upgrade(root, "v0.2.0", requested_by="auto", config_path=cfg, repo_slug="org/app")
+        updates.request_upgrade(root, "v0.2.0", requested_by="board", config_path=cfg, repo_slug="org/app")
         updates.request_upgrade(root, "v0.2.0", requested_by="auto", config_path=cfg, repo_slug="org/other")
         waiting = updates.complete_upgrade_if_drained(root, config_path=cfg, repo_slug="org/app")
 
