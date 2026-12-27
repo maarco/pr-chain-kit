@@ -82,7 +82,7 @@ class Visibility:
 
     def _event_locked(self, event_id, stage, message, fields, latest):
         if latest.record.pending_effect and not reconcile_pending_publication(
-                self.pub.authority, latest, self.config, visibility_request=self.request):
+                self.pub.authority, latest, self.config, visibility_request=self.request, own_run=self.record.run_id):
             raise PendingEffect("previous GitHub operation still requires reconciliation")
         record = latest.record
         resource = record.resource
@@ -265,17 +265,21 @@ def _observe_comment(request, path, marker, intent):
     return Unknown
 
 
-def reconcile_pending(authority, snapshot, github_config, *, request=_request, resend=False):
+def reconcile_pending(authority, snapshot, github_config, *, request=_request, resend=False, own_run=None):
     """Confirm an interrupted projection on its resource or linked timeline by a read.
 
     With ``resend``, once its worker is gone, a label change that GitHub does not show is sent again and a comment it does
     not have is dropped (#729). A dry run never asks.
+
+    ``own_run`` is the run ID of a caller that holds the claim's operation lock. The lock spans a whole request, so a write
+    of that run has ended, and there is no hour to wait for (#906). A takeover never inherits an open write.
     """
     pending = snapshot.record.pending_effect
     if not pending:
         return True
     kind, details = pending["kind"], pending["details"]
     resource = snapshot.record.resource
+    ended = own_run == snapshot.record.run_id or (resend and worker_gone(snapshot.record))
     links = {resource.number}
     links.update(r.number for r in snapshot.record.linked_resources if r.repository == resource.repository)
     suffix = {"stage-label": "labels", "issue-fields": "issue-field-values", "stage-comment": "comments"}.get(kind)
@@ -286,7 +290,7 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request, r
         return False
     elif kind == "stage-comment":
         outcome = _observe_comment(request, path, details["marker"], details)
-        if outcome is Unknown and resend and worker_gone(snapshot.record):
+        if outcome is Unknown and ended:
             return authority.drop_effect(snapshot, pending["operation_id"], unchanged=True)
     elif kind == "stage-label":
         adding = details["action"] == "add"
@@ -295,7 +299,7 @@ def reconcile_pending(authority, snapshot, github_config, *, request=_request, r
             return details["label"].casefold() in {row["name"].casefold() for row in request("GET", path, pages=True)}
 
         shown = present() == adding
-        if resend and not shown and worker_gone(snapshot.record):
+        if ended and not shown:
             current = authority.read(resource)  # the worker may have moved on since this snapshot
             if current is not None and current.oid == snapshot.oid:
                 # Adding or removing one label twice has the same result as doing it once, unlike posting a comment.
