@@ -8,6 +8,15 @@ step = re.search(r"(?ms)^      - name: Tests\n(.*?)(?=^      - name: |^      # M
 assert step, "ci.yml has no Tests step"
 body = step.group(1)
 
+setup = re.search(
+    r"(?ms)^      - name: Python and a throwaway HOME on the self-hosted Mac\n(.*?)(?=^      - name: )",
+    ci,
+)
+assert setup, "ci.yml has no self-hosted Mac Python setup step"
+assert 'echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"' in setup.group(1), (
+    "self-hosted Mac tests must use the job-owned temporary directory"
+)
+
 assert 'run_dir="$(mktemp -d "$RUNNER_TEMP/pr-chain-tests.XXXXXX")"' in body, (
     "the Tests step must create a unique run directory under RUNNER_TEMP"
 )
