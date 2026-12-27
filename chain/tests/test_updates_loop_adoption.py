@@ -1,4 +1,4 @@
-"""An idle loop must restart on a newly activated release before launching another job."""
+"""A loop must restart on a newly activated release before launching another job."""
 import pathlib
 import sys
 import tempfile
@@ -21,13 +21,12 @@ def main():
         old.mkdir(parents=True)
         new.mkdir()
         (root / "current").symlink_to(pathlib.Path("releases/v2"))
-        assert target_fn(root, old, idle=True) == new
-        assert target_fn(root, old, idle=False) is None
-        assert target_fn(root, new, idle=True) is None
+        assert target_fn(root, old) == new
+        assert target_fn(root, new) is None
     test_launch_is_serialized_with_activation()
     test_launch_is_blocked_during_drain()
     test_scoped_drain_allows_other_repo_and_resume()
-    print("updates loop adoption: idle selection and launch serialization: ok")
+    print("updates loop adoption: selection and launch serialization: ok")
 
 
 def test_launch_is_serialized_with_activation():

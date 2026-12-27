@@ -57,6 +57,7 @@ NOTED_PAUSE = 0  # the GitHub block end the loop last announced: each block is a
 UPDATE_ROOT = None
 UPDATE_MODULE = None
 UPDATE_RELEASE = Path(__file__).resolve().parents[1]
+HANDOVER = "PR_CHAIN_LOOP_JOBS"  # the running jobs of a loop that restarts on another release
 try:
     kit_root = Path(config.__file__).resolve().parents[1]
     sys.path.insert(0, str(kit_root))
@@ -329,22 +330,49 @@ def nap(secs):
         time.sleep(5)
 
 
-def _reexec_if_selected(idle):
+class JobFromBefore:
+    """A job that this process started before it restarted on another release. `exec` keeps the process, so the job is
+    still its child and can be waited for (#949)."""
+
+    def __init__(self, pid):
+        self.pid, self.returncode = pid, None
+
+    def poll(self):
+        if self.returncode is None:
+            try:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:  # somebody else has waited for it
+                pid, status = self.pid, 0
+            if pid:
+                self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+
+def jobs_from_before():
+    """The running jobs that came along with a restart: slot -> [process, its run log, log size when it started]."""
+    jobs = json.loads(os.environ.pop(HANDOVER, "{}"))
+    return {slot: [JobFromBefore(pid), Path(log), pos] for slot, (pid, log, pos) in jobs.items()}
+
+
+def _reexec_if_selected(running):
+    """Go on as the release that was activated meanwhile. A job runs from the folder of its own release, so nothing has
+    to end first: the running ones come along (#949)."""
     if UPDATE_ROOT is None:
         return
-    selected = UPDATE_MODULE.loop_restart_target(UPDATE_ROOT, UPDATE_RELEASE, idle=idle)
+    selected = UPDATE_MODULE.loop_restart_target(UPDATE_ROOT, UPDATE_RELEASE)
     if selected is not None:
-        say(f"all chains are idle; restarting loop on {selected.name}")
+        say(f"restarting loop on {selected.name}" + (f"; {len(running)} running job(s) come along" if running else ""))
         try:
             UPDATE_MODULE.unregister_loop(UPDATE_ROOT, os.getpid())
         except OSError:
             pass
+        os.environ[HANDOVER] = json.dumps({slot: [p.pid, str(log), pos] for slot, (p, log, pos) in running.items()})
         os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-loop")])
 
 
 def main():
     say("started")
-    running = {}  # pr -> [process, its run log, log size when it started]
+    running = jobs_from_before()  # slot -> [process, its run log, log size when it started]
     last_others = 0
     last_resume = 0.0
     last_batch_step = 0.0
@@ -412,7 +440,7 @@ def main():
                     if note != last_drain_note:
                         say(f"draining for upgrade to {draining.get('target_version')} ({active_now} active chain(s) here)")
                         last_drain_note = note
-                    if active_now == 0:
+                    if active_now == 0 or draining.get("requested_by") == "auto":
                         done = UPDATE_MODULE.complete_upgrade_if_drained(
                             UPDATE_ROOT, config_path=config.CFG_PATH, repo_slug=CONF.slug
                         )
@@ -420,10 +448,10 @@ def main():
                             say(f"upgrade activated: {done.get('installed_version')}")
                         elif done and done.get("state") == "failed":
                             say(f"upgrade activation failed: {done.get('error')}")
-                    _reexec_if_selected(idle=active_now == 0)
+                    _reexec_if_selected(running=running)
                 else:
                     last_drain_note = ""
-                    _reexec_if_selected(idle=active_now == 0)
+                    _reexec_if_selected(running=running)
             if STOP.exists():
                 break
             until = start_pause()
@@ -484,7 +512,7 @@ def main():
             if others and others != last_others:
                 say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
             last_others = others
-            _reexec_if_selected(idle=not running and not others)
+            _reexec_if_selected(running=running)
             if running or others:
                 wait = 10
             else:
