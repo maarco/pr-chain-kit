@@ -279,7 +279,7 @@ class SharedPublicationTests(unittest.TestCase):
         import shared_steps
         owner = SimpleNamespace(kind="issue", authority=Mock(), snapshot=Mock(), last_progress_comment=100)
         github = {"progress_update_interval_seconds": 60, "heartbeat_field_id": 3}
-        ctx = SimpleNamespace(shared=SimpleNamespace(config={"github": github}), pc=SimpleNamespace(DRY=False))
+        ctx = SimpleNamespace(shared=SimpleNamespace(config={"github": github}), pc=SimpleNamespace(DRY=False, scrub=str))
         with patch("shared_visibility.Visibility") as visibility, patch("time.monotonic", side_effect=[110, 160]):
             shared_steps._visibility(ctx, owner, "heartbeat:1", message="active")
             shared_steps._visibility(ctx, owner, "heartbeat:2", message="active")
