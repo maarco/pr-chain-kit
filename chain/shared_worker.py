@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -122,7 +123,18 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
         elif child.is_dir():
             _copy_tree(child, target, ignore_git=ignore_git, exclude_controller=exclude_controller)
         elif child.is_file():
-            shutil.copy2(child, target, follow_symlinks=False)
+            # Not copy2: it sets the old read time too, and macOS deletes such files from its temporary folder every night (#929).
+            shutil.copy(child, target, follow_symlinks=False)
+            source_stat = child.stat()
+            # Keep the metadata copy2 preserves without restoring its stale access time.
+            shutil._copyxattr(child, target, follow_symlinks=False)
+            os.utime(target, ns=(time.time_ns(), source_stat.st_mtime_ns))
+            if hasattr(os, "chflags") and hasattr(source_stat, "st_flags"):
+                try:
+                    os.chflags(target, source_stat.st_flags)
+                except OSError as error:
+                    if error.errno not in (errno.EOPNOTSUPP, errno.ENOTSUP):
+                        raise
         else:
             raise WorkerIsolationError(f"unsupported special file in worker input: {child}")
 
