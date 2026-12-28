@@ -314,6 +314,13 @@ while True:
     if s["state"] != "OPEN" or s["headRefOid"] != head or time.time() >= end:
         break
     time.sleep(15)
+if s["state"] == "OPEN" and s["headRefOid"] == head and s["mergeStateStatus"] == "UNKNOWN":
+    unknown_end = time.time() + 120
+    while time.time() < unknown_end:
+        time.sleep(5)
+        s = state()
+        if s["state"] != "OPEN" or s["headRefOid"] != head or s["mergeStateStatus"] != "UNKNOWN":
+            break
 if s["state"] == "OPEN" and s["headRefOid"] == head:
     review_blocked = s.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
     if s["mergeStateStatus"] in ("BEHIND", "DIRTY") and not s.get("isDraft") and not review_blocked:
