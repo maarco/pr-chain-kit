@@ -80,6 +80,8 @@ calls, real_sh = [], pc.sh
 def fake_sh(*a, **k):
     if a[:3] == ("gh", "issue", "create"):
         calls.append(a); return types.SimpleNamespace(returncode=0, stdout=f"https://github.com/x/y/issues/{500 + len(calls)}\n", stderr="")
+    if a[:2] == ("gh", "api") and "/labels/" in a[2]:
+        return types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
     if a[:2] == ("gh", "api") and "ISSUE_TEMPLATE" in a[2]:
         return types.SimpleNamespace(returncode=0, stderr="", stdout=(
             'name: Bug report\ntitle: "[Bug]: "\nbody:\n  - type: markdown\n    attributes:\n      value: hi\n'
