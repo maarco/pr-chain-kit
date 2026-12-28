@@ -73,6 +73,42 @@ check("merge rate: one merged of two final outcomes", merge_rate_rep.get("merge_
 check("merge rate: existing merged count remains one", merge_rate_rep["merged_summary"]["count"], 1)
 check("merge rate: final outcome total remains two", merge_rate_rep["prs_with_end"], 2)
 check("merge rate rendered with counts", "Merge rate: 50% (1 of 2)" in report.render(merge_rate_rep), True)
+
+# Coordinated runs use shared-end; the two report formats must agree.
+shared_only = [{"pr": 70, "stage": "shared-end", "status": "MERGED", "ts": ts(1)}]
+shared_rep = report.build(shared_only, commits=None)
+check("shared-end: final outcome is counted",
+      (shared_rep["prs_seen"], shared_rep["prs_with_end"], shared_rep["end_mix"], shared_rep["merge_rate"]),
+      (1, 1, {"MERGED": 1}, 1.0))
+check("shared-end: merged entry is included", [x["pr"] for x in shared_rep["merged"]], [70])
+
+mixed_ends = [
+    {"pr": 71, "stage": "agent", "role": "review", "secs": 60, "ts": ts(1)},
+    {"pr": 71, "stage": "end", "status": "RESTING", "ts": ts(2)},
+    {"pr": 71, "stage": "shared-end", "status": "RESTING", "ts": ts(3)},
+    {"pr": 71, "stage": "shared-end", "status": "MERGED", "ts": ts(4)},
+    {"pr": 72, "stage": "shared-end", "status": "MERGED", "ts": ts(1)},
+    {"pr": 72, "stage": "end", "status": "ERROR", "ts": ts(5)},
+    {"pr": 73, "stage": "shared-end", "status": "ERROR", "ts": ts(5)},
+    {"pr": 74, "stage": "shared-start", "status": "MERGED", "ts": ts(6)},
+    {"pr": 74, "stage": "shared-end", "status": "", "ts": ts(7)},
+    {"pr": 74, "stage": "shared-end", "status": None, "ts": ts(8)},
+    {"pr": 75, "stage": ["end"], "status": "MERGED", "ts": ts(9)},
+]
+mixed_rep = report.build(mixed_ends, commits=None)
+check("mixed end stages: last valid outcome is used",
+      (mixed_rep["prs_seen"], mixed_rep["prs_with_end"], mixed_rep["end_mix"], mixed_rep["merge_rate"]),
+      (5, 3, {"ERROR": 2, "MERGED": 1}, 1 / 3))
+check("mixed end stages: attempts count each valid end row", mixed_rep["end_rows"],
+      {"RESTING": 2, "MERGED": 2, "ERROR": 2})
+check("shared-end rest events counted with regular end events", mixed_rep["rests"]["total"], 2)
+check("merged PR counts shared rests as well", [x["rests"] for x in mixed_rep["merged"] if x["pr"] == 71], [2])
+check("shared-end errors counted with regular end errors", mixed_rep["errors"]["total"], 2)
+check("project and regular report agree on shared terminal outcome",
+      (report.project_rows(mixed_ends)[0]["outcome"], [x["pr"] for x in mixed_rep["merged"]]),
+      ("MERGED", [71]))
+check("shared-end rendered merge rate", "Merge rate: 33% (1 of 3)" in report.render(mixed_rep), True)
+
 for zero_key in (0, "0", "000"):
     zero_row = {"pr": zero_key, "stage": "end", "status": "MERGED", "ts": ts(1)}
     zero_rep = report.build([zero_row], commits=None)

@@ -21,6 +21,7 @@ from pathlib import Path
 FOLLOWUP_DAYS = 14  # a fix commit on main this soon after a merge, touching the PR's files, counts as a follow-up (guess)
 HOT_FILE_COMMITS = 8  # a file touched by more commits than this in the history is too shared to link a fix to one PR (guess)
 DAY = 86400
+END_STAGES = ("end", "shared-end")
 
 
 def _epoch(ts):
@@ -145,7 +146,7 @@ def build(rows, states=None, commits=None, since=None):
     for n, rs in by_pr.items():
         for r in rs:
             status = r.get("status")
-            if r.get("stage") == "end" and isinstance(status, str) and status:
+            if r.get("stage") in END_STAGES and isinstance(status, str) and status:
                 attempts[status] += 1
                 final[n] = r  # the last end row is where the PR was left
     end_mix = Counter(r["status"] for r in final.values())
@@ -181,13 +182,13 @@ def build(rows, states=None, commits=None, since=None):
             "review_rounds": len(reviews),
             "agent_min": round(agent_secs / 60, 1),
             "wall_min": round((end - first) / 60, 1) if first and end else None,
-            "rests": sum(1 for r in rs if r.get("stage") == "end" and r.get("status") == "RESTING"),
+            "rests": sum(1 for r in rs if r.get("stage") in END_STAGES and r.get("status") == "RESTING"),
         })
 
     rests, errors = [], Counter()
     for n in sorted(by_pr):
         for r in by_pr[n]:
-            if r.get("stage") != "end":
+            if r.get("stage") not in END_STAGES:
                 continue
             if r.get("status") == "RESTING":
                 why = r.get("why")
@@ -396,7 +397,7 @@ def project_rows(rows, *, since=None):
             issues_by_pr[raw_pr] = int(issue_key)
         if row.get("stage") in ("issue-start", "issue-end") and isinstance(issue, int) and not isinstance(issue, bool):
             pending_issue_agents.pop(issue, None)
-        if row.get("stage") in ("end", "shared-end") and pr is not None:
+        if row.get("stage") in END_STAGES and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
         if key and row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
             review_fails.add(key)
