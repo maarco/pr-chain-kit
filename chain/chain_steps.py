@@ -247,7 +247,7 @@ def stuck_report(ctx, args):
     pc, pr, fh = ctx.pc, ctx.pr, ctx.head
     hist = pc.finding_history(pr)
     if not ctx.st0.get("stuck_issue") and hist and not pc.DRY:
-        c = pc.sh("gh", "issue", "create", "-R", pc.REPO, "--label", "bug", "--title",
+        c = pc.sh("gh", "issue", "create", "-R", pc.REPO, *pc.label_flags(["bug"]), "--title",
                   f"Design needed: #{pr} keeps failing review in the same area"[:120],
                   "--body", pc.scrub(f"#{pr} {ctx.repeats}. Each fix closed one case and the next review found another, "
                                      "so the approach itself needs a decision (for example an allowlist instead of blocking cases one "

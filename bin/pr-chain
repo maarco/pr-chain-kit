@@ -69,7 +69,7 @@ import threading
 import time
 import uuid
 from types import SimpleNamespace
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
@@ -3886,6 +3886,22 @@ def write_open_issues(d):
 FOLLOWUP_PRIO = {"0": "priority/p1", "1": "priority/p1", "2": "priority/p2", "3": "priority/p3"}
 
 
+def label_flags(names):
+    """The `--label` flags for `gh issue create`. GitHub refuses a whole issue over one label the repository lacks, so a
+    missing label is made first, and left out when it cannot be made (#1023). A second try at making a label changes
+    nothing, so the request goes out without a record in the claim."""
+    flags = []
+    for name in names:
+        got = sh("gh", "api", f"repos/{REPO}/labels/{quote(name, safe='')}")
+        if got.returncode and "HTTP 404" in (got.stderr or "") and not STOPFILE.exists():
+            got = github.run(["label", "create", name, "-R", REPO, "--color", "ededed"])
+            if got.returncode and "already exists" not in (got.stderr or ""):
+                log(f"label {name} is missing and could not be made; the issue goes without it: {(got.stderr or got.stdout or '')[-160:]}")
+                continue
+        flags += ["--label", name]
+    return flags
+
+
 def bug_template():
     """(title prefix, [(id, label), ...]) of the repo's bug_report.yml form, so a filed issue has the sections a person
     filing through GitHub would get. No template or no access: ("", []) and the issue keeps the plain body."""
@@ -3960,8 +3976,12 @@ def file_followups(pr, vp, area=None):
         if tpl is None:
             tpl = bug_template()
         title = f"{tpl[0]}Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120]
-        c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", scrub(followup_body(pr, ln, parts, tpl[1], repro)),
-               *[x for lb in labels for x in ("--label", lb)])
+        try:
+            c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", scrub(followup_body(pr, ln, parts, tpl[1], repro)),
+                   *label_flags(labels))
+        except RuntimeError as exc:  # a side note never stops the pull request it was found in (#1023)
+            c = subprocess.CompletedProcess((), 1, "", str(exc))
+            log(f"#{pr} a follow-up could not be filed: {str(exc)[-200:]}")
         m = re.search(r"/issues/(\d+)", c.stdout)
         ledger(pr=pr, stage="followup-issue", ok=bool(m), labels=labels, url=c.stdout.strip()[-80:], tail=(c.stderr or "")[-100:])
         if m:
@@ -6477,7 +6497,7 @@ def scout(a):
         if "bug" not in labels:
             labels.append("bug")
         c = sh("gh", "issue", "create", "-R", REPO, "--title", it["title"].strip()[:120], "--body", scrub(it["body"]),
-               "--label", ",".join(labels))
+               *label_flags(labels))
         m = re.search(r"/issues/(\d+)", c.stdout)
         ledger(stage="scout-issue", ok=bool(m), url=c.stdout.strip()[-80:], tail=(c.stderr or "")[-100:])
         if m:

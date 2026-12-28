@@ -10,6 +10,9 @@ from urllib.parse import urlencode
 import github
 from shared_publisher import Confirmed, PendingEffect, Unknown, matches_publisher
 
+# What the GitHub command line program prints when no issue was made. A lost answer (a timeout, a 5xx) is not one of these.
+REFUSED = re.compile(r"could not add label|has disabled issues|not accessible by|HTTP 4(?!08)\d\d", re.I)
+
 
 def _read(path, pages=False, env=None):
     args = ["api", path]
@@ -89,11 +92,16 @@ def publish(publisher, args, send, *, repo, operation_id, app_slug=None, env=Non
     else:
         details["login"] = read("user", env=env)["login"]
 
+    refusal = []
+
     def dispatch():
         with TemporaryDirectory(prefix="pr-chain-timeline-") as directory:
             path = Path(directory) / "body.md"
             path.write_text(body.rstrip() + "\n\n" + details["marker"] + "\n")
             proc = send([*argv, "--body-file", str(path)])
+        if action == "create" and proc.returncode and REFUSED.search(proc.stderr or ""):
+            refusal.append(proc.stderr.strip())
+            return {"returncode": proc.returncode, "stdout": ""}  # settled: nothing is left to look for (#1023)
         receipt = _receipt_url((proc.stdout or "").strip(), details)
         if proc.returncode or not isinstance(receipt, Confirmed):
             raise PendingEffect("GitHub timeline receipt requires reconciliation")
@@ -101,4 +109,5 @@ def publish(publisher, args, send, *, repo, operation_id, app_slug=None, env=Non
 
     result = publisher.perform(operation_id, "github-timeline", details, dispatch,
                                lambda d: observe(d, read=read, env=env))
-    return subprocess.CompletedProcess(args, result["returncode"], result["stdout"], "")
+    why = "".join(refusal) or "GitHub refused this issue before" if result["returncode"] else ""
+    return subprocess.CompletedProcess(args, result["returncode"], result["stdout"], why)
