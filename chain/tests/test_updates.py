@@ -59,6 +59,7 @@ def prompt_file(name): return Path('/tmp') / name
         **{f"chain/prompts/{path.name}": path.read_text() for path in sorted((ROOT / "chain" / "prompts").glob("*.md"))},
         **{f"chain/{name}": (ROOT / "chain" / name).read_text()
            for name in ("atomic.py", "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py", "shared_authority.py")},
+        "chain/stage_failures.py": (ROOT / "chain" / "stage_failures.py").read_text(),
     }
     if missing:
         del files[missing]

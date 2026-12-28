@@ -276,7 +276,8 @@ pr-chain issue 54             # build issue 54 into a DRAFT PR with one fresh bu
 pr-chain accept 54            # add status/accepted to open issue 54 so the background loop builds it in its normal order
 pr-chain scout                # one scout reads the code and files up to --scout-max well-evidenced issues; removes its worktree, also when the issue-list read fails
 pr-chain resume               # PRs waiting on a person
-pr-chain status               # PR statuses; flags mismatched parked claim wake states
+pr-chain status               # PR statuses; flags mismatched parked claim wake states and any shared broken stage
+pr-chain retry-stage <key>    # retry the selected probe item at a broken stage now
 pr-chain models               # effective model per stage and its source
 pr-chain report [--json] [--since DAYS] [--no-git] [--main BRANCH]   # read-only effectiveness report from the ledger; DAYS must be zero or greater
 pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix-model sonnet --gate-model opus \
@@ -298,6 +299,8 @@ finished, and the next free `auto` thread takes it. With one thread, or with `--
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
 The background loop passes over a `bug` issue until its description has reproduction steps or names the cause: a line or heading starting with `Steps to reproduce`, `Reproduce`, `Reproduction`, `Repro:`, `Cause` or `Root cause`. It adds `status/needs-repro` so the issue board shows why it was skipped, then removes the label and picks the issue up on a later pass once one of these headings is added. The bug report form asks for reproduction steps or a cause under `Steps to reproduce or root cause`. Other issues are not affected, `pr-chain issue N` still builds, and generated main-red reports are exempt.
+
+If three distinct items end at the same stage with the same normalized machine failure within 24 hours, `pr-chain` marks that repository stage broken. Items waiting for that stage do not spend agent runs or per-PR retries; other stages continue. One affected item is retried after an hour. A successful completion at that stage, including a real review `FAIL`, clears the shared state and lets waiting items resume. The configured `[notify] command` receives one message with the stage, shared reason, and affected items. `pr-chain status` and the board's Problems panel show the breaker; use the printed `pr-chain retry-stage <key>` command or the board's “Retry one item now” action to bring the probe forward.
 
 Automatic issue selection also checks GitHub's native **Blocked by** relationships. An open blocker keeps an issue out of automatic selection even when it has an eligible label. Selection reads a bounded dependency summary for the configured repository, using the existing issue-list limit of up to 1,000 pages; it includes cross-repository blockers visible to the controller. A missing count skips that issue; an unreadable or incomplete summary skips candidates in that scan. The selector logs the reason and retries on a later lap. A blocker counts as satisfied only when its native issue state is closed; a ready label or a newly opened PR is not evidence that it closed or merged.
 
@@ -484,7 +487,7 @@ is missing from this page or the README.
 | | `stage_profiles` | `{}` | maps stage roles to names in `sandbox_profiles`; local profiles use Linux bubblewrap; egress profiles require the container runner; unlisted stages keep existing behavior |
 | `[tripwire]` | `settings_file` | unset | a JSON settings file watched while an agent runs; damage to it stops every chain; unset = off |
 | `[project]` | `field_guide` | unset | extra project rules appended to the agents' field guide |
-| `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
+| `[notify]` | `command` | `""` | pages you when the loop is down or a workflow stage is broken, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | | `drain_resume_minutes` | `20` | how long an upgrade that a person started, and that waits, still starts new `resume` passes; `0` starts none |
