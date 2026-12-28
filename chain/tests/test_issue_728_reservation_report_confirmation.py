@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_steps
-from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
+from shared_authority import ClaimLifecycle, ClaimSnapshot, ResourceIdentity, ResourceKind
 
 
 def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
@@ -17,7 +17,7 @@ def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
 
     def snapshot(number, generation, lifecycle, wake=None):
         current = resource(number)
-        return NS(
+        return ClaimSnapshot(
             record=NS(
                 resource=current,
                 generation=generation,
@@ -27,6 +27,7 @@ def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
                 pending_effect=None,
                 linked_resources=(),
                 handoff_operation_id=None,
+                heartbeat_at_utc_ms=0,
             ),
             oid="oid",
             ref=current.ref,
@@ -57,6 +58,10 @@ def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
         store=Store(),
         verify=lambda *_args: True,
         read=lambda item: snapshots[item],
+        release_closed_pull_request=lambda _claim: None,
+        _utc_ms_clock=lambda: 0,
+        heartbeat_interval_seconds=900,
+        missed_heartbeat_count=3,
     )
     pc = NS(
         WORK=tmp_path,
@@ -82,7 +87,8 @@ def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
 
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(shared_steps, "_authority", lambda _ctx: authority)
-        monkeypatch.setattr(shared_steps, "_open_prs", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(shared_steps, "_open_prs",
+                            lambda *_args, **_kwargs: [{"number": 8, "author": {"login": "chain-bot"}}])
         assert shared_steps._verify(ctx, "pr", delay=False) is None
 
     line = next(

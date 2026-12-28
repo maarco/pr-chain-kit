@@ -2,6 +2,7 @@
 import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
+import json
 import sys
 import tempfile
 import types
@@ -252,9 +253,10 @@ def claim(number, lifecycle=ClaimLifecycle.CLAIMED, wake=None, kind=ResourceKind
         handoff_operation_id: object = None
         linked_resources: tuple = ()
         operation_id: str = "op"
+        heartbeat_at_utc_ms: int = 0
 
     resource = ResourceIdentity("o/r", kind, number)
-    return NS(record=Record(resource, f"g{number}", "run", lifecycle, wake), oid="oid", ref=resource.ref)
+    return shared_authority.ClaimSnapshot(Record(resource, f"g{number}", "run", lifecycle, wake), "oid", resource.ref)
 
 
 class VerifyTests(Case):
@@ -263,11 +265,15 @@ class VerifyTests(Case):
         claims = {s.record.resource: s for s in [mine, *others]}
         authority = NS(
             store=Store([{"resource": s.record.resource.to_dict(), "generation": s.record.generation} for s in others]),
-            read=claims.get, verify=lambda *a: True, release=lambda *a, **k: None)
-        ctx = NS(pc=self.pc(), limits={"prs_at_once": limit, "max_open_prs": -1}, why="",
+            read=claims.get, verify=lambda *a: True, release=lambda *a, **k: None,
+            release_closed_pull_request=lambda _claim: None, _utc_ms_clock=lambda: 0,
+            heartbeat_interval_seconds=900, missed_heartbeat_count=3)
+        open_prs = [{"number": s.record.resource.number, "author": {"login": "chain-bot"}} for s in others
+                    if s.record.lifecycle is not ClaimLifecycle.WAITING]  # a waiting one stands for a closed pull request
+        ctx = NS(pc=self.pc(is_our_author=lambda _login: True), limits={"prs_at_once": limit, "max_open_prs": -1}, why="",
                  shared=NS(pr_snapshot=mine, pr_number=9, handoff=False))
         with patch.object(shared_steps, "_authority", return_value=authority), \
-                patch.object(shared_steps, "_activate"), patch.object(shared_steps, "_open_prs", return_value=[]):
+                patch.object(shared_steps, "_activate"), patch.object(shared_steps, "_open_prs", return_value=open_prs):
             return shared_steps._verify(ctx, "pr", delay=False)
 
     def test_a_taking_a_place_is_logged(self):
@@ -306,6 +312,30 @@ class VerifyTests(Case):
         self.assertIs(self.verify([other], 3), True)
         released = next(line for line in self.lines() if "PR #1 | gave its place back" in line)
         self.assertIn("no longer counted as an open chain PR", released)
+
+    def test_a_repeated_write_reports_a_freed_place_once(self):
+        import dataclasses
+
+        import shared_capacity
+
+        mine, closed = claim(9), claim(1)
+        claims = {s.record.resource: s for s in (mine, closed)}
+
+        def release(found):
+            record = dataclasses.replace(found.record, lifecycle=ClaimLifecycle.RELEASED)
+            claims[record.resource] = dataclasses.replace(found, record=record)
+
+        store = Store([{"resource": closed.record.resource.to_dict(), "generation": closed.record.generation}])
+        saved = json.dumps(store.registry)
+        store.read_json = lambda *_args: json.loads(saved)  # a refused write leaves the saved list as it was
+        answers = iter([False, True])
+        store.compare_and_swap = lambda _changes: next(answers)
+        authority = NS(store=store, read=claims.get, release_closed_pull_request=release, _utc_ms_clock=lambda: 0,
+                       heartbeat_interval_seconds=900, missed_heartbeat_count=3)
+        report = {}
+        self.assertTrue(shared_capacity.reserve(authority, mine, max_focus=3, max_open_prs=-1, open_pr_count=set,
+                                                open_pr_numbers=set, report=report))
+        self.assertEqual(report["released"], [("pr", 1)])
 
 
 class FinishTests(Case):

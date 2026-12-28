@@ -63,7 +63,10 @@ class CapacityFullPickTest(unittest.TestCase):
         self.add_issue(671, "ready", "high")
         other = ResourceIdentity(self.pc.REPO, ResourceKind.ISSUE, 500)
         self.claims[other] = SimpleNamespace(record=SimpleNamespace(
-            generation=3, lifecycle=ClaimLifecycle.WORKING, wake_condition=None, pending_effect=None))
+            generation=3, lifecycle=ClaimLifecycle.WORKING, wake_condition=None, pending_effect=None,
+            heartbeat_at_utc_ms=0))
+        self.authority._utc_ms_clock.return_value = 0
+        self.authority.heartbeat_interval_seconds, self.authority.missed_heartbeat_count = 900.0, 3
         self.authority.store.read_ref.return_value = "a" * 40
         self.authority.store.read_json.return_value = {
             "repository": self.pc.REPO, "slots": [{"resource": other.to_dict(), "generation": 3}]}
