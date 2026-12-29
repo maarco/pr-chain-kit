@@ -3332,7 +3332,7 @@ def render(tpl, **kv):
     return re.sub(slot, lambda m: str(values[m[1]]), text)
 
 
-def scrub(text):
+def scrub(text, *, limit=True):
     """Public text: no local paths, no model names (audit 11-14: 37 of 110 comments carried paths, 7 named the model)."""
     posix_tail = r"(?:(?:(?![ ]+(?:[-/]|~/))[^\r\n/`'\")\]|&;=,:])+/)*[^\s`'\")\]|&;,:]*"
     win_tail = r"(?:(?:(?![ ]+(?:[-/]|\\))[^\r\n\\`'\")\]|&;=,:])+\\)*[^\s`'\")\]|&;,:]*"
@@ -3358,7 +3358,7 @@ def scrub(text):
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
     text = re.sub(r"(?im)^(\W*)(?:haiku|opus|sonnet|luna|fable|codex|gpt[-\w.]*|claude)\s+(audit|review|reviewer|verdict)\b",
                   lambda m: m.group(1) + m.group(2).capitalize(), text)
-    if len(text) > 9000:  # keep both ends: a verdict ends with Findings and Follow-up, a PR body with How to see it and Not done
+    if limit and len(text) > 9000:  # keep both ends: a verdict ends with Findings and Follow-up, a PR body with How to see it and Not done
         text = text[:4400] + "\n\n(middle cut: the full text was over 9000 characters)\n\n" + text[-4400:]
     return text
 
@@ -3832,6 +3832,8 @@ def ci_sanitize_text(value):
 
     def redact_ip(match):
         raw = match.group(0)
+        if raw == "::":  # pytest's node-id separator is not an address
+            return raw
         try:
             address = ipaddress.ip_address(raw.split("%", 1)[0])
         except ValueError:
@@ -3841,30 +3843,68 @@ def ci_sanitize_text(value):
 
     text = CI_IP_RE.sub(redact_ip, text)
     text = CI_EMAIL_RE.sub("<private address>", text)
-    return scrub(CI_TEMP_PATH_RE.sub("<local path>", text))
+    return scrub(CI_TEMP_PATH_RE.sub("<local path>", text), limit=False)
 
 
 def ci_public_text(value):
     return ci_sanitize_text(value).replace("`", "'").replace("\n", " ").replace("\r", " ")
 
 
+def ci_failed_log(check, *, include_run=False):
+    """Read a failed Actions log, falling back to the finished job's direct log endpoint."""
+    url = check.get("detailsUrl") or check.get("targetUrl") or ""
+    match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", url)
+    if DRY or not match:
+        return "", "no readable Actions job log link"
+
+    run, job = match.group(1), match.group(2)
+    attempts = []
+    if include_run:
+        attempts.append((("gh", "run", "view", run, "-R", REPO, "--log-failed"), 180))
+    if job:
+        attempts.append((("gh", "run", "view", run, "-R", REPO, "--job", job, "--log-failed"), 120))
+    elif not attempts:
+        attempts.append((("gh", "run", "view", run, "-R", REPO, "--log-failed"), 120))
+
+    errors = []
+    for command, timeout in attempts:
+        try:
+            result = sh(*command, timeout=timeout)
+        except (RuntimeError, OSError) as exc:
+            errors.append(str(exc))
+            continue
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout, ""
+        reason = result.stderr or result.stdout
+        if not reason:
+            reason = f"gh run view exited with status {result.returncode}" if result.returncode else "gh run view returned an empty log"
+        errors.append(reason)
+
+    if job:
+        try:
+            result = sh("gh", "api", f"repos/{REPO}/actions/jobs/{job}/logs", timeout=120)
+        except (RuntimeError, OSError) as exc:
+            errors.append(str(exc))
+        else:
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout, ""
+            reason = result.stderr or result.stdout
+            if not reason:
+                reason = f"gh api returned status {result.returncode}" if result.returncode else "gh api returned an empty log"
+            errors.append(reason)
+
+    return "", ci_public_text(errors[-1] if errors else "no log was returned")[:300]
+
+
 def ci_check_log(check):
     """One bounded Actions log read for a red check, reduced to its failed step and final useful lines."""
-    match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or check.get("targetUrl") or "")
-    if DRY or not match:
-        return "unavailable", []
-    args = ["gh", "run", "view", match.group(1), "-R", REPO]
-    if match.group(2):
-        args.extend(("--job", match.group(2)))
-    try:
-        result = sh(*args, "--log-failed", timeout=120)
-    except (RuntimeError, OSError):
-        return "unavailable", []
-    if result.returncode or not result.stdout:
+    log_text, _reason = ci_failed_log(check)
+    if not log_text:
         return "unavailable", []
 
     entries = []
-    for raw in ci_sanitize_text(result.stdout).splitlines():
+    for raw in log_text.splitlines():
+        raw = ci_sanitize_text(raw)
         fields = raw.split("\t", 2)
         if len(fields) == 3:
             _job, step, message = fields
@@ -4579,12 +4619,8 @@ def foreign_ci_hold(pr, head, bad, foreign):
         match = re.search(r"/runs/(\d+)/job/(\d+)", check.get("detailsUrl") or "")
         if not match:
             return True
-        try:
-            result = sh("gh", "run", "view", match.group(1), "-R", REPO, "--job", match.group(2),
-                        "--log-failed", timeout=120)
-        except (RuntimeError, OSError):
-            return True
-        if result.returncode or not extract_failed_test_ids(result.stdout) or "Traceback (most recent call last)" not in result.stdout:
+        log_text, _reason = ci_failed_log(check)
+        if not log_text or not extract_failed_test_ids(log_text) or "Traceback (most recent call last)" not in log_text:
             return True
     return False
 
@@ -4633,9 +4669,8 @@ def failed_test_ids(bad):
         m = re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         if not m:
             return None
-        found = extract_failed_test_ids(
-            sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-        )
+        log_text, _reason = ci_failed_log(c)
+        found = extract_failed_test_ids(log_text)
         if not found:
             return None
         ids |= found
@@ -4700,24 +4735,26 @@ def ci_findings(pr, rnd, head, bad, foreign=None, main=None):
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
         if m:
-            result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--log-failed", timeout=180)
-            if result.returncode or not result.stdout:
-                result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120)
-            entries = []
-            for ln in result.stdout.splitlines():
-                msg = re.sub(r"^.*?Z ", "", ln)
-                job = ln.split("\t", 1)[0] if "\t" in ln else ""
-                entries.append((msg, f"{job}: {msg}" if job else msg))
-            if foreign:
-                whole = [line for _, line in entries]
-                lines = foreign_failure_lines(entries) or whole
-                if lines is not whole and whole not in whole_logs:
-                    whole_logs.append(whole)
+            log_text, log_error = ci_failed_log(c, include_run=True)
+            if not log_text:
+                lines = [f"Log unavailable: {log_error}"]
             else:
-                failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
-                recent = failures[-25:]
-                lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
-                         if "##[error]" in msg or (msg, line) in recent]
+                entries = []
+                for ln in log_text.splitlines():
+                    ln = ci_sanitize_text(ln)
+                    msg = re.sub(r"^.*?Z ", "", ln)
+                    job = ln.split("\t", 1)[0] if "\t" in ln else ci_public_text(name or "CI job")
+                    entries.append((msg, f"{job}: {msg}" if job else msg))
+                if foreign:
+                    whole = [line for _, line in entries]
+                    lines = foreign_failure_lines(entries) or whole
+                    if lines is not whole and whole not in whole_logs:
+                        whole_logs.append(whole)
+                else:
+                    failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
+                    recent = failures[-25:]
+                    lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
+                             if "##[error]" in msg or (msg, line) in recent]
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "

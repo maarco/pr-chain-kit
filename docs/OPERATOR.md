@@ -149,7 +149,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
    When a required Actions check is red, the fixer receives failure lines and error annotations from failed jobs
-   in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line.
+   in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line. If
+   another job in that run is still open and `gh run view` cannot return the finished job's log, the chain reads
+   that job's Actions log directly; if neither path works, the findings name the log-read error.
    If every failed required job carries GitHub's self-hosted runner lost communication annotation, the chain reruns
    the failed jobs once for that head and waits. A second lost-runner failure parks the PR with that reason; a readable
    test failure after the retry keeps the existing fixer route.
