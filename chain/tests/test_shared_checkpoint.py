@@ -386,7 +386,7 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertEqual((repo / ".git" / "index").read_bytes(), before_index)
         self.assertEqual(git(repo, "status", "--porcelain=v1"), before_status)
         self.assertEqual(
-            git(repo, "rev-parse", f"{checkpoint.commit_oid}^"), before_head
+            git(repo, "rev-parse", f"{checkpoint.commit_oid}^2^^"), before_head
         )
         valid = validate_checkpoint(
             repo,
