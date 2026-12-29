@@ -4,6 +4,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+if __package__:
+    from . import config
+else:
+    import config
+
 
 def proc_cwds(own_only=False):
     """{pid: cwd}. own_only keeps this user's processes. Raises RuntimeError when the cwds cannot be read at all."""
@@ -24,7 +29,7 @@ def proc_cwds(own_only=False):
         raise RuntimeError("neither /proc nor lsof is available to read process working folders")
     cmd = [lsof, "-a", "-d", "cwd", "-Fpn"] + (["-u", str(os.getuid())] if own_only else ["-c", ""])
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=config.tune("process_scan_timeout_seconds"), check=False)
     except subprocess.TimeoutExpired as e:
         raise RuntimeError("lsof timed out") from e
     if r.returncode and not r.stdout:

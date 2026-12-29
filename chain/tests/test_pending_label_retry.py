@@ -53,7 +53,7 @@ class PendingLabelRetry(unittest.TestCase):
         return pending
 
     def recover(self, pending, *, later, resend=True):
-        now = time.time() + (shared_visibility.LABEL_RETRY_SECONDS + 60 if later else 0)
+        now = time.time() + (shared_visibility.config.tune("label_retry_seconds") + 60 if later else 0)
         with patch.object(shared_visibility.time, "time", return_value=now):
             return reconcile_pending(self.hosts[1], pending, CONFIG, request=self.request, resend=resend)
 

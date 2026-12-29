@@ -5,7 +5,13 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from atomic import write_json_atomic
-from shared_visibility import Visibility
+
+if __package__:
+    from . import config
+    from .shared_visibility import Visibility
+else:
+    import config
+    from shared_visibility import Visibility
 
 
 def _digest(path):
@@ -112,7 +118,7 @@ def publish_screenshots(owner, pr, head, shots):
     store = owner.authority.store
     def git(*args, data=None):
         result = subprocess.run(["git", "-C", str(store.repo_path), *args], input=data, capture_output=True,
-                                check=True, timeout=60)
+                                check=True, timeout=config.tune("git_timeout_seconds"))
         return result.stdout.decode().strip()
 
     files = sorted(shots.glob("*.png"))
@@ -129,7 +135,7 @@ def publish_screenshots(owner, pr, head, shots):
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("screenshot must be a regular file")
             blob = subprocess.run(["git", "-C", str(store.repo_path), "hash-object", "-w", "--stdin"],
-                                  stdin=stream, capture_output=True, check=True, timeout=60).stdout.decode().strip()
+                                  stdin=stream, capture_output=True, check=True, timeout=config.tune("git_timeout_seconds")).stdout.decode().strip()
         entries.append(f"100644 blob {blob}\t{file.name}\n")
     tree = git("mktree", data="".join(entries).encode())
     root = git("mktree", data=f"040000 tree {tree}\tshots\n".encode())

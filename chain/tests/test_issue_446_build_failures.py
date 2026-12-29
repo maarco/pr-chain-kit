@@ -44,6 +44,13 @@ with tempfile.TemporaryDirectory() as tmp:
     ruff = board.issue_chain(103)
     assert fingerprinted['retry']['on_issue_edit'] and fingerprinted['retry']['retries_left'] == 2 and fingerprinted['retry']['edit_scope'] == 'text', fingerprinted
     assert legacy['retry']['on_issue_edit'] and legacy['retry']['on_main_change'] and legacy['retry']['main_change_hours'] == 24 and legacy['retry']['edit_scope'] == 'any_update', legacy
+    at = time.time()
+    older = {'status': 'BUILD-FAILED', 'why': 'builder said: BLOCKED cannot reproduce',
+             'updated': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(at - 36 * 3600)), 'reconsiderations': 0}
+    policy_pc = board._chain_mod()
+    with patch.object(policy_pc, 'LEGACY_RECONSIDER_WINDOW', 48 * 3600):
+        tuned = policy_pc.issue_retry_policy(older, at)
+    assert tuned['on_main_change'] and tuned['main_change_hours'] == 48, tuned
     assert ruff['retry']['on_issue_edit'] and ruff['retry']['edit_scope'] == 'text' and not ruff['retry']['on_main_change'], ruff
     row = board.issue_row({'number': 103, 'title': 'Ruff failure', 'state': 'OPEN', 'labels': [], 'assignees': []})
     assert row['chain'] == 'BUILD-FAILED' and row['chain_why'] == states[103]['why'], row

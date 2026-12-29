@@ -9,8 +9,13 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-import github
-from shared_authority import PendingEffect as AuthorityPendingEffect
+if __package__:
+    from . import config, github
+    from .shared_authority import PendingEffect as AuthorityPendingEffect
+else:
+    import config
+    import github
+    from shared_authority import PendingEffect as AuthorityPendingEffect
 
 
 class PendingEffect(RuntimeError):
@@ -25,8 +30,12 @@ class Confirmed:
 
 
 Unknown = object()
-TIMELINE_RETRY_AFTER_MS = 24 * 60 * 60 * 1000
 Absent = object()  # a complete read of the provider found no trace of the write; Unknown says nothing about it
+
+
+def timeline_retry_after_ms() -> int:
+    """How old a comment or issue post without a confirmation gets before it is sent again (#617)."""
+    return config.tune("timeline_retry_hours") * 3_600_000
 
 
 class Publisher:
@@ -74,7 +83,7 @@ class Publisher:
                 return outcome.value
             if (kind == "github-timeline"
                     and self.authority.retry_pending_timeline_effect(
-                        self.snapshot, operation_id, TIMELINE_RETRY_AFTER_MS
+                        self.snapshot, operation_id, timeline_retry_after_ms()
                     )):
                 try:
                     value = send()
@@ -333,7 +342,7 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
     if not isinstance(outcome, Confirmed) and not lost:
         return (pending["kind"] == "github-timeline"
                 and authority.expire_pending_timeline_effect(
-                    snapshot, pending["operation_id"], TIMELINE_RETRY_AFTER_MS
+                    snapshot, pending["operation_id"], timeline_retry_after_ms()
                 ))
     if group:
         from shared_authority import ResourceIdentity, ResourceKind

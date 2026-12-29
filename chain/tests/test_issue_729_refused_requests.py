@@ -56,7 +56,7 @@ class RefusedRequests(unittest.TestCase):
             Visibility(self.hosts[0], claim, CONFIG, request=self.request).event("started", message="starting review")
         self.failure = None
 
-    def later(self, seconds=shared_visibility.LABEL_RETRY_SECONDS + 60):
+    def later(self, seconds=3660):
         return patch.object(shared_visibility.time, "time", return_value=time.time() + seconds)
 
     def recover(self, snapshot, *, resend=True):

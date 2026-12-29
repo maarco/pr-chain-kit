@@ -45,14 +45,18 @@ except Exception:
 MIN_IDLE_H = float(os.environ.get("WORKTREE_JANITOR_IDLE_H", "6"))
 
 
-def run(*cmd, timeout=120):
+def run(*cmd, timeout=None):
+    if timeout is None:
+        timeout = config.tune("janitor_timeout_seconds")
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", "timeout")
 
 
-def git(repo, *args, timeout=120):
+def git(repo, *args, timeout=None):
+    if timeout is None:
+        timeout = config.tune("janitor_timeout_seconds")
     return run("git", "--no-optional-locks", "-C", str(repo), *args, timeout=timeout)
 
 
@@ -82,7 +86,7 @@ def pr_list():
     """Every PR (any state) with its head commit, from GitHub. A GitHub limit raises github.Limited (the top level exits 75)."""
     try:
         p = github.run(["pr", "list", "-R", SLUG, "--state", "all", "--limit", "3000",
-                        "--json", "number,state,headRefName,headRefOid"], check=True, timeout=180)
+                        "--json", "number,state,headRefName,headRefOid"], check=True, timeout=config.tune("gh_slow_timeout_seconds"))
     except github.GitHubError as err:
         raise SystemExit(f"worktree-janitor: GitHub did not answer, nothing removed ({str(err)[:150]})")
     return json.loads(p.stdout)
@@ -156,7 +160,7 @@ def judge(wt, repo, main_ref, prs, busy, skip_prefixes, now_idle=idle_hours):
 
 
 def du_mb(path):
-    p = run("du", "-sk", str(path), timeout=60)
+    p = run("du", "-sk", str(path), timeout=config.tune("process_scan_timeout_seconds"))
     try:
         return int(p.stdout.split()[0]) / 1024
     except (ValueError, IndexError):
@@ -193,7 +197,7 @@ def main(argv=None):
         print("worktree-janitor: another run is active; nothing done")
         return 0
     skip = a.skip_prefix if a.skip_prefix is not None else chain_owned(_CONF.worktree_root if _CONF else HOME / "wt/pr-chain")
-    if a.apply and git(repo, "fetch", "-q", "origin", "main", timeout=120).returncode:
+    if a.apply and git(repo, "fetch", "-q", "origin", "main", timeout=config.tune("janitor_timeout_seconds")).returncode:
         raise SystemExit("worktree-janitor: fetch failed, nothing removed")
     if not a.apply:
         print(f"dry run: using local {a.main_ref}; apply refreshes origin/main")

@@ -471,11 +471,11 @@ class SharedBuildCLI(unittest.TestCase):
 
         sys.path.insert(0, str(ROOT / "chain"))
         from shared_authority import (
-            RETRY_PAUSES,
             GitPushRefStore,
             ResourceIdentity,
             ResourceKind,
             SharedAuthority,
+            retry_pauses,
         )
 
         with tempfile.TemporaryDirectory(prefix="shared-observer-cli-") as directory:
@@ -590,7 +590,7 @@ class SharedBuildCLI(unittest.TestCase):
             failed = subprocess.run(command, check=False, env={**observer_env(1.5 * interval), "FIXTURE_OFFLINE": "1"},
                                     cwd=observer_checkout, capture_output=True, text=True, timeout=90)
             self.assertIn("refs/heads/pr-chain-state/environments", failed.stdout + failed.stderr)
-            tries = 1 + len(RETRY_PAUSES)  # an outage counts only after the last try (#913)
+            tries = 1 + len(retry_pauses())  # an outage counts only after the last try (#913)
             self.assertEqual(transport_log.read_text().splitlines(), ["git-upload-pack fixture/example.git"] * tries)
             self.assertEqual(current_claim()["generation"], owner.record.generation)
             self.assertEqual(json.loads(observation_file.read_text())["default"]["observations"], {})

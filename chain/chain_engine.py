@@ -7,13 +7,22 @@ from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 
-import chain_steps
-import github
-import shared_activity
-import shared_config
-import shared_steps
-
-import config  # noqa: E402
+if __package__:
+    from . import (
+        chain_steps,
+        config,
+        github,
+        shared_activity,
+        shared_config,
+        shared_steps,
+    )
+else:
+    import chain_steps
+    import config
+    import github
+    import shared_activity
+    import shared_config
+    import shared_steps
 FLOW_PATH = config.FLOW_FILE  # the loaded configuration's workflow file; only chain/tests/test_flow.py reads it
 STEPS = {**chain_steps.STEPS, **shared_steps.STEPS}
 
