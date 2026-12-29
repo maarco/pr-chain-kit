@@ -1,4 +1,5 @@
 """Run the publisher, batch writer and environment registry against independent Git clients."""
+import contextlib
 import json
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_publisher
 from shared_authority import (
     GitPushRefStore,
     LostOwnership,
@@ -225,21 +227,22 @@ class SharedPublicationTests(unittest.TestCase):
                 return {"name": unquote(path.rsplit("/", 1)[1])}
             if method == "POST":
                 labels.update(body["labels"])
+                if not lost:
+                    lost.append(path)
+                    raise ConnectionError("the change was made, but its answer was lost")
             elif method == "DELETE":
                 from urllib.parse import unquote
                 labels.remove(unquote(path.split("/")[-1]))
             return [{"name": value} for value in labels]
-        authority = self.hosts[0]
-        from unittest.mock import patch
-        with patch.object(authority, "finish_effect", side_effect=ConnectionError), self.assertRaises(ConnectionError):
-            Visibility(authority, snap, config, request=request).event("reviewing", stage="review")
+        lost = []
+        Visibility(self.hosts[0], snap, config, request=request).event("reviewing", stage="review")
+        self.assertIn("chain/review", labels)
         other = self.hosts[1]
         Visibility(other, snap, config, request=request).event("auditing", stage="audit")
         self.assertEqual(labels, {"human-added", "chain/needs-person", "chain/audit"})
         self.assertIsNone(other.read(snap.record.resource).record.pending_effect)
 
     def test_stage_label_is_provisioned_and_recovers_lost_create_reply(self):
-        from unittest.mock import patch
         from urllib.parse import unquote
 
         import github
@@ -259,16 +262,15 @@ class SharedPublicationTests(unittest.TestCase):
                 self.assertEqual(method, "POST")
                 created.append(body["name"])
                 definitions[body["name"]] = dict(body)
-                return body
+                raise ConnectionError("the label was created, but the answer was lost")
             self.assertEqual(path, f"repos/{self.slug}/issues/41/labels")
             if method == "POST":
                 applied.update(body["labels"])
             return [{"name": label} for label in applied]
 
-        with patch.object(a, "finish_effect", side_effect=ConnectionError), self.assertRaises(ConnectionError):
-            Visibility(a, snap, stage, request=request).event("started", stage="review")
-        self.assertEqual(applied, {"triage"})
-        Visibility(b, snap, stage, request=request).event("started", stage="review")
+        for host in (a, b):  # the first event may stop at the lost answer; the second one completes it
+            with contextlib.suppress(shared_publisher.PendingEffect) if host is a else contextlib.nullcontext():
+                Visibility(host, snap, stage, request=request).event("started", stage="review")
         self.assertEqual(created, ["chain/review"])
         self.assertEqual(applied, {"chain/review", "triage"})
 

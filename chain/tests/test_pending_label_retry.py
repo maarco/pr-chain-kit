@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_steps
 import shared_visibility
 from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
-from shared_visibility import Visibility, reconcile_pending
+from shared_publisher import PendingEffect, Publisher
+from shared_visibility import reconcile_pending
 
 CONFIG = {"stage_labels": {"review": "chain/review", "carry": "chain/carry"}}
 
@@ -42,11 +43,16 @@ class PendingLabelRetry(unittest.TestCase):
             return [{"name": name} for name in self.labels]
         self.labels.discard(path.rsplit("/", 1)[-1].replace("%2F", "/"))
 
-    def interrupted(self, stage="review"):
-        """A worker that dies while its label request fails; another controller then reads the claim."""
+    def interrupted(self):
+        """A worker of a release before #1055 dies while its label request fails: the change is on record in its claim.
+        Another controller then reads the claim."""
         claim = self.hosts[0].acquire(ResourceIdentity("sample/example", ResourceKind.PR, 9), "machine-a", "run-a")
-        with self.assertRaises(Exception):
-            Visibility(self.hosts[0], claim, CONFIG, request=self.request).event("started", stage=stage)
+        path = "repos/sample/example/issues/9/labels"
+        label, action = ("chain/carry", "remove") if "chain/review" in self.labels else ("chain/review", "add")
+        with self.assertRaises(PendingEffect):
+            Publisher(self.hosts[0], claim).perform(
+                "started", "stage-label", {"path": path, "label": label, "action": action},
+                lambda: self.request("POST", path, {"labels": [label]}))
         self.down = False
         pending = self.hosts[1].read(claim.record.resource)
         self.assertEqual(pending.record.pending_effect["kind"], "stage-label")
