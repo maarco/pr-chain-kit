@@ -29,5 +29,7 @@ def check_help(entry, args, usage, option):
         assert "no configuration yet" not in result.stderr
 
 
+check_help("bin/pr-chain", ["--help"], "config.json", "PR_CHAIN_CONFIG")
+check_help("bin/pr-chain", ["--help"], "starter template", "pr-chain.toml")
 check_help("bin/pr-chain", ["report", "--help"], "usage: pr-chain report", "--since DAYS")
 check_help("bin/worktree-janitor", ["--help"], "usage: worktree-janitor", "--apply")

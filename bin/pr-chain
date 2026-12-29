@@ -44,7 +44,8 @@ Guards: one chain at a time, one claim per PR, STOP file, the settings-file dama
 [tripwire] settings_file is set), per-agent tool-call budgets and agent timeout from flow.json (-1 = no limit),
 no force push, never gpt-6-astra, repeated identical findings stop the loop (NEEDS-HUMAN).
 Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role>/). Uses the vendored agent-kit
-(kit.py, land/fold.py, land/land_pr.py). Every project-specific value lives in pr-chain.toml (see chain/config.py).
+(kit.py, land/fold.py, land/land_pr.py). Run pr-chain init to write config.json. Select a manifest with PR_CHAIN_CONFIG.
+The kit pr-chain.toml is a starter template (see chain/config.py).
 """
 import argparse
 import calendar
@@ -84,7 +85,7 @@ import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import runners  # noqa: E402
 from atomic import write_json_atomic, write_text_atomic  # noqa: E402  state JSON is written whole or not at all
-from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
+from config import CFG, kit_env_defaults  # noqa: E402  load the selected configuration
 from ruff_gate import attribution, install_hook
 _hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
 try:
