@@ -67,7 +67,7 @@ def gh(user, *args, check=True):
                 # limit still follows RESULT/LIMITED without starting gh a second time.
                 resource = github.resource_of(args) or "core"
                 github.guard_for(env).check(resource)
-                raise github.Limited(resource, time.time() + github.MIN_BLOCK)
+                raise github.Limited(resource, time.time() + github.gh_line.setting("gh_block_min_seconds"))
     except github.Limited as lim:  # GitHub paused this account: the chain reads RESULT and retries after `until`
         print(f"RESULT: {lim.result()}")
         sys.exit(github.EX_LIMITED)

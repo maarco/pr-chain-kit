@@ -32,6 +32,7 @@ def test_distinct_concurrent_place_changes_both_get_lines(tmp_path, monkeypatch)
             pc=pc,
             external_context={"number": number},
             external_entry="resume",
+            shared=NS(),
         )
         for number in (1, 2)
     ]

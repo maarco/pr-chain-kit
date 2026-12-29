@@ -177,6 +177,23 @@ def _sandbox_profiles(raw, *, runner_type=None):
     return profiles
 
 
+def check_tuning(table) -> dict:
+    """[tuning] as given, or one line naming the setting that is unknown, of the wrong type or out of range (#731)."""
+    if not isinstance(table, dict):
+        raise SystemExit("settings [tuning] must be a table")
+    if not table:
+        return {}
+    import gh_line  # here, not at the top: a check of a release's configuration may run without it
+    for name, value in table.items():
+        if name not in gh_line.SETTINGS:
+            raise SystemExit(f"settings [tuning] {name!r}: unknown setting (docs/OPERATOR.md lists them)")
+        low, high = gh_line.SETTINGS[name][1:3]
+        if type(value) not in (int, float) or not low <= value <= high:  # a NaN fails the comparison
+            raise SystemExit(f"settings [tuning] {name} = {value!r}: expected a number from {low} to {high}")
+    return dict(table)
+
+
+
 class Cfg:
     """Flat view over the settings. Every attribute is resolved (paths absolute, env applied). load() fills this same
     object in place, so a module that did `from config import CFG` holds the configured one after configure()."""
@@ -210,6 +227,7 @@ class Cfg:
         land = data.get("land", {})
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         compute = data.get("compute", {})
+        self.tuning = check_tuning(data.get("tuning", {}))
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
         self.compute_enabled = compute.get("enabled", False) is True
         self.compute_instance_type = str(compute.get("instance_type") or "")

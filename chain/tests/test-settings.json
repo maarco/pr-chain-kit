@@ -78,5 +78,21 @@
   },
   "notify": {
     "command": "notify-stub"
+  },
+  "tuning": {
+    "gh_wait_max_seconds": 0,
+    "gh_board_wait_max_seconds": 0,
+    "gh_write_gap_seconds": 0,
+    "gh_host_share": 1.0,
+    "gh_normal_part": 1.0,
+    "gh_background_part": 1.0,
+    "gh_parallel": 1000,
+    "gh_limit_concurrent": 10000,
+    "gh_limit_rest_points": 100000,
+    "gh_limit_graphql_points": 100000,
+    "gh_limit_run_seconds": 10000,
+    "gh_limit_graphql_run_seconds": 10000,
+    "gh_limit_content_minute": 100000,
+    "gh_limit_content_hour": 100000
   }
 }

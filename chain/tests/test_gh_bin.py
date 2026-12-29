@@ -96,6 +96,9 @@ calls = []
 def fake_run(argv, **kwargs):
     calls.append((list(argv), kwargs))
     return SimpleNamespace(returncode=0, stdout='{"headRefName":"branch","headRefOid":"abc","state":"CLOSED","baseRefName":"main","closingIssuesReferences":[]}', stderr="")
+sys.path.insert(0, CHAIN_PATH)
+import github
+github.set_spawn(fake_run)
 with patch("subprocess.run", side_effect=fake_run):
     sys.argv = [sys.argv[0], "1"]
     try:
@@ -106,7 +109,7 @@ reads = [c for c in calls if c[0][1:3] not in (["auth", "token"], ["api", "user"
 assert len(reads) == 1, calls
 assert all(c[0][0] == "/opt/custom/gh" for c in calls), calls
 print(reads[0][0][0])
-""".replace("FOLD_PATH", repr(fold))
+""".replace("FOLD_PATH", repr(fold)).replace("CHAIN_PATH", repr(str(root / "chain")))
 got = child(code, str(emptydir), PR_CHAIN_CONFIG=tools_cfg, PR_CHAIN_STATE_DIR=str(d / "state"))
 assert got == "/opt/custom/gh", f"fold.py gh: {got}"
 print("PASS")

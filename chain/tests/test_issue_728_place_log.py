@@ -143,7 +143,7 @@ class RetryPassTests(Case):
             is_our_author=lambda _login: True,
             exclusion=lambda _number, _head: "manually excluded",
         )
-        ctx = NS(pc=pc, external_context={}, external_entry="resume")
+        ctx = NS(pc=pc, external_context={}, external_entry="resume", shared=NS())
         authority = NS(read=lambda _resource: NS(record=NS(lifecycle=ClaimLifecycle.WAITING)))
         prs = [{"number": 77, "author": {"login": "chain-bot"}, "baseRefName": "main", "headRefName": "topic"}]
         with patch.object(shared_steps, "_authority", return_value=authority), \
@@ -165,7 +165,7 @@ class RetryPassTests(Case):
                 patch.object(pc.CFG, "land_mode", "pr"), \
                 patch.object(pc, "pr_info", return_value={"state": state}), \
                 patch.object(pc, "die", return_value=state) as die, \
-                patch.object(shared, "init"), \
+                patch.object(shared, "init", side_effect=lambda ctx: setattr(ctx, "shared", NS())), \
                 patch.object(shared, "_authority", return_value=NS(read=reads.append)), \
                 patch.object(shared, "_open_prs", return_value=[]):
             results = pc.shared_resume_all(types.SimpleNamespace(count=None, land=False))
@@ -209,7 +209,7 @@ class RetryPassTests(Case):
             is_our_author=lambda _login: True,
             exclusion=lambda _number, _head: "manually excluded",
         )
-        ctx = NS(pc=pc, external_context={}, external_entry="resume")
+        ctx = NS(pc=pc, external_context={}, external_entry="resume", shared=NS())
         authority = NS(read=lambda _resource: None)
         prs = [{"number": 77, "author": {"login": "chain-bot"}, "baseRefName": "main", "headRefName": "topic"}]
         with patch.object(shared_steps, "_authority", return_value=authority), \

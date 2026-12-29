@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import fixture_config
 
@@ -47,6 +48,8 @@ class OwnOpenWrite(unittest.TestCase):
         if path == "user":
             return SimpleNamespace(stdout='{"login": "bot"}')
         rows = self.labels if path.endswith("/labels") else self.comments
+        if method == "GET" and "/labels/" in path:  # the repository has every label that is asked for
+            return SimpleNamespace(stdout=json.dumps({"name": unquote(path.rsplit("/", 1)[1])}))
         if method == "GET":
             return SimpleNamespace(stdout=json.dumps([rows]))
         if not self.network or self.lost_answers:
@@ -55,8 +58,8 @@ class OwnOpenWrite(unittest.TestCase):
         body = json.loads(input)
         if path.endswith("/labels"):
             rows += [{"name": name} for name in body["labels"]]
-        else:
-            rows.append({"id": len(rows) + 1, "user": {"login": "bot"}, "body": body["body"]})
+            return SimpleNamespace(stdout=json.dumps(rows))  # GitHub answers with all labels of the pull request
+        rows.append({"id": len(rows) + 1, "user": {"login": "bot"}, "body": body["body"]})
         return SimpleNamespace(stdout=json.dumps(rows[-1]))
 
     def claim(self):

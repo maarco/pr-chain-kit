@@ -286,6 +286,18 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertEqual([c.kwargs["message"] for c in visibility.return_value.event.call_args_list], [None, "active"])
         self.assertEqual(owner.last_progress_comment, 160)
 
+    def test_the_first_heartbeat_note_is_posted_on_a_computer_that_just_started(self):
+        """The clock counts from the start of the computer, so "never posted" is not "posted at 0" (#742)."""
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import shared_steps
+        owner = SimpleNamespace(kind="issue", authority=Mock(), snapshot=Mock())
+        ctx = SimpleNamespace(shared=SimpleNamespace(config={}), pc=SimpleNamespace(DRY=False))
+        with patch("shared_visibility.Visibility") as visibility, patch("time.monotonic", return_value=120):
+            shared_steps._visibility(ctx, owner, "heartbeat:1", message="active")
+        self.assertEqual([c.kwargs["message"] for c in visibility.return_value.event.call_args_list], ["active"])
+
     def test_issue_metadata_follows_pr_handoff_and_keeps_original_claim(self):
         issue = self.claim(34, ResourceKind.ISSUE).record
         pr = ResourceIdentity(self.slug, ResourceKind.PR, 201)

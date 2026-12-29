@@ -12,21 +12,22 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
+import gh_line
 from atomic import write_json_atomic
 
 EX_LIMITED = 75  # EX_TEMPFAIL: GitHub said stop; try again after the block
-SECONDARY_FIRST = 60  # seconds: GitHub asks for at least a minute when it gives no Retry-After
-SECONDARY_MAX = 900
-MIN_BLOCK = 60  # a block never ends sooner than this from when it was set: an early retry extends GitHub's block
 CORRUPT_BLOCK = 60
 LOW_WATER = 0.10
 RESOURCES = ("core", "graphql")
@@ -59,6 +60,26 @@ class GitHubError(RuntimeError):
 
 class NotFound(GitHubError):
     pass
+
+
+class NotCarriedOut(GitHubError):
+    """The gateway cannot keep its records, and GitHub did not carry out the call: it was not sent, or it was refused (#731)."""
+
+
+def _unusable(what, why):
+    """The gateway cannot keep its records, so the call stops here: it never goes out uncounted and never waits for a
+    pause nobody asked for (#731). The folder stays out of the message, which can end up in a comment."""
+    return NotCarriedOut("the call was not sent: the GitHub gateway cannot keep its records "
+                         f"({what}: {getattr(why, 'strerror', None) or why})")
+
+
+def _save(what, save, *args):
+    """Save a record of a call that is over. Its answer counts more than the record: a failure is told, never raised."""
+    try:
+        save(*args)
+    except (sqlite3.Error, OSError) as exc:
+        with suppress(OSError, ValueError):  # the disk that is full may hold this program's log too
+            print(f"GitHub gateway: {what} could not be saved: {exc}", file=sys.stderr)
 
 
 class Limited(BaseException):
@@ -112,8 +133,17 @@ def gh_bin() -> str:
 
 def _default_spawn(argv, env=None, cwd=None, timeout=300, input=None):
     try:
-        return subprocess.run(argv, env=env, cwd=cwd, timeout=timeout, input=input, capture_output=True, text=True,
-                              check=False)
+        lock_fd = child_lock_fd()
+        inherited = {"pass_fds": (lock_fd,)} if lock_fd is not None else {}
+        with subprocess.Popen(argv, env=env, cwd=cwd, stdin=None if input is None else subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **inherited) as child:
+            try:
+                child_started(child.pid)
+                out, err = child.communicate(input, timeout=timeout)
+            except BaseException:
+                child.kill()
+                raise
+        return subprocess.CompletedProcess(argv, child.returncode, out, err)
     except FileNotFoundError:
         return subprocess.CompletedProcess(argv, 127, "", f"{argv[0]}: command not found")
     except subprocess.TimeoutExpired:
@@ -125,7 +155,8 @@ _SPAWN = [_default_spawn]
 
 def set_spawn(fn):
     """Install the process runner every gh start uses (bin/pr-chain installs its process-group-aware one; tests a stub).
-    fn(argv, env=None, cwd=None, timeout=300, input=None) -> CompletedProcess."""
+    fn(argv, env=None, cwd=None, timeout=300, input=None) -> CompletedProcess. It passes child_lock_fd() to the child before
+    calling child_started(pid) once gh runs."""
     _SPAWN[0] = fn or _default_spawn
 
 
@@ -169,7 +200,8 @@ def login_for(env=None) -> str:
         return known[key]
     e = _merged_env(env)
     e["GH_TOKEN"] = tok
-    p = _SPAWN[0]([gh_bin(), "api", "user", "--jq", ".login"], env=e, timeout=30)
+    # We need this answer to name the account's line. Until then, queue it on a stable line keyed by this token.
+    p = run(["api", "user", "--jq", ".login"], env=e, timeout=30, _login="token-" + key)
     login = (p.stdout or "").strip()
     if p.returncode or not re.fullmatch(r"[A-Za-z0-9-]+(\[bot\])?", login):
         _LOGIN_MEMO[key] = "token-" + key  # stable for this token; looked up again by the next process, not every call
@@ -185,18 +217,43 @@ def login_for(env=None) -> str:
     return login
 
 
+def _on_record(env) -> bool:
+    """True when this host already counts the calls of the account behind `env`. It only looks: no call, no file."""
+    e = _merged_env(env)
+    tok = e.get("GH_TOKEN") or e.get("GITHUB_TOKEN") or ""
+    try:
+        return hashlib.sha256(tok.encode()).hexdigest()[:16] in json.loads((state_dir() / "logins.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 # ---------- the guard ----------
 
 @contextmanager
-def _locked(path):
+def _locked(path, most=None, needed=True):
+    """Hold the lock file `path`, after waiting `most` seconds for it (stock gh_lock_seconds). Then a needed lock raises
+    TimeoutError; a lock that only saves work is done without. No caller waits forever for a process that hangs (#731)."""
     private_dir(Path(path).parent)
     with open(path, "a") as fh:
         os.chmod(path, 0o600)
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        end = time.monotonic() + (gh_line.setting("gh_lock_seconds") if most is None else most)
+        locked = False
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    if needed:
+                        raise TimeoutError(f"{Path(path).name} is held by another process") from None
+                    break
+            time.sleep(gh_line.setting("gh_poll_seconds") / 10)
         try:
-            yield
+            yield locked
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            if locked:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 class Guard:
@@ -222,8 +279,8 @@ class Guard:
             try:
                 private_dir(self.root)
                 write_json_atomic(path, data)
-            except OSError:
-                pass
+            except OSError as exc:  # no pause: it would start anew on every read and never end. check() stops the call
+                return {"unusable": exc.strerror or str(exc)}
             return data
 
     def _update(self, resource, fn):
@@ -242,10 +299,13 @@ class Guard:
             return data
 
     def check(self, resource=None):
-        """Raise Limited while `resource` (or, for None, either resource) is blocked. Never touches the network."""
+        """Raise Limited while `resource` (or, for None, either resource) is blocked, and GitHubError when the guard's
+        files cannot be used. Never touches the network."""
         now = time.time()
         for r in (resource,) if resource else RESOURCES:
             d = self._read(r)
+            if d.get("unusable"):
+                raise _unusable(self._path(r).name, d["unusable"])
             if d.get("blocked_until", 0) > now:
                 raise Limited(r, d["blocked_until"], d.get("kind", "secondary"), d.get("reason", ""))
 
@@ -277,16 +337,19 @@ class Guard:
             d.update(remaining=int(remaining), limit=int(limit), reset=int(reset), budget_read=now)
         self._update(resource, f)
 
-    def trip(self, resource, kind, until=None, reason=""):
-        """Start or extend a block. Never shortens one, and never ends sooner than MIN_BLOCK from now."""
+    def trip(self, resource, kind, until=None, reason="", count=True):
+        """Start or extend a block. Never shortens one, and never ends sooner than gh_block_min_seconds from now.
+        count=False: the same refusal is recorded once more afterwards, and is counted then."""
         out = {}
 
         def f(d, now):
-            strikes = d.get("strikes", 0) + (1 if kind == "secondary" else 0)
-            end = until if until is not None else now + min(SECONDARY_FIRST * 2 ** max(strikes - 1, 0), SECONDARY_MAX)
-            end = max(end, now + MIN_BLOCK, d.get("blocked_until", 0))
+            fresh = d.get("blocked_until", 0) <= now  # calls refused together are one refusal, not one strike each (#731)
+            strikes = d.get("strikes", 0) + (1 if kind == "secondary" and (fresh or not d.get("strikes")) else 0)
+            end = until if until is not None else now + min(
+                gh_line.setting("gh_block_first_seconds") * 2 ** max(strikes - 1, 0), gh_line.setting("gh_block_max_seconds"))
+            end = max(end, now + gh_line.setting("gh_block_min_seconds"), d.get("blocked_until", 0))
             d.update(blocked_until=end, kind=kind, reason=scrub(reason)[-200:], strikes=strikes, tripped=now,
-                     limited=d.get("limited", 0) + 1)
+                     limited=d.get("limited", 0) + bool(count))
             out["until"] = end
         self._update(resource, f)
         return out["until"]
@@ -330,10 +393,11 @@ _API_VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F
 
 
 def resource_of(args):
-    """'core' for a REST `gh api` path, 'graphql' for `gh api graphql` and `gh pr|issue list|view --json`, None
-    (spends either) for anything else: writes and other subcommands."""
+    """'core' for REST, 'graphql' for GraphQL, 'free' for /rate_limit, and None for calls spending either budget."""
     a = [str(x) for x in args]
     if a[:1] == ["api"]:
+        if a[:2] == ["api", "rate_limit"]:
+            return "free"  # this endpoint is free against primary quotas
         i = 1
         while i < len(a):
             if a[i] in _API_VALUE_FLAGS:
@@ -375,22 +439,29 @@ def _limit_answer(status, headers, text):
 
 
 def rate_limit(env=None) -> dict:
-    """GET /rate_limit, which counts against no limit; records both resources' budgets in the guard.
-    {} when it cannot be read."""
+    """GET /rate_limit in the shared line; record its budgets and its cost-free run time. {} when it cannot be read."""
     e = _merged_env(env)
-    p = _SPAWN[0]([gh_bin(), "api", "rate_limit"], env=e, timeout=30)
+    elapsed = []
+    try:
+        g = guard_for(env)
+        p = run(["api", "rate_limit"], env=e, timeout=30, _login=g.login, _elapsed=elapsed)
+    except (GitHubError, OSError):
+        return {}
     try:
         res = json.loads(p.stdout or "")["resources"] if p.returncode == 0 else {}
     except (ValueError, KeyError, TypeError):
         res = {}
-    g = guard_for(env)
     for r in RESOURCES:
         if isinstance(res.get(r), dict) and {"remaining", "limit", "reset"} <= set(res[r]):
             g.record_budget(r, res[r]["remaining"], res[r]["limit"], res[r]["reset"])
+    if res and elapsed:
+        line = gh_line.Line(g.login, g.root)
+        _save("the run time of a free call", line.free, elapsed[-1])
+        line.close()
     return res
 
 
-def trip_from_answer(resource, status, headers, text, env=None):
+def trip_from_answer(resource, status, headers, text, env=None, probe=True):
     """A limit answer: block until GitHub's reset (primary), Retry-After, or the secondary schedule. Returns Limited."""
     g, now = guard_for(env), time.time()
     reason = (text or "").strip().splitlines()[-1:] or [""]
@@ -402,7 +473,7 @@ def trip_from_answer(resource, status, headers, text, env=None):
         targets = [resource] if resource in RESOURCES else list(RESOURCES)
         ends = [g.trip(r, "secondary", now + int(headers["retry-after"]), reason[0]) for r in targets]
         return Limited(targets[0], max(ends), "secondary", reason[0])
-    budget = rate_limit(env)  # gh subcommands print no headers: ask GitHub which budget is gone (free)
+    budget = rate_limit(env) if probe else {}  # the rate-limit probe itself cannot recursively probe
     targets = [resource] if resource in RESOURCES else list(RESOURCES)
     out = None
     for r in targets:
@@ -415,38 +486,199 @@ def trip_from_answer(resource, status, headers, text, env=None):
     return out
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None, rate_guard=True):
-    """Run `gh <args>`. While the account's budget for this command is blocked, gh is not started: check=True raises
-    Limited, check=False returns a CompletedProcess with return code 75. A limit answer trips the guard and is
-    reported the same way. Other failures: check=True raises GitHubError with a scrubbed message. Set rate_guard=False
-    for read-only detection that must not create or update local rate-limit state."""
-    argv = [gh_bin(), *map(str, args)]
-    resource = resource_of(args)
-    guard = guard_for(env) if rate_guard else None
-    if rate_guard:
+_WAIT = threading.local()
+_ACTIVE_CALL = threading.local()
+
+
+def child_started(pid):
+    """Bind a spawned child to its call so an orphan still owns the slot until it exits."""
+    active = getattr(_ACTIVE_CALL, "current", None)
+    if active:
+        line, ticket = active
+        _save("the child of a call", line.set_owner, ticket, pid)
+
+
+def child_lock_fd():
+    """The child runner inherits the ticket lock before it starts gh."""
+    active = getattr(_ACTIVE_CALL, "current", None)
+    if active:
+        line, ticket = active
+        return line.child_fd(ticket)
+    return None
+
+
+@contextmanager
+def wait_at_most(seconds):
+    """In this thread, a call hears of a limit after this long: for work that must not be held up (#731)."""
+    old = getattr(_WAIT, "most", None)
+    _WAIT.most = seconds
+    try:
+        yield
+    finally:
+        _WAIT.most = old
+
+
+_MADE = re.compile(r"https://\S+/(?:pull|issues)/\d+")  # a refused command that printed this did its main work already
+
+
+def _pause(guard, resource, call, deadline):
+    """The Limited this call has to wait out, or None. Only a call that may wait also leaves the last part of the hourly
+    quota to callers that go before it."""
+    if resource != "free":
         try:
             guard.check(resource)
         except Limited as lim:
-            if check:
-                raise
-            return subprocess.CompletedProcess(argv, EX_LIMITED, "", str(lim))
-    p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
-    status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
-    text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
-    if rate_guard and p.returncode and status != 304 and _limit_answer(status, headers, text):
-        lim = trip_from_answer(resource, status, headers, text, env)
-        if check:
-            raise lim
-        return subprocess.CompletedProcess(argv, EX_LIMITED, p.stdout, str(lim))
-    cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
-    cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
-    caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
-    if rate_guard:
-        guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
+            return lim
+    now = time.time()
+    if call.rank != gh_line.FIRST and deadline > now:
+        floor = gh_line.setting("gh_normal_quota_floor" if call.rank == gh_line.NORMAL else "gh_background_quota_floor")
+        for r in (resource,) if resource else RESOURCES:
+            d = guard._read(r)
+            if d.get("limit") and d.get("remaining") is not None and d.get("reset", 0) > now \
+                    and d["remaining"] < floor * d["limit"]:
+                return Limited(r, d["reset"], "primary", "hourly quota nearly used")
+    return None
+
+
+def _turn(guard, resource, call, line, deadline):
+    """(ticket, None) when the call may go out now, else (None, the Limited it has to wait out)."""
+    try:
+        line.open()  # before any wait: a line that cannot be used stops the call at once
+        lim = _pause(guard, resource, call, deadline)
+        if lim is None:
+            ticket = line.take(call, line.clock() + deadline - time.time())
+            if ticket is None:
+                lim = Limited(resource or "graphql", time.time() + gh_line.setting("gh_minute_seconds"), reason="no room in line")
+            else:
+                lim = _pause(guard, resource, call, deadline)
+                if lim is None:
+                    return ticket, None
+                line.give_back(ticket)  # GitHub said stop while this call was in line
+        return None, lim
+    except (sqlite3.Error, OSError) as exc:
+        raise _unusable(line.path.name, exc) from exc
+
+
+def _refusal(resource, status, headers, p, text, env, probe=True):
+    """GitHub refused the call: note the block for every process and return it as Limited."""
+    try:
+        return trip_from_answer(resource, status, headers, text, env, probe=probe)
+    except OSError as exc:
+        if _MADE.search(p.stdout or ""):  # the caller has to hear what the command made, noted or not
+            return Limited(resource or "graphql", time.time() + gh_line.setting("gh_block_min_seconds"), reason=str(exc))
+        raise NotCarriedOut(f"GitHub refused the call, and the gateway cannot keep its records ({exc.strerror or exc})") from exc
+
+
+def _reserve_refusal(guard, resource, text):
+    """Record a conservative block before a refused ticket is freed or a rate-limit probe is sent."""
+    targets = [resource] if resource in RESOURCES else list(RESOURCES)
+    reason = (text or "").strip().splitlines()[-1:] or [""]
+    ends = [guard.trip(target, "secondary", None, reason[0], count=False) for target in targets]
+    return Limited(targets[0], max(ends), "secondary", reason[0])
+
+
+def _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input, answered, elapsed=None):
+    """Wait for a turn, start gh, and do both again after a refusal: (process, status, headers, None) for an answer,
+    (process or None, None, {}, Limited) when the deadline passes first, (None, None, {}, None) when nothing had to be sent."""
+    while True:
+        p, (ticket, lim) = None, _turn(guard, resource, call, line, deadline)
+        if lim is None:
+            answer = answered() if answered else False
+            if answer is True:
+                _save("a turn that was not used", line.give_back, ticket)
+                return None, None, {}, None
+            if answer is None:
+                _save("a turn that was not used", line.give_back, ticket)
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    return None, None, {}, Limited(
+                        resource or "graphql", time.time() + gh_line.setting("gh_block_min_seconds"),
+                        reason="the shared read is still in progress")
+                time.sleep(min(gh_line.setting("gh_poll_seconds"), remaining))
+                continue
+            refused = False
+            previous = getattr(_ACTIVE_CALL, "current", None)
+            _ACTIVE_CALL.current = (line, ticket)
+            try:
+                try:
+                    line.set_owner(ticket, -os.getpid())  # unknown child until the process runner reports its pid
+                except (sqlite3.Error, OSError) as exc:
+                    raise _unusable(line.path.name, exc) from exc
+                began = time.monotonic() if elapsed is not None else None
+                p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
+                if elapsed is not None:
+                    elapsed.append(time.monotonic() - began)
+                _save("the end of a child call", line.set_owner, ticket, 0)
+                status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
+                text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
+                refused = bool(p.returncode and status != 304 and _limit_answer(status, headers, text))
+                if refused:
+                    try:
+                        _reserve_refusal(guard, resource, text)
+                    except OSError:
+                        pass  # _refusal below preserves the existing error path when the guard cannot be written
+                if not refused:
+                    return p, status, headers, None
+            finally:  # release the turn before a rate-limit probe takes its own
+                _ACTIVE_CALL.current = previous
+                _save("the end of a call", line.done, ticket, refused)
+            lim = _refusal(resource, status, headers, p, text, env, probe=args[:2] != ["api", "rate_limit"])
+        if lim.until <= deadline and not (p and _MADE.search(p.stdout or "")):
+            time.sleep(max(0.0, min(lim.until - time.time(), gh_line.setting("gh_line_stale_seconds"))))
+            continue
+        return p, None, {}, lim
+
+
+def _checked(argv, args, p, check):
+    """The process of an answered call; with check=True a failed one raises."""
     if check and p.returncode:
+        status = _parse_include(p.stdout)[0] if "-i" in args or "--include" in args else None
         msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
         raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)
     return p
+
+
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None, answered=None, rate_guard=True, _login=None,
+        _elapsed=None):
+    """Run `gh <args>` when its turn comes (#731). The call waits in the host's line for room under GitHub's limits, waits
+    out a block, and is sent again when GitHub refuses it. Only when gh_wait_max_seconds pass first does the caller hear
+    of a limit: check=True raises Limited, check=False returns a CompletedProcess with return code 75. Other failures:
+    check=True raises GitHubError with a scrubbed message. A gateway that cannot keep its records raises GitHubError
+    before the call; after it, the answer is returned all the same. answered() is asked when the turn comes: true means
+    another process has the answer, while None means it is still sending the same read and this turn should be released.
+    rate_guard=False is for setup that only looks around: where this host keeps no records of the account yet, the call
+    goes straight out and nothing is written (#606)."""
+    argv = [gh_bin(), *map(str, args)]
+    resource = resource_of(args)
+    if not rate_guard and not _on_record(env):
+        return _checked(argv, args, _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input), check)
+    try:
+        guard = Guard(_login) if _login is not None else guard_for(env)
+    except OSError as exc:
+        raise _unusable("the name of the account", exc) from exc
+    program = os.path.basename(sys.argv[0] or "python")
+    call = gh_line.describe(args, resource, program, next((a for a in sys.argv[1:2] if a.isalpha()), ""),
+                            timeout or gh_line.setting("gh_wait_max_seconds"))
+    patience, most = gh_line.patience(program), getattr(_WAIT, "most", None)
+    line = gh_line.Line(guard.login, guard.root)
+    deadline = time.time() + (patience if most is None else min(patience, most))
+    try:
+        p, status, headers, lim = _in_line(argv, args, resource, guard, call, line, deadline, env, cwd, timeout, input,
+                                           answered, _elapsed)
+    finally:
+        line.close()
+    if lim is not None:
+        if check:
+            raise lim
+        return subprocess.CompletedProcess(argv, EX_LIMITED, p.stdout if p else "", str(lim))
+    if p is None:
+        return None
+    cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
+    cmd = cmd[:1] + (["graphql"] if resource == "graphql" else ["rate_limit"] if args[:2] == ["api", "rate_limit"] else []) \
+        if cmd[:1] == ["api"] else cmd
+    caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
+    _save("the count of a call", guard.observe, resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
+    return _checked(argv, args, p, check)
 
 
 def low_water(resource="graphql", env=None) -> bool:
@@ -489,6 +721,12 @@ class Client:
     """Reads one repo through conditional requests and an on-disk cache shared by every process of the repo.
     Each account has its own cache folder, so one token never reads another token's answers."""
 
+    oldest = math.inf  # when the oldest answer was fetched that this client handed out; a caller may set it back
+
+    def _hand_out(self, entry):
+        self.oldest = min(self.oldest, entry.get("fetched", 0))
+        return entry
+
     def __init__(self, repo, work, env=None):
         self.repo = repo
         self.env = env
@@ -513,18 +751,35 @@ class Client:
             return
         if _has_patch(entry.get("body")):
             raise GitHubError(f"refusing to cache a diff patch for {key}")
-        private_dir(self.cache.parent)
-        private_dir(self.cache)
-        write_json_atomic(self._file(key), entry)
+
+        def write():
+            private_dir(self.cache.parent)
+            private_dir(self.cache)
+            write_json_atomic(self._file(key), entry)
+        _save("the shared copy of a read", write)
 
     @contextmanager
     def _key_lock(self, key):
+        """One process makes a read while the others wait for its answer, but not for long: it may be in line for an hour,
+        behind callers that go first, and the others have their own place and patience (#731)."""
         if self.dry:
-            yield
+            yield True
             return
         private_dir(self.cache.parent)
-        with _locked(self.cache / ("." + hashlib.sha256(key.encode()).hexdigest()[:16] + ".lock")):
-            yield
+        most, mine = gh_line.setting("gh_same_read_wait_seconds"), getattr(_WAIT, "most", None)
+        with _locked(self.cache / ("." + hashlib.sha256(key.encode()).hexdigest()[:16] + ".lock"),
+                     most if mine is None else min(most, mine), needed=False) as acquired:
+            yield acquired
+
+    def _may_send(self, key, kept):
+        """Ask when a turn has come: True, and `kept` holds the right to send this read until the read ends; False while
+        another process that also has a turn sends it. It never waits, because a turn that waits is one nobody else can use,
+        and one that only stands in line holds nobody up: whoever gets a turn first sends (#742)."""
+        with wait_at_most(0), ExitStack() as attempt:
+            if attempt.enter_context(self._key_lock(key + "#sending")):
+                kept.push(attempt.pop_all())
+                return True
+        return False
 
     # -- reads --
 
@@ -536,36 +791,76 @@ class Client:
 
     def _get(self, path, max_age, project, stale):
         key = path + "#" + _shape_id(project)  # one key per shape: a changed projection never serves an old shape
+        asked, sending, sent, theirs = time.time(), False, 0.0, None
+
+        def usable(entry, since):
+            return bool(entry and "body" in entry and since and not (stale and stale(entry["body"])))
+
         entry = self._load(key)
-        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age \
-                and not (stale and stale(entry["body"])):
-            return entry
-        with self._key_lock(key):
+        if usable(entry, entry and time.time() - entry.get("fetched", 0) < max_age):
+            return self._hand_out(entry)
+        with self._key_lock(key), ExitStack() as kept:
             entry = self._load(key)
-            if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age \
-                    and not (stale and stale(entry["body"])):
-                return entry
+            if usable(entry, entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked)):
+                return self._hand_out(entry)
+
+            def answered():
+                """This read's turn has come. Another process may have sent the same one since it was asked for (#731)."""
+                nonlocal sending, sent, theirs
+                sending = sending or self._may_send(key, kept)
+                sent, theirs = time.time(), self._load(key)
+                if usable(theirs, theirs and theirs.get("sent", 0) > asked):
+                    return True
+                return False if sending else None
             args = ["api", "-i", path]
             if entry and entry.get("etag") and "body" in entry:
                 args[2:2] = ["-H", f"If-None-Match: {entry['etag']}"]
-            p = run(args, env=self.env)
+            p = run(args, env=self.env, answered=answered)
+            if p is None:
+                return theirs
             if p.returncode == EX_LIMITED:
                 g = guard_for(self.env)
                 g.check("core")  # raises Limited with the block's end
-                raise Limited("core", time.time() + MIN_BLOCK)
+                raise Limited("core", time.time() + gh_line.setting("gh_block_min_seconds"))
             status, headers, body = _parse_include(p.stdout)
             if status == 304 and entry and "body" in entry:
-                entry["fetched"] = time.time()
+                entry.update(fetched=time.time(), sent=sent)
                 self._store(key, entry)
                 return entry
             if status == 200:
                 data = json.loads(body or "null")
-                entry = {"etag": headers.get("etag", ""), "fetched": time.time(), "link": headers.get("link", ""),
+                entry = {"etag": headers.get("etag", ""), "fetched": time.time(), "sent": sent, "link": headers.get("link", ""),
                          "body": project(data) if project else data}
                 self._store(key, entry)
                 return entry
             msg = f"GET {path}: HTTP {status}: {scrub(p.stderr or body)[-300:]}"
             raise (NotFound if status == 404 else GitHubError)(msg, status)
+
+    def _query(self, key, max_age, read):
+        """The answer of a GraphQL read, made once for all processes that want it at the same time, as _get does (#731).
+        read(answered) returns the body, or None when answered() told it that another process has the answer."""
+        asked, sending, sent, theirs = time.time(), False, 0.0, None
+
+        entry = self._load(key)
+        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
+            return self._hand_out(entry)["body"]
+        with self._key_lock(key), ExitStack() as kept:
+            entry = self._load(key)
+            if entry and "body" in entry and (time.time() - entry.get("fetched", 0) < max_age or entry.get("sent", 0) > asked):
+                return self._hand_out(entry)["body"]
+
+            def answered():
+                nonlocal sending, sent, theirs
+                sending = sending or self._may_send(key, kept)
+                sent, theirs = time.time(), self._load(key)
+                if theirs and "body" in theirs and theirs.get("sent", 0) > asked:
+                    return True
+                return False if sending else None
+            body = read(answered)
+            if body is None:
+                return theirs["body"]
+            self._store(key, {"fetched": time.time(), "sent": sent, "body": body})
+            return body
 
     def get_forever(self, path, project=None):
         """Data that cannot change (a head SHA's file list): read once, never asked again."""
@@ -654,11 +949,12 @@ class Client:
     def prs(self, state="open", max_pages=10, files=False, merge_state=False, links=False, max_age=15, limit=None, *, fresh_links=False):
         """PRs in `gh pr list --json` shape. files: add files/additions/deletions/changedFiles (per head SHA, read
         once). merge_state: add mergeStateStatus (one conditional read per PR). links: add closingIssuesReferences,
-        reviewDecision and (unless merge_state) mergeStateStatus from pr_links() (GraphQL, open PRs, up to 10 min old)."""
+        reviewDecision and (unless merge_state) mergeStateStatus from pr_links() (GraphQL, open PRs, up to 10 min old;
+        fresh_links: no older than max_age)."""
         rows = self.get_pages(f"repos/{self.repo}/pulls?state={state}&per_page=100", max_pages, max_age,
                               project=self._pr_page, limit=limit)
         out = [self._shape(it) for it in rows]
-        link_map = (self.pr_links(max_age=0, allow_stale=False) if fresh_links else self.pr_links()) if links else {}
+        link_map = (self.pr_links(max_age=max_age, allow_stale=False) if fresh_links else self.pr_links()) if links else {}
         for pr in out:
             if files:
                 fl = self.files(pr["number"], pr["headRefOid"])
@@ -744,16 +1040,20 @@ class Client:
         """Map every open issue to its open native blocker count, bounded to 1,000 pages of 100 issues."""
         if type(max_pages) is not int or not 1 <= max_pages <= 1000:
             raise ValueError("issue dependency page limit must be from 1 through 1000")
-        key = f"graphql:issue-dependency-counts:{self.repo}"
-        entry = self._load(key)
-        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
-            return {int(number): count for number, count in entry["body"].items()}
+        body = self._query(f"graphql:issue-dependency-counts:{self.repo}", max_age,
+                           lambda answered: self._dependency_counts(max_pages, answered))
+        return {int(number): count for number, count in body.items()}
+
+    def _dependency_counts(self, max_pages, answered):
         owner, name = self.repo.split("/", 1)
         out, after = {}, None
         for _ in range(max_pages):
             args = ["api", "graphql", "-f", f"query={self.ISSUE_DEPENDENCIES_QUERY}", "-f", f"owner={owner}",
                     "-f", f"name={name}"] + (["-f", f"after={after}"] if after else [])
-            response = json.loads(run(args, env=self.env, check=True).stdout or "null")
+            p = run(args, env=self.env, check=True, answered=None if after else answered)
+            if p is None:
+                return None
+            response = json.loads(p.stdout or "null")
             if not isinstance(response, dict) or response.get("errors"):
                 detail = (response.get("errors") or [{}])[0].get("message", "invalid GraphQL response") \
                     if isinstance(response, dict) else "invalid GraphQL response"
@@ -781,8 +1081,7 @@ class Client:
                 raise GitHubError("GraphQL issue dependency query omitted its next-page cursor")
         else:
             raise GitHubError("could not verify all open issue dependencies within the page limit")
-        self._store(key, {"fetched": time.time(), "body": {str(number): count for number, count in out.items()}})
-        return out
+        return {str(number): count for number, count in out.items()}
 
     LINKS_QUERY = ("query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
                    "pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}"
@@ -795,35 +1094,38 @@ class Client:
         GraphQL query, read at most every max_age seconds. While GraphQL is blocked the last good answer is used;
         with none, Limited is raised, never an empty answer."""
         key = f"graphql:pr-links:{self.repo}"
-        entry = self._load(key)
-        if entry and "body" in entry and time.time() - entry.get("fetched", 0) < max_age:
-            return {int(k): v for k, v in entry["body"].items()}
+        try:
+            body = self._query(key, max_age, lambda answered: self._links(allow_stale, answered))
+        except Limited:
+            entry = self._load(key)
+            if not (allow_stale and entry and "body" in entry):
+                raise
+            body = entry["body"]
+        return {int(k): v for k, v in body.items()}
+
+    def _links(self, allow_stale, answered):
         owner, name = self.repo.split("/", 1)
         out, after = {}, None
-        try:
-            for _ in range(20):
-                args = ["api", "graphql", "-f", f"query={self.LINKS_QUERY}", "-f", f"owner={owner}", "-f",
-                        f"name={name}"] + (["-f", f"after={after}"] if after else [])
-                p = run(args, env=self.env, check=True)
-                conn = json.loads(p.stdout)["data"]["repository"]["pullRequests"]
-                for node in conn["nodes"]:
-                    out[node["number"]] = {
-                        "closingIssuesReferences": [
-                            ({"number": x["number"]}
-                             | ({"repository": (x.get("repository") or {}).get("nameWithOwner")}
-                                if "repository" in x else {}))
-                            for x in (node.get("closingIssuesReferences") or {}).get("nodes") or []
-                        ],
-                        "reviewDecision": node.get("reviewDecision"), "mergeStateStatus": node.get("mergeStateStatus")}
-                if not conn["pageInfo"]["hasNextPage"]:
-                    break
-                after = conn["pageInfo"]["endCursor"]
-            else:
-                if not allow_stale:
-                    raise GitHubError("could not verify all open pull-request links within the page limit")
-        except Limited:
-            if allow_stale and entry and "body" in entry:
-                return {int(k): v for k, v in entry["body"].items()}
-            raise
-        self._store(key, {"fetched": time.time(), "body": {str(k): v for k, v in out.items()}})
+        for _ in range(20):
+            args = ["api", "graphql", "-f", f"query={self.LINKS_QUERY}", "-f", f"owner={owner}", "-f",
+                    f"name={name}"] + (["-f", f"after={after}"] if after else [])
+            p = run(args, env=self.env, check=True, answered=None if after else answered)
+            if p is None:
+                return None
+            conn = json.loads(p.stdout)["data"]["repository"]["pullRequests"]
+            for node in conn["nodes"]:
+                out[str(node["number"])] = {
+                    "closingIssuesReferences": [
+                        ({"number": x["number"]}
+                         | ({"repository": (x.get("repository") or {}).get("nameWithOwner")}
+                            if "repository" in x else {}))
+                        for x in (node.get("closingIssuesReferences") or {}).get("nodes") or []
+                    ],
+                    "reviewDecision": node.get("reviewDecision"), "mergeStateStatus": node.get("mergeStateStatus")}
+            if not conn["pageInfo"]["hasNextPage"]:
+                break
+            after = conn["pageInfo"]["endCursor"]
+        else:
+            if not allow_stale:
+                raise GitHubError("could not verify all open pull-request links within the page limit")
         return out
