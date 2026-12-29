@@ -581,8 +581,7 @@ def _publish_checkpoint_from_worktree(ctx, owner, path, *, pinned_head=None):
         _visibility(
             ctx,
             owner,
-            f"checkpoint:{operation_id}",
-            stage=str(ctx.node or "selection"),
+            f"checkpoint:{operation_id}",  # no stage: the step set its label when it began, and an ended run has set its last one (#1055)
             message=f"confirmed checkpoint for {owner.kind} #{owner.number}",
         )
     return result
