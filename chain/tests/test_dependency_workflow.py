@@ -8,6 +8,7 @@ import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
+import multiprocessing
 import os
 import pathlib
 import shutil
@@ -866,6 +867,416 @@ def test_starter_pack_dod_bot_exemption_and_self_ref() -> None:
         assert raised, "expected ConfigError on duplicate normalized exempt authors"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_dependency_classifier_ignores_quoted_release_notes() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "<details><summary>Release notes</summary>\n\n"
+                "Updates rojopolis/spellcheck-github-actions from 0.68.0 to 1.0.0.\n"
+                "</details>\n\nBumps redis from 8.2.0 to 8.2.1."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
+
+
+def test_dependency_classifier_reads_group_table_after_body_cut() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    names = tuple(f"package-{index}" for index in range(1, 10))
+
+    def group_body(last_version: str) -> str:
+        rows = ["| Package | From | To |", "| --- | --- | --- |"]
+        rows.extend(
+            f"| `{name}` | `1.0.0` | `{last_version if index == 9 else '1.0.1'}` |"
+            for index, name in enumerate(names, 1)
+        )
+        rows.extend(
+            f"Updates `{name}` from 1.0.0 to 1.0.1."
+            for name in names[:7]
+        )
+        return "\n".join(rows)
+
+    info = {
+        "author": {"login": "dependabot[bot]"},
+        "title": "chore(deps): update group with 9 updates",
+        "body": group_body("1.0.1"),
+        "files": [],
+    }
+    result = deps.classify_dependency_pr(info, cfg)
+    assert result.bump == "patch" and not result.needs_human, result
+    assert tuple(package for package, _, _ in result.packages) == names, result.packages
+
+    info["body"] = group_body("2.0.0")
+    major = deps.classify_dependency_pr(info, cfg)
+    assert major.bump == "major" and major.needs_human, major
+    assert ("package-9", "1.0.0", "2.0.0") in major.packages, major.packages
+
+
+def test_dependency_classifier_ignores_nested_and_unclosed_details() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "chore(deps): update libraries",
+            "body": (
+                "Updates aiohttp from 3.14.4 to 3.14.5.\n"
+                "<details><summary>Quoted notes</summary>\n"
+                "Updates redis from 6.0.0 to 8.0.0.\n"
+                "<details>Updates fastapi from 1.0.0 to 3.0.0.</details>\n"
+                "</details>\n"
+                "Updates requests from 2.0.0 to 2.0.1.\n"
+                "<details>\nUpdates hidden from 1.0.0 to 9.0.0."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (
+        ("aiohttp", "3.14.4", "3.14.5"),
+        ("requests", "2.0.0", "2.0.1"),
+    ), result.packages
+
+
+def test_dependency_classifier_ignores_details_tags_in_html_comments() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "<!-- example: <details> -->\n"
+                "Updates openssl from 3.0.0 to 5.0.0."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "major" and result.needs_human, result
+    assert result.packages == (
+        ("redis", "8.2.0", "8.2.1"),
+        ("openssl", "3.0.0", "5.0.0"),
+    ), result.packages
+
+
+def test_dependency_classifier_ignores_details_tags_in_fenced_code() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    for fence in ("```", "~~~~"):
+        result = deps.classify_dependency_pr(
+            {
+                "author": {"login": "dependabot[bot]"},
+                "title": "chore(deps): update libraries",
+                "body": (
+                    "Updates aiohttp from 3.14.4 to 3.14.5.\n\n"
+                    f"Example markup:\n{fence}html\n<details>\n{fence}\n\n"
+                    "Updates redis from 6.0.0 to 8.0.0."
+                ),
+                "files": [],
+            },
+            cfg,
+        )
+        assert result.bump == "major" and result.needs_human, result
+        assert result.packages == (
+            ("aiohttp", "3.14.4", "3.14.5"),
+            ("redis", "6.0.0", "8.0.0"),
+        ), result.packages
+
+
+def test_dependency_classifier_holds_when_declared_package_count_is_short() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    updates = "\n".join(
+        f"Updates package-{index} from 1.0.0 to 1.0.1."
+        for index in range(1, 8)
+    )
+    cases = (
+        ("chore(deps): update group with 9 updates", updates),
+        ("chore(deps): update group", f"Group with 9 updates\n{updates}"),
+    )
+    for title, body in cases:
+        result = deps.classify_dependency_pr(
+            {
+                "author": {"login": "dependabot[bot]"},
+                "title": title,
+                "body": body,
+                "files": [],
+            },
+            cfg,
+        )
+        assert result.bump == "unknown" and result.needs_human, result
+
+
+def test_dependency_classifier_ignores_details_tags_in_inline_code() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "<details><summary>Notes</summary>\n"
+                "Use `</details>` literally.\n"
+                "Updates spellcheck from 0.68.0 to 1.0.0.\n"
+                "</details>"
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
+
+
+def test_dependency_classifier_ignores_escaped_inline_code_delimiters() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "<details>\nLiteral \\` marker\n</details>\n"
+                "Updates `openssl` from 3.0.0 to 5.0.0."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "major" and result.needs_human, result
+    assert result.packages == (
+        ("redis", "8.2.0", "8.2.1"),
+        ("openssl", "3.0.0", "5.0.0"),
+    ), result.packages
+
+
+def test_dependency_classifier_ignores_inline_code_dependency_examples() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": "Example: `Updates spellcheck from 0.68.0 to 1.0.0`.",
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
+
+
+def test_dependency_classifier_does_not_count_duplicate_package_rows_twice() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "chore(deps): group update",
+            "body": (
+                "Group with 2 updates\n\n"
+                "| Package | From | To |\n"
+                "| --- | --- | --- |\n"
+                "| foo | v1.0.0 | v1.1.0 |\n\n"
+                "Updates foo from 1.0 to 1.1."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "unknown" and result.needs_human, result
+
+
+def test_dependency_classifier_ignores_multiline_inline_code_table() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "Example format:\n`\n"
+                "| Package | From | To |\n"
+                "| --- | --- | --- |\n"
+                "| example | 1.0.0 | 9.0.0 |\n`"
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
+
+
+def test_dependency_classifier_ignores_indented_code_details() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "chore(deps): update libraries",
+            "body": (
+                "Updates aiohttp from 3.14.4 to 3.14.5.\n\n"
+                "    <details>\n"
+                "    literal code example\n\n"
+                "Updates redis from 6.0.0 to 8.0.0."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "major" and result.needs_human, result
+    assert ("redis", "6.0.0", "8.0.0") in result.packages, result.packages
+
+
+def test_dependency_classifier_returns_for_max_length_unmatched_backticks() -> None:
+    deps = _load_dependencies()
+    body = "".join("`" * width + "x" for width in range(1, 301))
+    body += "x" * (65536 - len(body))
+    assert len(body) == 65536
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    info = {
+        "author": {"login": "dependabot[bot]"},
+        "title": "Bump redis from 8.2.0 to 8.2.1",
+        "body": body,
+        "files": [],
+    }
+    worker = multiprocessing.get_context("fork").Process(
+        target=deps.classify_dependency_pr, args=(info, cfg)
+    )
+    worker.start()
+    worker.join(2.0)
+    finished = not worker.is_alive()
+    if not finished:
+        worker.terminate()
+        worker.join()
+    assert finished, "classifier did not return within 2 seconds for 65,536 unmatched backticks"
+
+
+def _dependency_classifier_bump_worker(deps, info, cfg, output) -> None:
+    output.put(deps.classify_dependency_pr(info, cfg).bump)
+
+
+def test_dependency_classifier_returns_for_max_body_with_many_inline_spans() -> None:
+    deps = _load_dependencies()
+    update = "Updates p from 1.0.0 to 2.0.0. "
+    body = "`x` " * 8000 + update * 1000
+    body += "x" * (65536 - len(body))
+    assert len(body) == 65536
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    info = {
+        "author": {"login": "dependabot[bot]"},
+        "title": "chore(deps): updates",
+        "body": body,
+        "files": [],
+    }
+    context = multiprocessing.get_context("fork")
+    output = context.Queue()
+    worker = context.Process(
+        target=_dependency_classifier_bump_worker,
+        args=(deps, info, cfg, output),
+    )
+    worker.start()
+    worker.join(2.0)
+    finished = not worker.is_alive()
+    if not finished:
+        worker.terminate()
+        worker.join()
+    assert finished, "classifier did not return within 2 seconds for 65,536 spans and updates"
+    assert output.get(timeout=0.2) == "major"
+
+
+def test_dependency_classifier_reads_updates_in_nested_list_text() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    bodies = (
+        "  - Group details\n    Updates openssl from 3.0.0 to 5.0.0.",
+        "  - Group details\n    - Nested group\n      Updates openssl from 3.0.0 to 5.0.0.",
+    )
+    for body in bodies:
+        result = deps.classify_dependency_pr(
+            {
+                "author": {"login": "dependabot[bot]"},
+                "title": "Bump redis from 8.2.0 to 8.2.1",
+                "body": body,
+                "files": [],
+            },
+            cfg,
+        )
+        assert result.bump == "major" and result.needs_human, result
+        assert ("openssl", "3.0.0", "5.0.0") in result.packages, result.packages
 
 
 if __name__ == "__main__":
