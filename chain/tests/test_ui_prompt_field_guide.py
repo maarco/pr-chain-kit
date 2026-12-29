@@ -19,4 +19,12 @@ with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
                          SCRATCH_HOME="/scratch", PY="python3", SRC="/wt", FIXER_EVIDENCE="")
     assert "{{RUFF_GATE}}" not in rendered
     assert "chain/ruff_gate.py" in rendered
+    stack_broken = next(line for line in rendered.splitlines() if line.startswith("| `STACK-BROKEN`"))
+    assert "the shooter reports a screenshot still loading after its 5-minute wait for every PR kind" in stack_broken
+    assert "you waited 5 minutes" in stack_broken
+    # `node <proof> | tail` prints nothing until the proof ends, and reviewers stopped it as stuck
+    proof = next(line for line in rendered.splitlines() if "node tests/<proof>.mjs" in line)
+    assert "/out/proof.log 2>&1" in proof and "| tail" not in proof, proof
+    assert "An attempt that you stopped while it was still working" in rendered
+    assert "For Kind B use the proof (2b) instead; other broken-stack cases do not stop it." in stack_broken
 print("UI prompt field guide: PASS")

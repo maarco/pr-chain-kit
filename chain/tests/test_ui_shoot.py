@@ -19,6 +19,9 @@ class Page:
     def wait_for_timeout(self, *_args):
         pass
 
+    def wait_for_function(self, *_args, **_kwargs):
+        pass
+
     def reload(self, **_kwargs):
         self.reloads += 1
 
@@ -68,6 +71,7 @@ class Playwright:
 
 
 sync_api = types.ModuleType("playwright.sync_api")
+sync_api.TimeoutError = type("TimeoutError", (Exception,), {})
 sync_api.sync_playwright = Playwright
 playwright = types.ModuleType("playwright")
 playwright.sync_api = sync_api
