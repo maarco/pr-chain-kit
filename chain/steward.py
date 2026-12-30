@@ -87,14 +87,16 @@ def _allowed_gh(verb, args):
     return False
 
 
-def run_gh(verb, args, *, runner=None):
+def run_gh(verb, args, *, runner=None, rate_guard=True):
     """Run one allowlisted `gh` operation, using a list so arguments are never shell-expanded."""
     command = list(map(str, args))
     if not _allowed_gh(str(verb), command):
         raise ValueError(f"refused GitHub verb: {verb}")
-    run = runner or github.run
     try:
-        result = run(command, check=True)
+        if runner is None:
+            result = github.run(command, check=True, rate_guard=rate_guard)
+        else:
+            result = runner(command, check=True)
     except github.Limited as exc:
         raise _RateLimited(str(exc)) from exc
     if getattr(result, "returncode", 0) == github.EX_LIMITED:
@@ -403,7 +405,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
     authors = {str(author).casefold() for author in getattr(cfg, "authors", ())}
     repo_arg = ["--repo", slug]
     def gh(verb, args):
-        return run_gh(verb, args, runner=runner)
+        return run_gh(verb, args, runner=runner, rate_guard=not dry_run)
 
     available_labels = _label_names(_json_result(
         gh("list", ["label", "list", *repo_arg, "--limit", "1000", "--json", "name"]),
