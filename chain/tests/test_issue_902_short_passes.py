@@ -109,7 +109,7 @@ class ShortPasses(unittest.TestCase):
             )
             row = {
                 "number": 81, "headRefOid": head, "headRefName": "topic", "labels": [],
-                "author": {"login": "owner"},
+                "author": {"login": "owner"}, "baseRefName": "main", "isCrossRepository": False,
             }
             with (
                 patch.object(pc, "STOPFILE", types.SimpleNamespace(exists=lambda: False)),

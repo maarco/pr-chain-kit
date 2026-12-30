@@ -161,6 +161,49 @@ def standing_approval(ctx, args):
     return "none"
 
 
+def failed_in_a_row(pc, pr):
+    """Failed reviews and audits of this pull request since its last PASS, pushed redesign, lifted STUCK or release."""
+    try:
+        lines = pc.LEDGER.read_text(errors="replace").splitlines()
+    except OSError:
+        return 0
+    rows = []
+    for line in lines:
+        if str(pr) not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("pr") != pr:
+            continue
+        rows.append(row)
+    fails = 0
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        stage = row.get("stage")
+        if stage == "verdict" and row.get("verdict") == "FAIL":
+            fails += 1
+        elif stage == "redesign":
+            pushed = row.get("pushed")
+            if pushed is None:
+                prior = next((candidate for candidate in reversed(rows[:i]) if candidate.get("stage") == "verdict"), {})
+                old_head = prior.get("head") if prior.get("verdict") == "FAIL" else None
+                head = row.get("head")
+                pushed = head not in (None, "DISPUTE", "FETCH-FAILED") and old_head is not None and head != old_head
+            if pushed:
+                break
+        elif stage == "verdict" and row.get("verdict") == "PASS" or stage in ("stuck-lifted", "needs-person-released"):
+            break
+    return fails
+
+
+def _redesign(ctx, repeats):
+    ctx.repeats = repeats
+    ctx.pc.log(f"#{ctx.pr} {repeats}")
+    return "redesign" if (ctx.st0.get("redesigns") or 0) < ctx.pc.REDESIGN_TRIES else "stuck"
+
+
 def rest_check(ctx, args):
     pc = ctx.pc
     if (ctx.rested < pc.REST_STOP or ctx.prev.get("reviewed_head") != ctx.first_head
@@ -171,7 +214,7 @@ def rest_check(ctx, args):
         ctx.why = ("repeated PR-metadata-only findings cannot be solved by code redesign; "
                    "update the PR description or linked issue manually and remove chain/needs-person")
         return "metadata_hold"
-    return "redesign" if (ctx.st0.get("redesigns") or 0) < pc.REDESIGN_TRIES else "stuck"
+    return _redesign(ctx, f"came back {ctx.rested} times")
 
 
 def agent_redesign(ctx, args):
@@ -179,17 +222,18 @@ def agent_redesign(ctx, args):
     pc, pr = ctx.pc, ctx.pr
     tries = (ctx.st0.get("redesigns") or 0) + 1
     hv = pc.WORK / "prs" / str(pr) / f"rd{tries}-history.md"
-    hv.write_text(f"FAIL\nhead {ctx.first_head}\nFindings:\n" + "\n".join(pc.finding_history(pr, 25)) + "\n")
+    hv.write_text(f"FAIL\nhead {ctx.head}\nFindings:\n" + "\n".join(pc.finding_history(pr, 25)) + "\n")
     selected = getattr(ctx.a, "redesign_model", None) or pc.REDESIGN_MODEL
-    pc.log(f"#{pr} rested {ctx.rested} times: redesign {tries} of {pc.REDESIGN_TRIES} ({selected})")
+    pc.log(f"#{pr} redesign {tries} of {pc.REDESIGN_TRIES} ({selected})")
     model = pc.resolve_cmd(selected) if not pc.DRY else selected
-    new_head, note = pc.fix(pr, f"rd{tries}", model, hv, ctx.first_head, None, prompt="redesign.md")
-    pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
+    new_head, note = pc.fix(pr, f"rd{tries}", model, hv, ctx.head, None, prompt="redesign.md")
+    pushed = new_head not in (None, "DISPUTE", "FETCH-FAILED", ctx.head)
+    pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, pushed=pushed, note=(note or "")[:160])
     if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
         ctx.why = note
         return "machine_failure"
     if new_head == "FETCH-FAILED":
-        return _fetch_failed(ctx, ctx.first_head, note)
+        return _fetch_failed(ctx, ctx.head, note)
     pc.set_state(pr, redesigns=tries)
     if new_head and new_head != "DISPUTE":
         pc.set_state(pr, rest_total=0, rests={}, head=new_head)
@@ -200,12 +244,12 @@ def agent_redesign(ctx, args):
 
 
 def stuck_report(ctx, args):
-    pc, pr, fh = ctx.pc, ctx.pr, ctx.first_head
+    pc, pr, fh = ctx.pc, ctx.pr, ctx.head
     hist = pc.finding_history(pr)
     if not ctx.st0.get("stuck_issue") and hist and not pc.DRY:
         c = pc.sh("gh", "issue", "create", "-R", pc.REPO, "--label", "bug", "--title",
                   f"Design needed: #{pr} keeps failing review in the same area"[:120],
-                  "--body", pc.scrub(f"#{pr} came back {ctx.rested} times. Each fix closed one case and the next review found another, "
+                  "--body", pc.scrub(f"#{pr} {ctx.repeats}. Each fix closed one case and the next review found another, "
                                      "so the approach itself needs a decision (for example an allowlist instead of blocking cases one "
                                      "by one).\n\nFindings so far:\n" + "\n".join(hist)))
         m = re.search(r"/issues/(\d+)", c.stdout)
@@ -215,10 +259,10 @@ def stuck_report(ctx, args):
         pc.set_state(pr, stuck_head=fh, head=fh)
         iss = json.loads(pc.state_path(pr).read_text()).get("stuck_issue")
         pc.sh("gh", "pr", "comment", str(pr), "-R", pc.REPO, "--body", pc.scrub(
-            f"{pc.MARK}stuck head={fh} -->\nThe chain stopped on this PR: it came back {ctx.rested} times with new findings in "
+            f"{pc.MARK}stuck head={fh} -->\nThe chain stopped on this PR: it {ctx.repeats} with new findings in "
             "the same area" + (f", so the approach needs a decision (#{iss})" if iss else "") + ". A new push that is more than a "
             f"merge of main starts the chain again. After {pc.LIM['stuck_lifts_max']} such restarts it waits for a person."))
-    ctx.why = f"rested {ctx.rested} times with new findings in the same area; design issue filed; a new push restarts it"
+    ctx.why = f"{ctx.repeats} with new findings in the same area; design issue filed; a new push restarts it"
     return "done"
 
 
@@ -238,7 +282,11 @@ def round_setup(ctx, args):
     hist = ctx.pc.finding_history(ctx.pr) if ctx.rested >= 2 else []
     if hist:  # whack-a-mole guard: every review in this run sees every earlier finding as one class
         ctx.class_note = (f"This PR has come back {ctx.rested} times; each fix closed one case and the next review found another. "
-                          "Earlier findings:\n" + "\n".join(hist) + "\nTreat them as ONE class of defect. FAIL unless the design closes "
+                          "Earlier findings:\n" + "\n".join(hist) + "\n"
+                          "The issue text in `issues.md` decides. A finding that asks for something the issue text does not ask for, "
+                          "or contradicts it, is void: name it in the verdict under `Earlier findings:` as `void: <line of issues.md>` "
+                          "and do not fail for it. If a fixer receives such a finding, answer `DISPUTE` with that issue line instead "
+                          "of changing code. For all other findings: Treat them as ONE class of defect. FAIL unless the design closes "
                           "the whole class; when you fix, close the class (prefer allowing only known-safe cases over blocking dangerous "
                           "ones one at a time).")
     return "ok"
@@ -630,7 +678,12 @@ def agent_audit_after_ui(ctx, args):
 
 # ---------------------------------------------------------------- the fixer
 def same_findings(ctx, args):
-    key = ctx.pc.finding_key(ctx.vp.read_text())
+    pc = ctx.pc
+    if not ctx.src.startswith(("human feedback", "review replaced")):  # a review or an audit failed (#1034)
+        fails = failed_in_a_row(pc, ctx.pr)
+        if fails >= pc.LIM["redesign_after_fails"] and not pc.metadata_only_findings(ctx.vp.read_text()):
+            return _redesign(ctx, f"failed review {fails} times in a row")
+    key = pc.finding_key(ctx.vp.read_text())
     if key == ctx.prev_key:
         pushed, _ = ctx.pc.push_ready_review_fix(ctx.pr, _rnd(ctx), ctx.a.fix_model, ctx.vp, ctx.head, ctx.fixed_in)
         ctx.why = ("the same findings came back two rounds in a row; pushed ready review-fix " + pushed[:8]
@@ -642,13 +695,15 @@ def same_findings(ctx, args):
 
 def agent_fix(ctx, args):
     pc, pr, rnd, model = ctx.pc, ctx.pr, _rnd(ctx), _model(ctx, args)
+    history_note = getattr(ctx, "class_note", "")
+    history_guidance = {"history_note": history_note} if history_note else {}
     if ctx.fixed_in:
-        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, done_in=ctx.fixed_in)
+        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, done_in=ctx.fixed_in, **history_guidance)
         if new_head is None and not (note or "").startswith(("fixer said BLOCKED", FIXER_DID_NOT_RUN)):
             pc.log(f"#{pr} round {rnd} review-fix gave nothing usable ({note}); the plain fixer takes it")
-            new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
+            new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, **history_guidance)
     else:
-        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
+        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, **history_guidance)
     pc.log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
     ctx.last_fix = "the last fixer pushed nothing" if new_head in (None, "DISPUTE", "FETCH-FAILED", ctx.head) else FIX_PUSHED
     if new_head == "FETCH-FAILED":
@@ -826,6 +881,24 @@ def agent_ui_final(ctx, args):
     return "pass"
 
 
+def _drop_old_gate(ctx):
+    """Forget a saved question to a person when this head has nothing left to ask: it would take the PR out of the batch (#1033).
+    Only on a fresh file list of exactly this head; anything unsure keeps the question."""
+    pc = ctx.pc
+    path = pc.state_path(ctx.pr)
+    if ctx.approved or not path.exists() or not json.loads(path.read_text()).get("gate_at"):
+        return
+    try:
+        info = pc.pr_info(ctx.pr, fresh=True)
+        asks = (info["headRefOid"] != ctx.head or not info["files"] or any(pc.UI_RE.search(f["path"]) for f in info["files"])
+                or pc.classify_dependency_pr(info).needs_human)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable file list is no proof that nobody has to look
+        pc.log(f"#{ctx.pr} keeps its saved question to a person, its files could not be read: {str(exc)[:140]}")
+        return
+    if not asks:  # empty, not removed: the shared checkpoint must carry it over an older save
+        pc.set_state(ctx.pr, gate_at="", gate_kind="", gate_comment="")
+
+
 def mark_ready(ctx, args):
     pc, a = ctx.pc, ctx.a
     needs_human = bool(ctx.dep and ctx.dep.needs_human)
@@ -833,6 +906,7 @@ def mark_ready(ctx, args):
     if ((ctx.ui and not a.vision_ok) or needs_human) and not ctx.approved and not waived:
         pc.set_state(ctx.pr, head=ctx.head, why="")  # not READY yet: a run that stops before it has asked must ask again (#920)
         return "human_gate"
+    _drop_old_gate(ctx)
     pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
     if not a.land:
         ctx.why = f"review PASS + audit PASS at {ctx.head[:8]}; rerun with --land to approve and merge"

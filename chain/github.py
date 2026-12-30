@@ -684,6 +684,7 @@ class Client:
             return {"total_count": body.get("total_count"),
                     "check_runs": [{"name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
                                     "started_at": c.get("started_at"), "created_at": c.get("created_at"),
+                                    "completed_at": c.get("completed_at"),
                                     "html_url": c.get("html_url"),
                                     "id": c.get("id")} for c in body.get("check_runs") or []]}
 
@@ -702,7 +703,8 @@ class Client:
                 self._store(f"settled:{sha}", {"fetched": time.time(), "body": True})
         out = [{"__typename": "CheckRun", "name": c["name"], "status": _upper(c["status"]),
                 "conclusion": _upper(c["conclusion"]), "startedAt": c["started_at"],
-                "createdAt": c.get("created_at"), "detailsUrl": c["html_url"],
+                "createdAt": c.get("created_at"), "completedAt": c.get("completed_at"),
+                "detailsUrl": c["html_url"],
                 "databaseId": c["id"]} for c in runs]
         out += [{"__typename": "StatusContext", "context": s["context"], "state": _upper(s["state"]),
                  "createdAt": s["created_at"], "targetUrl": s["target_url"]} for s in stats]

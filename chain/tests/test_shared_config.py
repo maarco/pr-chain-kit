@@ -69,7 +69,8 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(config.FLOW_FILE, self.dir / "workflow.json")
         self.assertEqual(cfg.models_file, self.dir / "models.json")
         self.assertEqual(config.load_flow()["agent_calls"]["escalate"], -1)
-        self.assertEqual(config.prompt_file("build.md"), self.dir / "prompts/build.md")
+        self.assertEqual(config.prompt_file("build.md"), config.PROMPTS_BASE / "build.md", "nobody edited the copy (#1041)")
+        self.assertEqual(config.prompt_copy("build.md"), self.dir / "prompts/build.md")
         self.assertTrue(config.updates_enabled())
         self.write("settings", {"updates": {"enabled": False}})
         self.assertFalse(config.updates_enabled())
@@ -286,6 +287,7 @@ class TestManifest(unittest.TestCase):
 
         sections, _, prompts, guide = shared_config.load_manifest(self.manifest)
         manifest = deepcopy(sections)
+        prompts["review.md"] = self.dir / "prompts/review.md"  # this test edits it: the copy, never the kit's own file
         with patch.object(config, "SHARED_PROMPTS", prompts), patch.object(config.CFG, "field_guide", guide):
             original = checkpoint_config_version(manifest)
             settings = manifest["settings"]

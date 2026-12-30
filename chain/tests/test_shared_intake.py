@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import github
+import issue_branches
 import shared_steps
 from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
@@ -59,6 +60,20 @@ class SharedIntakeTest(unittest.TestCase):
             selected = shared_steps._choose(self.ctx)
 
         self.assertFalse(selected and selected.get("number") == 34 and selected.get("handoff_retry"))
+
+    def test_blocked_handoff_retry_keeps_the_repro_mark(self):
+        _parked, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready", "bug", "status/needs-repro")
+        self.bodies[34] = "## Root cause\nThe cache key is stale."
+        self.blockers[34] = [{"number": 42, "state": "OPEN"}]
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertFalse(selected and selected.get("number") == 34 and selected.get("handoff_retry"))
+        self.assertEqual(self.issues[-1]["labels"], ["ready", "bug", "status/needs-repro"])
+        self.assertFalse(any("--remove-label" in call for call in self.label_updates), self.label_updates)
 
     def test_dependency_read_failure_fails_closed_and_logs_retry_reason(self):
         self.add_issue(671, "ready")
@@ -323,6 +338,7 @@ class SharedIntakeTest(unittest.TestCase):
             ),
             log=self.logs.append,
             sh=self.issue_edit,
+            github=SimpleNamespace(run=lambda args, **kwargs: self.issue_edit("gh", *args, **kwargs)),
         )
         self.pc.STOPFILE = self.root / "STOP"
         self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
@@ -910,6 +926,99 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
                     self.assertEqual(shared_steps._choose(self.ctx)["number"], 2)
                 self.ctx.external_context = {}
                 self.authority.observe_staleness.return_value = None
+
+    def test_auto_picker_skips_held_or_merged_issue_branches(self):
+        self.add_issue(1, "ready", "high")
+        self.add_issue(2, "ready", "high")
+        self.add_issue(3, "ready", "high")
+        self.pc.issue_branch_statuses = lambda _issues: {
+            1: {"held": True, "merged": False},
+            2: {"held": False, "merged": True},
+            3: {"held": False, "merged": False, "branches": [{"state": "NO_PR"}]},
+        }
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
+
+    def test_selected_branch_survives_claim_refresh(self):
+        self.pc.REPO = "sample/example"
+        self.pc.gh_json = Mock(return_value={
+            "number": 34,
+            "title": "branch survives",
+            "state": "OPEN",
+            "labels": [],
+        })
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+
+        def refresh_claim(ctx, _kind, _number):
+            ctx.shared.selected = {**ctx.shared.selected, "route": "ready"}
+            return "ready"
+
+        with patch.object(shared_steps, "_route_candidate", side_effect=refresh_claim):
+            result = shared_steps.shared_pick_issue(self.ctx, {})
+
+        self.assertEqual(result, "picked")
+        self.assertEqual(self.ctx.shared.selected["branch"], "fix/issue-34-branch-survives")
+
+    def test_shared_reconcile_ignores_a_confirmed_stale_unbound_branch(self):
+        issue = {"number": 34, "state": "OPEN"}
+        old_branch = "fix/issue-34-old-title"
+        owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref="refs/heads/fix/issue-34-retry-a1b2c3d4")),
+        )
+        self.ctx.shared.owner = owner
+        self.ctx.shared.verified = True
+        self.pc.REPO = "sample/example"
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.gh_json = Mock(return_value=issue)
+        self.pc.shared_existing_issue_pr = Mock(return_value=None)
+        self.pc.issue_branch_statuses = Mock(return_value={
+            34: {
+                "held": False,
+                "merged": False,
+                "branches": [{"branch": old_branch, "held": False, "merged": False}],
+            },
+        })
+        self.pc.sh = Mock(return_value=SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{old_branch}\n"))
+
+        self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "issue_without_pr")
+        self.pc.shared_existing_issue_pr.assert_called_once_with(34)
+        self.pc.issue_branch_statuses.assert_called_once_with([issue])
+
+    def test_shared_reconcile_skips_when_any_matching_branch_has_merged_pr(self):
+        issue = {"number": 34, "state": "OPEN", "title": "merged sibling", "labels": []}
+        branches = [
+            {"number": 34, "branch": "fix/issue-34-a-closed", "sha": "a" * 40},
+            {"number": 34, "branch": "fix/issue-34_z-merged", "sha": "b" * 40},
+        ]
+        pull_requests = [
+            {"number": 899, "headRefName": branches[0]["branch"], "state": "CLOSED", "isCrossRepository": False},
+            {"number": 900, "headRefName": branches[1]["branch"], "state": "MERGED",
+             "mergedAt": "2026-12-01T00:00:00Z", "isCrossRepository": False},
+        ]
+        statuses = issue_branches.classify_issue_branches(branches, pull_requests, {}, 3, {34: "OPEN"})
+        self.assertTrue(statuses[34]["merged"])
+        owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref=None)),
+        )
+        self.ctx.shared.owner = owner
+        self.ctx.shared.verified = True
+        self.pc.REPO = "sample/example"
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.gh_json = Mock(return_value=issue)
+        self.pc.shared_existing_issue_pr = Mock(return_value=None)
+        self.pc.issue_branch_statuses = Mock(return_value=statuses)
+        refs = "".join(f"{row['sha']}\trefs/heads/{row['branch']}\n" for row in branches)
+        self.pc.sh = Mock(return_value=SimpleNamespace(stdout=refs))
+
+        result = shared_steps.shared_reconcile(self.ctx, {})
+
+        self.assertEqual(result, "unknown")
+        self.assertIn("MERGED PR #900", self.ctx.why)
+        self.pc.issue_branch_statuses.assert_called_once_with([issue])
 
     def test_issue_priority_and_tie_breaker_order_are_configurable(self):
         self.add_issue(1, "ready", "low")

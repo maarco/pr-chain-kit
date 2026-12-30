@@ -50,6 +50,7 @@ import argparse
 import calendar
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 import errno
 import fcntl
 import hashlib
@@ -67,6 +68,7 @@ import tempfile
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 from urllib.parse import urlencode
 from pathlib import Path
 
@@ -78,11 +80,12 @@ import github  # every gh process starts in github.run (#353)
 import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
+import issue_branches  # noqa: E402  shared issue-branch state for the picker and board
 import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import runners  # noqa: E402
-from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
+from atomic import write_json_atomic, write_text_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import attribution, install_hook
 _hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
@@ -865,7 +868,7 @@ def gh_cached(key, ttl, *args):
 
 
 def ledger(**kw):
-    kw["ts"] = now()
+    kw["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z") if kw.get("stage") == "agent" else now()
     with open(LEDGER, "a") as fh:
         fh.write(json.dumps(kw) + "\n")
 
@@ -889,6 +892,38 @@ def agent_run_count(pr):
         if row.get("stage") == "agent" and str(row.get("pr")) == str(pr):
             count += 1
     return count
+
+
+def last_agent_runs():
+    """Map each PR to its latest agent row's UTC time and ledger index; missing offsets have no UTC time."""
+    try:
+        lines = LEDGER.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    last = {}
+    for index, line in enumerate(lines):
+        if '"agent"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            not isinstance(row, dict)
+            or row.get("stage") != "agent"
+            or type(row.get("pr")) is not int
+            or not isinstance(row.get("ts"), str)
+        ):
+            continue
+        at = None
+        try:
+            parsed = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S%z")
+            if parsed.utcoffset() is not None:
+                at = parsed.timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+        last[row["pr"]] = (at, index)
+    return last
 
 
 def last_end(pr):
@@ -1023,6 +1058,8 @@ def escalate(pr, runs, cap, dispute=None):
     try:
         decision_file.unlink(missing_ok=True)
         res = run_agent(ESCALATE_ROLE, ESCALATE_MODEL, brief, d, d, pr)
+    except ModelLimit:  # the account, not the PR: the run ends MODEL-LIMIT and comes back by itself (#810)
+        raise
     except Exception as e:  # noqa: BLE001 - an escalation that cannot run leaves the PR to a person
         res, error = None, e
     else:
@@ -1502,10 +1539,17 @@ def owner_reason(p, ps_text):
                 return "long CI wait; inspect checks while resume keeps watching"
             return ("waiting for CI before its review; resume starts the chain when the checks finish" if st.get("ci_wait") == "review"
                     else "waiting for CI; resume lands it when the checks finish")
+        if st.get("status") == "MODEL-LIMIT":
+            limit_model = st.get("limit_model")
+            limit_model = limit_model if isinstance(limit_model, str) else ""
+            if until := model_limit_until(limit_model):
+                if not limit_model:
+                    return "model pause state is unreadable; agent starts are blocked"
+                return f"model command {limit_model} is out of usage; next check at {limit_clock(until)}"
         if st.get("status") == "RESTING" and st.get("head") == p["headRefOid"] and time.time() < (st.get("rest_until") or 0):
             return f"resting until {time.strftime('%H:%M', time.localtime(st['rest_until']))} ({st.get('why', '')[:50]})"
         if not released and st.get("status") not in (None, "running") and st.get("head") == p["headRefOid"] \
-                and st.get("status") not in ("CLAIMED", "STOPPED", "RESTING", "WAITING-CI"):
+                and st.get("status") not in ("CLAIMED", "STOPPED", "RESTING", "WAITING-CI", "MODEL-LIMIT"):
             tried = (st.get("retries") or {}).get(st.get("head") or "", 0)
             if st.get("status") not in RETRYABLE or (st.get("status") == "STACK-DOWN" and not UI_STACK):  # no stack script: a retry cannot pass (#361)
                 return f"chain already ended {st.get('status')} at this head ({st.get('why', '')[:50]})"
@@ -1544,6 +1588,24 @@ def list_prs():
     """Open PRs with what pick and rank read. The list and each head's files are conditional REST reads (free while nothing
     changed; files read once per head); closing issues and merge state come from one GraphQL query every 10 min (#353)."""
     return gh_client().prs(state="open", max_pages=1, limit=100, files=True, links=True, max_age=GH_LIST_TTL)
+
+
+def base_branch_prs(branch, fresh=False):
+    """Every pull request whose head is `branch`, in any state: who owns the base of a stacked pull request (#764).
+    Shared for one list window for selection; retargeting asks for a fresh owner because branch names can be reused."""
+    key = hashlib.sha256(branch.encode("utf-8")).hexdigest()
+    args = ("pr", "list", "-R", REPO, "--head", branch, "--state", "all", "--json",
+            "number,state,baseRefName,isCrossRepository,headRefOid", "--limit", "1000")
+    rows = gh_json(*args) if fresh else gh_cached(f"head-prs-v2-{key}", GH_LIST_TTL, *args)
+    if isinstance(rows, list) and len(rows) >= 1000:
+        raise RuntimeError("base-owner lookup reached the 1000-PR limit; result may be incomplete")
+    return [row for row in (rows or []) if isinstance(row, dict) and row.get("isCrossRepository") is False]
+
+
+def move_pr_base(pr):
+    """Move a pull request to the configured branch. Every gh start lives here or in chain/github.py (#353), and sh()
+    sends this one through the shared publisher, which confirms it by reading the base back (#764)."""
+    return sh("gh", "pr", "edit", str(pr), "-R", REPO, "--base", CFG.branch)
 
 
 def open_issues():
@@ -1801,8 +1863,9 @@ def agent_cmd(model, prompt="Read <brief.md> and follow it exactly.", brief=BRIE
 
 READ_ONLY_AGENT_ROLES = frozenset(("review", "gate", "addendum", "ui"))
 READ_ONLY_PROOF_FILE = ".read-only-review.json"
-# macOS: sandbox-exec denies writes. Linux: bubblewrap remounts the same paths read-only. Neither, with
-# [agent] require_sandbox = false: only the post-run clean-worktree check guards.
+# Host-runner reviewers: macOS sandbox-exec denies writes; Linux bubblewrap remounts paths read-only. If neither exists
+# and [agent] require_sandbox = false, only the post-run clean-worktree check guards.
+# Container reviewers use Docker isolation; they do not use this host-runner startup guard.
 READ_ONLY_POLICY = ("macos-path-write-deny-v1" if shutil.which("sandbox-exec") else
                     "linux-bwrap-ro-bind-v1" if shutil.which("bwrap") else "post-run-clean-check-v1")
 
@@ -1969,8 +2032,330 @@ class AgentRunLimit(Exception):
     """An agent launch would exceed the PR-wide run limit."""
 
 
+class ModelStartPaused(Exception):
+    """The command became paused between stage selection and process launch."""
+
+
 class AgentStopped(BaseException):
     """A verified operator stop; preserve the active worktree."""
+
+
+ModelLimit = chain_engine.ModelLimit  # the account behind a model command is out of usage; the engine ends the run MODEL-LIMIT
+MODEL_LIMITS = WORK / "model-limits.json"  # {command: {"until": epoch seconds, "since": epoch seconds}}; status and pick read it
+
+
+def limit_now():
+    """The clock every model pause reads; tests replace it."""
+    return time.time()
+
+
+def _model_limit_state_error():
+    stop = ModelLimit("model pause state is unreadable; agent starts are blocked")
+    stop.until = limit_now() + LIM["model_limit_pause_minutes"] * 60
+    return stop
+
+
+def model_key(model):
+    """The name a model command is paused under: `solo` for cmd:solo, else the model as written."""
+    return getattr(model, "name", None) or (str(model)[4:] if str(model).startswith("cmd:") else str(model))
+
+
+def model_limits():
+    try:
+        rows = json.loads(MODEL_LIMITS.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _model_limit_state_error() from exc
+    if not isinstance(rows, dict):
+        raise _model_limit_state_error()
+    try:
+        for name, row in rows.items():
+            if not isinstance(name, str) or not isinstance(row, dict):
+                raise _model_limit_state_error()
+            next_check = row.get("next_check", row.get("until"))
+            since = row.get("since")
+            revision = row.get("revision", 0)
+            if (type(next_check) not in (int, float) or not math.isfinite(next_check) or next_check <= 0
+                    or since is not None and (type(since) not in (int, float) or not math.isfinite(since) or since <= 0)
+                    or type(revision) is not int or revision < 0):
+                raise _model_limit_state_error()
+            time.localtime(next_check)
+            if since is not None:
+                time.localtime(since)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise _model_limit_state_error() from exc
+    return rows
+
+
+def model_limit_until(name):
+    """Epoch seconds until which no agent starts with this command, or 0 when it is not paused."""
+    try:
+        rows = model_limits()
+    except ModelLimit as stop:
+        return stop.until
+    row = rows.get(name)
+    until = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
+    return until if type(until) in (int, float) and until > limit_now() else 0
+
+
+def limit_clock(until):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
+
+
+def write_model_limits(rows):
+    """Persist a command pause atomically. Without it the next stage asks the command again and gets the same answer within
+    seconds, so a failed write never leaves a STOP file: only a person removes that, and the account comes back by itself."""
+    try:
+        write_json_atomic(MODEL_LIMITS, rows, indent=1)
+    except OSError as exc:
+        try:
+            write_text_atomic(MODEL_LIMITS, json.dumps(rows, indent=1) + "\n")
+        except OSError as fallback_exc:
+            log(f"model pause could not be saved ({type(fallback_exc).__name__}); the next stage asks the command again")
+            raise _model_limit_state_error() from fallback_exc
+        log(f"model pause registry JSON write failed; atomic text fallback succeeded ({type(exc).__name__})")
+
+
+def model_limit_lines():
+    """One line per paused command, including its start and the next health check."""
+    try:
+        rows = model_limits()
+    except ModelLimit as stop:
+        return [str(stop)]
+    lines = []
+    for name, row in sorted(rows.items()):
+        if not isinstance(row, dict):
+            continue
+        next_check = row.get("next_check", row.get("until"))
+        since = row.get("since")
+        if type(next_check) not in (int, float) or next_check <= 0:
+            continue
+        since_text = limit_clock(since) if type(since) in (int, float) and since > 0 else "unknown"
+        lines.append(f"model command {name} is out of usage since {since_text}; next check {limit_clock(next_check)}")
+    return lines
+
+
+def _limit_message(outdir):
+    """The agent's quota output, or a marker when its output cannot be read safely."""
+    for name in ("err.txt", "out.jsonl"):
+        try:
+            text = (outdir / name).read_text(errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return "agent output unreadable"
+        if QUOTA_ERROR.search(text):
+            return text
+    return ""
+
+
+def _raise_model_limit(model, pr, until):
+    name = model_key(model)
+    if str(pr).isdigit():
+        try:
+            set_state(pr, limit_model=name)
+        except Exception as exc:  # noqa: BLE001 -- the shared model pause is already saved
+            log(f"#{pr} could not save the local model name for its pause ({type(exc).__name__})")
+    stop = ModelLimit(f"model command {name} is out of usage; the chain tries it again at {limit_clock(until)}")
+    stop.until = until
+    raise stop
+
+
+@contextmanager
+def model_start_lock(model, *, exclusive=False, hold_intent=False):
+    """Keep quota writers visible to new starts without holding the start gate for a run."""
+    name = model_key(model)
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
+    path = WORK / "locks" / "model-starts" / digest
+    intent_path = path.with_name(path.name + ".intent")
+    lk = None
+    intent = None
+    locked_active = False
+    locked_intent = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        intent = open(intent_path, "a")
+        fcntl.flock(intent, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        locked_intent = True
+        lk = open(path, "a")
+        fcntl.flock(lk, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        locked_active = True
+        if not exclusive and not hold_intent:
+            fcntl.flock(intent, fcntl.LOCK_UN)
+            locked_intent = False
+    except OSError as exc:
+        for fd, locked in ((lk, locked_active), (intent, locked_intent)):
+            if fd is None:
+                continue
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fd.close()
+        stop = ModelLimit(f"model command {name} start check could not be synchronized")
+        stop.until = limit_now() + LIM["model_limit_pause_minutes"] * 60
+        raise stop from exc
+
+    def acquire_exclusive():
+        nonlocal locked_active, locked_intent
+        if locked_intent:
+            return
+        try:
+            try:
+                fcntl.flock(intent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked_intent = True
+            except BlockingIOError:
+                # A direct quota writer may hold the intent gate while it waits for active runs.
+                # Drop this run's active lease before waiting for that writer to avoid a deadlock.
+                fcntl.flock(lk, fcntl.LOCK_UN)
+                locked_active = False
+                fcntl.flock(intent, fcntl.LOCK_EX)
+                locked_intent = True
+            if locked_active:
+                fcntl.flock(lk, fcntl.LOCK_UN)
+                locked_active = False
+        except OSError as exc:
+            stop = ModelLimit(f"model command {name} start check could not be synchronized")
+            stop.until = limit_now() + LIM["model_limit_pause_minutes"] * 60
+            raise stop from exc
+
+    try:
+        yield acquire_exclusive
+    finally:
+        for fd, locked in ((lk, locked_active), (intent, locked_intent)):
+            if fd is None:
+                continue
+            try:
+                if locked:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                fd.close()
+
+
+def model_limit_probe(model, role, _cwd, pr):
+    """Ask the command for one word in a disposable Git workspace; only a clean exit releases its pause."""
+    probe_dir = None
+    home = None
+    check_passed = False
+    try:
+        probe_root = WORK / "model-limit-checks"
+        probe_root.mkdir(parents=True, exist_ok=True)
+        probe_dir = Path(tempfile.mkdtemp(prefix="check-", dir=probe_root))
+        outdir = probe_dir / "output"
+        workspace = probe_dir / "workspace"
+        outdir.mkdir()
+        workspace.mkdir()
+        subprocess.run(["git", "-C", str(workspace), "init", "--quiet"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(workspace), "-c", f"core.hooksPath={os.devnull}",
+                        "-c", "user.name=PR Chain",
+                        "-c", "user.email=pr-chain@example.invalid", "commit", "--allow-empty", "--quiet",
+                        "-m", "model-limit-check"], check=True, capture_output=True)
+        check_brief = outdir / "brief.md"
+        check_brief.write_text("Reply with exactly one word: READY. Do not use tools or change files.\n")
+        profile = config.profile_for_stage(role)
+        home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
+        result = _run_agent(role, model, check_brief, workspace, outdir, pr, home, profile)
+        check_passed = isinstance(result, dict) and result.get("rc") == 0
+    except Exception as exc:  # noqa: BLE001 -- every failed health check keeps the command paused
+        log(f"#{pr} {role} model check failed: {type(exc).__name__}")
+    finally:
+        if home is not None:
+            try:
+                config.remove_stage_home(home)
+            except Exception as exc:  # noqa: BLE001 -- failed cleanup cannot release a model pause
+                log(f"#{pr} {role} model check HOME cleanup failed: {type(exc).__name__}")
+                check_passed = False
+        if probe_dir is not None:
+            shutil.rmtree(probe_dir, ignore_errors=True)
+    return check_passed
+
+
+def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True, start_lock_held=False):
+    """Raise ModelLimit after quota output, or while its command's next health check is still pending."""
+    name, now = model_key(model), limit_now()
+    if outdir is not None and not start_lock_held:
+        try:
+            with model_start_lock(model, exclusive=True):
+                return model_limit_stop(
+                    model, role, pr, outdir, cwd=cwd, raise_stop=raise_stop, start_lock_held=True
+                )
+        except OSError as exc:
+            log(f"#{pr} {role}: model command {name} start check could not be synchronized ({type(exc).__name__})")
+            stop = ModelLimit(f"model command {name} quota pause could not be synchronized")
+            stop.until = now + LIM["model_limit_pause_minutes"] * 60
+            raise stop from exc
+    import fcntl
+    limit_lock = WORK / "locks" / "model-limits"
+    pause_active = False
+    if outdir is not None:
+        message = _limit_message(outdir)
+        if not message:
+            return False
+        pause_active = True
+        until = now + LIM["model_limit_pause_minutes"] * 60
+        try:
+            MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
+            limit_lock.parent.mkdir(parents=True, exist_ok=True)
+            with open(limit_lock, "a") as lk:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+                rows = model_limits()
+                previous = rows.get(name)
+                previous_check = previous.get("next_check", previous.get("until")) if isinstance(previous, dict) else None
+                since = previous.get("since") if isinstance(previous, dict) else None
+                if type(previous_check) not in (int, float) or previous_check <= now or type(since) not in (int, float):
+                    since = now
+                rows[name] = {"until": until, "next_check": until, "since": since, "revision": uuid.uuid4().int}
+                write_model_limits(rows)
+        except OSError as exc:
+            log(f"model pause could not be saved ({type(exc).__name__}); the next stage asks the command again")
+        log(f"#{pr} {role}: model command {name} is out of usage; next check at {limit_clock(until)}")
+    else:
+        rows = model_limits()
+        row = rows.get(name)
+        next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
+        if type(next_check) not in (int, float) or next_check <= 0:
+            return False
+        if next_check > now:
+            until = next_check
+            pause_active = True
+            log(f"#{pr} {role} not started: model command {name} is out of usage until its check at {limit_clock(until)}")
+        else:
+            revision = row.get("revision", 0)
+            check_passed = model_limit_probe(model, role, cwd, pr)
+            pause_active = not check_passed
+            until = now + LIM["model_limit_pause_minutes"] * 60
+            try:
+                limit_lock.parent.mkdir(parents=True, exist_ok=True)
+                with open(limit_lock, "a") as lk:
+                    fcntl.flock(lk, fcntl.LOCK_EX)
+                    rows = model_limits()
+                    row = rows.get(name)
+                    if not isinstance(row, dict):
+                        return False  # another successful check cleared this pause while the probe was in flight
+                    current_revision = row.get("revision", 0)
+                    current_check = row.get("next_check", row.get("until"))
+                    if check_passed and current_revision == revision:
+                        rows.pop(name, None)
+                        write_model_limits(rows)
+                        log(f"#{pr} {role}: model command {name} answered its check; pause cleared")
+                        return False
+                    if type(current_check) in (int, float) and current_check > now:
+                        until = current_check
+                        pause_active = True
+                    else:
+                        row.update(until=until, next_check=until, since=row.get("since", now))
+                        write_model_limits(rows)
+            except OSError as exc:
+                log(f"model pause could not be saved ({type(exc).__name__}); the next stage asks the command again")
+            if not check_passed:
+                log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
+    if not raise_stop:
+        return pause_active
+    if not pause_active:
+        return False
+    _raise_model_limit(model, pr, until)
 
 
 def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
@@ -1983,7 +2368,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         raise AgentRunLimit(why)
     profile = config.profile_for_stage(role)
 
-    def one_attempt(selected, check_cap=False):
+    def one_attempt(selected, check_cap=False, start_guard=None):
         if check_cap and role != ESCALATE_ROLE:
             why = cap_stop(pr)
             if why:
@@ -1995,49 +2380,175 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
                 worker_options["worker_read_only_paths"] = worker_read_only_paths
             if worker_merge_head is not None:
                 worker_options["worker_merge_head"] = worker_merge_head
+            if start_guard is not None and _run_agent is not _native_run_agent:
+                release_start = start_guard()
+                release_start()
+                if profile:
+                    return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile, **worker_options)
+                return _run_agent(role, selected, brief, cwd, outdir, pr, home, **worker_options)
+            if start_guard is not None:
+                worker_options["start_guard"] = start_guard
             if profile:
                 return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile, **worker_options)
             return _run_agent(role, selected, brief, cwd, outdir, pr, home, **worker_options)
         finally:
-            config.remove_stage_home(home)
+            try:
+                config.remove_stage_home(home)
+            except Exception as exc:  # noqa: BLE001 -- preserve quota output for the model-limit gate below
+                if not _limit_message(outdir):
+                    raise
+                log(f"#{pr} {role} stage HOME cleanup failed after quota output: {type(exc).__name__}")
 
-    def invoke():
-        result = one_attempt(model)
+    last_model = model
+
+    def starting_model():
+        """Use a healthy configured backup when the primary command already has an active pause."""
+        if DRY:
+            return model, None
+        pause_active = model_limit_stop(model, role, pr, cwd=cwd, raise_stop=False)
+        if not pause_active and not model_limit_until(model_key(model)):
+            return model, None
         provider_name, provider = provider_for_model(model)
-        visited = {provider_name} if provider_name else set()
-        while allow_fallback and provider and result.get("rc") and _quota_output(outdir) and provider.get("fallbacks"):
-            fallback = next((name for name in provider["fallbacks"] if name not in visited), None)
-            if fallback is None:
-                break
+        fallbacks = provider.get("fallbacks") if allow_fallback and provider else None
+        for fallback in fallbacks or ():
+            if fallback == provider_name:
+                continue
             candidate = configured_providers().get(fallback)
             if not isinstance(candidate, dict):
                 break
-            command = candidate.get("command", "")
             try:
-                selected = resolve_cmd(command)
+                selected = resolve_cmd(candidate.get("command", ""))
             except (SystemExit, ValueError):
                 break
+            if LIM["daily_token_cap"] != math.inf:
+                check_daily_token_cap()
+            fallback_paused = model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+            if fallback_paused or model_limit_until(model_key(selected)):
+                continue
+            return selected, fallback
+        model_limit_stop(model, role, pr, cwd=cwd)
+        return model, None
+
+    def gated_attempt(selected, check_cap=False):
+        """Keep pause writes behind admitted runs while allowing those runs to overlap."""
+        if DRY:
+            return one_attempt(selected, check_cap=check_cap), False
+
+        def start_guard():
+            start_lock = model_start_lock(selected, hold_intent=True)
+            start_lock.__enter__()
+            try:
+                row = model_limits().get(model_key(selected))
+                next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
+                check_due = type(next_check) in (int, float) and next_check <= limit_now()
+                paused = model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+                if not paused and model_limit_until(model_key(selected)):
+                    paused = True
+                if paused:
+                    raise ModelStartPaused()
+                if check_due and LIM["daily_token_cap"] != math.inf:
+                    check_daily_token_cap()
+            except BaseException as exc:
+                start_lock.__exit__(type(exc), exc, exc.__traceback__)
+                raise
+            released = [False]
+
+            def release_start():
+                if not released[0]:
+                    released[0] = True
+                    start_lock.__exit__(None, None, None)
+
+            return release_start
+
+        with model_start_lock(selected) as acquire_exclusive:
+            row = model_limits().get(model_key(selected))
+            next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
+            check_due = type(next_check) in (int, float) and next_check <= limit_now()
+            paused = model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+            if not paused and model_limit_until(model_key(selected)):
+                paused = True
+            if paused:
+                return None, True
+            if check_due and LIM["daily_token_cap"] != math.inf:
+                check_daily_token_cap()
+            try:
+                result = one_attempt(selected, check_cap=check_cap, start_guard=start_guard)
+            except ModelStartPaused:
+                return None, True
+            if isinstance(result, dict):
+                # Acquire a separate intent gate for result inspection and pause persistence.
+                # Active attempts do not hold it, so quota handling does not serialize their starts.
+                acquire_exclusive()
+                if result.get("rc") and _quota_output(outdir):
+                    model_limit_stop(selected, role, pr, outdir, raise_stop=False, start_lock_held=True)
+        return result, False
+
+    def invoke(selected_model, initial_provider=None):
+        nonlocal last_model
+        while True:
+            result, paused = gated_attempt(selected_model)
+            if not paused:
+                break
+            selected_model, initial_provider = starting_model()
+        last_model = selected_model
+        provider_name, provider = provider_for_model(selected_model)
+        visited = {provider_name} if provider_name else set()
+        if initial_provider:
+            result["provider"] = initial_provider
+        while allow_fallback and provider and result.get("rc") and _quota_output(outdir) and provider.get("fallbacks"):
+            fallback = candidate = selected = None
+            fallback_result = None
+            for fallback_name in provider["fallbacks"]:
+                if fallback_name in visited:
+                    continue
+                candidate = configured_providers().get(fallback_name)
+                if not isinstance(candidate, dict):
+                    break
+                try:
+                    selected = resolve_cmd(candidate.get("command", ""))
+                except (SystemExit, ValueError):
+                    break
+                visited.add(fallback_name)
+                if not DRY:
+                    if LIM["daily_token_cap"] != math.inf:
+                        check_daily_token_cap()
+                    fallback_result, fallback_paused = gated_attempt(selected, check_cap=True)
+                    if fallback_paused:
+                        continue
+                else:
+                    fallback_result = one_attempt(selected, check_cap=True)
+                fallback = fallback_name
+                break
+            if fallback is None:
+                break
             log(f"#{pr} {role} quota fallback: {provider_name} -> {fallback}")
-            visited.add(fallback)
-            result = one_attempt(selected, check_cap=True)
+            last_model = selected
+            result = fallback_result
             provider_name, provider = fallback, candidate
             result["provider"] = fallback
         return result
 
     if LIM["daily_token_cap"] == math.inf:
-        return invoke()
-    import fcntl
-    (WORK / "locks").mkdir(parents=True, exist_ok=True)
-    with open(WORK / "locks" / "daily-token-cap", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        check_daily_token_cap()
-        return invoke()
+        selected_model, initial_provider = starting_model()
+        result = invoke(selected_model, initial_provider)
+    else:
+        import fcntl
+        (WORK / "locks").mkdir(parents=True, exist_ok=True)
+        with open(WORK / "locks" / "daily-token-cap", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            check_daily_token_cap()
+            selected_model, initial_provider = starting_model()
+            if not DRY:
+                check_daily_token_cap()
+            result = invoke(selected_model, initial_provider)
+    if isinstance(result, dict) and result.get("rc") and not DRY and _quota_output(outdir):
+        until = model_limit_until(model_key(last_model)) or limit_now() + LIM["model_limit_pause_minutes"] * 60
+        _raise_model_limit(last_model, pr, until)
+    return result
 
 
 def _quota_output(outdir):
-    text = "\n".join((outdir / name).read_text(errors="replace") for name in ("err.txt", "out.jsonl")
-                      if (outdir / name).exists())
-    return bool(QUOTA_ERROR.search(text))
+    return bool(_limit_message(outdir))
 
 
 def _shared_model_credentials(env, profile):
@@ -2110,7 +2621,7 @@ def _shared_agent_failure(role, model, pr, outdir, profile, message, *, auth=Fal
 
 
 def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, prompt,
-                      worker_read_only_paths=(), worker_merge_head=None):
+                      worker_read_only_paths=(), worker_merge_head=None, start_guard=None):
     from shared_worker import (WorkerIsolationError, current_runner_supported, isolated_command,
                                 start_container_worker)
 
@@ -2282,29 +2793,38 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             # Hold the same lock used by checkpoint callbacks across spawn and
             # publication, so readers observe either the previous worker state
             # or the complete (private worktree, live PID) pair.
-            with SHARED_ACTIVE_LOCK:
-                if runner_type == "container":
-                    proc = start_container_worker(
-                        sandbox,
-                        runtime=container_runtime,
-                        image=container_template.image,
-                        size=container_template.size,
-                        tools=container_template.tools,
-                        network=worker_network,
-                        egress_allowlist=egress_allowlist,
-                        timeout=AGENT_TIMEOUT,
-                        stdout=out,
-                        stderr=err,
+            release_start = start_guard() if start_guard is not None else None
+            try:
+                with SHARED_ACTIVE_LOCK:
+                    try:
+                        if runner_type == "container":
+                            proc = start_container_worker(
+                                sandbox,
+                                runtime=container_runtime,
+                                image=container_template.image,
+                                size=container_template.size,
+                                tools=container_template.tools,
+                                network=worker_network,
+                                egress_allowlist=egress_allowlist,
+                                timeout=AGENT_TIMEOUT,
+                                stdout=out,
+                                stderr=err,
+                            )
+                        else:
+                            proc = subprocess.Popen(sandbox.argv, cwd=sandbox.cwd, env=sandbox.env,
+                                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                                    start_new_session=True, pass_fds=sandbox.pass_fds)
+                    finally:
+                        if release_start is not None:
+                            release_start()
+                    _set_shared_active_worker(
+                        sandbox.workspace_root if source_git_root is not None else None,
+                        proc.pid,
                     )
-                else:
-                    proc = subprocess.Popen(sandbox.argv, cwd=sandbox.cwd, env=sandbox.env,
-                                            stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                            start_new_session=True, pass_fds=sandbox.pass_fds)
-                _set_shared_active_worker(
-                    sandbox.workspace_root if source_git_root is not None else None,
-                    proc.pid,
-                )
-                active_changed = True
+                    active_changed = True
+            finally:
+                if release_start is not None:
+                    release_start()
             try:
                 controller_wait_timeout = (
                     None if AGENT_TIMEOUT is None
@@ -2333,6 +2853,14 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if sandbox is not None:
             sandbox.close()
         return _shared_agent_failure(role, model, pr, outdir, profile, failure, auth=auth, executable=executable)
+    except ModelStartPaused:
+        if sandbox is not None:
+            sandbox.close()
+        raise
+    except ModelLimit:
+        if sandbox is not None:
+            sandbox.close()
+        raise
     except Exception as exc:
         if sandbox is not None:
             sandbox.close()
@@ -2431,7 +2959,7 @@ def kind_for_model(model):
 
 
 def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_read_only_paths=(),
-               worker_merge_head=None):
+               worker_merge_head=None, start_guard=None):
     kind, name = runner(model)
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
@@ -2443,7 +2971,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
     prompt = f"Read {brief} and follow it exactly."
     if not DRY:
         return _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, prompt,
-                                 worker_read_only_paths=worker_read_only_paths, worker_merge_head=worker_merge_head)
+                                 worker_read_only_paths=worker_read_only_paths, worker_merge_head=worker_merge_head,
+                                 start_guard=start_guard)
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
     if read_only or profile is not None:
@@ -2464,6 +2993,9 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
+
+
+_native_run_agent = _run_agent
 
 
 def result_tokens(result):
@@ -2821,7 +3353,7 @@ def render(tpl, **kv):
     return re.sub(slot, lambda m: str(values[m[1]]), text)
 
 
-def scrub(text):
+def scrub(text, *, limit=True):
     """Public text: no local paths, no model names (audit 11-14: 37 of 110 comments carried paths, 7 named the model)."""
     posix_tail = r"(?:(?:(?![ ]+(?:[-/]|~/))[^\r\n/`'\")\]|&;=,:])+/)*[^\s`'\")\]|&;,:]*"
     win_tail = r"(?:(?:(?![ ]+(?:[-/]|\\))[^\r\n\\`'\")\]|&;=,:])+\\)*[^\s`'\")\]|&;,:]*"
@@ -2847,7 +3379,7 @@ def scrub(text):
     text = re.sub(r"\(?\b(?:codex|claude|cmd):[\w.:-]+\)?", "", text, flags=re.I)
     text = re.sub(r"(?im)^(\W*)(?:haiku|opus|sonnet|luna|fable|codex|gpt[-\w.]*|claude)\s+(audit|review|reviewer|verdict)\b",
                   lambda m: m.group(1) + m.group(2).capitalize(), text)
-    if len(text) > 9000:  # keep both ends: a verdict ends with Findings and Follow-up, a PR body with How to see it and Not done
+    if limit and len(text) > 9000:  # keep both ends: a verdict ends with Findings and Follow-up, a PR body with How to see it and Not done
         text = text[:4400] + "\n\n(middle cut: the full text was over 9000 characters)\n\n" + text[-4400:]
     return text
 
@@ -3321,6 +3853,8 @@ def ci_sanitize_text(value):
 
     def redact_ip(match):
         raw = match.group(0)
+        if raw == "::":  # pytest's node-id separator is not an address
+            return raw
         try:
             address = ipaddress.ip_address(raw.split("%", 1)[0])
         except ValueError:
@@ -3330,30 +3864,68 @@ def ci_sanitize_text(value):
 
     text = CI_IP_RE.sub(redact_ip, text)
     text = CI_EMAIL_RE.sub("<private address>", text)
-    return scrub(CI_TEMP_PATH_RE.sub("<local path>", text))
+    return scrub(CI_TEMP_PATH_RE.sub("<local path>", text), limit=False)
 
 
 def ci_public_text(value):
     return ci_sanitize_text(value).replace("`", "'").replace("\n", " ").replace("\r", " ")
 
 
+def ci_failed_log(check, *, include_run=False):
+    """Read a failed Actions log, falling back to the finished job's direct log endpoint."""
+    url = check.get("detailsUrl") or check.get("targetUrl") or ""
+    match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", url)
+    if DRY or not match:
+        return "", "no readable Actions job log link"
+
+    run, job = match.group(1), match.group(2)
+    attempts = []
+    if include_run:
+        attempts.append((("gh", "run", "view", run, "-R", REPO, "--log-failed"), 180))
+    if job:
+        attempts.append((("gh", "run", "view", run, "-R", REPO, "--job", job, "--log-failed"), 120))
+    elif not attempts:
+        attempts.append((("gh", "run", "view", run, "-R", REPO, "--log-failed"), 120))
+
+    errors = []
+    for command, timeout in attempts:
+        try:
+            result = sh(*command, timeout=timeout)
+        except (RuntimeError, OSError) as exc:
+            errors.append(str(exc))
+            continue
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout, ""
+        reason = result.stderr or result.stdout
+        if not reason:
+            reason = f"gh run view exited with status {result.returncode}" if result.returncode else "gh run view returned an empty log"
+        errors.append(reason)
+
+    if job:
+        try:
+            result = sh("gh", "api", f"repos/{REPO}/actions/jobs/{job}/logs", timeout=120)
+        except (RuntimeError, OSError) as exc:
+            errors.append(str(exc))
+        else:
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout, ""
+            reason = result.stderr or result.stdout
+            if not reason:
+                reason = f"gh api returned status {result.returncode}" if result.returncode else "gh api returned an empty log"
+            errors.append(reason)
+
+    return "", ci_public_text(errors[-1] if errors else "no log was returned")[:300]
+
+
 def ci_check_log(check):
     """One bounded Actions log read for a red check, reduced to its failed step and final useful lines."""
-    match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or check.get("targetUrl") or "")
-    if DRY or not match:
-        return "unavailable", []
-    args = ["gh", "run", "view", match.group(1), "-R", REPO]
-    if match.group(2):
-        args.extend(("--job", match.group(2)))
-    try:
-        result = sh(*args, "--log-failed", timeout=120)
-    except (RuntimeError, OSError):
-        return "unavailable", []
-    if result.returncode or not result.stdout:
+    log_text, _reason = ci_failed_log(check)
+    if not log_text:
         return "unavailable", []
 
     entries = []
-    for raw in ci_sanitize_text(result.stdout).splitlines():
+    for raw in log_text.splitlines():
+        raw = ci_sanitize_text(raw)
         fields = raw.split("\t", 2)
         if len(fields) == 3:
             _job, step, message = fields
@@ -3632,7 +4204,7 @@ def self_changed(wt, head):
             or bool(status.stdout.strip()))
 
 
-def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix.md"):
+def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix.md", history_note=""):
     """One fresh fixer. It commits locally in a worktree; this function pushes (ordinary push) when the checks pass."""
     info = pr_info(pr)
     if info["state"] != "OPEN":
@@ -3708,7 +4280,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             else:
                 state = f"{base_ref} was merged in cleanly (merge commit made)."
         brief = d / "brief.md"
-        brief.write_text(render(prompt, PR=pr, ROUND=rnd, HEAD=head, VERDICT=brief_findings(verdict_path, d), VERDICT_DIR=(verdict_path.parent if verdict_path.name in ("verdict.md", "ui-verdict.md") else
+        verdict_text = brief_findings(verdict_path, d)
+        if history_note:
+            verdict_text += "\n\n" + history_note
+        brief.write_text(render(prompt, PR=pr, ROUND=rnd, HEAD=head, VERDICT=verdict_text, VERDICT_DIR=(verdict_path.parent if verdict_path.name in ("verdict.md", "ui-verdict.md") else
                                              "none: the script wrote this verdict itself (red CI, the merge gate, a conflict or the finding history)"),
                                 MERGE_STATE=state,
                                 WT=wt, DIR=d, BRANCH=info["headRefName"], SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY,
@@ -4068,12 +4643,8 @@ def foreign_ci_hold(pr, head, bad, foreign):
         match = re.search(r"/runs/(\d+)/job/(\d+)", check.get("detailsUrl") or "")
         if not match:
             return True
-        try:
-            result = sh("gh", "run", "view", match.group(1), "-R", REPO, "--job", match.group(2),
-                        "--log-failed", timeout=120)
-        except (RuntimeError, OSError):
-            return True
-        if result.returncode or not extract_failed_test_ids(result.stdout) or "Traceback (most recent call last)" not in result.stdout:
+        log_text, _reason = ci_failed_log(check)
+        if not log_text or not extract_failed_test_ids(log_text) or "Traceback (most recent call last)" not in log_text:
             return True
     return False
 
@@ -4122,9 +4693,8 @@ def failed_test_ids(bad):
         m = re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         if not m:
             return None
-        found = extract_failed_test_ids(
-            sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120).stdout
-        )
+        log_text, _reason = ci_failed_log(c)
+        found = extract_failed_test_ids(log_text)
         if not found:
             return None
         ids |= found
@@ -4189,24 +4759,26 @@ def ci_findings(pr, rnd, head, bad, foreign=None, main=None):
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
         if m:
-            result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--log-failed", timeout=180)
-            if result.returncode or not result.stdout:
-                result = sh("gh", "run", "view", m.group(1), "-R", REPO, "--job", m.group(2), "--log-failed", timeout=120)
-            entries = []
-            for ln in result.stdout.splitlines():
-                msg = re.sub(r"^.*?Z ", "", ln)
-                job = ln.split("\t", 1)[0] if "\t" in ln else ""
-                entries.append((msg, f"{job}: {msg}" if job else msg))
-            if foreign:
-                whole = [line for _, line in entries]
-                lines = foreign_failure_lines(entries) or whole
-                if lines is not whole and whole not in whole_logs:
-                    whole_logs.append(whole)
+            log_text, log_error = ci_failed_log(c, include_run=True)
+            if not log_text:
+                lines = [f"Log unavailable: {log_error}"]
             else:
-                failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
-                recent = failures[-25:]
-                lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
-                         if "##[error]" in msg or (msg, line) in recent]
+                entries = []
+                for ln in log_text.splitlines():
+                    ln = ci_sanitize_text(ln)
+                    msg = re.sub(r"^.*?Z ", "", ln)
+                    job = ln.split("\t", 1)[0] if "\t" in ln else ci_public_text(name or "CI job")
+                    entries.append((msg, f"{job}: {msg}" if job else msg))
+                if foreign:
+                    whole = [line for _, line in entries]
+                    lines = foreign_failure_lines(entries) or whole
+                    if lines is not whole and whole not in whole_logs:
+                        whole_logs.append(whole)
+                else:
+                    failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
+                    recent = failures[-25:]
+                    lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
+                             if "##[error]" in msg or (msg, line) in recent]
         else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
             lines = check_summary(c.get("detailsUrl"))
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
@@ -4972,6 +5544,40 @@ def issue_owner_reason(i, taken, ps_text, history=None):
     return None
 
 
+def issue_branch_statuses(issues):
+    """Read issue-named remote branches and classify them from their PR and last-commit state."""
+    issue_states = {issue["number"]: issue.get("state", "OPEN") for issue in issues}
+    output = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin", check=True).stdout
+    branches = issue_branches.remote_issue_branches(output, issue_states)
+    if not branches:
+        return {}
+    pull_requests = issue_branches.repository_pull_requests(
+        gh_client().prs(state="all", max_pages=100, max_age=GH_LIST_TTL)
+    )
+    prs_by_branch = {}
+    for pr in pull_requests:
+        name = pr.get("headRefName")
+        if name:
+            prs_by_branch.setdefault(name, []).append(pr)
+    commit_ages = {}
+    for branch in branches:
+        if prs_by_branch.get(branch["branch"]) or CFG.issue_branch_hold_days == 0:
+            continue
+        try:
+            commit = gh_cached(
+                f"issue-branch-commit-{branch['sha']}", None, "api", f"repos/{REPO}/commits/{branch['sha']}",
+                "--jq", "{commit: {committer: {date: .commit.committer.date}}}",
+            )
+            date = commit["commit"]["committer"]["date"]
+            committed = calendar.timegm(time.strptime(date, "%Y-%m-%dT%H:%M:%SZ"))
+            commit_ages[branch["sha"]] = max(0, time.time() - committed)
+        except Exception:  # noqa: BLE001 -- unavailable age is visible as a held branch, not treated as stale
+            commit_ages[branch["sha"]] = None
+    return issue_branches.classify_issue_branches(
+        branches, pull_requests, commit_ages, CFG.issue_branch_hold_days, issue_states
+    )
+
+
 def pick_issue(a=None):
     """The next open issue nobody is working on (no open PR, no branch, no agent), or None."""
     issues = open_issues()
@@ -4979,17 +5585,15 @@ def pick_issue(a=None):
     taken = {}
     for p in prs:
         for n in linked_issues(p):
-            taken[n] = f"open PR #{p['number']} covers it"
-    heads = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin").stdout
-    for ref in re.findall(r"refs/heads/(\S+)", heads):
-        if ref.startswith(("pr-chain-state/", "pr-chain-staging/", "pr-chain-checkpoints/",
-                           "pr-chain-evidence/", "pr-chain-discovery/", "pr-chain-environments/")):
-            continue
-        m = re.search(r"(?:^|/)issue-(\d{1,18})(?!\d)", ref)
-        if not m:
-            continue
-        x = m.group(1)
-        taken.setdefault(int(x), "a remote branch named for it exists")
+            branch = p.get("headRefName") or ""
+            match = issue_branches.ISSUE_BRANCH.search(branch)
+            reason = (f"issue branch {branch} has OPEN PR #{p['number']} (OPEN)"
+                      if match and int(match.group(1)) == n else f"open PR #{p['number']} covers it")
+            taken[n] = reason
+    branch_statuses = issue_branch_statuses(issues)
+    for number, status in branch_statuses.items():
+        if status["held"] or status["merged"]:
+            taken[number] = status["reason"]
     ps_text = sh("/bin/ps", "-axo", "command").stdout
 
     def prio(i):
@@ -4999,12 +5603,14 @@ def pick_issue(a=None):
     rows = []
     history = build_history()
     for i in sorted(issues, key=prio):  # every open issue until a free one turns up: a fixed window of 60 hid 66 free issues on 11-16
-        rows.append((i, issue_owner_reason(i, taken, ps_text, history)))
-        if len(rows) >= 12 and any(not why for _, why in rows):
+        why = issue_owner_reason(i, taken, ps_text, history)
+        rows.append((i, why, branch_statuses.get(i["number"], {}).get("summary", "")))
+        if len(rows) >= 12 and any(not why for _, why, _ in rows):
             break
-    for i, why in rows[:12]:
-        print(f"issue {i['number']:>5} {i['title'][:60]:60} {why or 'FREE'}")
-    free = [i for i, why in rows if not why]
+    for i, why, note in rows[:12]:
+        detail = why or (f"FREE · {note}" if note else "FREE")
+        print(f"issue {i['number']:>5} {i['title'][:60]:60} {detail}")
+    free = [i for i, why, _ in rows if not why]
     pick_issue.prio = label_prio(free[0]["labels"]) if free else 9
     print(f"\nnext issue: #{free[0]['number']}" if free else "\nno free issue")
     return free[0]["number"] if free else None
@@ -5041,17 +5647,18 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
     def get_issue(number):
-        if number == n:
-            remote = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin",
-                        f"refs/heads/{CFG.branch}", check=True).stdout.split()
-            if not remote or remote[0] != main:
-                raise issue_preflight.InvalidDecision("base branch changed during pre-build review")
         return gh_json("issue", "view", str(number), "-R", REPO, "--json", "number,state,updatedAt")
 
     def get_pr(number):
         return gh_json("pr", "view", str(number), "-R", REPO, "--json", "number,state")
 
     def post_comment(number, body):
+        # Only a close comments, right before it closes, and only a close rests on what main contains: a merge since the
+        # review began stops it. A build starts from the commit the review read, so a merge does not matter to it (#1030).
+        remote = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin",
+                    f"refs/heads/{CFG.branch}", check=True).stdout.split()
+        if not remote or remote[0] != main:
+            raise issue_preflight.InvalidDecision("base branch changed during pre-build review")
         sh("gh", "issue", "comment", str(number), "-R", REPO, "--body", scrub(body), check=True)
 
     def close_issue(number):
@@ -5215,6 +5822,9 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
                 outcome = preflight_issue(n, a, d, remote_main, model_role=preflight_settings.get("model_role", "review"))
             else:
                 outcome = preflight_issue(n, a, d, remote_main)
+        except ModelLimit as stop:
+            drop_wt(wt)
+            return issue_end(n, "BUILD-ERROR", str(stop), retry_at=stop.until)
         except Exception as exc:  # noqa: BLE001 -- review failures must remain retryable
             drop_wt(wt)
             return issue_end(n, "BUILD-ERROR", f"pre-build review failed: {str(exc)[:160]}",
@@ -5249,7 +5859,11 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     owner = current_shared_owner()
     if owner.supervisor is not None:
         owner.supervisor.assert_owned()
-    res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
+    try:
+        res = run_agent("build", a.build_model, brief, wt, d, f"i{n}")
+    except ModelLimit as stop:  # the account, not the issue: built again when the pause ends (#810)
+        drop_wt(wt)
+        return issue_end(n, "BUILD-ERROR", str(stop), retry_at=stop.until)
     rep = d / "build-report.md"
     text = rep.read_text(errors="replace").strip() if rep.exists() else ""  # agent-written: never crash the build on bad bytes
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
@@ -6708,7 +7322,10 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
     # Rehydrate the local cache from a validated remote checkpoint when a new host
     # has no STATE.json. Existing local state is kept for its additional retry data.
     merged = {**saved, **local, "status": "BATCH-READY", "gate_head": gate_head}
-    if not DRY and (not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head):
+    dropped = saved.get("gate_at") == "" and bool(local.get("gate_at"))  # the approved head asks no person any more (#1033)
+    if dropped:
+        merged.update(gate_at="", gate_kind="", gate_comment="")
+    if not DRY and (not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head or dropped):
         set_state(number, **merged)  # a dry run writes nothing
     return merged
 
@@ -7198,11 +7815,70 @@ def batch_opened(b):
     log(f"batch #{b['pr']} opened for {', '.join(f'#{n}' for n in prs)}")
 
 
+def _runs_once(path):
+    """One read of the Actions runs without the waits of gh_json: a clean-up must not hold the batch step."""
+    return json.loads(sh("gh", "api", f"repos/{REPO}/actions/runs{path}", check=True).stdout)
+
+
+def _batch_unfinished_runs(b):
+    """Read the Actions runs of this batch commit, using known results if a later page is unreadable."""
+    found = []
+    page = 1
+    try:
+        while True:
+            result = _runs_once(f"?head_sha={b['commit']}&per_page=100&page={page}")
+            rows = result["workflow_runs"]
+            found.extend(rows)
+            if len(found) >= result["total_count"]:
+                break
+            if not rows:
+                raise RuntimeError("GitHub returned an incomplete workflow run list")
+            page += 1
+    except (Exception, github.Limited) as exc:  # noqa: BLE001 -- the clean-up never stops a close
+        log(f"batch #{b['pr']}: workflow runs are unreadable after page {page}; cancelling known runs only: {str(exc)[:160]}")
+    try:
+        ours = {b["branch"], f"refs/pull/{b['pr']}/head"}  # the second name: GitHub's own code scan
+        return [r["id"] for r in found
+                if r["head_sha"] == b["commit"] and r["head_branch"] in ours and r["status"] != "completed"]
+    except Exception as exc:  # noqa: BLE001 -- malformed run details must not stop a close
+        log(f"batch #{b['pr']}: workflow run details are unreadable: {str(exc)[:160]}")
+        return []
+
+
+def _batch_cancel_runs(b, runs):
+    """Take the runs of a closed batch out of the line, so the next batch does not wait behind them (#1021)."""
+    for run in runs:
+        try:
+            jobs, total_count, page_number = [], None, 1
+            try:
+                while total_count is None or len(jobs) < total_count:
+                    page = _runs_once(f"/{run}/jobs?per_page=100&page={page_number}")
+                    jobs.extend(page["jobs"])
+                    total_count = page["total_count"]
+                    if len(jobs) < total_count and not page["jobs"]:
+                        raise RuntimeError("GitHub returned an incomplete workflow job list")
+                    page_number += 1
+            except github.Limited as exc:
+                log(f"batch #{b['pr']}: run {run} is not cancelled: {str(exc)[:160]}")
+                continue
+            # A cancelled job can leave files behind on a computer of our own and turn the next test red (#960).
+            if any(j["status"] == "in_progress" and "self-hosted" in (j.get("labels") or []) for j in jobs):
+                log(f"batch #{b['pr']}: run {run} goes on, a self-hosted computer may be working on it")
+                continue
+            sh("gh", "run", "cancel", str(run), "-R", REPO)
+            log(f"batch #{b['pr']}: asked GitHub to cancel run {run}")
+        except github.Limited as exc:
+            log(f"batch #{b['pr']}: run {run} is not cancelled: {str(exc)[:160]}")
+        except Exception as exc:  # noqa: BLE001 -- the clean-up never stops a close
+            log(f"batch #{b['pr']}: run {run} is not cancelled: {str(exc)[:160]}")
+
+
 def batch_close(b, why):
     """Close the batch PR and drop its branch. False when GitHub still shows it open (kept, tried again next lap)."""
     if DRY:
         log(f"[dry] would close batch #{b['pr']}: {why}")
         return True
+    runs = _batch_unfinished_runs(b)  # read before the close: a workflow that the close starts is not one of them
     try:
         # The PR close is a reconciled state change. Its branch deletion is a
         # separate exact-OID batch ref update below.
@@ -7220,6 +7896,7 @@ def batch_close(b, why):
         log(f"batch #{b['pr']} is closed; its branch remains for safe reconciliation: {str(exc)[:160]}")
     log(f"batch #{b['pr']} closed: {why}")
     ledger(stage="batch-close", batch=b["pr"], prs=sorted(int(n) for n in b["heads"]), why=why)
+    _batch_cancel_runs(b, runs)
     return True
 
 
@@ -7535,6 +8212,36 @@ def batch_red(b, bad, rollup, live, rows):
         batch_settle_red(b, rows)
 
 
+def batch_overdue(b, rollup):
+    """(minutes the batch is past, "") when its unfinished checks are over time, else (None, note for the log).
+    A batch is slow only when no job has run for ci_wait_max_minutes; a running required job holds it up to
+    batch_ci_max_minutes."""
+    def epoch(stamp):
+        try:
+            return calendar.timegm(time.strptime(stamp or "", "%Y-%m-%dT%H:%M:%SZ"))
+        except (ValueError, OverflowError):
+            return 0
+
+    limit, most = LIM["ci_wait_max_minutes"], LIM["batch_ci_max_minutes"]
+    now, opened = time.time(), epoch(b["opened"])
+    running = [c for c in rollup
+               if (c.get("name") or c.get("context")) in kit.CHECKS
+               and str(c.get("status") or "").upper() == "IN_PROGRESS"]
+    last = max([opened] + [epoch(c.get("completedAt")) for c in rollup])
+    if running:
+        started = min(max(opened, epoch(c.get("startedAt"))) for c in running)
+        if now - started > most * 60:
+            return most, ""
+        if now - opened <= limit * 60:
+            return None, ""
+        return None, f"; past {limit} min, kept open because {len(running)} job(s) run (active-job limit {most} min)"
+    if now - opened <= limit * 60:
+        return None, ""
+    if now - last > limit * 60:
+        return limit, ""
+    return None, f"; past {limit} min, kept open because one finished recently"
+
+
 def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
     """Look at the open batch PR. Returns the state left behind and whether this lap may plan a new batch."""
     num = b["pr"]
@@ -7553,6 +8260,7 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
             _shared_batch_delete_branch(
                 b["branch"], _shared_batch_operation_id("delete-closed", num, b["branch"], b.get("commit", ""))
             )
+            _batch_cancel_runs(b, _batch_unfinished_runs(b))
             return batch_settle_red(b, rows), ours
         return dict(b, pr=None), ours
     if view.get("isDraft"):  # a person holds it: no ready, no merge, no close, no second batch
@@ -7595,12 +8303,12 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         return b, False
     unfinished = [c for c in kit.CHECKS if res.get(c) not in BATCH_PASS]
     if unfinished:
-        limit = LIM["ci_wait_max_minutes"]
-        if time.time() - calendar.timegm(time.strptime(b["opened"], "%Y-%m-%dT%H:%M:%SZ")) > limit * 60:
+        limit, most = batch_overdue(b, rollup)
+        if limit:
             why = f"checks did not finish in {limit} min ({', '.join(unfinished)})"
             after = batch_end(b, f"Closed: {why}; planning again.", rows, batch_strikes(b, why, skip))
             return (b if after is None else after), False
-        log(f"{'[dry] ' if DRY else ''}batch #{num}: waiting for its checks")
+        log(f"{'[dry] ' if DRY else ''}batch #{num}: waiting for its checks{most}")
         return b, False
     heads = {int(n): sha for n, sha in b["heads"].items()}
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", b["branch"])
@@ -7755,7 +8463,7 @@ def approval_withdrawn(info, st=None):
     if held_label(info):
         return held_label(info)
     if (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
-        return f"the {HUMAN_LABEL} label was removed"
+        return f"the {HUMAN_LABEL} label is missing"
     return {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or "")
 
 
@@ -7792,12 +8500,18 @@ def _batch_step_body(a, run_chains=True):
         merged_batch = bool(b.get("pr")) and pr_state(b["pr"]) == "MERGED"
         for n in list(ready):
             in_batch = str(n) in (b.get("heads") or {})
+            merged_stacked_base = False
             try:
                 info = pr_info(n)
                 if info["state"] == "OPEN":
                     live[n] = branch_head(info)
                     if info.get("baseRefName", CFG.branch) != CFG.branch:
                         stacked.add(n)  # its head carries the base branch's commits, which nobody approved for main
+                        if info.get("isCrossRepository") is False:
+                            _, merged_owner = chain_engine.shared_steps._stacked_state(
+                                SimpleNamespace(pc=chain_engine.Live(globals())), info
+                            )
+                            merged_stacked_base = merged_owner is not None
             except RuntimeError as e:
                 if in_batch:  # nothing is decided about an open batch on a guess: the next lap looks again
                     raise
@@ -7828,6 +8542,9 @@ def _batch_step_body(a, run_chains=True):
                     rows.append((n, die(n, "NEEDS-PERSON", note)))
                 del ready[n]  # not planned; a batch member with no ready entry counts as changed (batch_open_step)
                 skip.add(n)  # DRY writes nothing, so batch_ready() still lists it after the open batch closes
+            elif merged_stacked_base:
+                chains.append((n, None))
+                skip.add(n)
         if b.get("pending"):
             b = batch_recover(b)
         plan_now = not b.get("pending")
@@ -8101,7 +8818,8 @@ def claim_status_mismatch_lines():
 
 
 def cmd_status(_a):
-    for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines() + claim_status_mismatch_lines():
+    for line in (github_lines() + loop_slot_lines() + stranded_checkpoint_lines() + claim_status_mismatch_lines()
+                 + model_limit_lines()):
         print(line)
     pr_files = pr_state_files()
     pending_notes = {}

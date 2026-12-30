@@ -52,6 +52,9 @@ human_approved = "human-approved"    # label that sends an AWAIT-HUMAN PR to CI 
 blocked = ["wontfix", "duplicate", "invalid", "question", "status/blocked", "status/needs-info",
            "status/needs-repro", "status/ready-for-human"]   # the chain never picks issues with these
 
+# [issues]
+# branch_without_pr_days = 3    # hold a remote issue branch with no PR while its last commit is this recent
+
 [changelog]
 # Files no fixer or builder may edit (the project's changelog(s)), plus the fragment rule: a PR that
 # closes an issue must add <fragment_dir>/<issue>.<section>.md with a "- ... (#issue)" bullet.
@@ -98,8 +101,9 @@ env = {}
 # "per-stage": every stage agent gets a fresh empty HOME under the work folder, removed when it finishes (it will not see
 # the parent's CLI logins). Unset = the parent's HOME.
 # home = "per-stage"
-# Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec with writes to the checkout denied.
-# Without sandbox-exec (Linux) they refuse to start unless this is false; then only the post-run clean-worktree check guards.
+# With the host runner, `require_sandbox = true` requires macOS sandbox-exec or Linux bubblewrap (bwrap); without either,
+# host reviewers refuse to start. Set it false to rely on the post-run clean-worktree check.
+# Container reviewers use Docker isolation; this setting does not gate container startup.
 require_sandbox = true
 # Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
 # recover_runs = true
@@ -118,7 +122,7 @@ require_sandbox = true
 
 [runner]
 # Stage agents run on this controller unless an alternate runner is explicitly selected.
-# type = "local"             # local, container, or ssh
+# type = "local"             # local (Linux with bwrap), host (also on a Mac) or container
 # Shared workflow only: type = "host" uses trusted local commands and their existing sign-ins.
 # Container template: image supplies the configured tools; size is a Docker CPU count.
 # type = "container"

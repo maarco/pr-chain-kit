@@ -316,6 +316,35 @@ def test_gh_open_prs_returns_a_short_list_and_requests_1000(monkeypatch: pytest.
     assert calls[0]["limit"] == 1000
 
 
+@pytest.mark.parametrize(
+    ("submitted_at", "want"),
+    [("2026-12-22T23:59:59Z", []), ("2026-12-23T10:00:01Z", [8])],
+)
+def test_gh_open_prs_only_counts_reviews_after_the_latest_base_change(
+    monkeypatch: pytest.MonkeyPatch, submitted_at: str, want: list[int]
+) -> None:
+    head = "a" * 40
+    item = {"number": 8, "isDraft": False, "reviewDecision": "APPROVED", "baseRefName": "main", "headRefOid": head}
+
+    class FakeClient:
+        def prs(self, **_kwargs):
+            return [item]
+
+        def checks(self, _sha, **_kwargs):
+            return [_check("CI", "SUCCESS")]
+
+        def get_pages(self, path, **_kwargs):
+            if "/reviews?" in path:
+                return [{"state": "APPROVED", "commit_id": head, "submitted_at": submitted_at}]
+            if "/timeline?" in path:
+                return [{"event": "base_ref_changed", "created_at": "2026-12-23T10:00:00Z"}]
+            raise AssertionError(path)
+
+    monkeypatch.setattr("merge_flow._client_for", lambda _repo: FakeClient())
+
+    assert ready_prs(_gh_open_prs("owner/repo"), base="main") == want
+
+
 def test_ready_prs_need_approval_green_required_checks_and_no_draft() -> None:
     green = [_check(name, "SUCCESS") for name in ("ci/tests", "ci/standards-check", "ci/security-scan")]
     items = [
@@ -1004,6 +1033,22 @@ def test_an_approval_counts_only_on_the_head_it_was_given_for() -> None:
 
     assert ready_prs([item | {"headRefOid": "b", "approvedCommits": ["a"]}]) == []
     assert ready_prs([item | {"headRefOid": "b", "approvedCommits": ["a", "b"]}]) == [5]
+
+
+def test_approval_from_old_base_does_not_authorize_the_current_base() -> None:
+    head = "a" * 40
+    item = {
+        "number": 8,
+        "baseRefName": "main",
+        "headRefOid": head,
+        "isDraft": False,
+        "reviewDecision": "APPROVED",
+        "approvedCommits": [head],
+        "approvedBases": ["feature"],
+        "statusCheckRollup": [_check("CI", "SUCCESS")],
+    }
+
+    assert ready_prs([item], base="main") == []
 
 
 def test_land_refuses_a_head_nobody_approved(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -76,7 +76,7 @@ while todo:
     todo += list(nd.get("next", {}).values()) + ([nd["on_limit"]] if nd.get("on_limit") else [])
     todo += list(ends.get(n, {}).get("resume", {}).values())
 check("every node is reachable from start", sorted(set(nodes) - seen), [])
-reach_by_code = {"ERROR", "STOPPED"}  # the engine itself routes here (exceptions, max_steps, STOP before an agent)
+reach_by_code = {"ERROR", "STOPPED", "MODEL-LIMIT"}  # the engine itself routes here (exceptions, max_steps, STOP before an agent, a model command out of usage)
 check("every end state is reachable", sorted(k for k in ends if k not in seen | reach_by_code and not ends[k].get("unused")), [])
 check("every resume edge lands on a node", [(s, t) for s, v in ends.items() for t in v.get("resume", {}).values() if t not in nodes], [])
 

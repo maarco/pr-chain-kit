@@ -169,7 +169,7 @@ class Issue464Tests(unittest.TestCase):
             "approval dismissed": ({}, {"reviewDecision": "REVIEW_REQUIRED"}, "approval dismissed"),
             "hold label": ({}, {"labels": [{"name": "hold"}]}, "label hold"),
             "human gate label removed": ({"gate_at": "2026-12-17T00:00:00Z"}, {},
-                                         f"the {pc.HUMAN_LABEL} label was removed"),
+                                         f"the {pc.HUMAN_LABEL} label is missing"),
         }
         for name, (extra, change, reason) in cases.items():
             with self.subTest(name):

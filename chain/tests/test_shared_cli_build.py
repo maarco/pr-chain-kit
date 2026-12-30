@@ -156,7 +156,7 @@ def transport(args):
         match = re.search(r"checkpoint `([0-9a-f]{40})`", value["body"])
         if match:
             saved = subprocess.run(["git", "--git-dir", os.environ["FIXTURE_BARE"], "show",
-                                    match[1] + ":working/pending.txt"], check=False, capture_output=True, text=True)
+                                    match[1] + "^2:pending.txt"], check=False, capture_output=True, text=True)
             if saved.returncode == 0 and saved.stdout == "scratch\n":
                 gate = Path(barrier)
                 gate.with_suffix(".checkpoint-accepted").write_text(match[1])
@@ -389,9 +389,9 @@ class SharedBuildCLI(unittest.TestCase):
                     accepted = gate.with_suffix(".checkpoint-accepted")
                     if candidate and accepted.exists() and accepted.read_text() == candidate:
                         try:
-                            staged = git("--git-dir", bare, "show", candidate + ":staged/tracked.txt")
-                            dirty = git("--git-dir", bare, "show", candidate + ":working/tracked.txt")
-                            new = git("--git-dir", bare, "show", candidate + ":working/pending.txt")
+                            staged = git("--git-dir", bare, "show", candidate + "^2^:tracked.txt")
+                            dirty = git("--git-dir", bare, "show", candidate + "^2:tracked.txt")
+                            new = git("--git-dir", bare, "show", candidate + "^2:pending.txt")
                         except subprocess.CalledProcessError:
                             pass
                         else:

@@ -44,6 +44,7 @@ def load_board():
 
 
 board = load_board()
+board.WORK = WORK
 
 
 def rest_pr(n, sha):

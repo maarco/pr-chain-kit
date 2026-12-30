@@ -427,6 +427,151 @@ class GitPushRefStore:
         self._fetch_ref_object(ref, oid)
         return oid
 
+    def list_checkpoint_refs(self) -> dict[str, str]:
+        """List the checkpoint namespace in one remote read."""
+        pattern = f"{self.staging_prefix}*"
+        result = self._read_remote("ls-remote", "--refs", self.remote, pattern)
+        if result.returncode:
+            raise RefStoreError(
+                f"could not list checkpoint refs from {self.remote}: {result.stderr.strip()}"
+            )
+        found = {}
+        for line in result.stdout.splitlines():
+            parts = line.split("\t", 1)
+            if len(parts) != 2 or not parts[1].startswith(self.staging_prefix):
+                continue
+            oid, ref = parts
+            if not _valid_oid(oid):
+                raise RefStoreError(f"remote returned an invalid object ID for {ref}")
+            if ref in found:
+                raise RefStoreError(f"remote returned duplicate values for {ref}")
+            found[ref] = oid
+        return found
+
+    def read_checkpoint_ref_oid(self, ref: str) -> str | None:
+        """Read one checkpoint ref without fetching its usually large commit."""
+        self._check_ref(ref)
+        if not ref.startswith(self.staging_prefix):
+            raise ValueError(f"ref is outside the checkpoint namespace: {ref}")
+        result = self._read_remote("ls-remote", "--refs", self.remote, ref)
+        if result.returncode:
+            raise RefStoreError(
+                f"could not read checkpoint ref from {self.remote}: {result.stderr.strip()}"
+            )
+        matches = [
+            parts[0]
+            for line in result.stdout.splitlines()
+            if len(parts := line.split("\t", 1)) == 2 and parts[1] == ref
+        ]
+        if len(matches) > 1:
+            raise RefStoreError(f"remote returned duplicate values for {ref}")
+        if not matches:
+            return None
+        if not _valid_oid(matches[0]):
+            raise RefStoreError(f"remote returned an invalid object ID for {ref}")
+        return matches[0]
+
+    def delete_checkpoint_refs(
+        self,
+        expected_refs: Mapping[str, str],
+    ) -> tuple[set[str], str | None]:
+        """Delete at most 50 checkpoint refs with leases on their claim refs."""
+        if not expected_refs:
+            return set(), None
+        checkpoint_refs = {
+            ref: expected for ref, expected in expected_refs.items()
+            if not ref.startswith(f"{CLAIM_REF_PREFIX}/")
+        }
+        claim_refs = {
+            ref: expected for ref, expected in expected_refs.items()
+            if ref.startswith(f"{CLAIM_REF_PREFIX}/")
+        }
+        if not checkpoint_refs:
+            return set(), None
+        if len(checkpoint_refs) > 50:
+            raise ValueError("a checkpoint cleanup push may delete at most 50 refs")
+        for ref, expected in checkpoint_refs.items():
+            self._check_ref(ref)
+            if not ref.startswith(self.staging_prefix):
+                raise ValueError(f"checkpoint cleanup cannot delete ref outside its namespace: {ref}")
+            if not _valid_oid(expected):
+                raise ValueError(f"checkpoint cleanup has an invalid expected object ID for {ref}")
+
+        for ref, expected in claim_refs.items():
+            self._check_ref(ref)
+            if not _valid_oid(expected):
+                raise ValueError(f"checkpoint cleanup has an invalid expected claim object ID for {ref}")
+
+        lease_args = [
+            f"--force-with-lease={ref}:{expected}"
+            for ref, expected in sorted({**checkpoint_refs, **claim_refs}.items())
+        ]
+        claim_specs = [f"{expected}:{ref}" for ref, expected in sorted(claim_refs.items())]
+        checkpoint_specs = [f":{ref}" for ref in sorted(checkpoint_refs)]
+        dry_run = self._git(
+            "push", "--dry-run", "--porcelain", *lease_args, self.remote,
+            *claim_specs, *checkpoint_specs, check=False,
+        )
+        rejected = set()
+        for line in dry_run.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) >= 2 and fields[0] == "!":
+                target = fields[1].partition(":")[2]
+                if target:
+                    rejected.add(target)
+        if dry_run.returncode and not rejected:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip() or "git push dry-run failed"
+            return set(), detail[-240:]
+
+        rejected_claims = rejected & claim_refs.keys()
+        checkpoint_claims = {
+            ref: f"{CLAIM_REF_PREFIX}/{ref[len(self.staging_prefix):].split('/', 1)[0]}"
+            for ref in checkpoint_refs
+        }
+        remaining_claims = {
+            ref: expected for ref, expected in claim_refs.items()
+            if ref not in rejected
+        }
+        remaining_refs = {
+            ref: expected for ref, expected in checkpoint_refs.items()
+            if (
+                ref not in rejected
+                and checkpoint_claims[ref] in remaining_claims
+                and checkpoint_claims[ref] not in rejected_claims
+            )
+        }
+        if not remaining_refs:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip()
+            return set(), detail[-240:] if detail else None
+
+        lease_args = [
+            f"--force-with-lease={ref}:{expected}"
+            for ref, expected in sorted({**remaining_refs, **remaining_claims}.items())
+        ]
+        claim_specs = [f"{expected}:{ref}" for ref, expected in sorted(remaining_claims.items())]
+        checkpoint_specs = [f":{ref}" for ref in sorted(remaining_refs)]
+        command = ["push", "--porcelain", "--atomic", *lease_args, self.remote]
+        command.extend(claim_specs)
+        command.extend(checkpoint_specs)
+        pushed = self._git(*command, check=False)
+        if pushed.returncode == GIT_TIMEOUT_RC:
+            raise UnknownRefOutcome(
+                f"checkpoint deletion push to {self.remote} timed out: {pushed.stderr.strip()}"
+            )
+
+        deleted = set()
+        for line in pushed.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) >= 2 and fields[0] == "-" and fields[1].startswith(":"):
+                ref = fields[1][1:]
+                if ref in remaining_refs:
+                    deleted.add(ref)
+        if pushed.returncode == 0:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip()
+            return set(remaining_refs), detail[-240:] if detail else None
+        detail = pushed.stderr.strip() or pushed.stdout.strip() or "git push rejected the deletion"
+        return deleted, detail[-240:]
+
     def commit_time_utc_ms(self, oid: str) -> int:
         if not _valid_oid(oid):
             raise RefStoreError(f"invalid commit object ID: {oid!r}")
@@ -1070,6 +1215,22 @@ class SharedAuthority:
         elif expected_oid is not None:
             raise ClaimConflict("expected revision exists but resource ref is absent")
 
+        checkpoint_ref = current.record.checkpoint_ref if current else None
+        checkpoint_oid = current.record.checkpoint_oid if current else None
+        checkpoint_operation_id = current.record.checkpoint_operation_id if current else None
+        if current and current.record.lifecycle in (ClaimLifecycle.RELEASED, ClaimLifecycle.WAITING):
+            read_checkpoint_oid = getattr(self.store, "read_checkpoint_ref_oid", None)
+            if (
+                not checkpoint_ref
+                or not checkpoint_oid
+                or not checkpoint_operation_id
+                or (
+                    callable(read_checkpoint_oid)
+                    and read_checkpoint_oid(checkpoint_ref) != checkpoint_oid
+                )
+            ):
+                checkpoint_ref = checkpoint_oid = checkpoint_operation_id = None
+
         generation = _new_id()
         now = self._utc_ms_clock()
         visible_id = now if claim_id_utc_ms is None else int(claim_id_utc_ms)
@@ -1084,9 +1245,9 @@ class SharedAuthority:
             lifecycle=ClaimLifecycle.CLAIMED,
             stage=current.record.stage if current else None,
             heartbeat_at_utc_ms=now,
-            checkpoint_ref=current.record.checkpoint_ref if current else None,
-            checkpoint_oid=current.record.checkpoint_oid if current else None,
-            checkpoint_operation_id=current.record.checkpoint_operation_id if current else None,
+            checkpoint_ref=checkpoint_ref,
+            checkpoint_oid=checkpoint_oid,
+            checkpoint_operation_id=checkpoint_operation_id,
             owned_branch_ref=owned_branch_ref or (current.record.owned_branch_ref if current else None),
             handoff_operation_id=current.record.handoff_operation_id if current else None,
             handoff_resource=current.record.handoff_resource if current else None,

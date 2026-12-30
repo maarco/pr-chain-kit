@@ -208,6 +208,15 @@ class Cfg:
         tools = data.get("tools", {})
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
+        issues = data.get("issues", {})
+        if not isinstance(issues, dict):
+            raise SystemExit("pr-chain.toml [issues] must be a table")
+        branch_days = issues.get("branch_without_pr_days", 3)
+        if not shared_config.is_finite_number(branch_days) or branch_days < 0:
+            raise SystemExit(
+                f"pr-chain.toml [issues] branch_without_pr_days = {branch_days!r}: it must be a finite number, 0 or more"
+            )
+        self.issue_branch_hold_days = float(branch_days)
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         compute = data.get("compute", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
@@ -334,7 +343,7 @@ class Cfg:
         require_sandbox = agent.get("require_sandbox", True)
         if not isinstance(require_sandbox, bool):
             raise SystemExit("settings [agent].require_sandbox must be a boolean")
-        self.require_sandbox = require_sandbox  # reviewers refuse to start without sandbox-exec
+        self.require_sandbox = require_sandbox  # host-runner only; container reviewers use Docker isolation
         self.recover_runs = agent.get("recover_runs", False) is True  # persist stage process identity for crash recovery
         self.sandbox_profiles = _sandbox_profiles(agent.get("sandbox_profiles", {}),
                                                   runner_type=self.runner.get("type", "local"))
@@ -618,8 +627,13 @@ def updates_check_interval_seconds() -> int:
 
 
 def prompt_file(name: str) -> Path:
-    """The prompt the chain uses: the user's edited copy when there is one, else the kit's."""
+    """The prompt the chain uses: the user's edited copy when there is one, else the installed kit's (#1041)."""
     return SHARED_PROMPTS[name]
+
+
+def prompt_copy(name: str) -> Path:
+    """Where an edit of this prompt is saved: the copy beside the configuration, never the kit's own file."""
+    return shared_config.relative_file(CFG_PATH.parent, SHARED_CONFIG["prompts"]["templates"][name.removesuffix(".md")])
 
 
 def prompt_names() -> list:

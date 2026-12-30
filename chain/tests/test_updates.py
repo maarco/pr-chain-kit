@@ -53,6 +53,7 @@ def prompt_file(name): return Path('/tmp') / name
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
         "chain/github.py": (ROOT / "chain" / "github.py").read_text(),  # the board imports it (#353)
         "chain/shared_config.py": (ROOT / "chain" / "shared_config.py").read_text(),  # the release probe builds the config folder
+        "chain/issue_branches.py": (ROOT / "chain" / "issue_branches.py").read_text(),
         **{f"chain/{name}": (ROOT / "chain" / name).read_text() for name in ("flow.json", "models.json", "commands.json", "profiles.json")},
         **{f"docs/specs/github-coordination/proposed/{name}.json": (ROOT / "docs/specs/github-coordination/proposed" / f"{name}.json").read_text()
            for name in ("approval", "environments", "github", "security", "workflow")},
@@ -135,6 +136,7 @@ def _run_tests():
 
     with tarfile.open(fileobj=io.BytesIO(archive())) as release:
         release_files = release.getnames()
+    assert "issue_branches.py" in updates.CONTROL_MODULES, "update validation must require the shared branch classifier"
     assert (
         "maarco-pr-chain-kit-fixture/chain/procs.py" in release_files
     ), "update archive must include the board's imported procs module"

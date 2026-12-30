@@ -405,7 +405,9 @@
       "do": "same_findings",
       "next": {
         "same": "RESTING",
-        "new": "fix"
+        "new": "fix",
+        "redesign": "redesign",
+        "stuck": "stuck_report"
       },
       "settings": {
         "enabled": true
@@ -1004,6 +1006,19 @@
       "do": "shared_resume_dispatch",
       "next": {
         "new_pr": "stop_check",
+        "model_limit_resume_redesign": "redesign",
+        "model_limit_resume_carry_cover": "carry_cover",
+        "model_limit_resume_review": "review",
+        "model_limit_resume_audit": "audit",
+        "model_limit_resume_ui_review": "ui_review",
+        "model_limit_resume_ui_fix": "ui_fix",
+        "model_limit_resume_ui_audit": "ui_audit",
+        "model_limit_resume_fix": "fix",
+        "model_limit_resume_land_audit": "land_audit",
+        "model_limit_resume_land_cover": "land_cover",
+        "model_limit_resume_land_fix": "land_fix",
+        "model_limit_resume_ui_final": "ui_final",
+        "model_limit_resume_shared_screenshot_approval": "shared_screenshot_approval",
         "resume_land_audit": "land_audit",
         "resume_land_try": "land_try",
         "resume_seed_check": "seed_check",
@@ -1098,6 +1113,12 @@
       "means": "agents could not finish this run",
       "then": "back after the rest back-off; a new head resets the back-off"
     },
+    "MODEL-LIMIT": {
+      "group": "parked",
+      "means": "the account behind a stage's model command is out of usage",
+      "then": "taken up again at the same head when the pause ends; costs no retry and no label",
+      "exit_by": "taken up again by itself when the pause ends"
+    },
     "MAIN-MOVING": {
       "group": "parked",
       "retryable": true,
@@ -1177,7 +1198,7 @@
     "STUCK": {
       "group": "stopped",
       "label": "chain/stuck",
-      "means": "rest_stop rests and redesign_tries redesigns, same area keeps failing",
+      "means": "rest_stop rests or redesign_after_fails failed reviews in a row, and redesign_tries redesigns, same area keeps failing",
       "then": "one comment and one design issue; a real new push lifts it"
     },
     "NEEDS-PERSON": {
@@ -1300,6 +1321,10 @@
     "rest_stop": {
       "value": 10,
       "what": "rests across all heads before the redesign agent"
+    },
+    "redesign_after_fails": {
+      "value": 8,
+      "what": "failed reviews and audits in a row, across all heads, before the redesign agent takes the findings instead of the fixer"
     },
     "redesign_tries": {
       "value": 2,

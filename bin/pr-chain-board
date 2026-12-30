@@ -45,6 +45,7 @@ import agent_mailbox  # noqa: E402
 import agent_registry  # noqa: E402
 import config  # noqa: E402
 import budgets  # noqa: E402
+import issue_branches  # noqa: E402  shared issue-branch state for the picker and board
 import github  # chain/github.py: the one place gh starts (#353)
 try:
     import dependencies  # noqa: E402
@@ -551,11 +552,25 @@ def _apply_config(body):
         gone = sorted(set(re.findall(r"\{\{[A-Z_]+\}\}", old)) - set(re.findall(r"\{\{[A-Z_]+\}\}", text)))
         if gone:
             return False, "the chain fills these slots and they are missing now: " + ", ".join(gone)
-        hist = PROMPT_DIR / ".history"
+        f = config.prompt_copy(name)  # the user's copy from now on; the kit's stays as shipped
+        hist = f.parent / ".history"
         hist.mkdir(parents=True, exist_ok=True)
-        (hist / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}").write_text(old)
-        write_atomic(f, text if text.endswith("\n") else text + "\n")  # the user's copy; the kit's stays as shipped
-        return True, f"prompt saved: {name} (old copy in prompts/.history)"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        try:
+            while True:
+                history = hist / f"{name}.{stamp}-{uuid.uuid4().hex}"
+                try:
+                    with history.open("x") as saved:
+                        saved.write(old)
+                    break
+                except FileExistsError:
+                    continue
+            write_atomic(f, text if text.endswith("\n") else text + "\n")
+        except OSError:
+            history.unlink(missing_ok=True)
+            raise
+        config.SHARED_PROMPTS[name] = f
+        return True, f"prompt saved: {name} (old copy saved under .history)"
     if "save_command" in body:
         c = body["save_command"] if isinstance(body["save_command"], dict) else {}
         name, cmd = c.get("name"), (c.get("cmd") or "").strip() if isinstance(c.get("cmd"), str) else c.get("cmd")
@@ -1251,6 +1266,7 @@ def state(pick_pr=None):
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
+    out["model_limits"] = model_limit_rows()
     out["threads"] = read_threads()
     out["processes"] = processes
     out["loop_command"] = loop_command
@@ -1484,7 +1500,7 @@ function prBits(p){const b=[];
 function paintPrs(){if(!prRows)return;const r=prRows,f=r.filter(p=>p.fail).length,h=r.filter(p=>/AWAIT-HUMAN|POLICY-HOLD|NEEDS-PERSON|STUCK/.test(String(p.chain).toUpperCase())).length,bt=r.filter(p=>String(p.chain).toUpperCase()==='BATCH-READY').length,d=r.filter(p=>p.draft).length;
  $('prc').innerHTML=[f?w(f+' failing checks','bad'):'',h?w(h+' need you','warn'):'',bt?w(bt+' batch-ready','ok'):'',d?d+' drafts':''].filter(Boolean).join(' · ');
  $('prl').innerHTML=r.length?r.map(p=>`<a class="lr${p.n===curPr?' now':''}" href="/prs#${p.n}" title="${esc(p.title)}"><span class="k">#${p.n}</span><span class="t">${esc(p.title)}</span><span class="s">${prBits(p)}${p.tok?' · '+tk(p.tok)+us(p.usd):''}</span><span class="a">${ago(p.at)}</span></a>`).join(''):'<div class="dim">No open pull requests.</div>'}
-function isBits(i){if(i.chain==='building')return w('in the chain now','ok');if(i.prs&&i.prs.length)return i.prs.map(q=>w('PR #'+q.n)+(q.chain?' '+w(low(q.chain),vcls(String(q.chain).toUpperCase())):'')).join(' · ');
+function isBits(i){if(i.branch_status)return w(i.branch_status);if(i.chain==='building')return w('in the chain now','ok');if(i.prs&&i.prs.length)return i.prs.map(q=>w('PR #'+q.n)+(q.chain?' '+w(low(q.chain),vcls(String(q.chain).toUpperCase())):'')).join(' · ');
  const l=i.labels.filter(x=>!/triage/.test(x)).slice(0,2).join(', ');return w(l||'no labels')}
 function paintIs(){if(!isRows)return;const r=isRows,b=r.filter(i=>i.labels.includes('bug')).length,n=r.filter(i=>!(i.prs&&i.prs.length)).length,top=[...r.filter(i=>i.chain==='building'),...r.filter(i=>i.chain!=='building')].slice(0,40);
  $('isc').innerHTML=[b?b+' bugs':'',n?n+' without a pull request':''].filter(Boolean).join(' · ');
@@ -1542,7 +1558,7 @@ function paintState(s){window.lastS=s;
  $('process-list').innerHTML='<div class="process-row"><b>Loop</b><code>'+esc(s.loop_command||(s.loop_on?'Running':'Stopped'))+'</code></div>'+((s.processes||[]).map(cmd=>'<div class="process-row"><b>Chain</b><code>'+esc(cmd)+'</code></div>').join('')||'<div class="process-row"><b>Chain</b><code>Idle</code></div>');
  if(s.build&&s.build!==BUILD){try{if(sessionStorage.getItem('rl')!==s.build){sessionStorage.setItem('rl',s.build);location.reload();return}}catch(e){}}
  const c=s.current;if((c?c.pr:0)!==curPr){curPr=c?c.pr:0;paintPrs()}
- $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="board-action startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':(s.processes||[]).length?'checking':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?`<span><b class="warn">stop requested</b>${s.loop_on?' <button class="board-action startloop" onclick="startLoop(this)" title="Clears the STOP file so the running loop can continue.">Resume Loop</button>':''}</span>`:''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}<span>${s.now}</span>`;
+ $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="board-action startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':(s.processes||[]).length?'checking':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?`<span><b class="warn">stop requested</b>${s.loop_on?' <button class="board-action startloop" onclick="startLoop(this)" title="Clears the STOP file so the running loop can continue.">Resume Loop</button>':''}</span>`:''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}${(s.model_limits||[]).map(m=>m.error?`<span class="warn">${esc(m.error)}</span>`:`<span class="warn">Model command ${esc(m.command)} out of usage since ${esc(m.since)}; next check ${esc(m.next_check)}</span>`).join('')}<span>${s.now}</span>`;
  $('cur').className='pr'+(c?'':' idle');
  $('cur').hidden=!c&&s.chain_on;
  $('cur').innerHTML=c?`<span class="num"><a href="/prs#${c.pr}">#${c.pr}</a></span><span class="title">${esc(c.title.replace(/^#?\d+:\s*/,''))}</span><span class="facts">head ${esc(c.head)} · started ${esc(c.started)} · ${c.ui?'UI PR, stops for your review':'no UI, merges after Audit and CI'} · <span title="${esc((c.tok_runs||[]).map(r=>r.ts+' '+r.role+' '+r.model+' '+(r.tok==null?'no count':tk(r.tok)+us(r.usd))).join('\n'))}">${tk(c.tok)} tokens so far${us(c.usd)}</span></span>`:`<span class="title">No PR running</span>`;
@@ -1850,6 +1866,37 @@ def chain_state(n):
         return json.loads((WORK / "prs" / str(n) / "STATE.json").read_text())
     except Exception:
         return None
+
+
+def model_limit_rows():
+    error = {"error": "Model pause state is unreadable; agent starts are blocked"}
+    try:
+        rows = json.loads((WORK / "model-limits.json").read_text())
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError):
+        return [error]
+    if not isinstance(rows, dict):
+        return [error]
+    out = []
+    for command, row in sorted(rows.items()):
+        if not isinstance(command, str) or not isinstance(row, dict):
+            return [error]
+        since, next_check = row.get("since"), row.get("next_check", row.get("until"))
+        if (type(next_check) not in (int, float) or not math.isfinite(next_check) or next_check <= 0
+                or since is not None and (type(since) not in (int, float) or not math.isfinite(since) or since <= 0)):
+            return [error]
+        try:
+            next_check_text = time.strftime("%Y-%m-%d %H:%M", time.localtime(next_check))
+            since_text = time.strftime("%Y-%m-%d %H:%M", time.localtime(since)) if since is not None else "unknown"
+        except (OverflowError, OSError, ValueError):
+            return [error]
+        out.append({
+            "command": command,
+            "since": since_text,
+            "next_check": next_check_text,
+        })
+    return out
 
 
 _gh_clients = {}
@@ -2318,10 +2365,66 @@ def issue_pr_references(fresh=False):
     return refs
 
 
-def issue_row(r, referenced_prs=()):
+def issue_branch_statuses(rows):
+    """Expose the branch and PR state that makes an open issue unavailable to the picker."""
+    gh_errors.discard("issue-branch-status")
+    issue_states = {row["number"]: row.get("state", "OPEN") for row in rows if row.get("state") == "OPEN"}
+    if not issue_states or not CHECKOUT.is_dir():
+        return {}
+    try:
+        remote = subprocess.run(
+            ["git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+        branches = issue_branches.remote_issue_branches(remote, issue_states)
+        if not branches:
+            return {}
+        pull_requests = issue_branches.repository_pull_requests(
+            gh_client().prs(state="all", max_pages=100, max_age=90)
+        )
+        prs_by_branch = {}
+        for pr in pull_requests:
+            name = pr.get("headRefName")
+            if name:
+                prs_by_branch.setdefault(name, []).append(pr)
+        commit_ages = {}
+        for branch in branches:
+            if prs_by_branch.get(branch["branch"]) or CONF.issue_branch_hold_days == 0:
+                continue
+            try:
+                commit = gh_json(
+                    f"issue-branch-commit-{branch['sha']}", 86400,
+                    ["api", f"repos/{CONF.slug}/commits/{branch['sha']}", "--jq",
+                     "{commit: {committer: {date: .commit.committer.date}}}"],
+                )
+                date = commit["commit"]["committer"]["date"]
+                committed = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+                commit_ages[branch["sha"]] = max(0, time.time() - committed)
+            except Exception:  # noqa: BLE001 -- show an unavailable age as a held branch in the board
+                commit_ages[branch["sha"]] = None
+        statuses = issue_branches.classify_issue_branches(
+            branches, pull_requests, commit_ages, CONF.issue_branch_hold_days, issue_states
+        )
+        return {number: status["summary"] for number, status in statuses.items()}
+    except (Exception, github.Limited):  # noqa: BLE001 -- the issue list stays readable and carries a warning
+        gh_errors.add("issue-branch-status")
+        return {}
+
+
+def issue_branch_status_row(branch_status):
+    entries = [entry.partition(": ") for entry in branch_status.split(" | ")]
+    if not branch_status or any(not separator for _, separator, _ in entries):
+        return branch_status
+    states = " | ".join(detail for _, _, detail in entries)
+    branches = " | ".join(branch for branch, _, _ in entries)
+    return f"{states} · {branches}"
+
+
+def issue_row(r, referenced_prs=(), branch_status=""):
     build = issue_chain(r["number"]) or {}
     numbers = {q["number"] for q in r.get("closedByPullRequestsReferences") or []}
     numbers.update(referenced_prs)
+    numbers.update(int(number) for number in re.findall(r"(?:Merged|Open|Closed) PR #(\d{1,18})(?!\d)", branch_status))
     recorded = build.get("pr")
     if str(recorded).isdigit() and int(recorded) > 0:
         numbers.add(int(recorded))
@@ -2329,7 +2432,8 @@ def issue_row(r, referenced_prs=()):
                 labels=[x["name"] for x in r.get("labels") or []], who=[a["login"] for a in r.get("assignees") or []],
                 at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
-                chain=build.get("status", ""), chain_why=build.get("search_why", build.get("why", "")))
+                chain=build.get("status", ""), chain_why=build.get("search_why", build.get("why", "")),
+                branch_status=branch_status, branch_status_row=issue_branch_status_row(branch_status))
 
 
 def issue_rows(which):
@@ -2348,19 +2452,24 @@ def issue_list(which, fresh=False):
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
     refs = issue_pr_references(fresh)
-    out = [dict(issue_row(r, refs.get(r["number"], ())), tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
+    branch_statuses = issue_branch_statuses(rows) if which == "open" else {}
+    out = [dict(issue_row(r, refs.get(r["number"], ()), branch_statuses.get(r["number"], "")),
+                 tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
     if CONF.compute_enabled:
         for row in out:
             row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]),
-                warning="GitHub refresh failed; issue data may be incomplete"
-                if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else "")
+                warning=("GitHub refresh failed; issue data may be incomplete"
+                         if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else
+                         "GitHub refresh failed; branch status may be incomplete"
+                         if "issue-branch-status" in gh_errors else ""))
 
 
 def issue_detail(n, fresh=False):
     d = gh_json(f"issue:{n}", 45, ["issue", "view", str(n), "--json", IVIEW_FIELDS], fresh)
-    out = issue_row(d, issue_pr_references(fresh).get(n, ()))
+    branch_status = issue_branch_statuses([d]).get(n, "") if d.get("state") == "OPEN" else ""
+    out = issue_row(d, issue_pr_references(fresh).get(n, ()), branch_status)
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
     if (estimate := budget_estimate(n)) is not None:

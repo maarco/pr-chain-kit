@@ -272,7 +272,16 @@ def ready_prs(items: list[dict[str, Any]], required: tuple[str, ...] = (), base:
         and item.get("reviewDecision") == "APPROVED"
         and green(item.get("statusCheckRollup") or [], required)
         and (base is None or item.get("baseRefName") == base)
-        and ("approvedCommits" not in item or item.get("headRefOid") in item["approvedCommits"])
+        and (
+            "approvedCommits" not in item
+            or (
+                item.get("headRefOid") in item["approvedCommits"]
+                and (
+                    "baseRefName" not in item
+                    or item.get("baseRefName") in item.get("approvedBases", ())
+                )
+            )
+        )
     )
 
 
@@ -485,10 +494,41 @@ def _gh_open_prs(repo: str) -> list[dict[str, Any]]:
         if item.get("reviewDecision") == "APPROVED" and not item.get("isDraft"):
             reviews = client.get_pages(
                 f"repos/{repo}/pulls/{item['number']}/reviews?per_page=100",
-                max_pages=10, max_age=600,
-                project=lambda body: [{"state": row.get("state"), "commit_id": row.get("commit_id")} for row in body],
+                max_pages=10, max_age=0,
+                project=lambda body: [{"state": row.get("state"), "commit_id": row.get("commit_id"),
+                                       "submitted_at": row.get("submitted_at")} for row in body],
             )
-            item["approvedCommits"] = [row["commit_id"] for row in reviews if row.get("state") == "APPROVED"]
+            base_changes = client.get_pages(
+                f"repos/{repo}/issues/{item['number']}/timeline?per_page=100",
+                max_pages=10,
+                max_age=0,
+                project=lambda body: [row.get("created_at") for row in body if row.get("event") == "base_ref_changed"],
+            )
+            latest_base_change = max(
+                (
+                    stamp
+                    for stamp in (
+                        row.get("created_at") if isinstance(row, dict) else row for row in base_changes
+                    )
+                    if isinstance(stamp, str)
+                ),
+                default=None,
+            )
+            approved = [
+                row
+                for row in reviews
+                if row.get("state") == "APPROVED"
+                and (
+                    latest_base_change is None
+                    or (isinstance(row.get("submitted_at"), str) and row["submitted_at"] > latest_base_change)
+                )
+            ]
+            item["approvedCommits"] = [row["commit_id"] for row in approved]
+            item["approvedBases"] = (
+                [item["baseRefName"]]
+                if item.get("baseRefName") and item.get("headRefOid") in item["approvedCommits"]
+                else []
+            )
     return items
 
 

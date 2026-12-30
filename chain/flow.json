@@ -48,6 +48,10 @@
    "value": 6,
    "what": "rests across all heads before the redesign agent"
   },
+  "redesign_after_fails": {
+   "value": 8,
+   "what": "failed reviews and audits in a row, across all heads, before the redesign agent takes the findings instead of the fixer"
+  },
   "redesign_tries": {
    "value": 2,
    "what": "redesign agents before STUCK"
@@ -55,6 +59,10 @@
   "rest_hours_max": {
    "value": 8,
    "what": "rest back-off doubles 1, 2, 4 hours up to this many"
+  },
+  "model_limit_pause_minutes": {
+   "value": 10,
+   "what": "minutes between one-word checks after a model command is out of usage"
   },
   "head_min_age_minutes": {
    "value": 5,
@@ -74,7 +82,11 @@
   },
   "ci_wait_max_minutes": {
    "value": 60,
-   "what": "minutes before a pre-review CI wait asks an operator to inspect it; batch waits use this as a timeout"
+   "what": "minutes before a pre-review CI wait asks an operator to inspect it; a batch is closed as slow when no job of its checks has run for this long"
+  },
+  "batch_ci_max_minutes": {
+   "value": 360,
+   "what": "maximum minutes a required check job may run before its batch is closed as slow"
   },
   "max_steps": {
    "value": 400,
@@ -416,7 +428,9 @@
    "do": "same_findings",
    "next": {
     "same": "RESTING",
-    "new": "fix"
+    "new": "fix",
+    "redesign": "redesign",
+    "stuck": "stuck_report"
    }
   },
   "fix": {
@@ -621,6 +635,12 @@
    "means": "agents could not finish this run",
    "then": "back after the rest back-off; a new head resets the back-off"
   },
+  "MODEL-LIMIT": {
+   "group": "parked",
+   "means": "the account behind a stage's model command is out of usage",
+   "then": "taken up again at the same head when the pause ends; costs no retry and no label",
+   "exit_by": "taken up again by itself when the pause ends"
+  },
   "MAIN-MOVING": {
    "group": "parked",
    "retryable": true,
@@ -706,7 +726,7 @@
   "STUCK": {
    "group": "stopped",
    "label": "chain/stuck",
-   "means": "rest_stop rests and redesign_tries redesigns, same area keeps failing",
+   "means": "rest_stop rests or redesign_after_fails failed reviews in a row, and redesign_tries redesigns, same area keeps failing",
    "then": "one comment and one design issue; a real new push lifts it"
   },
   "NEEDS-PERSON": {
