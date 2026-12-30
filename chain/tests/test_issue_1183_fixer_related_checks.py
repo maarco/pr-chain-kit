@@ -1,5 +1,5 @@
 """Fixer-related commands block newly red checks and report unavailable checks."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import os
