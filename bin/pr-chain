@@ -4323,7 +4323,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                 return head, "body-only fix posted"
             if status == "FIXED":
                 report = rep.read_text()
-                findings = [line.rstrip() for line in re.findall(r"(?m)^- P[0-3] .+$", verdict_path.read_text())]
+                verdict = verdict_path.read_text()
+                finding_section = re.search(r"(?ms)^Findings:\s*\n(.*?)(?=^Follow-up:|\Z)", verdict)
+                findings = ([line.rstrip() for line in re.findall(r"(?m)^- P[0-3] .+$", finding_section.group(1))]
+                            if finding_section else [])
                 triages = re.findall(r"(?m)^Triage: (?:FIXED|DISPUTED|BLOCKED)\r?$", report)
                 disputed = re.findall(
                     r"(?m)^Finding: (- P[0-3] .+)\r?\nTriage: DISPUTED\r?\nEvidence: .+$", report)
