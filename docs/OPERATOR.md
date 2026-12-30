@@ -145,6 +145,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    If a merge reply is lost, reconciliation clears its pending request when GitHub reports the PR open at
    a different head; `--match-head-commit` means the old request cannot merge that head. Disconnects and
    server errors stay pending until GitHub confirms an outcome.
+   After GitHub confirms a merge, local verification that its merge commit reached the base branch retries for
+   `[land] merge_confirm_wait_seconds` seconds (default 30). If the wait expires, a PR that GitHub reports as
+   `MERGED` remains merged; other failures include the last Git command's scrubbed output.
    A push that changes no UI file (`[ui] paths_regex`) keeps it too: the run still reviews, audits and shoots the new head, then the gate moves
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
@@ -493,7 +496,7 @@ is missing from this page or the README.
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
 | | `term_shots_script` | unset | terminal-screenshot helper for PRs that add tmux specs |
 | | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
-| `[land]` | `mode`, `max_base_age_hours`, `merge_bot_wait_seconds`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative; `merge_bot_wait_seconds` is 0 to 900 and only for a repository whose own bot merges approved PRs |
+| `[land]` | `mode`, `max_base_age_hours`, `merge_bot_wait_seconds`, `merge_confirm_wait_seconds`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative; `merge_bot_wait_seconds` is 0 to 900 and only for a repository whose own bot merges approved PRs; `merge_confirm_wait_seconds` is 0 to 300 |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
@@ -509,7 +512,7 @@ is missing from this page or the README.
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
 | | `drain_resume_minutes` | `20` | how long an upgrade that a person started, and that waits, still starts new `resume` passes; `0` starts none |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
-| | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major, same-version (`1.2` to `1.2.0`) and unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
+| | `land_policy` | `"major_human"` | classify package versions from the title, a `Package | From | To` table and text outside `<details>` blocks; a declared group count larger than the readable package list is unknown. After review and audit, auto-land minor, patch and digest bumps; hold major, same-version (`1.2` to `1.2.0`) and unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |

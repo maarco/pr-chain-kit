@@ -306,6 +306,10 @@ class Cfg:
         if not shared_config.is_finite_number(turn) or not 0 <= turn <= 900:  # the landing script itself is stopped after 1500 s
             raise SystemExit(f"settings [land] merge_bot_wait_seconds = {turn!r}: it must be a number from 0 to 900")
         self.merge_bot_wait_seconds = float(turn)
+        confirm_wait = land.get("merge_confirm_wait_seconds", 30)
+        if not shared_config.is_finite_number(confirm_wait) or not 0 <= confirm_wait <= 300:
+            raise SystemExit(f"settings [land] merge_confirm_wait_seconds = {confirm_wait!r}: it must be a number from 0 to 300")
+        self.merge_confirm_wait_seconds = float(confirm_wait)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
         # only a value from the file is checked: loading the defaults needs no git
         if land.get("batch_branch_prefix") and subprocess.run(

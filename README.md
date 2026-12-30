@@ -224,6 +224,7 @@ Known limit: if main moves faster than one batch's CI takes, batches keep restar
 | `mode` | `"pr"` | `"pr"` lands each PR on its own; `"batch"` lands them together |
 | `max_base_age_hours` | `48` | a PR whose merge-base with main is older than this takes main once |
 | `merge_bot_wait_seconds` | `0` | both modes: seconds a merge bot of the repository gets to merge an approved PR before pr-chain does (up to 900) |
+| `merge_confirm_wait_seconds` | `30` | seconds to retry checking that a confirmed merge commit reached the base branch (0 to 300) |
 | `batch_branch_prefix` | `"merge-flow/batch"` | the batch branch is `<prefix>-<UTC yyyymmdd-HHMMSS>` |
 
 The account that opens the batch PR (your default `gh` login) must differ from its approver

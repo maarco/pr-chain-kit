@@ -64,6 +64,7 @@ fragment_dir = "changes"
 #                                # batch PR built on current main. Roll back with "pr".
 # max_base_age_hours = 48        # batch mode: a PR whose base (merge-base with main) is older than this takes main once
 # merge_bot_wait_seconds = 0     # seconds a merge bot of the repository gets to merge an approved PR before pr-chain does
+# merge_confirm_wait_seconds = 30  # seconds to retry checking that a confirmed merge commit reached the base branch (0 to 300)
 # batch_branch_prefix = "merge-flow/batch"   # the batch PR's branch is <prefix>-<UTC yyyymmdd-HHMMSS>
 
 # [board]

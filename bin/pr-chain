@@ -4951,9 +4951,42 @@ def land(pr, head, reviewer, approve_only=False):
     commit = merged.group(1)
     remote_base = f"refs/remotes/origin/{CFG.branch}"
     git = ("git", "-C", str(CHECKOUT))
-    fetched = sh(*git, "fetch", "-q", "origin", f"+refs/heads/{CFG.branch}:{remote_base}")
-    if fetched.returncode or sh(*git, "merge-base", "--is-ancestor", commit, remote_base).returncode:
-        return f"LAND-FAILED: could not confirm merge commit {commit} on {CFG.branch}"
+    confirm_until = time.monotonic() + CFG.merge_confirm_wait_seconds
+    timeout_retry_available = CFG.merge_confirm_wait_seconds > 0
+    while True:
+        timed_out = False
+        fetch_command = f"git fetch origin +refs/heads/{CFG.branch}:{remote_base}"
+        try:
+            fetched = sh(*git, "fetch", "-q", "origin", f"+refs/heads/{CFG.branch}:{remote_base}")
+        except RuntimeError as error:
+            confirm_error = f"{fetch_command} failed: {error}"
+            timed_out = True
+        else:
+            if fetched.returncode:
+                output = "\n".join(part.strip() for part in (fetched.stderr, fetched.stdout) if part.strip())
+                confirm_error = f"{fetch_command} exited {fetched.returncode}" + (f": {output}" if output else "")
+            else:
+                command = f"git merge-base --is-ancestor {commit} {remote_base}"
+                try:
+                    ancestor = sh(*git, "merge-base", "--is-ancestor", commit, remote_base)
+                except RuntimeError as error:
+                    confirm_error = f"{command} failed: {error}"
+                    timed_out = True
+                else:
+                    if ancestor.returncode == 0:
+                        break
+                    output = "\n".join(part.strip() for part in (ancestor.stderr, ancestor.stdout) if part.strip())
+                    confirm_error = f"{command} exited {ancestor.returncode}" + (f": {output}" if output else "")
+        remaining = confirm_until - time.monotonic()
+        if remaining <= 0:
+            if timed_out and timeout_retry_available:
+                timeout_retry_available = False
+                continue
+            if pr_state(pr) == "MERGED":
+                return "MERGED"
+            detail = " ".join(scrub(github.scrub(confirm_error), limit=False).split())[:500]
+            return f"LAND-FAILED: could not confirm merge commit {commit} on {CFG.branch}: {detail}"
+        time.sleep(min(1.0, remaining))
     parent = sh(*git, "rev-parse", "--verify", f"{commit}^2")
     same = parent.returncode == 0 and parent.stdout.strip() == head
     ledger(pr=pr, stage="tree-check", same=same, reviewed=head, merge_commit=commit)
@@ -8348,7 +8381,7 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
     tries = (b.get("land_tries") or {}).get(commit, 0)
     if tries < BATCH_LAND_TRIES:  # at the limit only a close is left (an earlier one failed)
         r = land(num, commit, f"merge-flow batch of {reviewers}")
-        if r == "MERGED" and pr_state(num) == "MERGED":
+        if r in ("MERGED", "MERGED-TREE-MISMATCH"):
             batch_landed(b, rows)
             return b, False
         if r.startswith("LAND-FAILED") and chain_steps.LAND_DRIFT.search(r):
