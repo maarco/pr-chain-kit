@@ -1,7 +1,10 @@
 """Isolated Git checkpoints and the worker-supervisor liveness loop.
 
-Checkpoint objects are commits that contain two trees: the staged index and the
-visible working tree.  Creating one never writes the worker's index or branch.
+A checkpoint is a commit whose tree is only manifest.json, so a push of it starts no
+workflow. Its first parent holds the same manifest and has no parent. Its second parent
+holds the visible working tree, on top of a commit with the staged index, on top of the
+worker's HEAD. So each adds only its change to the history that a secret scan reads (#1052).
+Creating one never writes the worker's index or branch.
 The remote authority can publish the resulting commit and claim-state update in
 one fenced ref transaction.
 """
@@ -26,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Self
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 1: one commit on the worker's HEAD with the full folders staged/ and working/; still readable
 DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_TOTAL_BYTES = 64 * 1024 * 1024
 DEFAULT_EXCLUSIONS = (
@@ -551,6 +554,170 @@ def checkpoint_ref_for(resource: Any, generation: str, run_id: str) -> str:
     return authority_ref(resource, generation, run_id)
 
 
+def cleanup_stale_checkpoints(
+    authority: Any,
+    resource_state: Callable[[Any], Any],
+    *,
+    repository: str | None = None,
+    now_utc_ms: int | None = None,
+    log: Callable[[str], None] | None = None,
+) -> tuple[int, int | None]:
+    """Remove old, inactive checkpoint refs after confirming their resource and claim state."""
+    from shared_authority import CLAIM_REF_PREFIX, ResourceIdentity, ResourceKind
+
+    if not callable(resource_state):
+        raise TypeError("resource_state must be callable")
+    if repository is not None and not isinstance(repository, str):
+        raise TypeError("repository must be a repository slug")
+    if now_utc_ms is None:
+        now_utc_ms = time.time_ns() // 1_000_000
+    if type(now_utc_ms) is not int or now_utc_ms < 1:
+        raise ValueError("now_utc_ms must be a positive integer")
+    report = log if callable(log) else lambda _message: None
+    store = getattr(authority, "store", None)
+    if store is None or not callable(getattr(store, "list_checkpoint_refs", None)):
+        raise TypeError("authority store cannot list checkpoint refs")
+    try:
+        listed = store.list_checkpoint_refs()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable listing cannot authorize deletion
+        report(
+            f"shared checkpoint cleanup: removed=0 stayed=unknown "
+            f"(branch listing failed: {str(exc)[:120]})"
+        )
+        return 0, None
+    if not isinstance(listed, Mapping):
+        report("shared checkpoint cleanup: removed=0 stayed=unknown (invalid branch listing)")
+        return 0, None
+    if not listed:
+        report("shared checkpoint cleanup: removed=0 stayed=0")
+        return 0, 0
+
+    prefix = getattr(store, "staging_prefix", "refs/heads/pr-chain-staging/")
+    claim_cache: dict[tuple[str, int], tuple[Any, Any] | None] = {}
+    state_cache: dict[tuple[str, int], str | None] = {}
+    candidates: dict[str, str] = {}
+    candidate_claims: dict[str, Any] = {}
+    for ref, oid in sorted(listed.items()):
+        if (
+            not isinstance(ref, str)
+            or not ref.startswith(prefix)
+            or not isinstance(oid, str)
+            or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid)
+        ):
+            continue
+        parts = ref[len(prefix):].split("/")
+        if (
+            len(parts) != 3
+            or not _SAFE_RUN_ID.fullmatch(parts[1])
+            or not _SAFE_RUN_ID.fullmatch(parts[2])
+        ):
+            continue
+        match = re.fullmatch(r"(issue|pr)-([1-9][0-9]*)", parts[0])
+        if match is None:
+            continue
+        try:
+            kind = ResourceKind(match.group(1))
+            number = int(match.group(2))
+            resource = (
+                ResourceIdentity(repository, kind, number)
+                if repository is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            continue
+        key = (kind.value, number)
+        if key not in claim_cache:
+            try:
+                if resource is None:
+                    claim_ref = f"{CLAIM_REF_PREFIX}/{kind.value}-{number}"
+                    claim_oid = store.read_ref(claim_ref)
+                    record = store.read_record(claim_oid) if claim_oid else None
+                    resource = getattr(record, "resource", None)
+                    if (
+                        resource is None
+                        or resource.kind != kind
+                        or resource.number != number
+                    ):
+                        claim_cache[key] = None
+                    else:
+                        claim_cache[key] = (resource, authority.read(resource))
+                else:
+                    claim_cache[key] = (resource, authority.read(resource))
+            except Exception:  # noqa: BLE001 -- unreadable claims stay untouched
+                claim_cache[key] = None
+        claim = claim_cache[key]
+        if claim is None:
+            continue
+        resource, snapshot = claim
+        if snapshot is None:
+            continue
+        record = getattr(snapshot, "record", None)
+        if record is None or getattr(record, "resource", None) != resource:
+            continue
+        lifecycle = getattr(getattr(record, "lifecycle", None), "value", getattr(record, "lifecycle", None))
+        if lifecycle in {"claimed", "working", "transferring"}:
+            continue
+        if getattr(record, "pending_effect", None) is not None or getattr(record, "handoff_status", None) == "pending":
+            continue
+        timestamps = [
+            value
+            for value in (
+                getattr(record, "claim_id_utc_ms", None),
+                getattr(record, "heartbeat_at_utc_ms", None),
+                getattr(record, "wake_updated_at_utc_ms", None),
+            )
+            if type(value) is int and value > 0
+        ]
+        if not timestamps or now_utc_ms - max(timestamps) <= 24 * 60 * 60 * 1000:
+            continue
+        if key not in state_cache:
+            try:
+                state = resource_state(resource)
+            except Exception:  # noqa: BLE001 -- unreadable GitHub state is no evidence to delete
+                state = None
+            if isinstance(state, Mapping):
+                state = state.get("state")
+            state_cache[key] = state.upper() if isinstance(state, str) else None
+        state = state_cache[key]
+        if state in {"CLOSED", "MERGED"} or (
+            state == "OPEN"
+            and (
+                getattr(record, "checkpoint_ref", None) != ref
+                or getattr(record, "checkpoint_oid", None) != oid
+            )
+        ):
+            candidates[ref] = oid
+            candidate_claims[ref] = snapshot
+            if len(candidates) == 50:
+                break
+
+    claim_leases: dict[str, str] = {}
+    for ref in tuple(candidates):
+        try:
+            current = authority.read(candidate_claims[ref].record.resource)
+        except Exception:  # noqa: BLE001 -- a changed or unreadable claim stays untouched
+            del candidates[ref]
+            continue
+        if current is None or current.oid != candidate_claims[ref].oid:
+            del candidates[ref]
+        else:
+            claim_leases[current.record.resource.ref] = current.oid
+
+    removed = 0
+    failure = None
+    if candidates:
+        try:
+            deletion_plan = {**candidates, **claim_leases}
+            deleted, failure = store.delete_checkpoint_refs(deletion_plan)
+            removed = len(set(deleted) & candidates.keys())
+        except Exception as exc:  # noqa: BLE001 -- a failed push leaves the pass safe to retry
+            failure = str(exc)[:160]
+    stayed = len(listed) - removed
+    suffix = f"; delete push failed: {failure}" if failure else ""
+    report(f"shared checkpoint cleanup: removed={removed} stayed={stayed}{suffix}")
+    return removed, stayed
+
+
 def fetch_checkpoint(
     repo: str | Path,
     checkpoint_ref: str,
@@ -964,44 +1131,20 @@ def capture_checkpoint(
         if proc.returncode:
             raise CheckpointError("could not write checkpoint manifest blob")
         manifest_blob = proc.stdout.decode("ascii").strip()
-        wrapper_tree_spec = (
-            f"040000 tree {working_tree_oid}\tworking\n"
-            f"040000 tree {staged_tree_oid}\tstaged\n"
-            f"100644 blob {manifest_blob}\tmanifest.json\n"
-        ).encode()
         tree_proc = subprocess.run(
             ["git", "-C", str(root), "mktree"],
             check=False,
-            input=wrapper_tree_spec,
+            input=f"100644 blob {manifest_blob}\tmanifest.json\n".encode(),
             capture_output=True,
         )
         if tree_proc.returncode:
             raise CheckpointError("could not assemble checkpoint artifact tree")
-        artifact_tree = tree_proc.stdout.decode("ascii").strip()
-        commit_env = os.environ.copy()
-        commit_env.update(
-            {
-                "GIT_AUTHOR_NAME": "pr-chain checkpoint",
-                "GIT_AUTHOR_EMAIL": "checkpoint@invalid",
-                "GIT_COMMITTER_NAME": "pr-chain checkpoint",
-                "GIT_COMMITTER_EMAIL": "checkpoint@invalid",
-            }
-        )
-        commit_env.pop("GIT_AUTHOR_DATE", None)
-        commit_env.pop("GIT_COMMITTER_DATE", None)
-        commit_proc = subprocess.run(
-            ["git", "-C", str(root), "commit-tree", artifact_tree, "-p", base_oid],
-            check=False,
-            input=f"pr-chain checkpoint {operation_id}\n".encode(),
-            capture_output=True,
-            env=commit_env,
-        )
-        if commit_proc.returncode:
-            detail = commit_proc.stderr.decode("utf-8", errors="replace").strip()
-            raise CheckpointError(
-                f"could not write checkpoint artifact commit: {detail}"
-            )
-        commit_oid = commit_proc.stdout.decode("ascii").strip()
+        notes_tree = tree_proc.stdout.decode("ascii").strip()
+        message = f"pr-chain checkpoint {operation_id}\n"
+        staged_commit = _artifact_commit(root, staged_tree_oid, (base_oid,), message)
+        working_commit = _artifact_commit(root, working_tree_oid, (staged_commit,), message)
+        notes_commit = _artifact_commit(root, notes_tree, (), message)
+        commit_oid = _artifact_commit(root, notes_tree, (notes_commit, working_commit), message)
 
     try:
         current = hashlib.sha256(live_index.read_bytes()).digest()
@@ -1031,6 +1174,62 @@ def capture_checkpoint(
     )
 
 
+def _artifact_commit(root: Path, tree: str, parents: Iterable[str], message: str) -> str:
+    env = os.environ.copy()
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": "pr-chain checkpoint",
+            "GIT_AUTHOR_EMAIL": "checkpoint@invalid",
+            "GIT_COMMITTER_NAME": "pr-chain checkpoint",
+            "GIT_COMMITTER_EMAIL": "checkpoint@invalid",
+        }
+    )
+    env.pop("GIT_AUTHOR_DATE", None)
+    env.pop("GIT_COMMITTER_DATE", None)
+    proc = subprocess.run(
+        ["git", "-C", str(root), "commit-tree", tree, *(arg for oid in parents for arg in ("-p", oid))],
+        check=False,
+        input=message.encode(),
+        capture_output=True,
+        env=env,
+    )
+    if proc.returncode:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise CheckpointError(f"could not write checkpoint artifact commit: {detail}")
+    return proc.stdout.decode("ascii").strip()
+
+
+def _artifact_parts(repo: Path, checkpoint_oid: str) -> tuple[int, str, str, str, str]:
+    """(schema version, base commit, staged tree, working tree, manifest blob) by the shape of the saved commit."""
+
+    def parents(oid: str) -> list[str]:
+        fields = _text(_git(repo, "rev-list", "--parents", "-n", "1", oid), "checkpoint commit").split()
+        if not fields or fields[0] != oid:
+            raise CheckpointIntegrityError("checkpoint is not an artifact commit")
+        return fields[1:]
+
+    def tree(oid: str) -> str:
+        return _text(_git(repo, "rev-parse", f"{oid}^{{tree}}"), "checkpoint artifact tree")
+
+    above = parents(checkpoint_oid)
+    entries = _tree_root_entries(repo, tree(checkpoint_oid))
+    names = {"manifest.json"} if len(above) == 2 else {"working", "staged", "manifest.json"}
+    if len(above) not in (1, 2) or set(entries) != names:
+        raise CheckpointIntegrityError("checkpoint artifact has an unexpected shape")
+    if any(entry[:2] != (("100644", "blob") if name == "manifest.json" else ("040000", "tree"))
+           for name, entry in entries.items()):
+        raise CheckpointIntegrityError("checkpoint artifact entries have unexpected modes")
+    manifest = entries["manifest.json"][2]
+    if len(above) == 1:
+        return 1, above[0], entries["staged"][2], entries["working"][2], manifest
+    notes, working = above
+    staged = parents(working)
+    base = parents(staged[0]) if len(staged) == 1 else []
+    if len(base) != 1 or parents(notes) or tree(notes) != tree(checkpoint_oid):
+        raise CheckpointIntegrityError("checkpoint artifact has an unexpected history")
+    return 2, base[0], tree(staged[0]), tree(working), manifest
+
+
 def _load_artifact(
     repo: Path,
     checkpoint_oid: str,
@@ -1044,37 +1243,10 @@ def _load_artifact(
     max_file_bytes: int,
     max_total_bytes: int,
 ) -> tuple[dict[str, Any], str, str, str]:
-    commit_fields = _text(
-        _git(repo, "rev-list", "--parents", "-n", "1", checkpoint_oid),
-        "checkpoint commit",
-    ).split()
-    if len(commit_fields) != 2 or commit_fields[0] != checkpoint_oid:
-        raise CheckpointIntegrityError(
-            "checkpoint must be a single-parent artifact commit"
-        )
-    commit_base = commit_fields[1]
-    root_tree = _text(
-        _git(repo, "rev-parse", f"{checkpoint_oid}^{{tree}}"),
-        "checkpoint artifact tree",
-    )
-    entries = _tree_root_entries(repo, root_tree)
-    required = {"working", "staged", "manifest.json"}
-    if set(entries) != required:
-        raise CheckpointIntegrityError("checkpoint artifact has an unexpected shape")
-    working = entries["working"]
-    staged = entries["staged"]
-    manifest_entry = entries["manifest.json"]
-    if (
-        working[:2] != ("040000", "tree")
-        or staged[:2] != ("040000", "tree")
-        or manifest_entry[:2] != ("100644", "blob")
-    ):
-        raise CheckpointIntegrityError(
-            "checkpoint artifact entries have unexpected modes"
-        )
+    version, commit_base, staged, working, manifest_blob = _artifact_parts(repo, checkpoint_oid)
     try:
         manifest = json.loads(
-            _git(repo, "cat-file", "blob", manifest_entry[2]).decode("utf-8")
+            _git(repo, "cat-file", "blob", manifest_blob).decode("utf-8")
         )
     except (ValueError, UnicodeDecodeError) as exc:
         raise CheckpointIntegrityError("checkpoint manifest is invalid JSON") from exc
@@ -1104,10 +1276,10 @@ def _load_artifact(
     if given_digest != actual_digest:
         raise CheckpointIntegrityError("checkpoint manifest digest does not match")
     if (
-        manifest["schema_version"] != SCHEMA_VERSION
+        manifest["schema_version"] != version
         or manifest["base_oid"] != commit_base
-        or manifest["working_tree_oid"] != working[2]
-        or manifest["staged_tree_oid"] != staged[2]
+        or manifest["working_tree_oid"] != working
+        or manifest["staged_tree_oid"] != staged
     ):
         raise CheckpointIntegrityError(
             "checkpoint manifest does not match artifact commit"
@@ -1136,7 +1308,6 @@ def _load_artifact(
         )
     if (
         type(manifest["schema_version"]) is not int
-        or manifest["schema_version"] != SCHEMA_VERSION
         or not isinstance(manifest["generation"], str)
         or not manifest["generation"]
         or not isinstance(manifest["run_id"], str)
@@ -1160,7 +1331,7 @@ def _load_artifact(
     file_count, total_bytes, symlink_count = _tree_inventory(
         repo,
         commit_base,
-        (staged[2], working[2]),
+        (staged, working),
         exclusions=exclusions,
         max_file_bytes=max_file_bytes,
         max_total_bytes=max_total_bytes,
@@ -1173,7 +1344,7 @@ def _load_artifact(
         raise CheckpointIntegrityError(
             "checkpoint file inventory does not match its manifest or policy"
         )
-    return manifest, commit_base, staged[2], working[2]
+    return manifest, commit_base, staged, working
 
 
 def validate_checkpoint(
@@ -1463,6 +1634,15 @@ def read_checkpoint_manifest_for_resource(
         store = authority.store
         repo = Path(store.repo_path)
         remote = str(getattr(store, "remote", "origin"))
+        read_checkpoint_oid = getattr(store, "read_checkpoint_ref_oid", None)
+        if callable(read_checkpoint_oid):
+            remote_oid = read_checkpoint_oid(ref)
+            if remote_oid is None:
+                return None
+            if remote_oid != oid:
+                raise CheckpointIntegrityError(
+                    "checkpoint ref no longer points to the confirmed claim object"
+                )
         fetch_checkpoint(repo, ref, oid, resource=resource, remote=remote)
         manifest, _base_oid, _staged, _working = _load_artifact(
             _repo_root(repo),

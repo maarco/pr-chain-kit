@@ -321,6 +321,14 @@ scenario("redesign tried twice already: STUCK, no more agent runs", "STUCK",
 scenario("the redesign agent is blocked: STUCK", "STUCK",
          pre_state=dict(status="RESTING", head="h0", reviewed_head="h0", last_verdict="FAIL", rest_total=6), pre_files=old,
          reviews=[], fixes=["fixer said BLOCKED the class needs a product decision"])
+# #1034: a pause leaves an unreviewed fix behind, so the count of failed reviews decides right after the next one fails
+for failed, brief in ((8, "redesign.md"), (7, None)):
+    pc.LEDGER.write_text((json.dumps({"pr": 1, "stage": "verdict", "kind": "review", "verdict": "FAIL"}) + "\n") * failed)
+    scenario(f"paused with an unreviewed fix, then failed review {failed} in a row: {brief or 'the fixer'}, review, audit, merge", "MERGED",
+             pre_state={"status": "RESTING", "head": "h0", "reviewed_head": "h9", "last_verdict": "FAIL", "rest_total": 2}, pre_files=old,
+             reviews=[("review", "FAIL"), R, G], fixes=["OK"])
+    check(f"{failed} failed reviews in a row: the brief of the first fix", [kw.get("prompt") for kw in FIXKW], [brief])
+pc.LEDGER.unlink()
 # STUCK means this head is unfixable as designed, not that the PR is cursed: a real new push lifts it
 scenario("STUCK at an old head: a real new push lifts it, then review, gate, merge", "MERGED",
          pre_state=dict(status="STUCK", head="h9", stuck_head="h9", rest_total=6, redesigns=2), pre_files=old)
@@ -1129,7 +1137,7 @@ pushes18 = []
 pc18 = types.SimpleNamespace(finding_key=g18.finding_key,
                               push_ready_review_fix=lambda *args: (pushes18.append(args), ("h2", "pushed"))[1])
 ctx18 = types.SimpleNamespace(pc=pc18, pr=18, a=types.SimpleNamespace(fix_model="model"),
-                              counts={"rounds": 2}, vp=tmp / "verdict18.md",
+                              counts={"rounds": 2}, vp=tmp / "verdict18.md", src="review replaced by red CI",
                               prev_key=g18.finding_key("PASS\nhead head\n"), head="head", fixed_in=fixdir18, why="")
 check("same_findings: a completed review-fix is validated and ends the repeated-finding lap",
       (steps18.same_findings(ctx18, {}), pushes18, ctx18.why.startswith("the same findings came back")),

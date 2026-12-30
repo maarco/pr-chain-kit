@@ -618,8 +618,13 @@ def updates_check_interval_seconds() -> int:
 
 
 def prompt_file(name: str) -> Path:
-    """The prompt the chain uses: the user's edited copy when there is one, else the kit's."""
+    """The prompt the chain uses: the user's edited copy when there is one, else the installed kit's (#1041)."""
     return SHARED_PROMPTS[name]
+
+
+def prompt_copy(name: str) -> Path:
+    """Where an edit of this prompt is saved: the copy beside the configuration, never the kit's own file."""
+    return shared_config.relative_file(CFG_PATH.parent, SHARED_CONFIG["prompts"]["templates"][name.removesuffix(".md")])
 
 
 def prompt_names() -> list:

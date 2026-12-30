@@ -272,6 +272,7 @@ def _safe_saved_state(ctx):
         return {}
     keep = (
         "status",
+        "limit_model",
         "head",
         "gate_head",
         "reviewer",
@@ -323,6 +324,42 @@ def _checkpoint_workflow_state(ctx):
         "head": getattr(ctx, "head", None) or getattr(ctx, "first_head", None),
         "saved_state": saved_state,
     }
+    if getattr(ctx, "end_status", None) == "MODEL-LIMIT":
+        state["end_status"] = "MODEL-LIMIT"
+    if owner is not None and owner.kind == "pr":
+        stage_context = {}
+        path_fields = {"vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp"}
+        pr_dir = Path(ctx.pc.WORK) / "prs" / str(owner.number)
+        for name in (
+            "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered", "need_ui", "ui",
+            "approved", "from_gate",
+            "audited", "uv", "uhead", "ui_tag", "prev_key", "red_bad", "carry_old", "reviewer", "shot_head",
+            "how", "vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp",
+        ):
+            value = getattr(ctx, name, None)
+            if name in path_fields:
+                if value is None:
+                    stage_context[name] = None
+                    continue
+                if not isinstance(value, (str, Path)):
+                    continue
+                path = Path(value)
+                if not path.is_absolute():
+                    path = pr_dir / path
+                try:
+                    relative = path.resolve().relative_to(pr_dir.resolve())
+                except ValueError:
+                    continue
+                stage_context[name] = {"path": relative.as_posix()}
+            elif value is None or type(value) in (str, bool, int, float):
+                stage_context[name] = value
+            elif isinstance(value, (dict, list)):
+                try:
+                    json.dumps(value, allow_nan=False)
+                except (TypeError, ValueError):
+                    continue
+                stage_context[name] = value
+        state["stage_context"] = stage_context
     gate_keys = (
         "gate_head",
         "gate_at",
@@ -1260,11 +1297,27 @@ def _can_restore_claim(ctx, snapshot):
             if callable(writer):
                 writer(snapshot.record.resource.number, why=ctx.why)
         return False
-    except shared_checkpoint.CheckpointError as exc:
+    except (shared_checkpoint.CheckpointError, RefStoreError) as exc:
         ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
         ctx.pc.log(ctx.why)
         return False
-    if remote is None or remote.claim_snapshot.oid != snapshot.oid:
+    if remote is None:
+        if (
+            snapshot.record.resource.kind.value == "pr"
+            and all(
+                _record_value(snapshot, field)
+                for field in ("checkpoint_ref", "checkpoint_oid", "checkpoint_operation_id")
+            )
+        ):
+            try:
+                info = ctx.pc.pr_info(snapshot.record.resource.number, fresh=True)
+            except Exception as exc:  # noqa: BLE001 -- an unreadable PR cannot confirm a fresh run
+                return _passed_over(
+                    ctx, snapshot.record.resource.number, "pull request state", exc
+                )
+            return isinstance(info, dict) and info.get("state") == "OPEN"
+        return False
+    if remote.claim_snapshot.oid != snapshot.oid:
         return False
     _clear_checkpoint_mismatch_reason(ctx, snapshot.record.resource)
     if isinstance(getattr(ctx, "why", None), str) and "checkpoint configuration version does not match" in ctx.why:
@@ -1748,7 +1801,10 @@ def _pr_is_candidate(ctx, pr):
 
 def remote_resume_candidates(ctx):
     """Find parked PRs whose latest workflow state exists only in remote checkpoints."""
-    from shared_checkpoint import CheckpointConfigurationMismatch
+    from shared_checkpoint import (
+        CheckpointConfigurationMismatch,
+        cleanup_stale_checkpoints,
+    )
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
     if not statuses:
@@ -1763,6 +1819,29 @@ def remote_resume_candidates(ctx):
     if getattr(getattr(ctx.pc, "CFG", None), "land_mode", None) == "batch":
         statuses.discard("BATCH-READY")
     authority = _authority(ctx)
+    if not getattr(ctx.pc, "DRY", False) and callable(
+        getattr(getattr(authority, "store", None), "list_checkpoint_refs", None)
+    ):
+        def resource_state(resource):
+            client = ctx.pc.gh_client()
+            if resource.kind.value == "pr":
+                return client.pr(resource.number, max_age=0).get("state")
+            if resource.kind.value == "issue":
+                return client.issue(resource.number, max_age=0).get("state")
+            return None
+
+        try:
+            cleanup_stale_checkpoints(
+                authority,
+                resource_state,
+                repository=ctx.pc.REPO,
+                log=ctx.pc.log,
+            )
+        except Exception as exc:  # noqa: BLE001 -- cleanup must not block checkpoint recovery
+            ctx.pc.log(
+                "shared checkpoint cleanup: removed=0 stayed=unknown "
+                f"(pass failed: {str(exc)[:120]})"
+            )
     results = []
     for pr in _open_prs(ctx):
         number = pr.get("number")
@@ -2164,7 +2243,25 @@ def _rank_open_prs(ctx, prs, issues, order):
             priorities.get(n, len(order))
             for n in _linked_issue_numbers(ctx, pr, require_repository=True)
         ])
-    prs.sort(key=lambda row: (row["prio"], row.get("mergeStateStatus") == "DIRTY", row["number"]))
+    # Equal priorities take turns: never served first, then the longest wait. By number, failed reviews kept coming back first (#1036).
+    served = getattr(ctx.pc, "last_agent_runs", dict)()
+    fallback_groups = {
+        (row["prio"], row.get("mergeStateStatus") == "DIRTY")
+        for row in prs
+        if row["number"] in served and served[row["number"]][0] is None
+    }
+
+    def sort_key(row):
+        group = (row["prio"], row.get("mergeStateStatus") == "DIRTY")
+        number = row["number"]
+        run = served.get(number)
+        if run is None:
+            return (*group, 0, 0, number)
+        if group in fallback_groups:
+            return (*group, 1, run[1], number)
+        return (*group, 1, run[0], number)
+
+    prs.sort(key=sort_key)
 
 
 def preview_prs(pc):
@@ -2397,6 +2494,22 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
         ):
             return True
         return _park_released(ctx, selected["number"], snapshot)
+    if parked == "MODEL-LIMIT":  # the account, not the PR: free when the pause ends, on a new head or a start by number (#810)
+        paused_until = getattr(ctx.pc, "model_limit_until", None)
+        if selected.get("requested") is True or not callable(paused_until):
+            return True
+        limit_model = state.get("limit_model")
+        if not isinstance(limit_model, str) or not limit_model:
+            reason = str(_record_value(snapshot, "park_reason") or "")
+            match = re.search(r"model command (.+?) is out of usage", reason)
+            limit_model = match.group(1) if match else ""
+        if not paused_until(limit_model):
+            return True
+        try:
+            current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
+        except Exception:  # noqa: BLE001 -- GitHub does not answer yet
+            return False
+        return bool(state.get("head") and current_head) and current_head != state.get("head")
     if not limited and parked not in getattr(ctx.pc, "RETRYABLE", ()):
         return None
     if state.get("status") in _HELD:
@@ -2594,6 +2707,28 @@ def _wake_satisfied(ctx, selected, snapshot):
             _passed_over(ctx, snapshot.record.resource.number, "saved work", exc)
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
+    if (
+        remote is None
+        and snapshot.record.resource.kind.value == "pr"
+        and isinstance(selected, dict)
+        and isinstance(selected.get("pr"), dict)
+        and selected["pr"].get("state") == "OPEN"
+        and all(
+            _record_value(snapshot, field)
+            for field in ("checkpoint_ref", "checkpoint_oid", "checkpoint_operation_id")
+        )
+    ):
+        read_checkpoint_oid = getattr(
+            _authority(ctx).store, "read_checkpoint_ref_oid", None
+        )
+        if callable(read_checkpoint_oid):
+            try:
+                if read_checkpoint_oid(snapshot.record.checkpoint_ref) is None:
+                    return True, True
+            except Exception as exc:  # noqa: BLE001 -- an unreadable ref cannot wake a fresh run
+                return True, _passed_over(
+                    ctx, snapshot.record.resource.number, "checkpoint branch", exc
+                )
     if state is None:
         state = _local_save(ctx, selected["number"])
         if state is None:
@@ -2756,7 +2891,7 @@ def _wake_satisfied(ctx, selected, snapshot):
 
 
 def _resting_claim_wake_satisfied(ctx, selected, snapshot):
-    wakes = ("RESTING", "POLICY-HOLD", "STUCK", *getattr(ctx.pc, "RETRYABLE", ()))
+    wakes = ("RESTING", "POLICY-HOLD", "STUCK", "MODEL-LIMIT", *getattr(ctx.pc, "RETRYABLE", ()))
     if ctx.external_entry in ("auto", "pick"):
         wakes = (*wakes, "AWAIT-HUMAN")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
@@ -3616,16 +3751,16 @@ def shared_pr_reconcile(ctx, args):
     return shared_reconcile(ctx, args)
 
 
-def _saved_issue_reason(ctx, number, status):
-    """Why `build_issue` stopped, as it saved it. finish() writes ctx.why over that reason, and a retry reads it."""
+def _saved_issue_state(ctx, number, status):
+    """The matching issue state saved by `build_issue`; finish() stores its reason and retry time there."""
     work = getattr(ctx.pc, "WORK", None)
     if work is None:
-        return ""
+        return {}
     try:
         state = json.loads((Path(work) / "issues" / str(number) / "STATE.json").read_text())
     except (OSError, ValueError):
-        return ""
-    return str(state.get("why") or "") if state.get("status") == status else ""
+        return {}
+    return state if isinstance(state, dict) and state.get("status") == status else {}
 
 
 def shared_build(ctx, args):
@@ -3651,8 +3786,15 @@ def shared_build(ctx, args):
         ctx.why = "issue resolved during pre-build review"
         return "closed"
     if result == "BUILD-ERROR":
-        ctx.shared.build_error_retry_at = int(time.time()) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
-        ctx.why = (_saved_issue_reason(ctx, owner.number, result)
+        saved = _saved_issue_state(ctx, owner.number, result)
+        now = time.time()
+        saved_retry_at = saved.get("retry_at")
+        ctx.shared.build_error_retry_at = (
+            int(saved_retry_at + 0.999)
+            if type(saved_retry_at) in (int, float) and math.isfinite(saved_retry_at) and saved_retry_at > 0
+            else int(now) + ctx.pc.BUILD_ERROR_COOLDOWN + 1
+        )
+        ctx.why = (str(saved.get("why") or "")
                    or "issue review or builder could not start; retry after the cooldown")
         return "build_error"
     if isinstance(result, dict) and type(result.get("wait_pr")) is int:
@@ -3680,7 +3822,8 @@ def shared_build(ctx, args):
         }
         ctx.shared.pr_number = number
         return "pr_opened"
-    ctx.why = _saved_issue_reason(ctx, owner.number, result) or str(result or "issue builder did not open a PR")
+    saved = _saved_issue_state(ctx, owner.number, result)
+    ctx.why = str(saved.get("why") or "") or str(result or "issue builder did not open a PR")
     return "failed"
 
 
@@ -4055,6 +4198,9 @@ def shared_scout(ctx, args):
         ctx.shared.scout_result = ctx.pc.scout(scout_args)
         return "finished"
     except Exception as exc:  # noqa: BLE001 -- GitHub scout transport failures map to this explicit error outcome
+        model_limit = getattr(ctx.pc, "ModelLimit", None)
+        if isinstance(model_limit, type) and isinstance(exc, model_limit):
+            raise
         ctx.why = f"shared scout failed safely: {str(exc)[:160]}"
         return "error"
 
@@ -4160,9 +4306,74 @@ def shared_resume_dispatch(ctx, args):
         state.pop("screenshot_evidence_sha256", None)
         state.pop("screenshot_verdict", None)
         state.pop("screenshot_head", None)
-    ctx.prev = state
-    ctx.shared.resume_status = state.get("status")
     status = state.get("status")
+    if status != "MODEL-LIMIT" and restored.get("end_status") == "MODEL-LIMIT":
+        state = {**state, "status": "MODEL-LIMIT"}
+        status = "MODEL-LIMIT"
+    if status != "MODEL-LIMIT" and _record_value(
+        getattr(ctx.shared.owner, "snapshot", None), "wake_condition"
+    ) == "status:MODEL-LIMIT":
+        state = {**state, "status": "MODEL-LIMIT"}
+        status = "MODEL-LIMIT"
+    ctx.prev = state
+    ctx.shared.resume_status = status
+    if status == "MODEL-LIMIT":
+        stage = restored.get("node") or getattr(ctx.shared, "restored_stage", None)
+        stage_context = restored.get("stage_context")
+        resumable = {
+            "redesign", "carry_cover", "review", "audit", "ui_review", "ui_fix", "ui_audit", "fix",
+            "land_audit", "land_cover", "land_fix", "ui_final", "shared_screenshot_approval",
+        }
+        saved_head = restored.get("head") or state.get("head")
+        if stage in resumable and saved_head == current_head and isinstance(stage_context, dict):
+            ctx.info = info
+            ctx.first_head = current_head
+            ctx.head = saved_head
+            ctx.st0 = dict(state)
+            ctx.rested = state.get("rest_total") or 0
+            ui_re = getattr(ctx.pc, "UI_RE", None)
+            ctx.ui = bool(ui_re and any(
+                ui_re.search(file["path"])
+                for file in (info.get("files") or [])
+                if isinstance(file, dict) and isinstance(file.get("path"), str)
+            ))
+            classify = getattr(ctx.pc, "classify_dependency_pr", None)
+            ctx.dep = classify(info) if callable(classify) else None
+            ctx.need_ui = ctx.ui and not getattr(getattr(ctx, "a", None), "vision_ok", False)
+            path_fields = {"vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp"}
+            allowed_fields = {
+                "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered", "need_ui", "ui",
+                "approved", "from_gate",
+                "audited", "uv", "uhead", "ui_tag", "prev_key", "red_bad", "carry_old", "reviewer", "shot_head",
+                "how", *path_fields,
+            }
+            pr_dir = Path(os.path.abspath(Path(ctx.pc.WORK) / "prs" / str(ctx.pr)))
+            resolved_pr_dir = pr_dir.resolve()
+            for name, value in stage_context.items():
+                if name not in allowed_fields:
+                    continue
+                if name in path_fields:
+                    if value is None:
+                        setattr(ctx, name, None)
+                        continue
+                    if not isinstance(value, dict) or set(value) != {"path"} or not isinstance(value["path"], str):
+                        return "new_pr"
+                    path_value = Path(value["path"])
+                    if path_value.is_absolute():
+                        return "new_pr"
+                    path = pr_dir / path_value
+                    resolved_path = path.resolve()
+                    try:
+                        resolved_path.relative_to(resolved_pr_dir)
+                    except ValueError:
+                        return "new_pr"
+                    if not resolved_path.exists():
+                        return "new_pr"
+                    setattr(ctx, name, path)
+                    continue
+                if value is None or type(value) in (str, bool, int, float, list, dict):
+                    setattr(ctx, name, value)
+            return f"model_limit_resume_{stage}"
     if status == "RECOVERY-RETRY":
         ctx.counts.clear()
     if status in restart_statuses:
@@ -4336,6 +4547,8 @@ def _resting_state_fields(ctx):
 
 def finish(ctx, status, end):
     """Persist shared lifecycle only while the final generation is still current."""
+    if status == "MODEL-LIMIT":
+        ctx.end_status = status
     owner = ctx.shared.owner
     if ctx.why:
         ctx.pc.log(f"{status}: {ctx.why}")
@@ -4402,13 +4615,21 @@ def finish(ctx, status, end):
         # Existing local state and ledger remain useful on this host. The shared claim itself is the durable lifecycle
         # record; a publisher projection is a separate operation and must not be guessed on ambiguous responses.
         if owner.kind == "pr":
-            ctx.pc.set_state(
-                owner.number,
-                status=status,
-                why=why,
-                shared_generation=owner.generation,
-                **state_fields,
-            )
+            try:
+                ctx.pc.set_state(
+                    owner.number,
+                    status=status,
+                    why=why,
+                    shared_generation=owner.generation,
+                    **state_fields,
+                )
+            except Exception as exc:  # a saved global model pause still ends this run safely
+                if status != "MODEL-LIMIT":
+                    raise
+                ctx.pc.log(
+                    f"#{owner.number} could not save its local MODEL-LIMIT status ({type(exc).__name__}); "
+                    "keeping the shared run parked"
+                )
         elif owner.kind == "issue":
             ctx.pc.issue_set(
                 owner.number, status=status, why=why, shared_generation=owner.generation
@@ -4464,7 +4685,7 @@ def finish(ctx, status, end):
                     place_transition_reason = "the run ended but its saved progress could not be confirmed"
                 _deactivate(ctx)
                 _note_place(ctx, owner, place_transition_event, place_transition_reason)
-                return "RECOVERY-RETRY"
+                return status if status == "MODEL-LIMIT" else "RECOVERY-RETRY"
             # Stop heartbeats/checkpoints before establishing the final
             # provider-update watermark. A checkpoint projection can itself
             # comment on the PR and advance updatedAt.
@@ -4608,7 +4829,7 @@ def finish(ctx, status, end):
             ctx.pc.log(
                 f"#{owner.number} could not start a stale ownership observation: {str(observation_exc)[:160]}"
             )
-        return "RECOVERY-RETRY"
+        return status if status == "MODEL-LIMIT" else "RECOVERY-RETRY"
 
 
 def _note_place(ctx, owner, event, reason):

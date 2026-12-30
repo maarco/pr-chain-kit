@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_steps
-from shared_authority import ClaimLifecycle, ClaimRecord, ResourceIdentity, ResourceKind
+from shared_authority import ClaimLifecycle, ClaimRecord, RefStoreError, ResourceIdentity, ResourceKind
 
 REPO = "sample/example"
 PR = 41
@@ -73,6 +73,32 @@ class SharedWakeResumeTest(unittest.TestCase):
             external_entry="resume",
             external_context={},
         )
+
+    def test_unreadable_checkpoint_ref_keeps_released_claim_unavailable(self):
+        resource = ResourceIdentity(REPO, ResourceKind.PR, PR)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                checkpoint_ref="refs/heads/pr-chain-staging/pr-41/generation/run",
+                checkpoint_oid="a" * 40,
+                checkpoint_operation_id="operation",
+            ),
+            oid="claim",
+        )
+        authority = SimpleNamespace(
+            store=SimpleNamespace(
+                repo_path=self.root,
+                read_checkpoint_ref_oid=Mock(side_effect=RefStoreError("remote unavailable"))
+            ),
+            read=Mock(return_value=snapshot),
+        )
+        self.ctx.shared.authority = authority
+        self.ctx.shared.workflow = {}
+        self.pc.log = Mock()
+
+        self.assertFalse(shared_steps._can_restore_claim(self.ctx, snapshot))
+        self.assertIn("remote unavailable", self.ctx.why)
+        self.pc.log.assert_called_once()
 
     def test_missing_capability_park_saves_its_configuration_version(self):
         owner = SimpleNamespace(

@@ -362,7 +362,7 @@ class SharedContainerWorkerTest(unittest.TestCase):
             )
             saved = run(
                 "git", "-C", sandbox.workspace_root, "show",
-                f"{snapshot.commit_oid}:working/tracked.txt", check=True,
+                f"{snapshot.commit_oid}^2:tracked.txt", check=True,
             ).stdout
             self.assertEqual(saved, "container edit\n")
             (sandbox.workspace_root / "continue").write_text("go", encoding="utf-8")

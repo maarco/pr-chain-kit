@@ -20,7 +20,10 @@ never the agents — pushes, posts and merges.
    branch not moved) and pushes with an ordinary push.
 5. A NEW reviewer reviews the new head. Loop to 3, cap `max_rounds` (4). The same finding text and
    severity recurring across rounds rests the chain; line-number and temporary-path changes do not
-   disguise a repeat, and separate findings in one file remain distinct.
+   disguise a repeat, and separate findings in one file remain distinct. After two rests, the review
+   sees earlier findings as one class, while the current issue text decides what is in scope. A
+   conflicting earlier finding is marked void with its issue line; the fixer gets that rule too and
+   can dispute the finding instead of changing code.
 6. PASS: a stronger AUDIT runs (cap `max_audits`, 2) — reads the verdicts and fix reports, checks each
    finding is fixed and each fix was red-first, then does its own review. Audit FAIL goes to a fixer.
 7. UI PRs (diff matches `[ui] paths_regex`): a scratch app stack, a vision review with real screenshots,

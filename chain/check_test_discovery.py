@@ -5,6 +5,7 @@ from pathlib import Path
 
 # These modules are intentionally run through pytest in .github/workflows/ci.yml.
 PYTEST_MODULES = {
+    "test_batch_active_check_timeout.py",
     "test_issue_133_agent_run_cap.py",
     "test_issue_151_unverifiable_complete_outcome.py",
     "test_issue_353_limit_status.py",
