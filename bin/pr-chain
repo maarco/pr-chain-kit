@@ -4393,6 +4393,10 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
                         for pattern in check["match"])]
         if not files:
             continue
+        if "{files}" in check["cmd"]:
+            files = [path for path in files if (wt / path).exists()]
+            if not files:
+                continue
         result, output = run_fix_check(check, files, wt)
         if result in ("passed", "timeout", "unavailable"):
             ledger(pr=pr, stage="fix-check", round=rnd, check=name, result=result, detail=output[-1200:])
