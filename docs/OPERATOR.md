@@ -488,7 +488,7 @@ is missing from this page or the README.
 | | `import_guard` | `""` | a module the fold imports to prove tests load it from the worktree, not the main checkout |
 | | `src_globs` | `["packages/*/src", "src"]` | PYTHONPATH roots, globbed inside a worktree, for the fold's checks |
 | | `rules_doc` | `"CONTRIBUTING.md"` | the repo rules every agent skims |
-| | `run_prefix` | `[]` | prefix for the merge-time lint and test commands, `{wt}` = the worktree; empty = python |
+| | `run_prefix` | `[]` | prefix for configured merge and fixer check commands, `{wt}` = the worktree; empty = python |
 | `[accounts]` | `authors` | `[]` | the chain only ever works on PRs these accounts opened |
 | | `trusted` | `[]` | the only accounts that can approve or give feedback at the human gate |
 | | `merger` | `""` | the gh account that merges and writes labels; env `KIT_MERGER` wins |
@@ -537,6 +537,7 @@ is missing from this page or the README.
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
 | `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` runs only changed `test_*.py` scripts; none = ruff + pytest |
+| `[[fix_checks]]` | `name`, `match`, `cmd`, `cwd`, `timeout` | `[]` | checks run after Ruff and before fixer pushes; `cwd` is a worktree subfolder, `{files}` paths are relative to it; a new failure gets one fixer retry; pre-existing red checks, missing commands and timeouts do not block a push and are recorded in the ledger |
 | `[runner]` | `type` | `"local"` | stage execution location: `local` (Linux with `bwrap`), `host` (this computer's own commands, Linux or macOS) or `container` |
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |

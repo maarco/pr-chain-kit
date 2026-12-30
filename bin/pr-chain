@@ -52,6 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 import errno
+import fnmatch
 import fcntl
 import hashlib
 import ipaddress
@@ -4337,6 +4338,92 @@ def self_changed(wt, head):
             or bool(status.stdout.strip()))
 
 
+def fix_check_command(check, files, wt):
+    """Build one repo-configured fixer check command for the matched paths."""
+    command = []
+    check_cwd = Path(check.get("cwd") or ".")
+    for arg in check["cmd"]:
+        if arg == "{files}":
+            for path in files:
+                try:
+                    command.append(Path(path).relative_to(check_cwd).as_posix())
+                except ValueError:
+                    command.append(path)
+        else:
+            command.append(str(arg).replace("{wt}", str(wt)))
+    if CFG.run_prefix:
+        command = [str(arg).replace("{wt}", str(wt)) for arg in CFG.run_prefix] + command
+    elif command and command[0] == "python":
+        command[0] = str(PY)
+    return command
+
+
+def run_fix_check(check, files, wt):
+    """Run one configured check and distinguish a red test from a command that could not run."""
+    root = wt.resolve()
+    cwd = (root / (check.get("cwd") or ".")).resolve()
+    if not cwd.is_relative_to(root) or not cwd.is_dir():
+        return "unavailable", "configured check directory is missing or outside the fixer worktree"
+    command = fix_check_command(check, files, wt)
+    if not command:
+        return "unavailable", "command is empty"
+    try:
+        env = dict(config.child_env())
+        env.update(CFG.agent_env)
+        env["HOME"] = str(SCRATCH_HOME)
+        result = sh(*command, cwd=cwd, env=env, timeout=check["timeout"])
+    except RuntimeError as exc:
+        message = str(exc)
+        return ("timeout" if "timed out" in message else "unavailable"), message
+    output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
+    if result.returncode == 127:
+        return "unavailable", output or f"command could not start (exit {result.returncode})"
+    return ("passed" if result.returncode == 0 else "failed"), output or f"exit {result.returncode}"
+
+
+def fixer_check_failures(pr, rnd, wt, head, new, changed):
+    """Return only related checks newly red on this fix; unavailable and pre-existing red checks are ledgered."""
+    failures = []
+    for check in CFG.fix_checks:
+        name = check["name"]
+        files = [path for path in changed if (wt / path).exists()
+                 and any(fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(Path(path).name, pattern)
+                         for pattern in check["match"])]
+        if not files:
+            continue
+        result, output = run_fix_check(check, files, wt)
+        if result in ("passed", "timeout", "unavailable"):
+            ledger(pr=pr, stage="fix-check", round=rnd, check=name, result=result, detail=output[-1200:])
+            continue
+
+        baseline_files = [path for path in files if sh("git", "-C", str(wt), "cat-file", "-e", f"{head}:{path}").returncode == 0]
+        if "{files}" in check["cmd"] and not baseline_files:
+            baseline_result, baseline_output = "passed", "no matched path existed before this fix"
+        else:
+            checkout = sh("git", "-C", str(wt), "checkout", "-q", "--force", "--detach", head)
+            if checkout.returncode:
+                ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="unavailable",
+                       phase="baseline", detail=(checkout.stderr or checkout.stdout)[-1200:])
+                continue
+            try:
+                baseline_result, baseline_output = run_fix_check(check, baseline_files or files, wt)
+            finally:
+                restore = sh("git", "-C", str(wt), "checkout", "-q", "--force", "--detach", new)
+                if restore.returncode:
+                    raise RuntimeError(f"could not restore fixer worktree after baseline check: {restore.stderr[-300:]}")
+        if baseline_result == "failed":
+            ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red-on-base",
+                   detail=baseline_output[-1200:])
+            continue
+        if baseline_result != "passed":
+            ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="unavailable", phase="baseline",
+                   detail=baseline_output[-1200:])
+            continue
+        ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red", detail=output[-1200:])
+        failures.append(f"{name}: {output[-1500:]}")
+    return failures
+
+
 def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix.md", history_note=""):
     """One fresh fixer. It commits locally in a worktree; this function pushes (ordinary push) when the checks pass."""
     info = pr_info(pr)
@@ -4428,64 +4515,83 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             res = run_agent("fix", model, brief, wt, d, pr)
         else:
             res = run_agent("fix", model, brief, wt, d, pr, worker_merge_head=worker_merge_head)
+    brief = d / "brief.md"
     rep = d / "fix-report.md"
-    status = (rep.read_text().strip().splitlines()[-1] if rep.exists() and rep.read_text().strip() else "NO-REPORT")
-    new = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
-    dirty = sh("git", "-C", str(wt), "status", "--porcelain").stdout.strip()
-    ledger(pr=pr, stage="fix", round=rnd, status=status, new_head=new, dirty=bool(dirty), model=model, **res)
     nb = d / "new-pr-body.md"
-    if nb.exists():
-        e = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--body-file", str(nb))
-        ledger(pr=pr, stage="pr-body", rc=e.returncode, tail=(e.stderr or e.stdout)[-160:])
     try:
-        if res.get("sandbox_error"):
-            if refusal := worker_secret_refusal(res["sandbox_error"]):
-                return None, worker_refusal_summary(refusal)
-            return None, "fixer did not run: shared worker setup failed"
-        blocked = ""
-        if status.startswith("BLOCKED") or status == "NO-REPORT":
-            if dirty or status == "NO-REPORT" or status.startswith("BLOCKED POLICY") or not own_commits(wt, head, new):
-                return None, f"fixer said {status}"
-            blocked = f"fixer said {status}; its commits were not pushed: "  # what it did finish goes through the same checks (#824)
-        if status == "DISPUTE":
-            if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
-                    new != head or branch_head(pr_info(pr)) != head):
-                return None, "fixer disputed human feedback but the head changed"
-            return "DISPUTE", rep.read_text()[-3000:]
-        if dirty:
-            return None, "fixer left uncommitted changes"
-        if new == head:
-            if status == "FIXED" and nb.exists():
-                return head, "body-only fix posted"
-            return None, "fixer made no commit"
-        if worker_merge_head is not None and not contains_main(new, worker_merge_head):
-            return None, blocked + "fixer did not merge the pinned base revision"
-        changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
-        # A merge of main drags main's own files into head..new; a release commit there edits CHANGELOG.md.
-        # Blame the fixer only for a changelog file that is also in the PR's own delta (merge-base(main)..new).
-        if any(c in CFG.changelog_forbidden for c in own_delta(wt, new, changed)):
-            return None, blocked + "fixer edited a CHANGELOG file"
-        if attributed := attributed_commits(wt, head, new):
-            return None, blocked + "attribution footer in commit " + ", ".join(attributed)
-        bad = ruff_added(wt, head, new, changed)
-        if bad:
-            new, bad = autofix_ruff(wt, head, new, changed, pr)
-            if bad:
-                return None, blocked + "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
+        for attempt in range(2):
+            status = (rep.read_text().strip().splitlines()[-1] if rep.exists() and rep.read_text().strip()
+                      else "NO-REPORT")
+            new = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
+            dirty = sh("git", "-C", str(wt), "status", "--porcelain").stdout.strip()
+            ledger(pr=pr, stage="fix", round=rnd, status=status, new_head=new, dirty=bool(dirty), model=model, **res)
+            if res.get("sandbox_error"):
+                if refusal := worker_secret_refusal(res["sandbox_error"]):
+                    return None, worker_refusal_summary(refusal)
+                return None, "fixer did not run: shared worker setup failed"
+            blocked = ""
+            if status.startswith("BLOCKED") or status == "NO-REPORT":
+                if dirty or status == "NO-REPORT" or status.startswith("BLOCKED POLICY") or not own_commits(wt, head, new):
+                    return None, f"fixer said {status}"
+                blocked = f"fixer said {status}; its commits were not pushed: "  # what it did finish goes through the same checks (#824)
+            if status == "DISPUTE":
+                if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
+                        new != head or branch_head(pr_info(pr)) != head):
+                    return None, "fixer disputed human feedback but the head changed"
+                return "DISPUTE", rep.read_text()[-3000:]
+            if dirty:
+                return None, "fixer left uncommitted changes"
+            if new == head:
+                if status == "FIXED" and nb.exists():
+                    e = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--body-file", str(nb))
+                    ledger(pr=pr, stage="pr-body", rc=e.returncode, tail=(e.stderr or e.stdout)[-160:])
+                    return head, "body-only fix posted"
+                return None, "fixer made no commit"
+            if worker_merge_head is not None and not contains_main(new, worker_merge_head):
+                return None, blocked + "fixer did not merge the pinned base revision"
             changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
-        flagged = redfirst_flags(wt, head, new)
-        if branch_head(pr_info(pr)) != head:
-            return None, blocked + "branch moved while the fixer worked"
-        p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
-        if p.returncode:
-            sh("git", "-C", str(CHECKOUT), "update-ref", retained_ref, new, check=True)
-            return None, blocked + "push refused: " + p.stderr[-200:]
-        ledger(pr=pr, stage="push", round=rnd, head=new, redfirst_flags=flagged)
-        note = ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
-        if blocked:  # the review of this head may start in a later run, so the reason is saved with it
-            set_state(pr, fix_blocked={"head": new, "evidence": rep.read_text()[-3000:]})
-            note += f"; fixer said {status}"
-        return new, note
+            # A merge of main drags main's own files into head..new; a release commit there edits CHANGELOG.md.
+            # Blame the fixer only for a changelog file that is also in the PR's own delta (merge-base(main)..new).
+            if any(c in CFG.changelog_forbidden for c in own_delta(wt, new, changed)):
+                return None, blocked + "fixer edited a CHANGELOG file"
+            if attributed := attributed_commits(wt, head, new):
+                return None, blocked + "attribution footer in commit " + ", ".join(attributed)
+            bad = ruff_added(wt, head, new, changed)
+            if bad:
+                new, bad = autofix_ruff(wt, head, new, changed, pr)
+                if bad:
+                    return None, blocked + "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
+                changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
+            failures = fixer_check_failures(pr, rnd, wt, head, new, own_delta(wt, new, changed))
+            if failures:
+                if attempt:
+                    return None, "fixer's tests are red: " + "; ".join(failures)[:2400]
+                note = ("\n\n## Related tests failed\nThe configured related test command failed after your fix. "+
+                        "Fix these failures in this worktree, commit the correction, and update fix-report.md:\n\n"+
+                        "\n\n".join(failures))
+                brief.write_text((brief.read_text(errors="replace") if brief.exists() else
+                                  "The current fixer commits are in this worktree.\n") + note)
+                rep.unlink(missing_ok=True)
+                nb.unlink(missing_ok=True)
+                res = run_agent("fix", model, brief, wt, d, pr, worker_merge_head=worker_merge_head)
+                continue
+            if nb.exists():
+                e = sh("gh", "pr", "edit", str(pr), "-R", REPO, "--body-file", str(nb))
+                ledger(pr=pr, stage="pr-body", rc=e.returncode, tail=(e.stderr or e.stdout)[-160:])
+            flagged = redfirst_flags(wt, head, new)
+            if branch_head(pr_info(pr)) != head:
+                return None, blocked + "branch moved while the fixer worked"
+            p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
+            if p.returncode:
+                sh("git", "-C", str(CHECKOUT), "update-ref", retained_ref, new, check=True)
+                return None, blocked + "push refused: " + p.stderr[-200:]
+            ledger(pr=pr, stage="push", round=rnd, head=new, redfirst_flags=flagged)
+            note = ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
+            if blocked:  # the review of this head may start in a later run, so the reason is saved with it
+                set_state(pr, fix_blocked={"head": new, "evidence": rep.read_text()[-3000:]})
+                note += f"; fixer said {status}"
+            return new, note
+        return None, "fixer related checks retry limit reached"
     finally:
         drop_wt(wt)
 

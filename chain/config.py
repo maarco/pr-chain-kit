@@ -240,7 +240,11 @@ class Cfg:
         self.import_guard = repo.get("import_guard", "")            # module whose import must resolve inside a worktree
         self.src_globs = tuple(repo.get("src_globs", ("packages/*/src", "src")))
         self.rules_doc = repo.get("rules_doc", "CONTRIBUTING.md")   # the repo rules every agent skims
-        self.run_prefix = list(repo.get("run_prefix", []))           # merge-check command prefix, {wt} = worktree; empty = python
+        self.run_prefix = list(repo.get("run_prefix", []))           # configured check prefix, {wt} = worktree; empty = python
+        # [[fix_checks]] command definitions run in a fixer worktree before its commits are pushed.
+        self.fix_checks = [{"name": c["name"], "match": tuple(c.get("match", ["*"])), "cmd": list(c["cmd"]),
+                            "cwd": str(c.get("cwd", "")), "timeout": int(c.get("timeout", 900))}
+                           for c in data.get("fix_checks", [])]
         self.checkout = Path(env.get("KIT_CHECKOUT") or _p(repo.get("checkout") or ("~/dev/repo" if standalone else str(UNSET)), near, fallback))
         self.python = Path(env.get("KIT_PYTHON") or _p(repo.get("python") or str(self.checkout / ".venv/bin/python"), near, fallback))
 

@@ -15,7 +15,7 @@ python = ""                    # interpreter with the repo's dev deps; empty = <
 import_guard = ""              # a module name; if set, tests in a worktree must import it FROM the worktree
 src_globs = ["src"]            # PYTHONPATH roots, globbed inside a worktree (e.g. ["packages/*/src", "src"])
 rules_doc = "CONTRIBUTING.md"  # the repo rules file every agent skims (repo-relative)
-run_prefix = []                # prefix for the merge-time lint/test commands, {wt} = the worktree (e.g. ["uv", "run", "--project", "{wt}", "--"]); empty = python
+run_prefix = []                # prefix for configured merge/fixer check commands, {wt} = the worktree; empty = python
 
 [accounts]
 authors = ["you", "your-bot"]  # the chain only ever works on PRs these accounts opened
@@ -45,6 +45,16 @@ models_file = ""                     # models.json (commands.json, profiles.json
 # name = "python-suite"
 # match = ["*.py"]
 # cmd = ["python", "-B", "{files}"]
+# timeout = 900
+
+# Checks run after Ruff and before a fixer pushes. A newly red check is sent to the fixer once; if it is still red,
+# nothing is pushed. A check that is already red on the pre-fix head does not block the push. Missing commands and
+# timeouts are recorded in the ledger and do not block. {files} expands to matching changed paths.
+# [[fix_checks]]
+# name = "frontend-related"
+# match = ["packages/kollabor-webui/frontend/src/**"]
+# cwd = "packages/kollabor-webui/frontend"
+# cmd = ["npx", "vitest", "related", "--run", "{files}"]
 # timeout = 900
 
 [labels]
