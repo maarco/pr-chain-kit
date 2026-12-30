@@ -1,0 +1,149 @@
+"""Fixer-related commands block newly red checks and report unavailable checks."""
+import fixture_config  # noqa: E402,I001
+import importlib.machinery
+import importlib.util
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="fix-related-1183-"))
+shutil.rmtree(TMP)
+TMP.mkdir()
+os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(TMP / "work"))
+loader = importlib.machinery.SourceFileLoader("chain_issue_1183", str(ROOT / "bin/pr-chain"))
+chain = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(chain)
+
+
+class FixerRelatedChecks(unittest.TestCase):
+    def make_scenario(self, edits, *, initial="old", check_command=None, timeout=5):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="case-1183-", dir=TMP))
+        repo = root / "repo"
+        remote = root / "remote.git"
+        subprocess.run(["git", "init", "--bare", "-q", "--initial-branch=main", str(remote)], check=True)
+        subprocess.run(["git", "init", "-q", "--initial-branch=main", str(repo)], check=True)
+
+        def git(*args):
+            return subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+        (repo / "README.md").write_text("base\n")
+        git("add", "README.md")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        git("remote", "add", "origin", str(remote))
+        git("push", "-q", "origin", "main")
+        git("checkout", "-qb", "pr")
+        (repo / "src").mkdir()
+        source = repo / "src" / "voice.py"
+        source.write_text(f'value = {initial!r}\n')
+        git("add", "src/voice.py")
+        git("commit", "-qm", "PR source")
+        git("push", "-q", "origin", "pr")
+        head = git("rev-parse", "HEAD")
+        checker = root / "check_related.py"
+        checker.write_text(
+            "import pathlib, sys\n"
+            "source = pathlib.Path(sys.argv[-1]).read_text()\n"
+            "if 'broken' in source:\n"
+            "    print('FAIL tests/test_voice_legacy.py::test_uses_old_label')\n"
+            "    raise SystemExit(1)\n"
+            "print('related tests passed')\n"
+        )
+        command = check_command or [sys.executable, "-B", str(checker), "{files}"]
+        events = []
+        pushes = []
+        briefs = []
+        original_sh = chain.sh
+
+        def tracked_sh(*args, **kwargs):
+            if args and args[0] == "git" and "push" in args:
+                pushes.append(args)
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return original_sh(*args, **kwargs)
+
+        def run_agent(_role, _model, brief, _cwd, outdir, _pr, **_kwargs):
+            index = len(briefs)
+            briefs.append(pathlib.Path(brief).read_text())
+            if index >= len(edits):
+                return {"rc": 0}
+            source.write_text(f"value = {edits[index]!r}\n")
+            git("add", "src/voice.py")
+            git("commit", "-qm", f"fix attempt {index + 1}")
+            (pathlib.Path(outdir) / "fix-report.md").write_text("## Checks run\nlocal\n\nFIXED\n")
+            return {"rc": 0}
+
+        with patch.object(chain, "sh", side_effect=tracked_sh), \
+                patch.object(chain, "WORK", root / "work"), \
+                patch.object(chain, "pr_info", return_value={"state": "OPEN", "isCrossRepository": False,
+                                                               "headRefName": "pr"}), \
+                patch.object(chain, "branch_head", return_value=head), \
+                patch.object(chain, "fetch", return_value=base), \
+                patch.object(chain, "contains_main", return_value=True), \
+                patch.object(chain, "base_remote_ref", return_value="origin/main"), \
+                patch.object(chain, "wt_for", return_value=repo), \
+                patch.object(chain, "make_wt"), patch.object(chain, "drop_wt"), \
+                patch.object(chain, "public_pr_body", return_value=""), \
+                patch.object(chain, "issues_text", return_value=""), \
+                patch.object(chain, "pr_body_guidance", return_value=""), \
+                patch.object(chain, "render", return_value="fix brief"), \
+                patch.object(chain, "brief_findings", return_value="finding"), \
+                patch.object(chain, "run_agent", side_effect=run_agent), \
+                patch.object(chain, "ruff_added", return_value=[]), \
+                patch.object(chain, "ledger", side_effect=lambda **event: events.append(event)), \
+                patch.object(chain.CFG, "fix_checks", [{"name": "voice-related", "match": ["src/voice.py"],
+                                                          "cmd": command, "timeout": timeout}], create=True):
+            result = chain.fix(1183, 1, "stub", root / "verdict.md", head, None)
+
+        return result, pushes, briefs, events
+
+    def test_newly_red_check_is_sent_back_once_and_then_pushes_green_fix(self):
+        result, pushes, briefs, _events = self.make_scenario(["broken first attempt", "corrected"])
+        self.assertEqual(len(briefs), 2, f"fixer did not receive related-test failure; agent runs: {len(briefs)}")
+        self.assertIn("tests/test_voice_legacy.py::test_uses_old_label", briefs[1])
+        self.assertEqual(len(pushes), 1, f"passing retry should push once: {result}")
+        self.assertEqual(result[1], "pushed")
+
+    def test_second_newly_red_check_ends_round_without_push(self):
+        result, pushes, briefs, _events = self.make_scenario(["broken first attempt", "broken again"])
+        self.assertEqual(len(briefs), 2, f"fixer did not receive related-test failure: {len(briefs)}")
+        self.assertFalse(pushes, f"red related tests were pushed: {result}")
+        self.assertIn("fixer's tests are red", result[1])
+        self.assertIn("tests/test_voice_legacy.py::test_uses_old_label", result[1])
+
+    def test_a_check_already_red_on_the_pr_head_does_not_block_push(self):
+        result, pushes, briefs, _events = self.make_scenario(["broken after fix"], initial="broken before fix")
+        self.assertEqual(len(briefs), 1, f"base-red check should not retry the fixer: {len(briefs)}")
+        self.assertEqual(len(pushes), 1, f"a pre-existing red check should not block the push: {result}")
+
+    def test_passing_related_check_pushes(self):
+        result, pushes, briefs, _events = self.make_scenario(["corrected"])
+        self.assertEqual(len(briefs), 1)
+        self.assertEqual(len(pushes), 1, f"passing related check should push: {result}")
+
+    def test_timed_out_related_check_pushes_and_is_recorded(self):
+        result, pushes, _briefs, events = self.make_scenario(["corrected"], check_command=["sleep", "5"],
+                                                            timeout=0.05)
+        self.assertEqual(len(pushes), 1, f"timed out check should not block the push: {result}")
+        self.assertTrue(any(event.get("stage") == "fix-check" and event.get("result") == "timeout"
+                            for event in events), events)
+
+    def test_unstartable_related_check_pushes_and_is_recorded(self):
+        result, pushes, _briefs, events = self.make_scenario(
+            ["corrected"], check_command=["pr-chain-missing-check-command"],
+        )
+        self.assertEqual(len(pushes), 1, f"unstartable check should not block the push: {result}")
+        self.assertTrue(any(event.get("stage") == "fix-check" and event.get("result") == "unavailable"
+                            for event in events), events)
+
+
+if __name__ == "__main__":
+    raise SystemExit(unittest.main())
