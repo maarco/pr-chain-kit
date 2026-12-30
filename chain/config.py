@@ -208,6 +208,15 @@ class Cfg:
         tools = data.get("tools", {})
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
+        issues = data.get("issues", {})
+        if not isinstance(issues, dict):
+            raise SystemExit("pr-chain.toml [issues] must be a table")
+        branch_days = issues.get("branch_without_pr_days", 3)
+        if not shared_config.is_finite_number(branch_days) or branch_days < 0:
+            raise SystemExit(
+                f"pr-chain.toml [issues] branch_without_pr_days = {branch_days!r}: it must be a finite number, 0 or more"
+            )
+        self.issue_branch_hold_days = float(branch_days)
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         compute = data.get("compute", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
