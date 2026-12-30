@@ -204,6 +204,20 @@ def test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(tmp_path):
     assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
 
 
+def test_landing_paths_stop_on_failure_at_ready_timestamp(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [], "mergedBy": None, "mergeCommit": None}
+    for approve_only in (False, True):
+        result, ready = land_with_required_draft_dod(
+            tmp_path, after, approve_only=approve_only, fresh_dod_failure=True, ready_offset=0
+        )
+        assert ready.exists()
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
+
+
 def test_approve_only_waits_for_pass_after_a_failure_started_before_ready(tmp_path):
     head = "a" * 40
     after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
@@ -285,6 +299,8 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_approve_only_waits_when_the_only_dod_result_is_pre_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_landing_paths_stop_on_failure_at_ready_timestamp(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_waits_for_pass_after_a_failure_started_before_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
