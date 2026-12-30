@@ -4343,12 +4343,13 @@ def self_changed(wt, head):
 def fix_check_command(check, files, wt):
     """Build one repo-configured fixer check command for the matched paths."""
     command = []
-    check_cwd = Path(check.get("cwd") or ".")
+    root = Path(wt).resolve()
+    check_cwd = (root / (check.get("cwd") or ".")).resolve()
     for arg in check["cmd"]:
         if arg == "{files}":
             for path in files:
                 try:
-                    command.append(Path(path).relative_to(check_cwd).as_posix())
+                    command.append(Path(os.path.relpath((root / path).resolve(), start=check_cwd)).as_posix())
                 except ValueError:
                     command.append(path)
         else:
