@@ -61,7 +61,7 @@ table{width:100%;border-collapse:collapse;font-size:11.5px;font-variant-numeric:
 .dl .a{background:rgba(120,200,90,.10);color:var(--fg)}.dl .m{background:rgba(230,90,80,.11);color:var(--mid)}.dl .h{color:var(--faint);padding:3px 0}
 @media(max-width:520px){.dl i{flex-basis:28px;padding-right:5px}}
 td{padding:2px 12px 2px 0;vertical-align:top;color:var(--mid)}td.k{font:11px var(--mono);white-space:nowrap}td.p{font:11px var(--mono);overflow-wrap:anywhere}td.r{text-align:right;white-space:nowrap;font:11px var(--mono)}
-.empty{color:var(--muted);padding:30px 0}
+.empty{color:var(--muted);padding:30px 0}.empty.bad{color:var(--bad)}
 .rz{touch-action:none;user-select:none;-webkit-user-select:none;position:relative;flex:none}.rz::after{content:"";position:absolute;background:transparent;border-radius:1px;transition:background .12s}
 .rz.x{cursor:col-resize}.rz.x::after{left:12px;top:0;bottom:18px;width:1px}.rz.y{cursor:row-resize;height:13px}.rz.y::after{left:0;right:0;top:6px;height:1px}
 .rz:hover::after,.rz.on::after{background:var(--muted)}
@@ -159,13 +159,14 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
    const badge=i.prs.length?`<span class="pr-badge" title="${i.prs.length===1?'Linked pull request':'Linked pull requests'}">${i.prs.length===1?'PR #'+i.prs[0].n:i.prs.length+' PRs'}</span>`:'';
    return `<div class="row${i.n===sel?' sel':''}" data-n="${i.n}"><span class="n">#${i.n}</span><span class="t"><span class="title-text">${esc(i.title)}</span>${badge}</span><span class="a${seen[i.n]&&i.at>seen[i.n]&&i.n!==sel?' new" title="Changed Since You Last Opened It':''}">${ago(i.at)}</span>
   <span class="s">${meta}</span>${budget}<span class="row-actions">${i.state==='OPEN'?BoardActions.buttons('issue',i.n):''}</span></div>`}).join('')
+  :listError?`<div class="empty bad" role="alert">Could not load ${which} issues: ${esc(listError)}</div>`
   :`<div class="empty">${items.length?'No issue matches the filter.':listHtml.loaded?'No '+which+' issues.':'Loading issues from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
-let listStarted=0,listApplied=0;
+let listStarted=0,listApplied=0,listError='';
 async function loadList(fresh){const request=++listStarted;$('meta').textContent=listHtml.loaded?'Showing cached list'+BoardCache.from('issues:list:'+which)+' while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/issues?state='+which+(fresh?'&fresh=1':''))).json();
-  if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
-  if(r.state!==which||request<listApplied)return;listApplied=request;items=r.issues;listHtml.loaded=true;BoardCache.write('issues:list:'+which,r);BoardCache.prefetch('issue',items.map(i=>i.n));markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.warning?' · '+r.warning:''}`;listHtml()}
- catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
+  if(r.error){listError=r.error;$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';listHtml();return}
+  if(r.state!==which||request<listApplied)return;listApplied=request;listError='';items=r.issues;listHtml.loaded=true;BoardCache.write('issues:list:'+which,r);BoardCache.prefetch('issue',items.map(i=>i.n));markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.warning?' · '+r.warning:''}`;listHtml()}
+ catch(e){listError='Board server not answering';$('meta').innerHTML='<span class="bad">'+esc(listError)+'</span>';listHtml()}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function issueAttn(d){
  const ch=d.chain,hasNeeds=(d.labels||[]).includes('chain/needs-person');
@@ -223,7 +224,7 @@ function redraw(){const y=$('det').scrollTop;detHtml();$('det').scrollTop=y}
 async function loadDet(fresh){const n=sel;if(!n)return;if(det)$('meta').textContent='Showing cached details'+BoardCache.from('issue:'+n)+' · updating…';try{const r=await BoardCache.load('issue:'+n,'/api/issue/'+n+'?fresh=1',true);if(n!==sel)return;$('meta').textContent='Details updated just now';const changed=JSON.stringify(det)!==JSON.stringify(r),y=$('det').scrollTop;det=r;if(changed){detHtml();$('det').classList.remove('updated');void $('det').offsetWidth;$('det').classList.add('updated')}$('det').scrollTop=y;Runs.load('issue',n,redraw)}catch(e){if(n===sel&&e.message!=='superseded'){if(det)$('meta').textContent='Showing cached details'+BoardCache.from('issue:'+n)+' · refresh failed';else{det={error:'Unable to load details. Select again to retry.'};detHtml()}}}}
 function pick(n,push){if(n===sel&&det&&!det.error)return;sel=n;det=n?BoardCache.read('issue:'+n):null;Runs.select('issue',n);openC=new Set();bodyOpen=false;cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{if(e.target.closest('[data-action]'))return;const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
-$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();const cached=BoardCache.read('issues:list:'+which);items=cached?cached.issues:[];listHtml.loaded=!!cached;listHtml();loadList()}};
+$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;listError='';save();const cached=BoardCache.read('issues:list:'+which);items=cached?cached.issues:[];listHtml.loaded=!!cached;listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
 $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'number',number:'created',created:'updated'}[P.sort]||'updated';else if(t.dataset.f)P.flt[t.dataset.f]=!P.flt[t.dataset.f];else return;save();listHtml()};
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});

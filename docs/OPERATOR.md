@@ -591,7 +591,7 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   checks have finished, before new issues; they do not wait for the `resume` pass.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   It skips valid JSON ledger lines whose top-level value is not an object, then continues reading later rows.
-  The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.
+  The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state. When a list request fails, its page shows the error in the list and in the top status line.
   The Board page shows the repository's open issue and pull request totals in its title.
   The Config page reports failed configuration requests and offers Retry; it also retries on its normal refresh.
   Pull request details include closing links and issue references in the description. A missing issue is flagged only when the definition-of-done gate exists on `origin/main`.
@@ -614,6 +614,8 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
 ![Pull Requests board showing an active PR lock](images/pr-lock-actions.png)
 
 ![Issues board filtering failed builds and showing retry guidance](images/issue-446-build-failed.png)
+
+![Issue list showing an API error instead of a stale loading message](images/issue-1022-api-error-mobile-dark.png)
   When the prompt seed cache is invalid, seeding rebuilds it without overwriting existing prompt edits.
 
 ### Per-issue spend budgets
