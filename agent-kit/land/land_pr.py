@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from urllib.parse import quote
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -190,6 +191,26 @@ def latest_dod():
     return identity, run.get("conclusion"), ((run.get("output") or {}).get("summary") or "")[:400]
 
 
+def latest_ready_event():
+    rows = gh(
+        approver, "api", f"repos/{REPO}/issues/{number}/timeline?per_page=100", "--paginate", "--jq",
+        '.[] | select(.event == "ready_for_review") | "\\(.id) \\(.created_at)"',
+    ).splitlines()
+    events = [row.split(maxsplit=1) for row in rows]
+    if not events:
+        return None, None
+    return max(events, key=lambda event: (datetime.fromisoformat(event[1]), int(event[0])))
+
+
+def started_after_ready(identity, ready_at):
+    started_at = identity[1] if identity else None
+    if not started_at or not ready_at:
+        return False
+    started = datetime.fromisoformat(started_at)
+    ready = datetime.fromisoformat(ready_at)
+    return started > ready
+
+
 s = state()
 expected_base = s["baseRefName"]
 if s["state"] != "OPEN" or s["headRefOid"] != head:
@@ -228,10 +249,15 @@ if APPROVE_ONLY and (now := state()["headRefOid"]) != head:  # the caller must n
     sys.exit(f"STOP: head moved to {now}")
 was_draft = s["isDraft"]
 pre_ready_dod = pre_ready_dod_conclusion = None
+pre_ready_event_id = ready_at = None
 if was_draft:
     pre_ready_dod, pre_ready_dod_conclusion, _ = latest_dod()
+    pre_ready_event_id, _ = latest_ready_event()
 if was_draft:  # approve-only too: a live batch landed PRs that were ready and approved
     gh(kit.MERGER, "pr", "ready", number, "-R", REPO)
+    ready_event_id, ready_at = latest_ready_event()
+    if ready_event_id == pre_ready_event_id:
+        ready_at = None
     print("marked ready")
 def record(**row):
     with open(LOG, "a") as fh:
@@ -245,9 +271,26 @@ if APPROVE_ONLY:
         sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
     ci_runs = check_urls(s, require_green(s, defer_dod=was_draft))
     if was_draft:
-        identity, conclusion, summary = latest_dod()
-        if identity != pre_ready_dod and conclusion and conclusion.upper() not in PASSING:
-            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+        end = time.time() + 300
+        while True:
+            if not ready_at:
+                ready_event_id, event_at = latest_ready_event()
+                if ready_event_id != pre_ready_event_id:
+                    ready_at = event_at
+            s = state()
+            if s["state"] != "OPEN" or s["headRefOid"] != head:
+                sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
+            identity, conclusion, summary = latest_dod()
+            fresh = started_after_ready(identity, ready_at)
+            if conclusion and conclusion.upper() in PASSING:
+                break
+            if fresh and conclusion and conclusion.upper() not in PASSING:
+                sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+            if time.time() > end:
+                if not fresh:
+                    sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
+                sys.exit(f"STOP: dod/ready-for-review still pending after ready: {summary}")
+            time.sleep(15)
     record(base=s.get("baseRefOid"), state=s["state"], approve_only=True,
            optional_red_checks=reported_optional)
     sys.exit(0)
@@ -263,13 +306,18 @@ while True:
     if s["mergeStateStatus"] in ("BEHIND", "DIRTY"):
         sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
     if was_draft:
+        if not ready_at:
+            ready_event_id, event_at = latest_ready_event()
+            if ready_event_id != pre_ready_event_id:
+                ready_at = event_at
         identity, conclusion, summary = latest_dod()
+        fresh = started_after_ready(identity, ready_at)
         ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
-        if ready_conclusion and ready_conclusion.upper() not in PASSING and identity != pre_ready_dod:
+        if fresh and conclusion and conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
             if time.time() > end:
-                if identity == pre_ready_dod:
+                if not fresh:
                     sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
                 sys.exit(f"STOP: dod/ready-for-review still pending after ready: {summary}")
             time.sleep(15)
@@ -309,9 +357,14 @@ while True:
 
 def settled(s):
     """GitHub counts an approval, works out the merge state and reruns the readiness check some seconds late (#935)."""
+    global ready_at
     if was_draft:
+        if not ready_at:
+            ready_event_id, event_at = latest_ready_event()
+            if ready_event_id != pre_ready_event_id:
+                ready_at = event_at
         identity, conclusion, _ = latest_dod()
-        if identity == pre_ready_dod or not conclusion:
+        if not started_after_ready(identity, ready_at) or not conclusion:
             return False
     return (not s["isDraft"] and s.get("reviewDecision") != "REVIEW_REQUIRED"
             and s["mergeStateStatus"] not in ("UNKNOWN", "BLOCKED"))
@@ -345,7 +398,12 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
     if was_draft:
         identity, conclusion, summary = latest_dod()
         ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
+        fresh = started_after_ready(identity, ready_at)
+        if fresh and conclusion and conclusion.upper() not in PASSING:
+            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
+            if not fresh:
+                sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
             sys.exit(f"STOP: dod/ready-for-review did not pass after ready: {summary}")
     if kit.MERGE_BOT_WAIT:
         print(f"the merge bot did not merge within {kit.MERGE_BOT_WAIT / 60:g} min; merging directly")

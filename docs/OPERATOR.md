@@ -142,6 +142,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    retried every five seconds for up to two minutes. `BEHIND` and `DIRTY` return through the base-move path; `CLEAN` and `UNSTABLE`
    continue landing. If it remains `UNKNOWN` for two minutes, landing stops with the existing not-ready
    message. A changed head, closed PR or completed merge ends the wait immediately.
+   For draft PRs, `dod/ready-for-review` failures count only when the check started after GitHub's `ready_for_review`
+   event. An older red result waits up to five minutes for a new run, in both direct and batch approve-only landing.
    If a merge reply is lost, reconciliation clears its pending request when GitHub reports the PR open at
    a different head; `--match-head-commit` means the old request cannot merge that head. Disconnects and
    server errors stay pending until GitHub confirms an outcome.
