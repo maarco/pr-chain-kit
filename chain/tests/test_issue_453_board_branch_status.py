@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="issue453-board-") as tmp:
     )
     board.issue_rows = lambda _which: [issue]
     board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, None, False) if with_meta else {}
-    board.issue_branch_statuses = lambda rows: {rows[0]["number"]: summary}
+    board.issue_branch_statuses = lambda rows, _fresh=False: {rows[0]["number"]: summary}
     board.tok_maps = lambda: ({}, {})
     board.usd_maps = lambda: ({}, {})
     result = board.issue_list("open")
