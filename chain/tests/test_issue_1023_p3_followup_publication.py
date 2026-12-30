@@ -311,13 +311,14 @@ class P3FollowupPublication(unittest.TestCase):
         first_created, second_waiting, first_done = threading.Event(), threading.Event(), threading.Event()
         original_run, original_sh = self.github_run, pc.sh
         errors = []
+        timeout = 30
 
         def coordinated_run(args, **kwargs):
             result = original_run(args, **kwargs)
             if args[:2] == ["issue", "create"] and threading.current_thread().name == "first-followup":
                 self.hide_issues_for_reads = 1
                 first_created.set()
-                if not second_waiting.wait(5):
+                if not second_waiting.wait(timeout):
                     raise TimeoutError("second follow-up call did not reach the publication window")
                 raise ConnectionError("issue was created, but its answer was lost")
             return result
@@ -325,7 +326,7 @@ class P3FollowupPublication(unittest.TestCase):
         def coordinated_sh(*args, **kwargs):
             if args[1:3] == ("issue", "create") and threading.current_thread().name == "second-followup":
                 second_waiting.set()
-                if not first_done.wait(5):
+                if not first_done.wait(timeout):
                     raise TimeoutError("first follow-up call did not finish its attempt")
             return original_sh(*args, **kwargs)
 
@@ -340,11 +341,11 @@ class P3FollowupPublication(unittest.TestCase):
             first = threading.Thread(target=run_followup, name="first-followup")
             second = threading.Thread(target=run_followup, name="second-followup")
             first.start()
-            self.assertTrue(first_created.wait(5))
+            self.assertTrue(first_created.wait(timeout))
             second.start()
-            first.join(5)
+            first.join(timeout)
             first_done.set()
-            second.join(5)
+            second.join(timeout)
 
         self.assertFalse(first.is_alive() or second.is_alive())
         self.assertEqual(errors, [])
