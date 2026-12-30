@@ -175,6 +175,20 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertEqual(run.call_count, 2, f"deleted matched file skipped the suite check: {failures}")
         self.assertEqual(failures, ["suite: FAIL legacy-import-test"])
 
+    def test_deleted_matched_file_is_omitted_from_file_scoped_check(self):
+        worktree = pathlib.Path(tempfile.mkdtemp(prefix="deleted-file-1183-", dir=TMP))
+        (worktree / "src").mkdir()
+        (worktree / "src" / "kept.py").write_text("source\n")
+        check = {"name": "related", "match": ["src/**"], "cmd": ["check-related", "{files}"], "timeout": 5}
+        with patch.object(chain.CFG, "fix_checks", [check], create=True), \
+                patch.object(chain, "run_fix_check", return_value=("passed", "ok")) as run, \
+                patch.object(chain, "ledger"):
+            failures = chain.fixer_check_failures(
+                1183, 1, worktree, "base", "candidate", ["src/removed.py", "src/kept.py"]
+            )
+        self.assertEqual(failures, [])
+        self.assertEqual(run.call_args.args[1], ["src/kept.py"])
+
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())
