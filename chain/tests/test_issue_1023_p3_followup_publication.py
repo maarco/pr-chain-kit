@@ -198,6 +198,18 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertEqual(len(self.issues), 1)
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
 
+    def test_lost_issue_reply_uses_one_of_three_followup_slots_across_retries(self):
+        self.lose_issue_answer = True
+        verdict = self.root / "verdict.md"
+        bullets = [f"- P2 bin/pr-chain:{i} - finding {i} - input {i} - repro {i}" for i in range(4)]
+        verdict.write_text("PASS\nFollow-up:\n" + "\n".join(bullets) + "\n", encoding="utf-8")
+
+        with patch.object(pc, "bug_template", return_value=("", [])):
+            pc.file_followups(1023, verdict)
+            pc.file_followups(1023, verdict)
+
+        self.assertEqual(len(self.issues), 3)
+
     def test_lost_issue_reply_restart_does_not_create_a_duplicate(self):
         self.lose_issue_answer = True
 
