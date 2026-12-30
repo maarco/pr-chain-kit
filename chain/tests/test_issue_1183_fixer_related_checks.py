@@ -144,6 +144,18 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertTrue(any(event.get("stage") == "fix-check" and event.get("result") == "unavailable"
                             for event in events), events)
 
+    def test_deleted_matched_file_runs_suite_wide_check(self):
+        worktree = pathlib.Path(tempfile.mkdtemp(prefix="deleted-1183-", dir=TMP))
+        check = {"name": "suite", "match": ["src/**"], "cmd": ["check-suite"], "timeout": 5}
+        with patch.object(chain.CFG, "fix_checks", [check], create=True), \
+                patch.object(chain, "run_fix_check", side_effect=[("failed", "FAIL legacy-import-test"),
+                                                                    ("passed", "suite passed")]) as run, \
+                patch.object(chain, "sh", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                patch.object(chain, "ledger"):
+            failures = chain.fixer_check_failures(1183, 1, worktree, "base", "candidate", ["src/removed.py"])
+        self.assertEqual(run.call_count, 2, f"deleted matched file skipped the suite check: {failures}")
+        self.assertEqual(failures, ["suite: FAIL legacy-import-test"])
+
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())
