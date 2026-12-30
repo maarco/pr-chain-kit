@@ -55,6 +55,7 @@ gh = tmp / "bin" / "gh"
 gh.write_text("#!/bin/sh\ncat \"$GH_STUB\"\n"); gh.chmod(0o755)
 log = tmp / "ran.txt"
 deleted_suite_log = tmp / "deleted-suite-ran.txt"
+deleted_file_log = tmp / "deleted-file-check.log"
 settings = json.loads(pathlib.Path(fixture_config.__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
 settings["repo"].update(slug="o/r", default_branch="main", checkout=str(train), import_guard="")
 settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
@@ -63,7 +64,10 @@ rs_lint = {"name": "rs-lint", "match": ["*.rs"],
 md_never = {"name": "md-never", "match": ["docs/*.md"], "cmd": ["false"]}
 deleted_suite = {"name": "deleted-suite", "match": ["src/legacy.rs"],
                  "cmd": ["sh", "-c", f'echo ran >> {deleted_suite_log}']}
-settings["merge_checks"] = [rs_lint, md_never, deleted_suite]
+deleted_file = {"name": "deleted-file", "match": ["src/legacy.rs"],
+                "cmd": ["sh", "-c", f'echo "$@" >> {deleted_file_log}; for file do test -e "$file" || exit 23; done',
+                        "x", "{files}"]}
+settings["merge_checks"] = [rs_lint, md_never, deleted_suite, deleted_file]
 config_json = fixture_config.make(settings)
 
 def fold(name, config):
@@ -86,6 +90,8 @@ check("the failure names the check", "rs-lint: " in r.stdout, r.stdout[-300:])
 r = fold("deleted", config_json)
 check("a deleted matching file runs a suite-wide configured check",
       deleted_suite_log.exists() and deleted_suite_log.read_text() == "ran\n", r.stdout[-300:] + r.stderr[-300:])
+check("a deleted matching path is omitted from file-scoped checks",
+      r.returncode == 0 and not deleted_file_log.exists(), r.stdout[-300:] + r.stderr[-300:])
 
 # A warning from an early file must not obscure a later silent failure in the finding.
 sys.path.insert(0, str(kit / "chain"))
