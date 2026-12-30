@@ -163,10 +163,10 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
   :`<div class="empty">${items.length?'No issue matches the filter.':listHtml.loaded?'No '+which+' issues.':'Loading issues from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
 let listStarted=0,listApplied=0,listError='';
-async function loadList(fresh){const request=++listStarted;$('meta').textContent=listHtml.loaded?'Showing cached list'+BoardCache.from('issues:list:'+which)+' while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/issues?state='+which+(fresh?'&fresh=1':''))).json();
-  if(r.error){listError=r.error;$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';listHtml();return}
+async function loadList(fresh){const request=++listStarted,state=which;$('meta').textContent=listHtml.loaded?'Showing cached list'+BoardCache.from('issues:list:'+state)+' while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/issues?state='+state+(fresh?'&fresh=1':''))).json();
+  if(r.error){if(request!==listStarted||state!==which)return;listError=r.error;$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';listHtml();return}
   if(r.state!==which||request<listApplied)return;listApplied=request;listError='';items=r.issues;listHtml.loaded=true;BoardCache.write('issues:list:'+which,r);BoardCache.prefetch('issue',items.map(i=>i.n));markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.warning?' · '+r.warning:''}`;listHtml()}
- catch(e){listError='Board server not answering';$('meta').innerHTML='<span class="bad">'+esc(listError)+'</span>';listHtml()}}
+ catch(e){if(request!==listStarted||state!==which)return;listError='Board server not answering';$('meta').innerHTML='<span class="bad">'+esc(listError)+'</span>';listHtml()}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
 function issueAttn(d){
  const ch=d.chain,hasNeeds=(d.labels||[]).includes('chain/needs-person');
