@@ -40,6 +40,7 @@ class CommentAfterApproval(unittest.TestCase):
         self.patch("gh_json", lambda *_args, **_kwargs: {
             "updated_at": getattr(self, "latest_info", self.info)["updatedAt"],
             "labels": getattr(self, "latest_info", self.info)["labels"],
+            "comments": getattr(self, "comment_count", 0),
         })
 
     def patch(self, name, value):
@@ -92,6 +93,14 @@ class CommentAfterApproval(unittest.TestCase):
         self.assertEqual(self.reads, 0)
         self.body, self.info["updatedAt"] = "please move the button", "2026-01-01T13:00:00Z"
         self.assertTrue(pc.approval_withdrawn(self.info, STATE))
+
+    def test_a_new_comment_in_the_same_updated_at_second_invalidates_the_cache(self):
+        self.body = "approved"
+        self.comment_count = 0
+        self.assertIsNone(pc.approval_withdrawn(self.info, STATE))
+        self.body = "please move the button"
+        self.comment_count = 1
+        self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
 
     def test_feedback_payload_is_reused_until_updated_at_changes(self):
         first = pc.comment_after_approval(PR, STATE)
