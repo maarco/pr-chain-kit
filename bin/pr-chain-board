@@ -2395,49 +2395,83 @@ def issue_pr_references(fresh=False, with_meta=False):
     return (refs, ref_at, ref_refreshing) if with_meta else refs
 
 
-def issue_branch_statuses(rows):
+ISSUE_BRANCH_STATUS_TTL = 60
+issue_branch_status_cache = {"key": None, "at": 0.0, "statuses": {}, "failed": False, "busy": False}
+issue_branch_status_lock = threading.Lock()
+
+
+def issue_branch_statuses(rows, fresh=False):
     """Expose the branch and PR state that makes an open issue unavailable to the picker."""
-    gh_errors.discard("issue-branch-status")
     issue_states = {row["number"]: row.get("state", "OPEN") for row in rows if row.get("state") == "OPEN"}
     if not issue_states or not CHECKOUT.is_dir():
+        gh_errors.discard("issue-branch-status")
         return {}
+    cache_key = tuple(sorted(issue_states.items()))
+    now = time.time()
+    with issue_branch_status_lock:
+        cached = issue_branch_status_cache
+        if not fresh and cached["key"] == cache_key and (
+            cached["busy"] or now - cached["at"] < ISSUE_BRANCH_STATUS_TTL
+        ):
+            if cached["failed"]:
+                gh_errors.add("issue-branch-status")
+            else:
+                gh_errors.discard("issue-branch-status")
+            return cached["statuses"]
+        old_statuses = cached["statuses"] if cached["key"] == cache_key else {}
+        old_failed = cached["failed"] if cached["key"] == cache_key else False
+        issue_branch_status_cache.update(
+            key=cache_key, at=now, statuses=old_statuses, failed=old_failed, busy=True
+        )
     try:
         remote = subprocess.run(
             ["git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin"],
             capture_output=True, text=True, timeout=30, check=True,
         ).stdout
         branches = issue_branches.remote_issue_branches(remote, issue_states)
-        if not branches:
-            return {}
-        pull_requests = issue_branches.repository_pull_requests(
-            gh_client().prs(state="all", max_pages=100, max_age=90)
-        )
-        prs_by_branch = {}
-        for pr in pull_requests:
-            name = pr.get("headRefName")
-            if name:
-                prs_by_branch.setdefault(name, []).append(pr)
-        commit_ages = {}
-        for branch in branches:
-            if prs_by_branch.get(branch["branch"]) or CONF.issue_branch_hold_days == 0:
-                continue
-            try:
-                commit = gh_json(
-                    f"issue-branch-commit-{branch['sha']}", 86400,
-                    ["api", f"repos/{CONF.slug}/commits/{branch['sha']}", "--jq",
-                     "{commit: {committer: {date: .commit.committer.date}}}"],
+        if branches:
+            pull_requests = issue_branches.repository_pull_requests(
+                gh_client().prs(state="all", max_pages=100, max_age=90)
+            )
+            prs_by_branch = {}
+            for pr in pull_requests:
+                name = pr.get("headRefName")
+                if name:
+                    prs_by_branch.setdefault(name, []).append(pr)
+            commit_ages = {}
+            for branch in branches:
+                if prs_by_branch.get(branch["branch"]) or CONF.issue_branch_hold_days == 0:
+                    continue
+                try:
+                    commit = gh_json(
+                        f"issue-branch-commit-{branch['sha']}", 86400,
+                        ["api", f"repos/{CONF.slug}/commits/{branch['sha']}", "--jq",
+                         "{commit: {committer: {date: .commit.committer.date}}}"],
+                    )
+                    date = commit["commit"]["committer"]["date"]
+                    committed = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+                    commit_ages[branch["sha"]] = max(0, time.time() - committed)
+                except Exception:  # noqa: BLE001 -- show an unavailable age as a held branch in the board
+                    commit_ages[branch["sha"]] = None
+            statuses = issue_branches.classify_issue_branches(
+                branches, pull_requests, commit_ages, CONF.issue_branch_hold_days, issue_states
+            )
+            statuses = {number: status["summary"] for number, status in statuses.items()}
+        else:
+            statuses = {}
+        with issue_branch_status_lock:
+            current = issue_branch_status_cache["key"] == cache_key
+            if current:
+                issue_branch_status_cache.update(
+                    at=time.time(), statuses=statuses, failed=False, busy=False
                 )
-                date = commit["commit"]["committer"]["date"]
-                committed = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-                commit_ages[branch["sha"]] = max(0, time.time() - committed)
-            except Exception:  # noqa: BLE001 -- show an unavailable age as a held branch in the board
-                commit_ages[branch["sha"]] = None
-        statuses = issue_branches.classify_issue_branches(
-            branches, pull_requests, commit_ages, CONF.issue_branch_hold_days, issue_states
-        )
-        return {number: status["summary"] for number, status in statuses.items()}
+                gh_errors.discard("issue-branch-status")
+        return statuses
     except (Exception, github.Limited):  # noqa: BLE001 -- the issue list stays readable and carries a warning
-        gh_errors.add("issue-branch-status")
+        with issue_branch_status_lock:
+            if issue_branch_status_cache["key"] == cache_key:
+                issue_branch_status_cache.update(at=time.time(), statuses={}, failed=True, busy=False)
+                gh_errors.add("issue-branch-status")
         return {}
 
 
@@ -2483,7 +2517,7 @@ def issue_list(which, fresh=False):
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
     refs, refs_at, refs_refreshing = issue_pr_references(fresh, with_meta=True)
-    branch_statuses = issue_branch_statuses(rows) if which == "open" else {}
+    branch_statuses = issue_branch_statuses(rows, fresh) if which == "open" else {}
     out = [dict(issue_row(r, refs.get(r["number"], ()), branch_statuses.get(r["number"], "")),
                  tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
     if CONF.compute_enabled:
