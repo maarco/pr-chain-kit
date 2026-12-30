@@ -258,6 +258,10 @@ def configured_checks():
         files = [f for f in changed if any(fnmatch.fnmatch(f, m) or fnmatch.fnmatch(pathlib.Path(f).name, m) for m in c["match"])]
         if not files:
             continue
+        if "{files}" in c["cmd"]:
+            files = [f for f in files if (WT / f).exists()]
+            if not files:
+                continue
         if c["name"] == "python-suite":
             # The full suite runs in required CI after the fold is pushed. Locally, run only test scripts
             # changed by this PR; source-only changes must not pay for the whole suite on every fold.
