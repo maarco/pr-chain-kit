@@ -51,6 +51,7 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
 def land_with_required_draft_dod(
     tmp_path, after, approve_only=False, fresh_dod_failure=False, fresh_dod_pending=False, pause_seconds=0,
     fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False, ready_offset=-5,
+    prior_ready_event=False, ready_event_delayed=False,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
@@ -62,6 +63,7 @@ def land_with_required_draft_dod(
     pre_ready_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset - 5))
     post_ready_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset + 5))
     ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset))
+    prior_ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset - 20))
     stale_dod_at = time.strftime(
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + (stale_dod_offset if stale_dod_offset is not None else -10))
     )
@@ -93,7 +95,13 @@ def land_with_required_draft_dod(
         "now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$now\" \"$now\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
         "else printf '{\"check_runs\":[{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; fi; exit 0 ;;\n"
-        "  repos/example/repo/issues/1/timeline?per_page=100) if [ -f \"$PROBE_READY\" ]; then printf '2 %s\\n' \"$PROBE_READY_EVENT_AT\"; fi ;;\n"
+        "  repos/example/repo/issues/1/timeline?per_page=100) calls=0; "
+        "if [ -f \"$PROBE_TIMELINE_CALLS\" ]; then calls=$(cat \"$PROBE_TIMELINE_CALLS\"); fi; "
+        "calls=$((calls + 1)); printf '%s' \"$calls\" > \"$PROBE_TIMELINE_CALLS\"; "
+        "if [ -f \"$PROBE_READY\" ]; then "
+        "if [ \"$PROBE_READY_EVENT_DELAYED\" = 1 ] && [ \"$calls\" -eq 2 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; "
+        "else printf '2 %s\\n' \"$PROBE_READY_EVENT_AT\"; fi; "
+        "elif [ \"$PROBE_PRIOR_READY_EVENT\" = 1 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; fi ;;\n"
         "  repos/example/repo/rules/branches/main) printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]' ;;\n"
         "  repos/example/repo/branches/main/protection/required_status_checks) printf '%s\\n' '{\"contexts\":[],\"checks\":[]}' ;;\n"
         "  *) printf '{}\\n' ;; esac; exit 0; fi\n"
@@ -112,11 +120,15 @@ def land_with_required_draft_dod(
         "PROBE_FRESH_DOD_FAILURE": "1" if fresh_dod_failure else "0",
         "PROBE_FRESH_DOD_PENDING": "1" if fresh_dod_pending else "0",
         "PROBE_PRE_READY_THEN_PASS": "1" if pre_ready_failure_then_pass else "0",
+        "PROBE_PRIOR_READY_EVENT": "1" if prior_ready_event else "0",
+        "PROBE_READY_EVENT_DELAYED": "1" if ready_event_delayed else "0",
+        "PROBE_TIMELINE_CALLS": str(tmp_path / "timeline-calls"),
         "PROBE_DOD_CALLS": str(tmp_path / "dod-calls"),
         "PROBE_DOD_COMPLETED_AT": fresh_dod_at,
         "PROBE_STALE_DOD_COMPLETED_AT": stale_dod_at,
         "PROBE_PRE_READY_DOD_AT": pre_ready_dod_at,
         "PROBE_POST_READY_DOD_AT": post_ready_dod_at,
+        "PROBE_PRIOR_READY_EVENT_AT": prior_ready_event_at,
         "PROBE_READY_EVENT_AT": ready_event_at,
         "PROBE_CLOCK_START": str(clock_start),
         "LAND_PAUSE": str(pause_seconds),
@@ -230,7 +242,8 @@ def test_normal_landing_waits_for_pass_after_a_failure_started_before_ready(tmp_
              "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS",
                                      "detailsUrl": "https://example.test/runs/3"}], "mergedBy": None, "mergeCommit": None}
     result, ready = land_with_required_draft_dod(
-        tmp_path, after, pre_ready_failure_then_pass=True, ready_offset=10
+        tmp_path, after, pre_ready_failure_then_pass=True, ready_offset=10,
+        prior_ready_event=True, ready_event_delayed=True,
     )
     assert ready.exists()
     assert result.returncode == 0, result.stdout + result.stderr
