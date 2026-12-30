@@ -80,6 +80,21 @@ with tempfile.TemporaryDirectory(prefix="board737-snapshot-") as tmp:
         and issue_result["age"] >= 90
         and issue_result["refreshing"] is True
     )
+
+    board.gh_cache["ilist:open"] = (
+        time.time() - 10,
+        [{"number": 737, "title": "fresh issue list", "updatedAt": "2026-12-29T12:00:00Z"}],
+    )
+    refs_at = time.time() - 125
+    board.issue_rows = lambda _which: [{"number": 737, "title": "fresh issue list", "updatedAt": "2026-12-29T12:00:00Z"}]
+    board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, refs_at, True) if with_meta else {}
+    board.issue_row = lambda row, _refs: {"n": row["number"], "title": row["title"], "at": row["updatedAt"]}
+    board.tok_maps = lambda: ({}, {})
+    board.usd_maps = lambda: ({}, {})
+    old_refs_result = board.issue_list("open")
+    assert old_refs_result["age"] >= 125 and old_refs_result["refreshing"] is True, old_refs_result
+    board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, None, False) if with_meta else {}
+    board.issue_row = issue_view
     assert pulls_ok and issues_ok, {"pulls": pull_result, "issues": issue_result}
 
     board.gh_cache["list:open"] = (time.time() - 61, [pull("old pull request after failed refresh")])
