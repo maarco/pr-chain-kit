@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -68,6 +69,35 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         fresh_prs = get("/api/prs?state=open")
         assert fresh_prs["refreshing"] is False and fresh_prs["prs"][0]["title"] == "new pull request", fresh_prs
         assert pr_reads == ["open"], pr_reads
+
+        work.mkdir(exist_ok=True)
+        board.CHECKOUT = work
+        origin_reads = []
+        board.subprocess.run = lambda argv, **_kwargs: (origin_reads.append(argv) or SimpleNamespace(stdout=""))
+        refresh_started, finish_refresh = threading.Event(), threading.Event()
+        board.gh_cache["ilist:open"] = (
+            time.time() - 91,
+            [{"number": 737, "title": "cached issue", "state": "OPEN", "updatedAt": "2026-12-29T12:00:00Z"}],
+        )
+
+        def refresh_issues(_which):
+            refresh_started.set()
+            finish_refresh.wait(30)
+            return [{"number": 737, "title": "fresh issue", "state": "OPEN", "updatedAt": "2026-12-30T12:00:00Z"}]
+
+        board.issue_rows = refresh_issues
+        try:
+            first_issues = get("/api/issues?state=open")
+            assert refresh_started.wait(1) and first_issues["refreshing"], first_issues
+            time.sleep(3.1)
+            second_issues = get("/api/issues?state=open")
+            assert second_issues["refreshing"], second_issues
+            assert sum("ls-remote" in argv for argv in origin_reads) == 1, origin_reads
+        finally:
+            finish_refresh.set()
+            deadline = time.monotonic() + 5
+            while "ilist:open" in board.gh_busy and time.monotonic() < deadline:
+                time.sleep(0.01)
 
         issue_started, issue_failed = threading.Event(), threading.Event()
         issue_reads = []
