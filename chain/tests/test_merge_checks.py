@@ -28,6 +28,11 @@ def g(*a, cwd=seed):
 subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(up)], check=True)
 subprocess.run(["git", "clone", "-q", str(up), str(seed)], check=True, capture_output=True, env=env)
 g("checkout", "-q", "-b", "main"); (seed / "README.md").write_text("x\n"); g("add", "-A"); g("commit", "-q", "-m", "base"); g("push", "-q", "origin", "main")
+(seed / "src").mkdir()
+(seed / "src" / "legacy.rs").write_text("fn legacy() {}\n")
+g("add", "src/legacy.rs")
+g("commit", "-q", "-m", "add legacy source")
+g("push", "-q", "origin", "main")
 
 def branch(name, text):
     g("checkout", "-q", "-b", name, "main"); (seed / "src").mkdir(exist_ok=True)
@@ -35,19 +40,30 @@ def branch(name, text):
     g("add", "-A"); g("commit", "-q", "-m", name); g("push", "-q", "origin", name); sha = g("rev-parse", "HEAD"); g("checkout", "-q", "main")
     return sha
 heads = {"good": branch("good", "fn ok() {}\n"), "bad": branch("bad", "fn BAD() {}\n")}
+
+g("checkout", "-q", "-b", "deleted", "main")
+(seed / "src" / "legacy.rs").unlink()
+g("add", "-A")
+g("commit", "-q", "-m", "delete legacy source")
+g("push", "-q", "origin", "deleted")
+heads["deleted"] = g("rev-parse", "HEAD")
+g("checkout", "-q", "main")
 subprocess.run(["git", "clone", "-q", str(up), str(train)], check=True, capture_output=True, env=env)
 
 (tmp / "bin").mkdir()
 gh = tmp / "bin" / "gh"
 gh.write_text("#!/bin/sh\ncat \"$GH_STUB\"\n"); gh.chmod(0o755)
 log = tmp / "ran.txt"
+deleted_suite_log = tmp / "deleted-suite-ran.txt"
 settings = json.loads(pathlib.Path(fixture_config.__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
 settings["repo"].update(slug="o/r", default_branch="main", checkout=str(train), import_guard="")
 settings["changelog"] = {"forbidden": ["CHANGELOG.md"], "fragment_dir": ""}
 rs_lint = {"name": "rs-lint", "match": ["*.rs"],
            "cmd": ["sh", "-c", f'echo "$@" >> {log}; ! grep -l BAD "$@"', "x", "{files}"]}
 md_never = {"name": "md-never", "match": ["docs/*.md"], "cmd": ["false"]}
-settings["merge_checks"] = [rs_lint, md_never]
+deleted_suite = {"name": "deleted-suite", "match": ["src/legacy.rs"],
+                 "cmd": ["sh", "-c", f'echo ran >> {deleted_suite_log}']}
+settings["merge_checks"] = [rs_lint, md_never, deleted_suite]
 config_json = fixture_config.make(settings)
 
 def fold(name, config):
@@ -67,6 +83,9 @@ check("no Python default when checks are configured", "ruff" not in r.stdout and
 r = fold("bad", config_json)
 check("a failing configured check stops the fold with exit 3", r.returncode == 3, f"rc={r.returncode} " + r.stdout[-300:] + r.stderr[-300:])
 check("the failure names the check", "rs-lint: " in r.stdout, r.stdout[-300:])
+r = fold("deleted", config_json)
+check("a deleted matching file runs a suite-wide configured check",
+      deleted_suite_log.exists() and deleted_suite_log.read_text() == "ran\n", r.stdout[-300:] + r.stderr[-300:])
 
 # A warning from an early file must not obscure a later silent failure in the finding.
 sys.path.insert(0, str(kit / "chain"))
