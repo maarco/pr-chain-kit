@@ -1,6 +1,7 @@
 """The steward's type-label pass is safe, visible, and bounded."""
 import importlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -583,6 +584,41 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(gh.writes, [])
         self.assertEqual(rows, [])
         self.assertFalse(work.exists())
+
+    def test_dry_run_default_github_client_does_not_persist_rate_state(self):
+        module = steward_module()
+        state = self.root / "github-state"
+        calls = []
+
+        def spawn(argv, **_kwargs):
+            args = list(map(str, argv[1:]))
+            calls.append(args)
+            if args[:2] == ["label", "list"]:
+                value = [{"name": name} for name in ("bug", "enhancement", "documentation")]
+            elif args[:2] == ["issue", "list"]:
+                value = [issue(35, "fix: default client preview")]
+            elif args[:2] == ["pr", "list"]:
+                value = []
+            else:
+                raise AssertionError(f"unexpected gh command: {args}")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(value), "")
+
+        with (
+            patch.dict(os.environ, {"PR_CHAIN_STATE_DIR": str(state)}),
+            patch.object(module.github, "login_for", return_value="chain-bot"),
+            patch.object(module.github, "_SPAWN", [spawn]),
+        ):
+            result = module.run(
+                self.config("act"),
+                self.root / "dry-work-default-client",
+                ledger=lambda **_row: None,
+                dry_run=True,
+                claim_reader=lambda *_: False,
+            )
+
+        self.assertEqual(result["items"][0]["status"], "would_label")
+        self.assertEqual(len(calls), 3)
+        self.assertFalse(state.exists(), "dry-run persisted GitHub rate-guard state")
 
     def test_refused_verb_never_reaches_github(self):
         gh = FakeGitHub()
