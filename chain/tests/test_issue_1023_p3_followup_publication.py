@@ -210,6 +210,30 @@ class P3FollowupPublication(unittest.TestCase):
 
         self.assertEqual(len(self.issues), 3)
 
+    def test_definite_issue_refusal_does_not_use_a_followup_slot(self):
+        original, creates = self.github_run, [0]
+
+        def refuse_first_issue(args, **kwargs):
+            if list(args[:2]) == ["issue", "create"]:
+                creates[0] += 1
+                if creates[0] == 1:
+                    return subprocess.CompletedProcess(
+                        args, 1, "", "could not add label: 'priority/p2' not found"
+                    )
+            return original(args, **kwargs)
+
+        verdict = self.root / "verdict.md"
+        bullets = [f"- P2 bin/pr-chain:{i} - finding {i} - input {i} - repro {i}" for i in range(4)]
+        verdict.write_text("PASS\nFollow-up:\n" + "\n".join(bullets) + "\n", encoding="utf-8")
+
+        with (patch.object(pc.github, "run", side_effect=refuse_first_issue),
+              patch.object(pc, "bug_template", return_value=("", []))):
+            pc.file_followups(1023, verdict)
+
+        self.assertEqual(creates[0], 4)
+        self.assertEqual(len(self.issues), 3)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
     def test_lost_issue_reply_restart_does_not_create_a_duplicate(self):
         self.lose_issue_answer = True
 
