@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -953,7 +953,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.pick["priority_order"] = ["priority/p0", "priority/p1", "priority/p2", "priority/p3"]
         self.select["urgent_issue_priorities"] = ["priority/p0", "priority/p1"]
         self.add_pr(10)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         self.prs[0]["createdAt"] = (now - timedelta(hours=4, minutes=1)).isoformat()
         self.add_issue(20, "ready", "priority/p1")
 
@@ -974,7 +974,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.select["urgent_issue_priorities"] = ["priority/p0", "priority/p1"]
         self.add_pr(10)
         self.prs[0].update(
-            createdAt=(datetime.now(timezone.utc) - timedelta(hours=5)).isoformat(),
+            createdAt=(datetime.now(UTC) - timedelta(hours=5)).isoformat(),
             additions=2,
             deletions=1,
             files=[],

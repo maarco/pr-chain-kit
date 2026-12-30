@@ -84,8 +84,9 @@ check("p0 issue before unlabelled PR", pc.issue_jumps_queue(9, 0), True)
 check("p1 issue before p2 PR", pc.issue_jumps_queue(2, 1), True)
 check("p1 issue waits for p1 PR", pc.issue_jumps_queue(1, 1), False)
 check("p2 issue waits for unlabelled PR", pc.issue_jumps_queue(9, 2), False)
-pc.chain_engine.shared_steps.preview_prs = lambda *args: [dict(number=7, prio=9, owner=None, size=1, mergeStateStatus="CLEAN", ui=False,
-                                                                  author={"login": "bot"}, urgent_issues_ahead=[11, 12])]
+pc.chain_engine.shared_steps.preview_prs = lambda *args: [{"number": 7, "prio": 9, "owner": None, "size": 1,
+                                                          "mergeStateStatus": "CLEAN", "ui": False,
+                                                          "author": {"login": "bot"}, "urgent_issues_ahead": [11, 12]}]
 pick_output = StringIO()
 with redirect_stdout(pick_output):
     picked = pc.cmd_pick(types.SimpleNamespace(all=False))
