@@ -167,6 +167,22 @@ class StewardLabelsTest(unittest.TestCase):
         )
         self.assertEqual(gh.writes, [])
 
+    def test_unicode_casefold_lookalike_does_not_map_ascii_prefix(self):
+        gh = FakeGitHub(issues=[issue(34, "fıx: Unicode title")])
+        result, _rows = self.run_pass(gh, mode="act")
+        self.assertEqual(gh.writes, [], "Unicode lookalike prefix caused writes")
+        self.assertEqual(result["items"], [])
+
+        module = steward_module()
+        lookalikes = (
+            ("fİx: Unicode title", {"fix": "bug"}),
+            ("docſ: Unicode title", {"docs": "documentation"}),
+            ("worK: Unicode title", {"work": "work"}),
+        )
+        for title, mapping in lookalikes:
+            with self.subTest(title=title):
+                self.assertEqual(module._prefix_for(title, mapping), (None, None))
+
     def test_dash_prefixed_type_label_is_applied(self):
         label = "--priority"
         gh = FakeGitHub(issues=[issue(33, "fix: dash-prefixed label")], labels={label})
