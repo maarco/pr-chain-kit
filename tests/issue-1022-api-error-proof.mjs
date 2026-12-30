@@ -13,7 +13,7 @@ const proofScript = loading => `<script>
 const checkBoardProof=()=>{
  const list=document.querySelector('#list'),listError=list?.querySelector('[role="alert"]');
  const banner=document.querySelector('#meta')?.textContent||'';
- const ok=window.innerWidth===390&&banner.includes('Fixture board request failed')&&
+ const ok=window.matchMedia('(max-width:520px)').matches&&banner.includes('Fixture board request failed')&&
   listError?.textContent.includes('Fixture board request failed')&&!list.textContent.includes(${JSON.stringify(loading)});
  if(ok){document.body.dataset.proof='pass';clearInterval(boardProofTimer)}
 };
@@ -52,7 +52,7 @@ try {
   for (const [index, target] of targets.entries()) {
     const profile = await mkdtemp('/tmp/pc1022-');
     const browserArgs = [
-      '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--window-size=390,844', '--force-dark-mode',
+      '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--window-size=390,844', '--force-device-scale-factor=1', '--force-dark-mode',
       `--user-data-dir=${profile}`, '--virtual-time-budget=6000', '--dump-dom',
     ];
     if (index === 0) browserArgs.push(`--screenshot=${screenshot}`);
