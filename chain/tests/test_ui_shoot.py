@@ -9,7 +9,9 @@ from pathlib import Path
 
 
 class Page:
-    def __init__(self):
+    def __init__(self, browser, theme):
+        self.browser = browser
+        self.theme = theme
         self.shots = []
         self.reloads = 0
 
@@ -22,19 +24,24 @@ class Page:
     def reload(self, **_kwargs):
         self.reloads += 1
 
-    def evaluate(self, *_args):
-        return False
+    def evaluate(self, expression):
+        if "scrollWidth" in expression:
+            return False
+        if "backgroundColor" in expression:
+            return self.theme == "light" and self.browser.light_background
+        return None
 
     def screenshot(self, **kwargs):
         self.shots.append(kwargs)
 
 
 class Context:
-    def __init__(self, browser):
+    def __init__(self, browser, theme):
         self.browser = browser
+        self.theme = theme
 
     def new_page(self):
-        self.page = Page()
+        self.page = Page(self.browser, self.theme)
         self.browser.pages.append(self.page)
         return self.page
 
@@ -45,9 +52,10 @@ class Context:
 class Browser:
     def __init__(self):
         self.pages = []
+        self.light_background = False
 
-    def new_context(self, **_kwargs):
-        return Context(self)
+    def new_context(self, *, color_scheme, **_kwargs):
+        return Context(self, color_scheme)
 
     def close(self):
         pass
@@ -89,15 +97,25 @@ with tempfile.TemporaryDirectory() as tmp:
     sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", tmp]
     runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     shots = json.loads((Path(tmp) / "overflow.json").read_text())
-    assert len(shots) == 6, f"expected six viewport/theme screenshots, got {len(shots)}"
+    assert len(shots) == 3, f"dark-only pages must produce three viewport screenshots, got {len(shots)}"
+    assert all(name.endswith("-dark") for name in shots), shots
     captured = [shot for page in fake_browser.pages for shot in page.shots]
-    assert len(captured) == 12, f"expected one re-shoot per viewport/theme, got {len(captured)}"
+    assert len(captured) == 6, f"expected one re-shoot per dark viewport, got {len(captured)}"
+    assert all(Path(shot["path"]).name.endswith("-dark.png") for shot in captured), captured
     assert all(page.reloads == 1 for page in fake_browser.pages), "blank shots must reload once before re-shooting"
     assert all(shot["animations"] == "disabled" for shot in captured), "screenshots must disable animations"
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
-    assert len(retries["retried"]) == 6 and not retries["blank"], retries
+    assert len(retries["retried"]) == 3 and not retries["blank"], retries
 
     fake_browser.pages.clear()
+    fake_browser.light_background = True
+    runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    shots = json.loads((Path(tmp) / "overflow.json").read_text())
+    assert len(shots) == 6, f"pages with a verified light background must keep both themes, got {len(shots)}"
+    assert any(name.endswith("-light") for name in shots), shots
+
+    fake_browser.pages.clear()
+    fake_browser.light_background = False
     quality.screenshot_color_count = lambda _path: 1
     try:
         runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
@@ -106,7 +124,7 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("persistently blank screenshots must stop the UI shooter")
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
-    assert len(retries["retried"]) == 6 and len(retries["blank"]) == 6, retries
+    assert len(retries["retried"]) == 3 and len(retries["blank"]) == 3, retries
     assert all(page.reloads == 1 for page in fake_browser.pages), "blank screenshots must not retry more than once"
 
     fake_browser.pages.clear()
@@ -118,6 +136,6 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("uncheckable screenshots must stop the UI shooter")
     captured = [shot for page in fake_browser.pages for shot in page.shots]
-    assert len(captured) == 12, f"uncheckable screenshot was not re-shot once: {len(captured)} shots"
+    assert len(captured) == 6, f"uncheckable screenshot was not re-shot once: {len(captured)} shots"
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
-    assert len(retries["unchecked"]) == 6 and not retries["blank"], retries
+    assert len(retries["unchecked"]) == 3 and not retries["blank"], retries
