@@ -6687,11 +6687,12 @@ def dismiss_human_feedback(pr, vp):
 def human_signal(pr, st, info=None):
     """One cached ('approved'|'feedback'|None, payload) snapshot of trusted activity after the gate comment."""
     since = st["gate_at"]
-    projection = gh_json("api", f"repos/{REPO}/issues/{pr}", "--jq", "{updated_at, labels}")
+    projection = gh_json("api", f"repos/{REPO}/issues/{pr}", "--jq", "{updated_at, labels, comments}")
     updated_at = projection.get("updated_at")
     fresh_info = {"labels": projection.get("labels") or []}
+    comment_count = projection.get("comments")
     seen = state_path(pr).with_name("comments.quiet")
-    mark = f"{since} {updated_at}"
+    mark = f"{since} {updated_at} {comment_count}"
     if isinstance(updated_at, str) and updated_at and seen.is_file():
         cached_mark, separator, cached_signal = seen.read_text().partition("\n")
         if cached_mark == mark:
