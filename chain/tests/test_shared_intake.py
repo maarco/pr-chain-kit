@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -947,6 +948,46 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
         self.pick["priority_order"] = ["high", "low"]
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 4)
+
+    def test_waiting_pr_ages_ahead_of_p1_but_p0_still_preempts(self):
+        self.pick["priority_order"] = ["priority/p0", "priority/p1", "priority/p2", "priority/p3"]
+        self.select["urgent_issue_priorities"] = ["priority/p0", "priority/p1"]
+        self.add_pr(10)
+        now = datetime.now(timezone.utc)
+        self.prs[0]["createdAt"] = (now - timedelta(hours=4, minutes=1)).isoformat()
+        self.add_issue(20, "ready", "priority/p1")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual((selected["kind"], selected["number"]), ("pr", 10))
+        self.issues[0]["labels"] = ["ready", "priority/p0"]
+        selected = shared_steps._choose(self.ctx)
+        self.assertEqual((selected["kind"], selected["number"]), ("issue", 20))
+
+        self.issues[0]["labels"] = ["ready", "priority/p1"]
+        self.prs[0]["createdAt"] = (now - timedelta(hours=3, minutes=59)).isoformat()
+        selected = shared_steps._choose(self.ctx)
+        self.assertEqual((selected["kind"], selected["number"]), ("issue", 20))
+
+    def test_pick_preview_lists_available_urgent_issues_ahead_of_an_aged_pr(self):
+        self.pick["priority_order"] = ["priority/p0", "priority/p1", "priority/p2", "priority/p3"]
+        self.select["urgent_issue_priorities"] = ["priority/p0", "priority/p1"]
+        self.add_pr(10)
+        self.prs[0].update(
+            createdAt=(datetime.now(timezone.utc) - timedelta(hours=5)).isoformat(),
+            additions=2,
+            deletions=1,
+            files=[],
+        )
+        self.add_issue(20, "ready", "priority/p0")
+        self.add_issue(21, "ready", "priority/p0")
+
+        with patch.object(shared_steps.config, "SHARED_CONFIG", {"workflow": self.ctx.shared.workflow}), patch.object(
+            shared_steps, "_new_authority", return_value=self.authority
+        ):
+            rows = shared_steps.preview_prs(self.pc)
+
+        self.assertEqual(rows[0]["urgent_issues_ahead"], [20, 21])
 
     def test_equal_priority_issue_does_not_preempt_eligible_pr(self):
         self.add_pr(3, "high")

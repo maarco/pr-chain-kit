@@ -1,6 +1,8 @@
 """Priority order for bin/pr-chain: pick_issue() and rank() take p0 before p3. Stubs only (no gh, no agents)."""
 import fixture_config  # noqa: E402,I001
 import atexit, importlib.machinery, importlib.util, os, pathlib, shutil, sys, tempfile, types
+from contextlib import redirect_stdout
+from io import StringIO
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="prio--prc"))
 atexit.register(shutil.rmtree, tmp, True)
@@ -82,8 +84,13 @@ check("p0 issue before unlabelled PR", pc.issue_jumps_queue(9, 0), True)
 check("p1 issue before p2 PR", pc.issue_jumps_queue(2, 1), True)
 check("p1 issue waits for p1 PR", pc.issue_jumps_queue(1, 1), False)
 check("p2 issue waits for unlabelled PR", pc.issue_jumps_queue(9, 2), False)
-pc.chain_engine.shared_steps.preview_prs = lambda *args: [dict(number=7, prio=9, owner=None, size=1, mergeStateStatus="CLEAN", ui=False, author={"login": "bot"})]
-check("cmd_pick records the best free PR priority", (pc.cmd_pick(types.SimpleNamespace(all=False)), pc.cmd_pick.prio), (7, 9))
+pc.chain_engine.shared_steps.preview_prs = lambda *args: [dict(number=7, prio=9, owner=None, size=1, mergeStateStatus="CLEAN", ui=False,
+                                                                  author={"login": "bot"}, urgent_issues_ahead=[11, 12])]
+pick_output = StringIO()
+with redirect_stdout(pick_output):
+    picked = pc.cmd_pick(types.SimpleNamespace(all=False))
+check("cmd_pick records the best free PR priority", (picked, pc.cmd_pick.prio), (7, 9))
+check("cmd_pick names and counts urgent issues ahead", "issues ahead of #7: 2 (#11, #12)" in pick_output.getvalue(), True)
 
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)
