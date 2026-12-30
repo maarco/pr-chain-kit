@@ -187,6 +187,18 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertTrue(any(event.get("stage") == "fix-check" and event.get("result") == "unavailable"
                             for event in events), events)
 
+    def test_permission_denied_check_startup_is_unavailable(self):
+        worktree = pathlib.Path(tempfile.mkdtemp(prefix="permission-1183-", dir=TMP))
+        target = worktree / "src" / "voice.py"
+        target.parent.mkdir()
+        target.write_text("value = 1\n")
+        command_directory = worktree / "not-an-executable"
+        command_directory.mkdir()
+        check = {"name": "related", "match": ["src/**"], "cmd": [str(command_directory)],
+                 "cwd": ".", "timeout": 5}
+        result = chain.run_fix_check(check, ["src/voice.py"], worktree)
+        self.assertEqual(result[0], "unavailable", f"permission-denied startup was not ledgerable: {result}")
+
     def test_started_related_check_exiting_127_is_red_and_retried(self):
         result, pushes, briefs, _events = self.make_scenario(
             ["broken first attempt", "corrected"],
