@@ -98,6 +98,20 @@ class FixedDispute(unittest.TestCase):
         self.assertEqual(chain_steps.agent_fix(ctx, {"role": "fix"}), "nothing")
         self.assertIn("fixer made no commit", ctx.why)
 
+    def test_follow_up_items_are_not_counted_as_findings(self):
+        self.verdict.write_text(
+            f"FAIL\nFindings:\n{FINDING}\nFollow-up:\n- P2 unrelated:0 - separate issue\n",
+            encoding="utf-8",
+        )
+        self.report_dir.joinpath("fix-report.md").write_text(
+            f"Finding: {FINDING}\nTriage: DISPUTED\nEvidence: {EVIDENCE}\nFIXED\n", encoding="utf-8"
+        )
+
+        result = self.pc.fix(PR, 1, "stub", self.verdict, self.head, None, done_in=self.report_dir)
+
+        self.assertEqual(result[0], "DISPUTE")
+        self.assertIn(EVIDENCE, result[1])
+
 
 if __name__ == "__main__":
     unittest.main()
