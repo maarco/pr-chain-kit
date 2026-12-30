@@ -35,6 +35,13 @@ def _receipt_url(url, details):
     return Confirmed({"returncode": 0, "stdout": url + "\n"})
 
 
+def _definite_create_rejection(proc):
+    message = "\n".join((proc.stderr or "", proc.stdout or ""))
+    folded = message.casefold()
+    return ("could not add label" in folded or "issue creation refused" in folded
+            or re.search(r"\bHTTP(?:\s+status)?\s+4\d{2}\b", message, re.IGNORECASE) is not None)
+
+
 def observe(details, *, read=_read, env=None):
     base = f"repos/{details['repository']}/issues"
     if details["action"] == "create":
@@ -95,9 +102,12 @@ def publish(publisher, args, send, *, repo, operation_id, app_slug=None, env=Non
             path.write_text(body.rstrip() + "\n\n" + details["marker"] + "\n")
             proc = send([*argv, "--body-file", str(path)])
         receipt = _receipt_url((proc.stdout or "").strip(), details)
-        if proc.returncode or not isinstance(receipt, Confirmed):
-            raise PendingEffect("GitHub timeline receipt requires reconciliation")
-        return receipt.value
+        if isinstance(receipt, Confirmed):
+            return receipt.value
+        if (proc.returncode and details["action"] == "create"
+                and _definite_create_rejection(proc)):
+            return {"returncode": proc.returncode, "stdout": ""}
+        raise PendingEffect("GitHub timeline receipt requires reconciliation")
 
     result = publisher.perform(operation_id, "github-timeline", details, dispatch,
                                lambda d: observe(d, read=read, env=env))

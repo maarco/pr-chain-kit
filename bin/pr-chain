@@ -3796,17 +3796,26 @@ def file_followups(pr, vp, area=None):
                     set_shared_operation_scope(previous_scope)
         except Exception as exc:  # noqa: BLE001 -- a follow-up is advisory and cannot stop its review
             attempted.add(key)
-            uncertain.add(key)
-            set_state(pr, followup_attempted=sorted(attempted), followup_uncertain=sorted(uncertain))
-            budget += 1
             owner = current_shared_owner()
+            pending_snapshot = None
+            pending = None
+            uncertain_create = owner is None
             if owner is not None:
                 current = owner.authority.read(owner.resource)
                 pending = current.record.pending_effect if current is not None else None
                 details = (pending or {}).get("details") or {}
-                if (pending and pending.get("kind") == "github-timeline"
-                        and details.get("action") == "create" and details.get("body") == body):
-                    owner.authority.finish_effect(current, pending["operation_id"], {"returncode": 1, "stdout": ""})
+                pending_snapshot = current
+                uncertain_create = current is None or (pending and pending.get("kind") == "github-timeline"
+                                                        and details.get("action") == "create"
+                                                        and details.get("body") == body)
+            if uncertain_create:
+                uncertain.add(key)
+                budget += 1
+            set_state(pr, followup_attempted=sorted(attempted), followup_uncertain=sorted(uncertain))
+            if pending_snapshot is not None and uncertain_create and pending is not None:
+                owner.authority.finish_effect(
+                    pending_snapshot, pending["operation_id"], {"returncode": 1, "stdout": ""}
+                )
             why = " ".join(str(exc).split())[:160] or type(exc).__name__
             log(f"#{pr} follow-up issue not filed: {why}")
             ledger(pr=pr, stage="followup-issue", ok=False, labels=labels, error=why)
