@@ -1,11 +1,23 @@
 """#948: comments added during a re-review reach the fixer before a new gate."""
+import importlib.machinery
+import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+import fixture_config  # noqa: I001
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+loader = importlib.machinery.SourceFileLoader("issue948_chain", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import chain_steps
@@ -67,6 +79,57 @@ class CommentDuringRereviewTest(unittest.TestCase):
 
         self.pc.human_gate.assert_called_once_with(PR, NEW_HEAD, "new-screenshots.md", self.ctx.a)
         self.assertEqual(self.ctx.ended, "AWAIT-HUMAN")
+
+    def test_successfully_fixed_comment_is_not_queued_again(self):
+        note = {
+            "user": {"login": "owner"},
+            "created_at": NOTE[0],
+            "body": NOTE[1],
+        }
+        def events(path):
+            return [note] if path.endswith("/issues/948/comments") else []
+
+        client = SimpleNamespace(pr=lambda _pr: {"labels": []})
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        state_path = Path(scratch.name) / "STATE.json"
+        state_path.write_text(json.dumps({**SAVED, "dismissed_feedback": []}))
+        fixed_head = "c" * 40
+
+        with (
+            patch.object(pc, "state_path", return_value=state_path),
+            patch.object(pc, "gh_events", side_effect=events),
+            patch.object(pc, "gh_client", return_value=client),
+            patch.object(pc, "TRUSTED", {"owner"}),
+            patch.object(pc, "fix", return_value=(fixed_head, "fixed")),
+            patch.object(pc, "log"),
+            patch.object(pc, "human_gate", return_value="AWAIT-HUMAN"),
+        ):
+            ctx = SimpleNamespace(
+                pc=pc,
+                pr=PR,
+                head=NEW_HEAD,
+                ui=True,
+                dep=SimpleNamespace(needs_human=False),
+                a=SimpleNamespace(vision_ok=False, fix_model="test-model"),
+                ui_vp="new-screenshots.md",
+                summary_vp=None,
+                vp=None,
+                counts={"rounds": 1},
+                seed=None,
+                fixed_in=None,
+                src="",
+                class_note="",
+            )
+
+            self.assertEqual(chain_steps.human_gate(ctx, {}), "feedback")
+            ctx.vp, ctx.seed, ctx.src = ctx.seed, None, "human feedback"
+            self.assertEqual(chain_steps.agent_fix(ctx, {}), "fixed")
+            ctx.head = fixed_head
+
+            self.assertEqual(chain_steps.human_gate(ctx, {}), "ended")
+            saved = json.loads(state_path.read_text())
+            self.assertEqual(saved["dismissed_feedback"], [pc.feedback_key(NOTE)])
 
 
 if __name__ == "__main__":
