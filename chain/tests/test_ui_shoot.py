@@ -28,6 +28,10 @@ class Page:
         if "scrollWidth" in expression:
             return False
         if "backgroundColor" in expression:
+            if self.browser.wrapper_background:
+                if "elementFromPoint" in expression:
+                    return self.theme == "light"
+                return True
             return self.theme == "light" and self.browser.light_background
         return None
 
@@ -53,6 +57,7 @@ class Browser:
     def __init__(self):
         self.pages = []
         self.light_background = False
+        self.wrapper_background = False
 
     def new_context(self, *, color_scheme, **_kwargs):
         return Context(self, color_scheme)
@@ -115,6 +120,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert any(name.endswith("-light") for name in shots), shots
 
     fake_browser.pages.clear()
+    fake_browser.wrapper_background = True
+    runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    shots = json.loads((Path(tmp) / "overflow.json").read_text())
+    assert len(shots) == 6, f"nested app backgrounds must be detected in both themes, got {len(shots)}"
+    assert any(name.endswith("-dark") for name in shots) and any(name.endswith("-light") for name in shots), shots
+
+    fake_browser.pages.clear()
+    fake_browser.wrapper_background = False
     fake_browser.light_background = False
     quality.screenshot_color_count = lambda _path: 1
     try:
