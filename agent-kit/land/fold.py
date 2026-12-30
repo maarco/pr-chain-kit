@@ -255,7 +255,7 @@ bad = []
 def configured_checks():
     """[[merge_checks]] from the config: each runs once in the merged worktree when a changed file matches."""
     for c in CFG.merge_checks:
-        files = [f for f in changed if (WT / f).exists() and any(fnmatch.fnmatch(f, m) or fnmatch.fnmatch(pathlib.Path(f).name, m) for m in c["match"])]
+        files = [f for f in changed if any(fnmatch.fnmatch(f, m) or fnmatch.fnmatch(pathlib.Path(f).name, m) for m in c["match"])]
         if not files:
             continue
         if c["name"] == "python-suite":

@@ -4386,9 +4386,9 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
     failures = []
     for check in getattr(CFG, "fix_checks", ()):
         name = check["name"]
-        files = [path for path in changed if (wt / path).exists()
-                 and any(fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(Path(path).name, pattern)
-                         for pattern in check["match"])]
+        files = [path for path in changed
+                 if any(fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(Path(path).name, pattern)
+                        for pattern in check["match"])]
         if not files:
             continue
         result, output = run_fix_check(check, files, wt)
