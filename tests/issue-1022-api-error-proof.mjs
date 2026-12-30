@@ -6,27 +6,52 @@ import {dirname, resolve} from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const boardRoot = resolve(root, 'chain/board');
 const targets = [
-  {path: '/issues', page: 'issues.html', label: 'issue', loading: 'Loading issues from GitHub…'},
-  {path: '/prs', page: 'prs.html', label: 'pull request', loading: 'Loading pull requests from GitHub…'},
+  {path: '/issues', page: 'issues.html', label: 'issue', loading: 'Loading issues from GitHub…', api: '/api/issues', collection: 'issues'},
+  {path: '/prs', page: 'prs.html', label: 'pull request', loading: 'Loading pull requests from GitHub…', api: '/api/prs', collection: 'prs'},
 ];
-const proofScript = loading => `<script>
-const checkBoardProof=()=>{
- const list=document.querySelector('#list'),listError=list?.querySelector('[role="alert"]');
- const banner=document.querySelector('#meta')?.textContent||'';
- const ok=window.matchMedia('(max-width:520px)').matches&&banner.includes('Fixture board request failed')&&
-  listError?.textContent.includes('Fixture board request failed')&&!list.textContent.includes(${JSON.stringify(loading)});
- if(ok){document.body.dataset.proof='pass';clearInterval(boardProofTimer)}
+const proofScript = target => `<script>
+const proofTarget=${JSON.stringify(target.api)};
+const runBoardProof=async()=>{
+ const stale=loadList();
+ let held=false;
+ const deadline=Date.now()+2000;
+ while(Date.now()<deadline){
+  held=await (await fetch('/proof/held?target='+encodeURIComponent(proofTarget))).json();
+  if(held)break;
+  await new Promise(resolve=>setTimeout(resolve,10));
+ }
+ if(!held)throw Error('older list response was not held');
+ await loadList(true);
+ const errorVisible=()=>{
+  const listError=document.querySelector('#list [role="alert"]');
+  const banner=document.querySelector('#meta')?.textContent||'';
+  return banner.includes('Fixture newer request failed')&&listError?.textContent.includes('Fixture newer request failed');
+ };
+ if(!errorVisible())throw Error('newer request error did not render');
+ await fetch('/proof/release?target='+encodeURIComponent(proofTarget));
+ await stale;
+ const list=document.querySelector('#list');
+ const ok=window.matchMedia('(max-width:520px)').matches&&errorVisible()&&!list.textContent.includes(${JSON.stringify(target.loading)});
+ if(!ok)throw Error('older success cleared the newer request error');
+ document.body.dataset.proof='pass';
 };
-const boardProofTimer=setInterval(checkBoardProof,50);
-setTimeout(()=>{if(!document.body.dataset.proof)document.body.dataset.proof='fail'},4500);
+runBoardProof().catch(error=>{
+ document.body.dataset.proof='fail';
+ document.body.dataset.proofMessage=error.message;
+});
+setTimeout(()=>{if(!document.body.dataset.proof){document.body.dataset.proof='fail';document.body.dataset.proofMessage='list response race did not finish'}},4500);
 </script>`;
 const pages = new Map();
 for (const target of targets) {
   const html = await readFile(resolve(boardRoot, target.page), 'utf8');
-  pages.set(target.path, html.replace('</body></html>', `${proofScript(target.loading)}</body></html>`));
+  const withoutInitialLoad = html.replace('BoardActions.load(listHtml);loadList();fromHash();detHtml();', 'BoardActions.load(listHtml);fromHash();detHtml();');
+  pages.set(target.path, withoutInitialLoad.replace('</body></html>', `${proofScript(target)}</body></html>`));
 }
+const listRequests = new Map();
+const heldResponses = new Map();
 const server = createServer(async (req, res) => {
-  const pathname = new URL(req.url, 'http://localhost').pathname;
+  const requestUrl = new URL(req.url, 'http://localhost');
+  const pathname = requestUrl.pathname;
   const send = (type, body) => { res.writeHead(200, {'content-type': type}); res.end(body); };
   if (pages.has(pathname)) return send('text/html', pages.get(pathname));
   if (pathname === '/cache.js') {
@@ -38,8 +63,32 @@ const server = createServer(async (req, res) => {
   }
   if (pathname === '/api/actions') return send('application/json', '[]');
   if (pathname === '/api/repo') return send('application/json', JSON.stringify({repo: 'example/repo', issues: 0, prs: 0}));
+  if (pathname === '/proof/held') {
+    return send('application/json', JSON.stringify(heldResponses.has(requestUrl.searchParams.get('target'))));
+  }
+  if (pathname === '/proof/release') {
+    const target = requestUrl.searchParams.get('target');
+    const release = heldResponses.get(target);
+    if (release) {
+      heldResponses.delete(target);
+      release();
+    }
+    return send('application/json', '{}');
+  }
   if (pathname === '/api/issues' || pathname === '/api/prs') {
-    return send('application/json', JSON.stringify({error: 'Fixture board request failed'}));
+    const count = (listRequests.get(pathname) || 0) + 1;
+    listRequests.set(pathname, count);
+    if (count === 1) {
+      const collection = pathname === '/api/issues' ? 'issues' : 'prs';
+      const body = JSON.stringify({state: requestUrl.searchParams.get('state'), age: 1, [collection]: []});
+      return new Promise(resolveResponse => {
+        heldResponses.set(pathname, () => {
+          send('application/json', body);
+          resolveResponse();
+        });
+      });
+    }
+    return send('application/json', JSON.stringify({error: 'Fixture newer request failed'}));
   }
   return send('application/json', '{}');
 });
@@ -72,7 +121,8 @@ try {
       });
       if (code !== 0) throw new Error(`Chromium exited with ${code}: ${errors.slice(-800)}`);
       if (!output.includes('data-proof="pass"')) {
-        throw new Error(output.includes('data-proof="fail"') ? 'list error state did not render' : errors.slice(-800));
+        const proofMessage = output.match(/data-proof-message="([^"]*)"/)?.[1];
+        throw new Error(output.includes('data-proof="fail"') ? proofMessage || 'list response race failed' : errors.slice(-800));
       }
     } catch (error) {
       failures.push(`${target.label} list: ${error.message}`);
