@@ -1700,6 +1700,9 @@ def cmd_pick(a):
     free = [r for r in rows if not r["owner"]]
     cmd_pick.prio = free[0]["prio"] if free else 9  # auto compares it with the best free issue (issue_jumps_queue)
     print(f"\nnext target: #{free[0]['number']}" if free else "\nno free PR")
+    if free and free[0].get("urgent_issues_ahead"):
+        ahead = free[0]["urgent_issues_ahead"]
+        print(f"urgent issues ahead of #{free[0]['number']}: {len(ahead)} ({', '.join(f'#{n}' for n in ahead)})")
     return free[0]["number"] if free else None
 
 
