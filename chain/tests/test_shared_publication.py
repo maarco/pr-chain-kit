@@ -242,6 +242,55 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertEqual(labels, {"human-added", "chain/needs-person", "chain/audit"})
         self.assertIsNone(other.read(snap.record.resource).record.pending_effect)
 
+    def test_resumed_pr_clears_needs_person_from_linked_issue_only(self):
+        issue = self.claim(34, ResourceKind.ISSUE)
+        pull_request = self.claim(201, ResourceKind.PR)
+        handoff = self.hosts[0].link_issue_to_active_pr(
+            issue.record.resource,
+            issue.record.generation,
+            issue.record.run_id,
+            pull_request.record.resource,
+            pr_generation=pull_request.record.generation,
+            pr_run_id=pull_request.record.run_id,
+            pr_expected_oid=pull_request.oid,
+            operation_id="handoff-201",
+        )
+        labels = {
+            34: {"chain/needs-person", "chain/audit"},
+            201: {"chain/needs-person", "chain/audit"},
+        }
+        config = {"stage_labels": {"review": "chain/review", "audit": "chain/audit",
+                                   "needs_person": "chain/needs-person"}}
+
+        def request(method, path, body=None, **kwargs):
+            if method == "GET" and "/issues/" in path and path.endswith("/labels"):
+                number = int(path.split("/issues/")[1].split("/")[0])
+                return [{"name": name} for name in labels[number]]
+            if method == "GET" and "/labels/" in path:
+                from urllib.parse import unquote
+                return {"name": unquote(path.rsplit("/", 1)[1])}
+            if method == "POST" and path.endswith("/labels"):
+                number = int(path.split("/issues/")[1].split("/")[0])
+                labels[number].update(body["labels"])
+                return [{"name": name} for name in labels[number]]
+            if method == "DELETE" and "/issues/" in path:
+                from urllib.parse import unquote
+                number = int(path.split("/issues/")[1].split("/")[0])
+                labels[number].discard(unquote(path.rsplit("/", 1)[1]))
+                return [{"name": name} for name in labels[number]]
+            raise AssertionError((method, path))
+
+        visibility = Visibility(self.hosts[0], handoff.pull_request, config, request=request)
+        visibility.event("waiting", stage="needs_person")
+        self.assertIn("chain/needs-person", labels[201])
+        labels[201].remove("chain/needs-person")
+        visibility.event("resumed", stage="review")
+
+        self.assertNotIn("chain/needs-person", labels[201])
+        self.assertNotIn("chain/needs-person", labels[34])
+        self.assertIn("chain/review", labels[201])
+        self.assertIn("chain/review", labels[34])
+
     def test_stage_label_is_provisioned_and_recovers_lost_create_reply(self):
         from urllib.parse import unquote
 

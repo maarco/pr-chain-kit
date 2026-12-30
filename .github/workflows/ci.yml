@@ -51,7 +51,9 @@ jobs:
       - name: Python and a throwaway HOME on the self-hosted Mac
         if: runner.environment != 'github-hosted'
         run: |
-          uv venv --seed --quiet --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/venv"
+          rm -rf "$RUNNER_TEMP/home"
+          rm -rf "$RUNNER_TEMP/venv"
+          uv venv --clear --seed --quiet --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           mkdir -p "$RUNNER_TEMP/home"
           echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"

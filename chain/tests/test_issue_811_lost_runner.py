@@ -190,6 +190,7 @@ class LostRunner(unittest.TestCase):
         why = "required CI rerun: self-hosted runner lost communication with the server: " + LOST
         logs = []
         self.pc.sh = lambda *_args, **_kwargs: types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        self.pc.gh_json = lambda *_args, **_kwargs: {"status": "completed", "conclusion": "failure"}
         self.pc.wait_ci = lambda *_args: "GREEN"
         self.pc.log = logs.append
 

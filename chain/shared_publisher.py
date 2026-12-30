@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import subprocess
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import github
 from shared_authority import PendingEffect as AuthorityPendingEffect
+
+log = logging.getLogger(__name__)
 
 
 class PendingEffect(RuntimeError):
@@ -80,6 +84,10 @@ class Publisher:
             if isinstance(outcome, Confirmed):
                 self.authority.finish_effect(self.snapshot, operation_id, outcome.value)
                 return outcome.value
+            if kind == "github-run-rerun" and outcome is Absent:
+                if self.authority.drop_effect(self.snapshot, operation_id):
+                    return {"returncode": 1, "stdout": ""}
+                raise PendingEffect(f"{kind} changed before reconciliation")
             if details.get("action") == "run-cancel":
                 self.authority.drop_effect(self.snapshot, operation_id)
                 raise PendingEffect(f"{kind} is pending reconciliation")
@@ -302,7 +310,161 @@ def _observe_state(details, *, env=None):
     return Confirmed({"returncode": 0, "stdout": ""}) if done else Unknown
 
 
+def _run_rerun_number(argv, repo):
+    args = list(map(str, argv))
+    if len(args) < 7 or args[:3] != ["gh", "run", "rerun"] or not args[3].isdigit():
+        return None
+    seen_repo = False
+    seen_failed = False
+    index = 4
+    while index < len(args):
+        if args[index] in ("-R", "--repo") and not seen_repo and index + 1 < len(args):
+            seen_repo = args[index + 1] == repo
+            if not seen_repo:
+                return None
+            index += 2
+        elif args[index] == "--failed" and not seen_failed:
+            seen_failed = True
+            index += 1
+        else:
+            return None
+    return int(args[3]) if seen_repo and seen_failed else None
+
+
+def _read_run(details, *, env=None):
+    base = "repos/" + details["repository"]
+    row = json.loads(github.run(
+        ["api", f"{base}/actions/runs/{details['run_id']}"], env=env, check=True
+    ).stdout)
+    if not isinstance(row, dict):
+        raise TypeError("GitHub returned an invalid workflow run")
+    return row
+
+
+def _observe_run_rerun(details, *, env=None):
+    try:
+        row = _read_run(details, env=env)
+    except github.NotFound:
+        return Unknown
+    attempt = row.get("run_attempt")
+    if type(attempt) is not int:
+        return Unknown
+    if attempt > details["run_attempt"]:
+        return Confirmed({"returncode": 0, "stdout": ""})
+    if attempt == details["run_attempt"]:
+        return Absent
+    return Unknown
+
+
+def _legacy_command_rerun(details, repository, started_at_utc_ms):
+    """Find an older generic command effect that was exactly a workflow rerun."""
+    if not isinstance(details, dict):
+        return Unknown
+    digest = details.get("argv_sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    matches = []
+    page = 1
+    while True:
+        query = f"repos/{repository}/actions/runs?per_page=100"
+        if page > 1:
+            query += f"&page={page}"
+        payload = json.loads(github.run(["api", query], check=True).stdout)
+        if isinstance(payload, dict) and isinstance(payload.get("workflow_runs"), list):
+            rows = payload["workflow_runs"]
+        elif isinstance(payload, dict) and type(payload.get("id")) is int:
+            rows = [payload]
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            return None
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("id")) is not int:
+                continue
+            row_data = row.get("repository")
+            row_repository = row_data.get("full_name") if isinstance(row_data, dict) else repository
+            row_repository = row_repository or repository
+            if not isinstance(row_repository, str) or row_repository.casefold() != repository.casefold():
+                continue
+            argv = ["gh", "run", "rerun", str(row["id"]), "-R", row_repository, "--failed"]
+            candidate = hashlib.sha256(json.dumps(argv, ensure_ascii=False).encode("utf-8")).hexdigest()
+            if candidate == digest:
+                matches.append((row_repository, row))
+        if matches or len(rows) < 100:
+            break
+        page += 1
+    if len(matches) != 1:
+        return Unknown
+    row_repository, row = matches[0]
+    current_attempt = row.get("run_attempt")
+    if type(current_attempt) is not int or current_attempt < 1:
+        return Unknown
+    baseline_attempt = 1
+    if current_attempt > 1:
+        if type(started_at_utc_ms) is not int or started_at_utc_ms < 1:
+            return Unknown
+        missing_timestamp = False
+        for attempt_number in range(1, current_attempt + 1):
+            attempt = json.loads(github.run(
+                ["api", f"repos/{row_repository}/actions/runs/{row['id']}/attempts/{attempt_number}"], check=True
+            ).stdout)
+            if not isinstance(attempt, dict):
+                return Unknown
+            started_at = attempt.get("run_started_at") or attempt.get("created_at")
+            if not isinstance(started_at, str):
+                missing_timestamp = True
+                continue
+            try:
+                attempt_started_at_utc_ms = int(
+                    datetime.fromisoformat(started_at).timestamp() * 1000
+                )
+            except (OverflowError, ValueError):
+                return Unknown
+            if attempt_started_at_utc_ms <= started_at_utc_ms:
+                baseline_attempt = attempt_number
+            else:
+                break
+        if missing_timestamp:
+            return Unknown
+    return _observe_run_rerun({
+        "repository": row_repository,
+        "run_id": row["id"],
+        "run_attempt": baseline_attempt,
+    })
+
+
+def publish_run_rerun(publisher, argv, send, *, repo, operation_id, env=None):
+    run_id = _run_rerun_number(argv, repo)
+    if run_id is None:
+        return publisher.command(argv, send, operation_id=operation_id)
+    details = {"repository": repo, "run_id": run_id}
+    try:
+        current = _read_run(details, env=env)
+    except github.NotFound:
+        return subprocess.CompletedProcess(argv, 1, "", "workflow run was not found")
+    if current.get("status") != "completed" or current.get("conclusion") == "success":
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    attempt = current.get("run_attempt")
+    if type(attempt) is not int:
+        raise RuntimeError("GitHub did not return the workflow run attempt required for rerun reconciliation")
+    details["run_attempt"] = attempt
+
+    def dispatch():
+        result = send()
+        if result.returncode:
+            raise PendingEffect("GitHub run rerun returned an error")
+        return {"returncode": 0, "stdout": ""}
+
+    result = publisher.perform(
+        operation_id, "github-run-rerun", details, dispatch,
+        lambda value: _observe_run_rerun(value, env=env),
+    )
+    return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
+
+
 def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None):
+    if list(map(str, argv))[1:3] == ["run", "rerun"]:
+        return publish_run_rerun(publisher, argv, send, repo=repo, operation_id=operation_id, env=env)
     details = _state_details(argv, repo)
     if details is None:
         return publisher.command(argv, send, operation_id=operation_id)
@@ -314,6 +476,14 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
     result = publisher.perform(operation_id, "github-state", details, dispatch,
                                lambda d: _observe_state(d, env=env))
     return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
+
+
+def _log_dropped(dropped, snapshot, pending):
+    if dropped:
+        action = pending.get("details", {}).get("action") or pending["kind"]
+        log.warning("#%s: GitHub does not show the %s and its worker is gone; dropped so a later run decides again",
+                    snapshot.record.resource.number, action)
+    return dropped
 
 
 def reconcile_pending_publication(authority, snapshot, github_config, *, visibility_request=None, resend=False, own_run=None):
@@ -336,31 +506,48 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
     """Confirm a create by marker, repository, branch and base without sending a second create.
 
     With ``resend``, a batch request GitHub does not have is dropped once every member's worker is gone, so a later
-    pass plans the batch again (#729).
+    pass plans the batch again (#729). An approval, status or ready change GitHub does not show is dropped the same
+    way, alone or in a batch: repeating one is harmless. A merge is never dropped here (#1166).
     """
     pending = snapshot.record.pending_effect
     if not pending:
         return True
-    if pending.get("kind") not in ("github-pr-create", "github-land", "github-timeline", "github-state") or snapshot.record.resource.repository != pending["details"]["repository"]:
+    kind = pending.get("kind")
+    if kind not in (
+            "github-pr-create", "github-land", "github-timeline", "github-state", "github-run-rerun",
+            "github-command",
+    ):
+        return False
+    if kind != "github-command" and snapshot.record.resource.repository != pending["details"]["repository"]:
         return False
     try:
-        if pending["kind"] == "github-state":
+        if kind == "github-command":
+            outcome = _legacy_command_rerun(
+                pending["details"], snapshot.record.resource.repository, pending.get("started_at_utc_ms")
+            )
+        elif kind == "github-run-rerun":
+            outcome = _observe_run_rerun(pending["details"])
+        elif kind == "github-state":
             outcome = _observe_state(pending["details"])
-        elif pending["kind"] == "github-land":
+        elif kind == "github-land":
             from shared_landing import observe
             outcome = observe({"base": authority.default_branch, **pending["details"]})
-        elif pending["kind"] == "github-timeline":
+        elif kind == "github-timeline":
             from shared_timeline import observe
             outcome = observe(pending["details"])
         else:
             outcome = lookup(pending["details"])
     except (Exception, github.Limited):
-        if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
+        if kind == "github-state" and pending["details"].get("action") == "run-cancel":
             outcome = Unknown
         else:
             raise
     group = pending.get("batch")
-    lost = outcome is Absent and resend and bool(group)
+    unsent = (kind == "github-land" and pending["details"]["action"] in ("approve", "status", "ready")
+              and not isinstance(outcome, Confirmed))
+    lost = resend and (unsent or (outcome is Absent and bool(group)))
+    if kind in {"github-command", "github-run-rerun"} and outcome is Absent:
+        return authority.drop_effect(snapshot, pending["operation_id"])
     if not isinstance(outcome, Confirmed) and not lost:
         if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
             if group:
@@ -388,10 +575,15 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
                 return False
             snapshots.append(member)
         if lost:
-            from shared_visibility import worker_gone
-            return (all(worker_gone(member.record) for member in snapshots)
-                    and BatchPublisher(authority, snapshots).authority.drop_effect(None, pending["operation_id"]))
+            dropped = BatchPublisher(authority, snapshots).authority.drop_effect(
+                None, pending["operation_id"], require_workers_gone=True
+            )
+            return _log_dropped(dropped, snapshot, pending)
         BatchPublisher(authority, snapshots).authority.finish_effect(None, pending["operation_id"], outcome.value)
+    elif lost:
+        from shared_visibility import worker_gone
+        dropped = worker_gone(snapshot.record) and authority.drop_effect(snapshot, pending["operation_id"], unchanged=True)
+        return _log_dropped(dropped, snapshot, pending)
     else:
         authority.finish_effect(snapshot, pending["operation_id"], outcome.value)
     return True

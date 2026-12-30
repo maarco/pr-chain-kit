@@ -362,6 +362,7 @@
       "why": "the UI review failed {count} times",
       "next": {
         "fixed": "ui_review",
+        "disputed": "ui_review",
         "nothing": "RESTING",
         "fetch_failed": "FETCH-FAILED",
         "machine_failure": "RECOVERY-RETRY"

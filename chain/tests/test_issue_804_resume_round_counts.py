@@ -95,6 +95,13 @@ class ResumeRoundCountsTest(unittest.TestCase):
         self.assertEqual(shared_steps.shared_resume_dispatch(ctx, {}), "new_pr")
         self.assertEqual(ctx.counts, SAVED_COUNTS)
 
+    def test_released_needs_person_with_new_head_starts_fresh_counts(self):
+        ctx = self.context({"status": "NEEDS-PERSON", "head": OLD_HEAD}, current_head=NEW_HEAD)
+        ctx.shared.restored_state["counts"] = {"rounds": 4}
+
+        self.assertEqual(shared_steps.shared_resume_dispatch(ctx, {}), "new_pr")
+        self.assertEqual(ctx.counts["rounds"], 0)
+
     def test_running_checkpoint_keeps_counts_after_a_process_crash(self):
         ctx = self.context({"status": "running", "head": OLD_HEAD})
 

@@ -353,7 +353,10 @@ def init(args):
             settings.setdefault("land", {})["mode"] = opts.landing
         if opts.ui:
             settings.setdefault("ui", {})["enabled"] = opts.ui == "on"
-        manifest = shared_config_module().create_manifest(shared, KIT, settings)
+        try:
+            manifest = shared_config_module().create_manifest(shared, KIT, settings)
+        except FileExistsError:
+            sys.exit(f"{shared} already exists; edit the files in it, or pass a new folder: pr-chain init DIR")
         print(f"wrote {manifest}")
         if manifest != config.user_manifest_path().resolve():
             print(f"select it with export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")

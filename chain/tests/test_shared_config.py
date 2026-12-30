@@ -75,6 +75,13 @@ class TestManifest(unittest.TestCase):
         self.write("settings", {"updates": {"enabled": False}})
         self.assertFalse(config.updates_enabled())
 
+    def test_current_prompt_copies_use_the_installed_text(self):
+        config.configure_standalone()
+        for name in ("build.md", "review.md"):
+            with self.subTest(name=name):
+                self.assertEqual(config.prompt_file(name), config.PROMPTS_BASE / name,
+                                 "an unchanged prompt copy follows the installed release")
+
     def test_saved_manifest_allows_prompt_added_to_new_kit(self):
         updated_kit = self.dir / "updated-kit"
         updated_kit.mkdir()

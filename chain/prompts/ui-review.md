@@ -36,18 +36,18 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    separately, THE shot that shows this PR's own changed behavior.
 2. Get THE shot. Try these in order and stop at the first that works; write each attempt and its last output line in plan.md.
    a. The PR's own recipe: follow `## How to see it` in pr.md literally.
-   b. The PR's browser proof: `git -C {{WT}} diff --name-only {{MAIN}}...{{HEAD}} -- '{{FE}}/tests/*.mjs'`.
+   b. The PR's browser proof: `git -C "{{WT}}/{{FE}}" diff --relative --name-only {{MAIN}}...{{HEAD}} -- 'tests/*.mjs'`.
       A proof stages replies, peers and timing against the real built frontend and saves screenshots. Read its first 30 lines
       and `grep -n "process.env" <proof file>` for its switches (a scenario filter, a build folder, a browser path). {{WT}} is your own
       disposable worktree: building in it is allowed. From `{{WT}}/{{FE}}` run
       `npm run build 2>&1 | tail -5` (skip when `dist/index.html` exists; only the project's build folder is writable there) and
-      `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node tests/<proof>.mjs {{DIR}}/proof 2>&1 | tail -30`
+      `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node "<proof path printed by the git diff above>" {{DIR}}/proof 2>&1 | tail -30`
       (the scenario switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<scenario name>`; the browsers path is needed because the scratch HOME has no browser).
       Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
       top level of {{SHOTS}} are posted on the PR.
       Run only the scenario(s) this PR adds or changes. A proof needs no running stack, so it works even when the stack is broken.
-   c. Your own staging on the given stack: copy {{UI_SHOOT}} and `{{WT}}/chain/screenshot_quality.py` into {{DIR}}, edit
-      the shooter copy (the page object is `pg`), and use
+   c. Your own staging on the given stack: copy {{UI_SHOOT}} into {{DIR}}; when that shooter imports `screenshot_quality`,
+      also copy {{UI_SHOOT_QUALITY}} into {{DIR}}. Edit the shooter copy (the page object is `pg`), and use
       Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
    d. Terminal (Kind C): the script already ran the tmux specs this PR adds or changes and saved every checked screen as
       {{SHOTS}}/term-*.png (see Terminal screenshots above). For a state those specs do not reach, write a spec: copy one

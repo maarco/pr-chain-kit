@@ -61,8 +61,8 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
 7. Conflicts with {{BASE_BRANCH}} (see "Merge state"): resolve them first, keep both sides' intent, `git commit --no-edit`, rerun the tests
    of every conflicted file.
 
-Rules that never bend: commit by explicit paths; never edit a changelog file (the project section names them); no AI
-attribution; never rebase or force; the order of commits that already exist cannot be fixed and is never BLOCKED: skip it and say so.
+Do not edit: {{CHANGELOG_FORBIDDEN}}. {{CHANGELOG_NOTE_RULE}}
+Existing commit order cannot be changed or block you.
 
 ## Finish
 {{DIR}}/fix-report.md holds, per finding: its triage result, the commit that fixes it or the evidence for why not, then the

@@ -31,7 +31,7 @@
     ]
   },
   "paths": {
-    "work": "~/backups/pr-chain",
+    "work": "work",
     "worktree_root": "~/wt/pr-chain",
     "lane_root": "~/wt"
   },

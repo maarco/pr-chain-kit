@@ -148,10 +148,12 @@ class CiStatusOutcomes(unittest.TestCase):
             with patch.object(pc, "WORK", work), patch.object(pc, "FOCUS", focus), \
                     patch.object(pc, "LIM", dict(pc.LIM, prs_at_once=1)), patch.object(pc, "DRY", False), \
                     patch.object(pc, "ledger"), patch.object(pc, "log"), \
+                    patch.object(pc, "gh_json", return_value={"status": "completed", "conclusion": "cancelled"}) as read_run, \
                     patch.object(pc, "sh", side_effect=lambda *args, **kwargs: (calls.append(args), proc)[1]), \
                     patch.object(pc, "pr_checks", return_value={"headRefOid": "head", "statusCheckRollup": latest_cancelled}):
                 self.assertTrue(pc.ci_pending(7, "head"))
                 self.assertFalse(pc.ci_pending(7, "head"))
+            read_run.assert_called_once_with("api", f"repos/{pc.REPO}/actions/runs/88")
             self.assertEqual([args[3] for args in calls], ["88"])
 
     def test_wait_ci_classifies_pass_red_pending_unreadable_and_head_moved(self):

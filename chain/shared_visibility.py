@@ -92,6 +92,7 @@ class Visibility:
         event_key = hashlib.sha256(f"{record.generation}/{event_id}".encode()).hexdigest()
         issues = {}
         links = {resource.number}
+        label_targets = {resource}
         if resource.kind == ResourceKind.ISSUE:
             issues[resource.number] = record
         for link in record.linked_resources:
@@ -112,6 +113,7 @@ class Visibility:
                     or record.handoff_resource != link):
                 continue
             links.add(link.number)
+            label_targets.add(link)
             if link.kind == ResourceKind.ISSUE:
                 issues[link.number] = other.record
         for number, issue in issues.items():
@@ -139,8 +141,13 @@ class Visibility:
         if stage not in self.config["stage_labels"]:
             stage = self.config.get("stage_aliases", {}).get(stage, stage)
         if stage in self.config["stage_labels"] or stage == "complete":
-            for number in sorted(links):
-                self._labels(f"repos/{resource.repository}/issues/{number}", stage, event_key)
+            for target in sorted(label_targets, key=lambda item: (item.number, item.kind.value)):
+                self._labels(
+                    f"repos/{target.repository}/issues/{target.number}",
+                    stage,
+                    event_key,
+                    preserve_needs_person=target.kind == ResourceKind.PR,
+                )
         if message:
             details = f"Environment `{record.environment_id}` · run `{record.run_id}`"
             if record.checkpoint_oid:
@@ -168,7 +175,7 @@ class Visibility:
             return
         self.pub.perform(event_key + "/fields", "issue-fields", {"path": path, "values": values}, update, observe)
 
-    def _labels(self, base, stage, event_key):
+    def _labels(self, base, stage, event_key, *, preserve_needs_person):
         labels = self.config["stage_labels"]
         desired = labels.get(stage)
         # Only this configuration's labels are owned by the chain. Removing one by
@@ -178,7 +185,10 @@ class Visibility:
             return {row["name"].casefold() for row in self.request("GET", path, pages=True)}
 
         actual = present()
-        managed = {value for key, value in labels.items() if key != "needs_person"}
+        managed = {
+            value for key, value in labels.items()
+            if key != "needs_person" or not preserve_needs_person
+        }
         if stage == "needs_person":
             managed.add(desired)
         # Add the new stage before clearing its predecessor. A failed creation

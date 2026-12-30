@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
     board.lock_info = lambda _n: None
     board.control_view = lambda _n: None
     board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, None, False) if with_meta else {}
-    board.issue_row = lambda row, _refs: {
+    board.issue_row = lambda row, _refs, _branch_status="": {
         "n": row["number"], "title": row["title"], "at": row["updatedAt"], "prs": [],
         "chain": "", "chain_why": "", "labels": [], "who": [],
     }

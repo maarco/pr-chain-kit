@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="board737-snapshot-") as tmp:
     board.issue_rows = lambda _which: [{"number": 737, "title": "new issue", "updatedAt": "2026-12-29T12:00:00Z"}]
     board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, None, False) if with_meta else {}
 
-    def issue_view(row, _refs):
+    def issue_view(row, _refs, _branch_status=""):
         deadline = time.monotonic() + 2
         while "ilist:open" in board.gh_busy and time.monotonic() < deadline:
             time.sleep(0.001)
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix="board737-snapshot-") as tmp:
     refs_at = time.time() - 125
     board.issue_rows = lambda _which: [{"number": 737, "title": "fresh issue list", "updatedAt": "2026-12-29T12:00:00Z"}]
     board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, refs_at, True) if with_meta else {}
-    board.issue_row = lambda row, _refs: {"n": row["number"], "title": row["title"], "at": row["updatedAt"]}
+    board.issue_row = lambda row, _refs, _branch_status="": {"n": row["number"], "title": row["title"], "at": row["updatedAt"]}
     board.tok_maps = lambda: ({}, {})
     board.usd_maps = lambda: ({}, {})
     old_refs_result = board.issue_list("open")

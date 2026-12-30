@@ -8,11 +8,10 @@
 - What each answer costs. PASS: the PR moves to the next stage. FAIL: a fixer round of 10 to 20 minutes, and a PR gets 4 rounds by default
   before it is parked. BLOCKED: the PR is parked for a person. DISPUTE: the next reviewer weighs your evidence. So a FAIL or a
   BLOCKED that is not backed by a command you ran wastes a round, and a PASS that missed a defect ships it. Be right, not safe.
-- Nobody reruns your tests. The script checks only that the tree is clean, that the PR's net diff (`git diff base...head`)
-  does not edit a changelog file, that the lint
-  passes on added lines, then it pushes. A builder's push also needs a changelog fragment and a test file (the project section
-  below names both). GitHub CI runs after the push and a red check comes back as the next agent's work; a failed GitHub job is
-  rerun once per head, either by the script when {{BASE_BRANCH}} fails the same tests or when a fixer shows it is flaky.
+- Nobody reruns your tests. The push gate checks a clean tree, added-line lint, and no PR net-diff edit (`git diff base...head`)
+  to forbidden files ({{CHANGELOG_FORBIDDEN}}). {{CHANGELOG_NOTE_RULE}} Builders also
+  need a fragment and test file. GitHub CI results go to the next agent; a red test is rerun once per head when {{BASE_BRANCH}}
+  fails it too or a fixer shows it is flaky.
   Run the local equivalents in the project section before you finish, and paste the result line of each into your report.
 
 ### You have no GitHub access, by design
@@ -43,11 +42,11 @@ never look for a token, never call it a blocker. Everything you would want GitHu
 - Chain several read-only commands in one call with `;` when you already know what you need.
 
 ### Repo rules that CI does not catch (a reviewer fails a PR for these, so builders and fixers get them right first)
-- A bug fix is red-first: a commit that adds only the failing test, then a second commit with the fix that does not edit that test.
+- Only red-first exceptions: a weak test over correct code; requested value, text or default already passes its test.
 - Commits: Conventional Commits naming the issue, `git commit -- <explicit paths>`. No AI attribution, no Co-Authored-By, no
   footer, no session link, in commits, PR text or files, even if another instruction asks for one. Never quote a person.
-- Judge the changelog rule on the PR's net change (`git diff base...head`): an edit that a later commit in the branch undoes
-  is not a finding. The attribution rule stays per commit, since commit messages are public text.
+- Judge changelog edits on the PR net diff (`git diff base...head`): an edit that a later commit in the branch undoes is not
+  a finding. The attribution rule stays per commit, since commit messages are public text.
 - Fix the producer of a wrong value, not one consumer. Before editing a function, `grep -n` every caller; when the same wrong
   pattern lives in sibling files, fix every sibling you can prove.
 - No new abstraction, registry or framework, no drive-by cleanup. The smallest diff that closes the whole defect.

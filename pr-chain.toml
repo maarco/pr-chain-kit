@@ -52,6 +52,9 @@ human_approved = "human-approved"    # label that sends an AWAIT-HUMAN PR to CI 
 blocked = ["wontfix", "duplicate", "invalid", "question", "status/blocked", "status/needs-info",
            "status/needs-repro", "status/ready-for-human"]   # the chain never picks issues with these
 
+# [issues]
+# branch_without_pr_days = 3    # hold a remote issue branch with no PR while its last commit is this recent
+
 [changelog]
 # Files no fixer or builder may edit (the project's changelog(s)), plus the fragment rule: a PR that
 # closes an issue must add <fragment_dir>/<issue>.<section>.md with a "- ... (#issue)" bullet.
@@ -64,6 +67,7 @@ fragment_dir = "changes"
 #                                # batch PR built on current main. Roll back with "pr".
 # max_base_age_hours = 48        # batch mode: a PR whose base (merge-base with main) is older than this takes main once
 # merge_bot_wait_seconds = 0     # seconds a merge bot of the repository gets to merge an approved PR before pr-chain does
+# merge_confirm_wait_seconds = 30  # seconds to retry checking that a confirmed merge commit reached the base branch (0 to 300)
 # batch_branch_prefix = "merge-flow/batch"   # the batch PR's branch is <prefix>-<UTC yyyymmdd-HHMMSS>
 
 # [board]

@@ -1825,7 +1825,9 @@ def _record_confirms(record: Any, ref: str, snapshot: CheckpointSnapshot) -> boo
     if isinstance(record, Mapping):
         get = record.get
     else:
-        get = lambda key, default=None: getattr(record, key, default)
+        def get(key: str, default: Any = None) -> Any:
+            return getattr(record, key, default)
+
     checkpoint_operation_id = get("checkpoint_operation_id")
     operation_matches = (
         checkpoint_operation_id == snapshot.operation_id

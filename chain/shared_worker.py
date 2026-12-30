@@ -808,6 +808,9 @@ def _validate_worker_commit_history(
                 try:
                     checkpoint._check_content(relative, mode, data, max_file_bytes, before)
                 except Exception as exc:
+                    if (isinstance(exc, checkpoint.CheckpointPolicyError)
+                            and str(exc).startswith("secret-like content blocks checkpoint capture:")):
+                        raise WorkerIsolationError(f"worker committed secret-like content at {relative}") from exc
                     raise WorkerIsolationError(f"worker committed unsafe content at {relative}") from exc
             touched.add(relative)
     return touched
@@ -1019,8 +1022,9 @@ class IsolatedCommand:
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
         self.bwrap = _require_bwrap() if backend == "bwrap" else None
-        _sweep_dead_workers(Path(tempfile.gettempdir()))
-        self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-"))
+        temp_root = "/tmp" if backend == "container" and sys.platform == "darwin" else None
+        _sweep_dead_workers(Path(temp_root or tempfile.gettempdir()))
+        self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-", dir=temp_root))
         try:
             self._root_lock = _hold_folder(self.root)
         except BaseException:

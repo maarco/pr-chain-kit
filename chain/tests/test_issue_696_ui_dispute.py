@@ -114,7 +114,7 @@ class UIDisputeTest(unittest.TestCase):
     def test_disputed_ui_fail_is_reviewed_again_with_fixer_evidence(self):
         first = self.review_context()
         self.assertEqual(chain_steps.agent_ui_review(first, {}), "fail")
-        self.assertEqual(chain_steps.agent_ui_fix(first, {}), "nothing")
+        self.assertEqual(chain_steps.agent_ui_fix(first, {}), "disputed")
 
         state_path = self.pc.state_path(PR)
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
@@ -151,6 +151,22 @@ class UIDisputeTest(unittest.TestCase):
         next_run = self.review_context(state)
         self.assertEqual(chain_steps.agent_ui_review(next_run, {}), "pass")
         self.assertEqual(review_evidence, [DISPUTE_EVIDENCE, DISPUTE_EVIDENCE])
+
+    def test_dispute_after_rest_still_gets_a_fresh_review(self):
+        dispute = {"head": HEAD, "evidence": DISPUTE_EVIDENCE}
+        self.pc.set_state(PR, ui_dispute=dispute, ui_dispute_retry_head=HEAD)
+        review_evidence = []
+
+        def passing_review(_pr, _rnd, _head, _args, extra=None):
+            review_evidence.append(extra)
+            return "PASS", self.review_dir / "ui-verdict.md", HEAD
+
+        self.pc.ui_review = passing_review
+        state = json.loads(self.pc.state_path(PR).read_text(encoding="utf-8"))
+        next_run = self.review_context(state)
+
+        self.assertEqual(chain_steps.agent_ui_review(next_run, {}), "pass")
+        self.assertEqual(review_evidence, [DISPUTE_EVIDENCE])
 
 
 if __name__ == "__main__":
