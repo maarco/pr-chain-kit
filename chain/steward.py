@@ -198,7 +198,7 @@ def _prefix_for(title, mapping):
     title = str(title or "").strip()
     for prefix in sorted(mapping, key=lambda value: (-len(value), value.casefold())):
         pattern = rf"^{re.escape(prefix)}(?:\([^()\r\n]*\))?!?:"
-        if re.match(pattern, title, re.IGNORECASE):
+        if re.match(pattern, title, re.IGNORECASE | re.ASCII):
             return prefix, mapping[prefix]
     return None, None
 
