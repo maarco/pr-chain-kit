@@ -750,6 +750,8 @@ def agent_fix(ctx, args):
     if new_head is None:
         ctx.why = f"fixer produced nothing usable: {note}"
         return "nothing"
+    if ctx.src == "human feedback" and new_head != ctx.head:
+        pc.dismiss_human_feedback(pr, ctx.vp)
     if ctx.src == "review replaced by red CI" and getattr(ctx, "foreign_ci", None) and new_head != ctx.head:
         pc.set_state(pr, foreign_ci_fix={"head": new_head, "jobs": ctx.foreign_ci})
     ctx.head = new_head  # the round cap can end the run right here, and the claim is parked at this head (#763)
