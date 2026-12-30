@@ -217,7 +217,7 @@ def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path)
     assert ready.exists()
     assert result.returncode != 0, result.stdout + result.stderr
     assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
-    stale, stale_ready = land_with_required_draft_dod(tmp_path, after, stale_dod_offset=-2)
+    stale, stale_ready = land_with_required_draft_dod(tmp_path, after, stale_dod_offset=-2, ready_offset=0)
     assert stale_ready.exists()
     assert stale.returncode != 0, stale.stdout + stale.stderr
     assert "dod/ready-for-review still red and not re-run since ready" in stale.stdout + stale.stderr
