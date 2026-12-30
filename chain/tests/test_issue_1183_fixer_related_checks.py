@@ -146,7 +146,9 @@ class FixerRelatedChecks(unittest.TestCase):
 
     def test_started_related_check_exiting_127_is_red_and_retried(self):
         result, pushes, briefs, _events = self.make_scenario(
-            ["broken first attempt", "corrected"], check_command=["sh", "-c", "echo failing-test; exit 127"],
+            ["broken first attempt", "corrected"],
+            check_command=["sh", "-c", "if grep -q \"value = 'old'\" \"$1\"; then exit 0; fi; "
+                           "echo failing-test; exit 127", "x", "{files}"],
         )
         self.assertEqual(len(briefs), 2, f"started check failure did not reach the fixer: {briefs}")
         self.assertIn("failing-test", briefs[1])
