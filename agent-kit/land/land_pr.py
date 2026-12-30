@@ -211,6 +211,13 @@ def started_after_ready(identity, ready_at):
     return started > ready
 
 
+def started_at_ready(identity, ready_at):
+    started_at = identity[1] if identity else None
+    if not started_at or not ready_at:
+        return False
+    return datetime.fromisoformat(started_at) == datetime.fromisoformat(ready_at)
+
+
 s = state()
 expected_base = s["baseRefName"]
 if s["state"] != "OPEN" or s["headRefOid"] != head:
@@ -293,6 +300,10 @@ if APPROVE_ONLY:
             if not fresh and not old_red:
                 break
             if time.time() > end:
+                tied_failure = (started_at_ready(identity, ready_at) and identity != pre_ready_dod
+                                and conclusion and conclusion.upper() not in PASSING)
+                if tied_failure:
+                    sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
                 if not fresh:
                     sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
                 sys.exit(f"STOP: dod/ready-for-review still pending after ready: {summary}")
@@ -323,6 +334,10 @@ while True:
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
             if time.time() > end:
+                tied_failure = (started_at_ready(identity, ready_at) and identity != pre_ready_dod
+                                and conclusion and conclusion.upper() not in PASSING)
+                if tied_failure:
+                    sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
                 if not fresh:
                     sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
                 sys.exit(f"STOP: dod/ready-for-review still pending after ready: {summary}")
@@ -405,7 +420,9 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
         identity, conclusion, summary = latest_dod()
         ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
         fresh = started_after_ready(identity, ready_at)
-        if fresh and conclusion and conclusion.upper() not in PASSING:
+        tied_failure = (started_at_ready(identity, ready_at) and identity != pre_ready_dod
+                        and conclusion and conclusion.upper() not in PASSING)
+        if (fresh or tied_failure) and conclusion and conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
             if not fresh:
