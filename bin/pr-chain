@@ -3704,7 +3704,12 @@ def file_followups(pr, vp, area=None):
     st = json.loads(sp.read_text()) if sp.exists() else {}
     if st.get("followup_issue") and "followups" not in st:
         return  # filed under the older one-issue-per-PR rule: do not file its items again
-    filed, attempted, new, tpl = dict(st.get("followups") or {}), set(st.get("followup_attempted") or []), 0, None
+    filed = dict(st.get("followups") or {})
+    attempted = set(st.get("followup_attempted") or [])
+    uncertain = set(st.get("followup_uncertain") or [])
+    if "followup_uncertain" not in st:
+        uncertain = attempted - set(filed)
+    new, tpl = 0, None
     items = []  # (bullet, its indented `Repro:` line or "")
     for ln in text.split("Follow-up:", 1)[1].splitlines()[1:]:
         if ln.startswith("- "):
@@ -3715,9 +3720,14 @@ def file_followups(pr, vp, area=None):
             items[-1][1] = None  # the reviewer found an open issue that already covers it: nothing new to file
         elif ln.strip():
             break
+    current_keys = {
+        re.sub(r":\d+", "", ln.strip())[:200]
+        for ln, repro in items if repro is not None
+    }
+    budget = len(current_keys & (set(filed) | uncertain))
     for ln, repro in items:
         key = re.sub(r":\d+", "", ln.strip())[:200]
-        if key in filed or new >= 3:
+        if key in filed:
             continue
         if repro is None:
             ledger(pr=pr, stage="followup-dup", line=ln.strip()[:160])
@@ -3738,6 +3748,8 @@ def file_followups(pr, vp, area=None):
                 if (pending and pending.get("kind") == "github-timeline"
                         and details.get("action") == "create" and details.get("body") == body):
                     owner.authority.finish_effect(current, pending["operation_id"], {"returncode": 1, "stdout": ""})
+            continue
+        if budget >= 3:
             continue
         available = []
         for label in labels:
@@ -3784,7 +3796,9 @@ def file_followups(pr, vp, area=None):
                     set_shared_operation_scope(previous_scope)
         except Exception as exc:  # noqa: BLE001 -- a follow-up is advisory and cannot stop its review
             attempted.add(key)
-            set_state(pr, followup_attempted=sorted(attempted))
+            uncertain.add(key)
+            set_state(pr, followup_attempted=sorted(attempted), followup_uncertain=sorted(uncertain))
+            budget += 1
             owner = current_shared_owner()
             if owner is not None:
                 current = owner.authority.read(owner.resource)
@@ -3803,10 +3817,16 @@ def file_followups(pr, vp, area=None):
             why = " ".join((c.stderr or c.stdout or f"gh exited {c.returncode} without an issue URL").split())[-160:]
             log(f"#{pr} follow-up issue not filed: {why}")
             attempted.add(key)
-            set_state(pr, followup_attempted=sorted(attempted))
+            if c.returncode == 0:
+                uncertain.add(key)
+                budget += 1
+                set_state(pr, followup_attempted=sorted(attempted), followup_uncertain=sorted(uncertain))
+            else:
+                set_state(pr, followup_attempted=sorted(attempted))
             continue
         filed[key] = int(m.group(1))
         new += 1
+        budget += 1
     if new:
         set_state(pr, followups=filed, followup_issue=st.get("followup_issue") or next(iter(filed.values())))
 
