@@ -144,6 +144,15 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertTrue(any(event.get("stage") == "fix-check" and event.get("result") == "unavailable"
                             for event in events), events)
 
+    def test_started_related_check_exiting_127_is_red_and_retried(self):
+        result, pushes, briefs, _events = self.make_scenario(
+            ["broken first attempt", "corrected"], check_command=["sh", "-c", "echo failing-test; exit 127"],
+        )
+        self.assertEqual(len(briefs), 2, f"started check failure did not reach the fixer: {briefs}")
+        self.assertIn("failing-test", briefs[1])
+        self.assertFalse(pushes, f"still-red related check was pushed: {result}")
+        self.assertIn("fixer's tests are red", result[1])
+
     def test_deleted_matched_file_runs_suite_wide_check(self):
         worktree = pathlib.Path(tempfile.mkdtemp(prefix="deleted-1183-", dir=TMP))
         check = {"name": "suite", "match": ["src/**"], "cmd": ["check-suite"], "timeout": 5}
