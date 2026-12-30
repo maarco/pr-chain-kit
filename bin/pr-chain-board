@@ -61,7 +61,7 @@ CHAIN = str(ROOT / "bin" / "pr-chain")
 LOGS = [WORK / "logs" / "loop.log"]
 STEPS = ["Update Branch", "Review", "Fix", "Audit", "UI Review", "Human Gate", "CI", "Merge"]
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-pick_cache = {"at": 0, "rows": [], "busy": False}
+pick_cache = {"at": 0, "rows": [], "busy": False, "issue_ahead_pr": None, "issue_ahead": []}
 VENDOR = ROOT / "vendor" / "three"
 vendor_cache = {}
 
@@ -851,12 +851,20 @@ def refresh_pick():
         try:
             out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=120).stdout
             rows = []
+            issue_ahead_pr = None
+            issue_ahead = []
             for ln in out.splitlines():
                 m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
                 if m:
                     rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
                                      author=m.group(5), owner=m.group(6).strip()))
-            pick_cache["rows"] = rows
+                    continue
+                m = re.fullmatch(r"urgent issues ahead of #(\d+): (\d+) \((.*?)\)", ln.strip())
+                if m:
+                    numbers = [int(number) for number in re.findall(r"#(\d+)", m.group(3))]
+                    if len(numbers) == int(m.group(2)):
+                        issue_ahead_pr, issue_ahead = int(m.group(1)), numbers
+            pick_cache.update(rows=rows, issue_ahead_pr=issue_ahead_pr, issue_ahead=issue_ahead)
         except (Exception, github.Limited):
             pass
         pick_cache["at"] = time.time()
@@ -1264,7 +1272,8 @@ def state(pick_pr=None):
     lines = log_lines(run_log if cur is not None and run_log.exists() and run_log.stat().st_mtime >= since - MTIME_SLACK else None)
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
-               log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
+               log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]),
+               issue_ahead_pr=pick_cache["issue_ahead_pr"], issue_ahead=pick_cache["issue_ahead"])
     out["model_limits"] = model_limit_rows()
     out["threads"] = read_threads()
     out["processes"] = processes
@@ -1568,7 +1577,9 @@ function paintState(s){window.lastS=s;
  $('ended-panel').hidden=!s.ended.length;
  $('log-panel').hidden=!s.log.length;
  $('queue').innerHTML=q.length?'<table>'+q.map(x=>{const free=x.owner==='FREE',n=free&&!nx;if(n)nx=true;
-  return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">'+(s.github_paused_until?pausedText(s.github_paused_until):'Loading the PR list…')+'</div>';
+  const ahead=n&&s.issue_ahead_pr===x.pr?(s.issue_ahead||[]):[];
+  const next=ahead.length?`after ${ahead.length} urgent issue${ahead.length===1?'':'s'} (${ahead.map(i=>'#'+i).join(', ')})`:'next, updates its branch first';
+  return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?next:free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">'+(s.github_paused_until?pausedText(s.github_paused_until):'Loading the PR list…')+'</div>';
  $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>`<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}</div></td><td class="f k">${esc(q.action)}</td></tr>`).join('')+'</table>':'<div class="why">No Problems Found</div>';
  $('ended').innerHTML='<table>'+s.ended.map(e=>`<tr><td class="k"><a href="/prs#${e.pr}">#${e.pr}</a></td><td class="k ${e.status==='MERGED'?'ok':/HUMAN|POLICY/.test(e.status)?'warn':/RESTING|CLOSED/.test(e.status)?'dim':'bad'}">${esc(String(e.status).toLowerCase())}</td><td class="f k">${esc(e.ts)}</td><td class="f k" title="Tokens this chain run used, with its API-rate estimate">${e.tok?tk(e.tok)+us(e.usd):''}</td><td><div class="why">${esc(e.why)}</div></td></tr>`).join('')+'</table>';
  const lg=$('log'),bot=lg.scrollHeight-lg.scrollTop-lg.clientHeight<30;lg.textContent=s.log.map(l=>l.replace(/cwd=\S+/,'').slice(0,150)).join('\n');if(bot)lg.scrollTop=lg.scrollHeight}

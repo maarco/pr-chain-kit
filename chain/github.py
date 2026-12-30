@@ -610,7 +610,8 @@ class Client:
                 "state": p.get("state"), "draft": bool(p.get("draft")), "user": (p.get("user") or {}).get("login"),
                 "labels": [lb.get("name") for lb in p.get("labels") or []], "head_ref": head.get("ref"),
                 "head_sha": head.get("sha"), "base_ref": base.get("ref"), "head_repo": hrepo.get("full_name"),
-                "base_repo": brepo.get("full_name"), "updated_at": p.get("updated_at"),
+                "base_repo": brepo.get("full_name"), "created_at": p.get("created_at"),
+                "updated_at": p.get("updated_at"),
                 "merged_at": p.get("merged_at"), "closed_at": p.get("closed_at"), "merged": p.get("merged"),
                 "mergeable_state": p.get("mergeable_state")}
 
@@ -625,7 +626,8 @@ class Client:
                "isDraft": it["draft"], "author": {"login": it["user"]}, "labels": [{"name": n} for n in it["labels"]],
                "headRefName": it["head_ref"], "headRefOid": it["head_sha"], "baseRefName": it["base_ref"],
                "isCrossRepository": not it["head_repo"] or it["head_repo"] != it["base_repo"],
-               "updatedAt": it["updated_at"], "mergedAt": it["merged_at"], "closedAt": it["closed_at"]}
+               "createdAt": it.get("created_at"), "updatedAt": it["updated_at"],
+               "mergedAt": it["merged_at"], "closedAt": it["closed_at"]}
         if it.get("mergeable_state") is not None:
             out["mergeStateStatus"] = _upper(it["mergeable_state"])
         return out

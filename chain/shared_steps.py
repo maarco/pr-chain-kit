@@ -2182,7 +2182,7 @@ _REPRO_REQUIRED_LABEL = "status/needs-repro"
 
 def _change_repro_mark(ctx, issue, *, add):
     """Change the visible missing-reproduction label and keep this issue snapshot current."""
-    if getattr(ctx.pc, "DRY", False):
+    if _read_only_observer(ctx):
         return False
     number = issue["number"]
     edit = ["issue", "edit", str(number), "-R", ctx.pc.REPO, "--add-label" if add else "--remove-label",
@@ -2302,8 +2302,13 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
 
 def _rank_open_prs(ctx, prs, issues, order):
     priorities = {issue["number"]: _priority(issue, order) for issue in issues}
+    now = time.time()
     for pr in prs:
-        pr["prio"] = min([_priority(pr, order)] + [
+        own_priority = _priority(pr, order)
+        opened = _provider_timestamp(pr.get("createdAt"))
+        if opened is not None and now - opened >= 4 * 60 * 60:
+            own_priority = min(own_priority, 1)
+        pr["prio"] = min([own_priority] + [
             priorities.get(n, len(order))
             for n in _linked_issue_numbers(ctx, pr, require_repository=True)
         ])
@@ -2362,6 +2367,22 @@ def preview_prs(pc):
                     reason = f"shared {_claim_lifecycle(snap)} on {snap.record.environment_id}"
         row.update(owner=reason, size=row["additions"] + row["deletions"],
                    ui=any(pc.UI_RE.search(file["path"]) for file in row["files"]))
+    available_urgent_issues = []
+    policy = _settings(ctx, "shared_select")
+    no_build = getattr(pc, "NO_BUILD", None)
+    if prs and issues and not (no_build and no_build.exists()) \
+            and policy.get("urgent_issue_preempts_lower_priority_pr", True):
+        urgent = set(policy.get("urgent_issue_priorities", ["priority/p0", "priority/p1"]))
+        candidates = [issue for issue in _eligible_issues(ctx, prs, issues) if _label_names(issue) & urgent]
+        if candidates and not _open_pr_places_full(ctx, prs):
+            for issue in candidates:
+                if _first_available(ctx, "issue", [issue]) is not None:
+                    available_urgent_issues.append(issue)
+    for row in prs:
+        row["urgent_issues_ahead"] = [
+            issue["number"] for issue in available_urgent_issues
+            if not row["owner"] and _priority(issue, order) < row["prio"]
+        ]
     return prs
 
 
