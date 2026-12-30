@@ -63,6 +63,18 @@ with sync_playwright() as p:
                             context.fillStyle = body;
                             context.fillRect(0, 0, 1, 1);
                         }
+                        if (root === 'rgba(0, 0, 0, 0)' && body === 'rgba(0, 0, 0, 0)') {
+                            let layer = document.elementFromPoint(1, 1);
+                            while (layer) {
+                                const background = getComputedStyle(layer).backgroundColor;
+                                if (background !== 'rgba(0, 0, 0, 0)') {
+                                    context.fillStyle = background;
+                                    context.fillRect(0, 0, 1, 1);
+                                    break;
+                                }
+                                layer = layer.parentElement;
+                            }
+                        }
                         const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
                         const linear = value => {
                             const channel = value / 255;
