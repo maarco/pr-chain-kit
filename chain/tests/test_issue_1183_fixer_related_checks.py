@@ -124,6 +124,25 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertEqual(len(briefs), 1, f"base-red check should not retry the fixer: {len(briefs)}")
         self.assertEqual(len(pushes), 1, f"a pre-existing red check should not block the push: {result}")
 
+    def test_new_failure_is_sent_back_when_a_different_test_was_already_red(self):
+        command = [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import pathlib, sys\n"
+                "print('FAIL tests/test_existing.py::test_old_failure')\n"
+                "if 'broken' in pathlib.Path(sys.argv[-1]).read_text():\n"
+                "    print('FAIL tests/test_new.py::test_regression')\n"
+                "raise SystemExit(1)\n"
+            ),
+            "{files}",
+        ]
+        result, pushes, briefs, _events = self.make_scenario(["broken"], check_command=command)
+        self.assertEqual(len(briefs), 2, f"new test failure was hidden by baseline red: {result}")
+        self.assertIn("tests/test_new.py::test_regression", briefs[1])
+        self.assertFalse(pushes, f"newly red related test was pushed: {result}")
+
     def test_passing_related_check_pushes(self):
         result, pushes, briefs, _events = self.make_scenario(["corrected"])
         self.assertEqual(len(briefs), 1)
