@@ -166,15 +166,18 @@ def test_land_marks_a_draft_ready_before_requiring_its_dod_check(tmp_path):
     assert ready.exists()
 
 
-def test_approve_only_does_not_reject_the_pre_ready_dod_result(tmp_path):
+def test_approve_only_waits_when_the_only_dod_result_is_pre_ready(tmp_path):
     head = "a" * 40
     after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
              "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
              "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
                                      "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
-    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True, stale_dod_offset=-2)
-    assert result.returncode == 0, result.stdout + result.stderr
+    result, ready = land_with_required_draft_dod(
+        tmp_path, after, approve_only=True, stale_dod_offset=-2, ready_offset=0
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
     assert ready.exists()
+    assert "dod/ready-for-review still red and not re-run since ready" in result.stdout + result.stderr
 
 
 def test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(tmp_path):
@@ -200,18 +203,6 @@ def test_approve_only_waits_for_pass_after_a_failure_started_before_ready(tmp_pa
     )
     assert ready.exists()
     assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_approve_only_stops_when_no_dod_run_starts_after_ready(tmp_path):
-    head = "a" * 40
-    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
-             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "UNSTABLE", "reviewDecision": "",
-             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
-                                     "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
-    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True)
-    assert ready.exists()
-    assert result.returncode != 0, result.stdout + result.stderr
-    assert "dod/ready-for-review still red and not re-run since ready" in result.stdout + result.stderr
 
 
 def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path):
@@ -278,13 +269,11 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
     with tempfile.TemporaryDirectory() as d:
         test_land_marks_a_draft_ready_before_requiring_its_dod_check(Path(d))
     with tempfile.TemporaryDirectory() as d:
-        test_approve_only_does_not_reject_the_pre_ready_dod_result(Path(d))
+        test_approve_only_waits_when_the_only_dod_result_is_pre_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_waits_for_pass_after_a_failure_started_before_ready(Path(d))
-    with tempfile.TemporaryDirectory() as d:
-        test_approve_only_stops_when_no_dod_run_starts_after_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(Path(d))
     with tempfile.TemporaryDirectory() as d:
