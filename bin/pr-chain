@@ -4383,6 +4383,18 @@ def run_fix_check(check, files, wt):
     return ("passed" if result.returncode == 0 else "failed"), output or f"exit {result.returncode}"
 
 
+def fix_check_failure_ids(output):
+    """Extract stable failing-test labels from common configured-check output formats."""
+    ids = extract_failed_test_ids(output)
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("FAIL "):
+            ids.add(line.removeprefix("FAIL ").strip())
+        elif line.startswith("❯ ") and " > " in line:
+            ids.add(line.removeprefix("❯ ").strip())
+    return ids
+
+
 def fixer_check_failures(pr, rnd, wt, head, new, changed):
     """Return only related checks newly red on this fix; unavailable and pre-existing red checks are ledgered."""
     failures = []
@@ -4418,6 +4430,12 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
                 if restore.returncode:
                     raise RuntimeError(f"could not restore fixer worktree after baseline check: {restore.stderr[-300:]}")
         if baseline_result == "failed":
+            baseline_ids = fix_check_failure_ids(baseline_output)
+            candidate_ids = fix_check_failure_ids(output)
+            if candidate_ids - baseline_ids or (not baseline_ids and not candidate_ids and output != baseline_output):
+                ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red", detail=output[-1200:])
+                failures.append(f"{name}: {output[-1500:]}")
+                continue
             ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red-on-base",
                    detail=baseline_output[-1200:])
             continue
