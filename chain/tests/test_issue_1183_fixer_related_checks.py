@@ -148,6 +148,30 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertEqual(len(briefs), 1)
         self.assertEqual(len(pushes), 1, f"passing related check should push: {result}")
 
+    def test_file_arguments_are_relative_to_the_configured_check_cwd(self):
+        worktree = pathlib.Path(tempfile.mkdtemp(prefix="cwd-1183-", dir=TMP))
+        target = worktree / "src" / "features" / "élève.py"
+        target.parent.mkdir(parents=True)
+        target.write_text("value = 1\n")
+        (worktree / "src" / "checker").mkdir()
+        command = [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import pathlib, sys\n"
+                "path = sys.argv[-1]\n"
+                "exists = pathlib.Path(path).is_file()\n"
+                "print(f'checked {path}' if exists else f'missing from cwd: {path}')\n"
+                "raise SystemExit(0 if exists else 1)\n"
+            ),
+            "{files}",
+        ]
+        check = {"name": "related", "match": ["src/features/**"], "cmd": command,
+                 "cwd": "src/checker", "timeout": 5}
+        result = chain.run_fix_check(check, ["src/features/élève.py"], worktree)
+        self.assertEqual(result[0], "passed", f"file argument was not relative to check cwd: {result}")
+
     def test_timed_out_related_check_pushes_and_is_recorded(self):
         result, pushes, _briefs, events = self.make_scenario(["corrected"], check_command=["sleep", "5"],
                                                             timeout=0.05)
