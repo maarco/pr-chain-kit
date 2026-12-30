@@ -12,20 +12,34 @@ const targets = [
 const pages = new Map();
 for (const target of targets) {
   const proofScript = `<script>
-setTimeout(()=>document.querySelector('#sw a[data-s="closed"]')?.click(),50);
-const staleListTimer=setInterval(()=>{
- if(document.querySelector('#list')?.textContent.includes('Could not load closed')){
-  document.body.dataset.proof='stale';clearInterval(staleListTimer);
+const staleListObserver=new MutationObserver(()=>{
+ const closed=document.querySelector('#sw a[data-s="closed"]')?.classList.contains('on');
+ const list=document.querySelector('#list')?.textContent||'';
+ const meta=document.querySelector('#meta')?.textContent||'';
+ if(closed&&(list.includes('Could not load closed')||meta.includes('Open request failed'))){
+  document.body.dataset.proof='stale';staleListObserver.disconnect();
  }
-},50);
+});
+staleListObserver.observe(document.querySelector('#list'),{childList:true,subtree:true,characterData:true});
+staleListObserver.observe(document.querySelector('#meta'),{childList:true,subtree:true,characterData:true});
 setTimeout(()=>{
  const text=document.querySelector('#list')?.textContent||'';
  if(!document.body.dataset.proof)document.body.dataset.proof=text.includes(${JSON.stringify(target.empty)})?'pass':'unsettled';
- clearInterval(staleListTimer);
+ staleListObserver.disconnect();
 },2500);
 </script>`;
   const html = await readFile(resolve(boardRoot, target.page), 'utf8');
-  pages.set(target.path, html.replace('</body></html>', `${proofScript}</body></html>`));
+  const switcher = `<script>
+const proofFetch=window.fetch.bind(window);
+window.fetch=(input,...args)=>{
+ const url=new URL(input,location.href),response=proofFetch(input,...args);
+ if(url.pathname===${JSON.stringify(target.api)}&&url.searchParams.get('state')==='open')document.querySelector('#sw a[data-s="closed"]')?.click();
+ return response;
+};
+</script>`;
+  const switched = html.replace('<script>\nconst $=', `${switcher}<script>\nconst $=`);
+  if (switched === html) throw new Error(`could not install list switch proof for ${target.label}`);
+  pages.set(target.path, switched.replace('</body></html>', `${proofScript}</body></html>`));
 }
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
