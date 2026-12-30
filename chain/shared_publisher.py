@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import subprocess
 from contextlib import nullcontext
@@ -12,6 +13,8 @@ from typing import Any
 
 import github
 from shared_authority import PendingEffect as AuthorityPendingEffect
+
+log = logging.getLogger(__name__)
 
 
 class PendingEffect(RuntimeError):
@@ -475,6 +478,14 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
     return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
 
 
+def _log_dropped(dropped, snapshot, pending):
+    if dropped:
+        action = pending.get("details", {}).get("action") or pending["kind"]
+        log.warning("#%s: GitHub does not show the %s and its worker is gone; dropped so a later run decides again",
+                    snapshot.record.resource.number, action)
+    return dropped
+
+
 def reconcile_pending_publication(authority, snapshot, github_config, *, visibility_request=None, resend=False, own_run=None):
     """Resume any supported pending GitHub write by reading the provider's state.
 
@@ -495,7 +506,8 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
     """Confirm a create by marker, repository, branch and base without sending a second create.
 
     With ``resend``, a batch request GitHub does not have is dropped once every member's worker is gone, so a later
-    pass plans the batch again (#729).
+    pass plans the batch again (#729). An approval, status or ready change GitHub does not show is dropped the same
+    way, alone or in a batch: repeating one is harmless. A merge is never dropped here (#1166).
     """
     pending = snapshot.record.pending_effect
     if not pending:
@@ -531,7 +543,9 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
         else:
             raise
     group = pending.get("batch")
-    lost = outcome is Absent and resend and bool(group)
+    unsent = (kind == "github-land" and pending["details"]["action"] in ("approve", "status", "ready")
+              and not isinstance(outcome, Confirmed))
+    lost = resend and (unsent or (outcome is Absent and bool(group)))
     if kind in {"github-command", "github-run-rerun"} and outcome is Absent:
         return authority.drop_effect(snapshot, pending["operation_id"])
     if not isinstance(outcome, Confirmed) and not lost:
@@ -561,10 +575,15 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
                 return False
             snapshots.append(member)
         if lost:
-            from shared_visibility import worker_gone
-            return (all(worker_gone(member.record) for member in snapshots)
-                    and BatchPublisher(authority, snapshots).authority.drop_effect(None, pending["operation_id"]))
+            dropped = BatchPublisher(authority, snapshots).authority.drop_effect(
+                None, pending["operation_id"], require_workers_gone=True
+            )
+            return _log_dropped(dropped, snapshot, pending)
         BatchPublisher(authority, snapshots).authority.finish_effect(None, pending["operation_id"], outcome.value)
+    elif lost:
+        from shared_visibility import worker_gone
+        dropped = worker_gone(snapshot.record) and authority.drop_effect(snapshot, pending["operation_id"], unchanged=True)
+        return _log_dropped(dropped, snapshot, pending)
     else:
         authority.finish_effect(snapshot, pending["operation_id"], outcome.value)
     return True

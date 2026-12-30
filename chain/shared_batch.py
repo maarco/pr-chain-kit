@@ -150,10 +150,15 @@ class _BatchAuthority:
                 return
         raise ClaimConflict("batch members changed repeatedly while recording completion")
 
-    def drop_effect(self, snapshot, operation_id):
+    def drop_effect(self, snapshot, operation_id, *, require_workers_gone=False):
         """Forget a write only while every member still holds this batch operation."""
         with self.serialize_operation(snapshot):
             members = self._read_members()
+            if require_workers_gone:
+                from shared_visibility import worker_gone
+
+                if not all(worker_gone(member.record) for member in members):
+                    return False
             expected = [[m.record.resource.number, m.record.generation] for m in members]
             if any(not m.record.pending_effect
                    or m.record.pending_effect.get("operation_id") != operation_id
