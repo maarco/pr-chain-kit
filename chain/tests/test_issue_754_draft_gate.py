@@ -50,13 +50,18 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
 
 def land_with_required_draft_dod(
     tmp_path, after, approve_only=False, fresh_dod_failure=False, fresh_dod_pending=False, pause_seconds=0,
-    fresh_dod_offset=None, stale_dod_offset=None,
+    fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False, ready_offset=-5,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
     head = "a" * 40
     clock_start = time.time()
-    fresh_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + fresh_dod_offset)) if fresh_dod_offset is not None else ""
+    fresh_dod_at = time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + (fresh_dod_offset if fresh_dod_offset is not None else 0))
+    )
+    pre_ready_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset - 5))
+    post_ready_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset + 5))
+    ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset))
     stale_dod_at = time.strftime(
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + (stale_dod_offset if stale_dod_offset is not None else -10))
     )
@@ -70,17 +75,25 @@ def land_with_required_draft_dod(
         "case \"$1 $2\" in\n"
         "  'pr ready') : > \"$PROBE_READY\"; exit 0 ;;\n"
         "  'pr merge') : > \"$PROBE_MERGE\"; exit 0 ;;\n"
-        "  'pr view') if [ -f \"$PROBE_READY\" ]; then printf '%s\\n' '" + json.dumps(after) + "'; "
+        "  'pr view') if [ -f \"$PROBE_MERGE\" ]; then printf '%s\\n' \"$PROBE_MERGED_STATE\"; "
+        "elif [ -f \"$PROBE_READY\" ]; then printf '%s\\n' '" + json.dumps(after) + "'; "
         "else printf '%s\\n' '" + json.dumps(before) + "'; fi; exit 0 ;;\n"
         "esac\n"
         "if [ \"$1\" = api ]; then case \"$2\" in\n"
-        "  *check-runs*) if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_FRESH_DOD_PENDING\" = 1 ]; then "
+        "  *check-runs*) calls=0; if [ -f \"$PROBE_DOD_CALLS\" ]; then calls=$(cat \"$PROBE_DOD_CALLS\"); fi; "
+        "calls=$((calls + 1)); printf '%s' \"$calls\" > \"$PROBE_DOD_CALLS\"; "
+        "if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_THEN_PASS\" = 1 ] && [ \"$calls\" -eq 2 ]; then "
+        "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
+        "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_THEN_PASS\" = 1 ]; then "
+        "printf '{\"check_runs\":[{\"id\":3,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"success\",\"output\":{\"summary\":\"fresh pass\"}},{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}}]}\\n' \"$PROBE_POST_READY_DOD_AT\" \"$PROBE_POST_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\"; "
+        "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_FRESH_DOD_PENDING\" = 1 ]; then "
         "now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"status\":\"in_progress\",\"output\":{\"summary\":\"fresh pending\"}}]}\\n' \"$now\"; "
         "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_FRESH_DOD_FAILURE\" = 1 ]; then "
         "now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$now\" \"$now\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
         "else printf '{\"check_runs\":[{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; fi; exit 0 ;;\n"
+        "  repos/example/repo/issues/1/timeline?per_page=100) printf '%s\\n' \"$PROBE_READY_EVENT_AT\" ;;\n"
         "  repos/example/repo/rules/branches/main) printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]' ;;\n"
         "  repos/example/repo/branches/main/protection/required_status_checks) printf '%s\\n' '{\"contexts\":[],\"checks\":[]}' ;;\n"
         "  *) printf '{}\\n' ;; esac; exit 0; fi\n"
@@ -94,10 +107,17 @@ def land_with_required_draft_dod(
         "KIT_WORK": str(tmp_path / "work"),
         "PROBE_READY": str(tmp_path / "ready"),
         "PROBE_MERGE": str(tmp_path / "merge-attempted"),
+        "PROBE_MERGED_STATE": json.dumps(dict(after, state="MERGED", isDraft=False, mergedBy={"login": "bot"},
+                                               mergeCommit={"oid": "c" * 40})),
         "PROBE_FRESH_DOD_FAILURE": "1" if fresh_dod_failure else "0",
         "PROBE_FRESH_DOD_PENDING": "1" if fresh_dod_pending else "0",
+        "PROBE_PRE_READY_THEN_PASS": "1" if pre_ready_failure_then_pass else "0",
+        "PROBE_DOD_CALLS": str(tmp_path / "dod-calls"),
         "PROBE_DOD_COMPLETED_AT": fresh_dod_at,
         "PROBE_STALE_DOD_COMPLETED_AT": stale_dod_at,
+        "PROBE_PRE_READY_DOD_AT": pre_ready_dod_at,
+        "PROBE_POST_READY_DOD_AT": post_ready_dod_at,
+        "PROBE_READY_EVENT_AT": ready_event_at,
         "PROBE_CLOCK_START": str(clock_start),
         "LAND_PAUSE": str(pause_seconds),
     }
@@ -169,6 +189,31 @@ def test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(tmp_path):
     assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
 
 
+def test_approve_only_waits_for_pass_after_a_failure_started_before_ready(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS",
+                                     "detailsUrl": "https://example.test/runs/3"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(
+        tmp_path, after, approve_only=True, pre_ready_failure_then_pass=True, ready_offset=10
+    )
+    assert ready.exists()
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_approve_only_stops_when_no_dod_run_starts_after_ready(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "UNSTABLE", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "FAILURE",
+                                     "detailsUrl": "https://example.test/runs/1"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(tmp_path, after, approve_only=True)
+    assert ready.exists()
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "dod/ready-for-review still red and not re-run since ready" in result.stdout + result.stderr
+
+
 def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path):
     head = "a" * 40
     after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
@@ -185,6 +230,20 @@ def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path)
     assert stale_ready.exists()
     assert stale.returncode != 0, stale.stdout + stale.stderr
     assert "dod/ready-for-review still red and not re-run since ready" in stale.stdout + stale.stderr
+
+
+def test_normal_landing_waits_for_pass_after_a_failure_started_before_ready(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS",
+                                     "detailsUrl": "https://example.test/runs/3"}], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(
+        tmp_path, after, pre_ready_failure_then_pass=True, ready_offset=10
+    )
+    assert ready.exists()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (ready.parent / "merge-attempted").exists()
 
 
 def test_normal_landing_stops_on_fresh_failure_with_stale_green_rollup(tmp_path):
@@ -223,7 +282,13 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
+        test_approve_only_waits_for_pass_after_a_failure_started_before_ready(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_approve_only_stops_when_no_dod_run_starts_after_ready(Path(d))
+    with tempfile.TemporaryDirectory() as d:
         test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_normal_landing_waits_for_pass_after_a_failure_started_before_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_normal_landing_stops_on_fresh_failure_with_stale_green_rollup(Path(d))
     with tempfile.TemporaryDirectory() as d:
