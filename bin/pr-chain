@@ -4372,7 +4372,7 @@ def run_fix_check(check, files, wt):
         env.update(CFG.agent_env)
         env["HOME"] = str(SCRATCH_HOME)
         result = sh(*command, cwd=cwd, env=env, timeout=check["timeout"])
-    except RuntimeError as exc:
+    except (OSError, RuntimeError) as exc:
         message = str(exc)
         return ("timeout" if "timed out" in message else "unavailable"), message
     output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
@@ -4384,7 +4384,7 @@ def run_fix_check(check, files, wt):
 def fixer_check_failures(pr, rnd, wt, head, new, changed):
     """Return only related checks newly red on this fix; unavailable and pre-existing red checks are ledgered."""
     failures = []
-    for check in CFG.fix_checks:
+    for check in getattr(CFG, "fix_checks", ()):
         name = check["name"]
         files = [path for path in changed if (wt / path).exists()
                  and any(fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(Path(path).name, pattern)
