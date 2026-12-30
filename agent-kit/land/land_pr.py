@@ -208,7 +208,7 @@ def started_after_ready(identity, ready_at):
         return False
     started = datetime.fromisoformat(started_at)
     ready = datetime.fromisoformat(ready_at)
-    return started > ready
+    return started >= ready
 
 
 s = state()
