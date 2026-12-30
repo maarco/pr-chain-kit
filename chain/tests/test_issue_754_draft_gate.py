@@ -93,7 +93,7 @@ def land_with_required_draft_dod(
         "now=${PROBE_DOD_COMPLETED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"fresh failure\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$now\" \"$now\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
         "else printf '{\"check_runs\":[{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; fi; exit 0 ;;\n"
-        "  repos/example/repo/issues/1/timeline?per_page=100) printf '%s\\n' \"$PROBE_READY_EVENT_AT\" ;;\n"
+        "  repos/example/repo/issues/1/timeline?per_page=100) if [ -f \"$PROBE_READY\" ]; then printf '2 %s\\n' \"$PROBE_READY_EVENT_AT\"; fi ;;\n"
         "  repos/example/repo/rules/branches/main) printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]' ;;\n"
         "  repos/example/repo/branches/main/protection/required_status_checks) printf '%s\\n' '{\"contexts\":[],\"checks\":[]}' ;;\n"
         "  *) printf '{}\\n' ;; esac; exit 0; fi\n"
