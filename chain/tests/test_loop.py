@@ -84,4 +84,168 @@ finally:
     manual.kill()
     manual.wait()
 
+
+def test_due_interval_does_not_launch_another_live_steward():
+    class Live:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    with _tf.TemporaryDirectory() as folder:
+        old_work, old_stop = loop.WORK, loop.STOP
+        old_interval = loop.CONF.steward["interval_hours"]
+        loop.WORK = _pl.Path(folder)
+        loop.STOP = loop.WORK / "STOP"
+        loop.CONF.steward["interval_hours"] = 1e-10
+        launched, naps = [], []
+
+        def spawn(_log, *args, **_kwargs):
+            launched.append(args)
+            return Live(), 0
+
+        def nap(_seconds):
+            naps.append(None)
+            if len(naps) == 2:
+                loop.STOP.touch()
+
+        try:
+            with patch.object(loop, "threads", return_value=4), \
+                    patch.object(loop, "poll_budget"), \
+                    patch.object(loop, "resume_slot", return_value=None), \
+                    patch.object(loop, "auto_slot", return_value=None), \
+                    patch.object(loop, "chains_out", side_effect=lambda: sum(
+                        args[0] != "batch-step" for args in launched
+                    )), \
+                    patch.object(loop, "start_pause", return_value=0), \
+                    patch.object(loop, "_reexec_if_selected"), \
+                    patch.object(loop, "spawn_logged_current", side_effect=spawn), \
+                    patch.object(loop, "nap", side_effect=nap), \
+                    patch.object(loop.steward, "is_due", return_value=True):
+                loop.main()
+            steward_launches = [args for args in launched if args[0] == "steward"]
+            assert len(steward_launches) == 1, (
+                f"launched {len(steward_launches)} steward processes while the first was still live"
+            )
+        finally:
+            loop.WORK, loop.STOP = old_work, old_stop
+            loop.CONF.steward["interval_hours"] = old_interval
+
+
+def test_new_work_during_idle_backoff_blocks_steward():
+    class Child:
+        def __init__(self, args, pending):
+            self.args, self.pending = args, pending
+
+        def poll(self):
+            if self.args[0] == "auto":
+                self.pending[0] = True
+            return 0
+
+    with _tf.TemporaryDirectory() as folder:
+        old_work, old_stop = loop.WORK, loop.STOP
+        old_interval = loop.CONF.steward["interval_hours"]
+        loop.WORK = _pl.Path(folder)
+        loop.STOP = loop.WORK / "STOP"
+        loop.CONF.steward["interval_hours"] = 1e-10
+        launched, naps, pending_work = [], [0], [False]
+
+        def spawn(_log, *args, **_kwargs):
+            launched.append(args)
+            return Child(args, pending_work), 0
+
+        def nap(_seconds):
+            naps[0] += 1
+            if naps[0] == 2:
+                loop.STOP.touch()
+
+        try:
+            with patch.object(loop, "threads", return_value=1), \
+                    patch.object(loop, "poll_budget"), \
+                    patch.object(loop, "resume_slot", return_value=None), \
+                    patch.object(loop, "auto_slot", return_value="auto1"), \
+                    patch.object(loop, "chains_out", return_value=0), \
+                    patch.object(loop, "start_pause", return_value=0), \
+                    patch.object(loop, "spawn_logged_current", side_effect=spawn), \
+                    patch.object(loop, "slot_ended"), \
+                    patch.object(loop, "ended", return_value="IDLE"), \
+                    patch.object(loop, "last_result", return_value="IDLE"), \
+                    patch.object(loop, "built_nothing", return_value=True), \
+                    patch.object(loop, "_reexec_if_selected"), \
+                    patch.object(loop, "nap", side_effect=nap), \
+                    patch.object(loop.time, "time", return_value=1000), \
+                    patch.object(loop.time, "sleep"), \
+                    patch.object(loop.steward, "is_due", return_value=True):
+                loop.main()
+            assert pending_work[0], "the probe must create queued work after the empty auto scan"
+            assert not any(args[0] == "steward" for args in launched), (
+                f"steward launched while queued work waited for the only slot: {launched}"
+            )
+        finally:
+            loop.WORK, loop.STOP = old_work, old_stop
+            loop.CONF.steward["interval_hours"] = old_interval
+
+
+def test_due_steward_runs_after_empty_post_backoff_auto_recheck():
+    class Child:
+        def __init__(self, args, pending):
+            self.args, self.pending = args, pending
+
+        def poll(self):
+            if self.args[0] == "auto":
+                self.pending[0] = True
+            return 0
+
+    with _tf.TemporaryDirectory() as folder:
+        old_work, old_stop = loop.WORK, loop.STOP
+        old_interval = loop.CONF.steward["interval_hours"]
+        loop.WORK = _pl.Path(folder)
+        loop.STOP = loop.WORK / "STOP"
+        loop.CONF.steward["interval_hours"] = 1e-10
+        launched, naps, pending_work, clock = [], [0], [False], [1000.0]
+
+        def spawn(_log, *args, **_kwargs):
+            launched.append(args)
+            return Child(args, pending_work), 0
+
+        def nap(_seconds):
+            naps[0] += 1
+            clock[0] = {1: 1010.0, 2: 1030.0, 3: 1040.0}.get(naps[0], clock[0])
+            if naps[0] == 4:
+                loop.STOP.touch()
+
+        try:
+            with patch.object(loop, "threads", return_value=1), \
+                    patch.object(loop, "poll_budget"), \
+                    patch.object(loop, "resume_slot", return_value=None), \
+                    patch.object(loop, "auto_slot", return_value="auto1"), \
+                    patch.object(loop, "chains_out", return_value=0), \
+                    patch.object(loop, "start_pause", return_value=0), \
+                    patch.object(loop, "spawn_logged_current", side_effect=spawn), \
+                    patch.object(loop, "slot_ended"), \
+                    patch.object(loop, "ended", return_value="IDLE"), \
+                    patch.object(loop, "last_result", return_value="IDLE"), \
+                    patch.object(loop, "built_nothing", return_value=True), \
+                    patch.object(loop, "_reexec_if_selected"), \
+                    patch.object(loop, "nap", side_effect=nap), \
+                    patch.object(loop.time, "time", side_effect=lambda: clock[0]), \
+                    patch.object(loop.time, "sleep"), \
+                    patch.object(loop.steward, "is_due", return_value=True):
+                loop.main()
+            autos = [i for i, args in enumerate(launched) if args[0] == "auto"]
+            stewards = [i for i, args in enumerate(launched) if args[0] == "steward"]
+            assert pending_work[0], "the probe must create queued work after the empty auto scan"
+            assert len(autos) >= 2, f"expected a post-backoff queue check: {launched}"
+            assert len(stewards) == 1 and autos[-1] < stewards[0], (
+                f"expected one steward after the empty queue check: {launched}"
+            )
+        finally:
+            loop.WORK, loop.STOP = old_work, old_stop
+            loop.CONF.steward["interval_hours"] = old_interval
+
+
+test_due_interval_does_not_launch_another_live_steward()
+test_new_work_during_idle_backoff_blocks_steward()
+test_due_steward_runs_after_empty_post_backoff_auto_recheck()
+
 print("all loop checks passed")

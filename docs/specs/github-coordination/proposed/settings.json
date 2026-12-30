@@ -50,6 +50,27 @@
       "status/ready-for-human"
     ]
   },
+  "steward": {
+    "interval_hours": 2,
+    "jobs": {
+      "type_labels": "report",
+      "unreproduced": "report",
+      "stuck": "report"
+    },
+    "max_writes_per_pass": 10,
+    "max_model_calls_per_pass": 3,
+    "max_model_calls_per_day": 12,
+    "extra_retries": 1,
+    "extra_rounds": 2,
+    "labels": {
+      "hold": "steward-hold",
+      "types": {
+        "fix": "bug",
+        "feat": "enhancement",
+        "docs": "documentation"
+      }
+    }
+  },
   "changelog": {
     "forbidden": [],
     "fragment_dir": ""

@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from chain.shared_authority import (
+    CLAIM_REF_PREFIX,
     ClaimConflict,
     ClaimLifecycle,
     GitPushRefStore,
@@ -226,6 +227,29 @@ class SharedAuthorityTest(unittest.TestCase):
         self.assertEqual(remote.record.generation, winner.record.generation)
         self.assertEqual(retry.record.generation, winner.record.generation)
         self.assertNotEqual(winner.record.claim_id_utc_ms, int(winner.record.generation.replace("-", "")[:12], 16))
+
+    def test_read_records_fetches_live_shared_claims_for_the_steward_scan(self) -> None:
+        pattern = f"{CLAIM_REF_PREFIX}/*"
+        self.assertEqual(self.store_b.read_records(pattern), {})
+        acquired = self.auth_a.acquire(
+            self.issue, "host-a", "run-a", claim_id_utc_ms=1700000000123, operation_id="steward-read"
+        )
+        records = self.store_b.read_records(pattern)
+        self.assertEqual(records[self.issue.ref], acquired.record)
+
+    def test_claim_ref_prefix_is_not_shadowed_by_a_local_constant(self) -> None:
+        source = Path(__file__).read_text(encoding="utf-8")
+        self.assertTrue("\nCLAIM_REF_PREFIX =" not in source, "local claim prefix shadows the import")
+
+    def test_read_records_rejects_a_record_stored_under_another_resource_ref(self) -> None:
+        acquired = self.auth_a.acquire(
+            self.issue, "host-a", "run-a", claim_id_utc_ms=1700000000123, operation_id="steward-mismatch"
+        )
+        oid = self.store_a.write_record(acquired.record)
+        wrong_ref = f"{CLAIM_REF_PREFIX}/issue-35"
+        self.assertTrue(self.store_a.compare_and_swap({wrong_ref: (None, oid)}))
+        with self.assertRaisesRegex(RefStoreError, "state at .* names another resource"):
+            self.store_b.read_records(f"{CLAIM_REF_PREFIX}/*")
 
     def test_two_independent_clones_racing_for_absent_ref_have_one_winner(self) -> None:
         barrier = Barrier(2)
@@ -1273,9 +1297,6 @@ class SharedAuthorityTest(unittest.TestCase):
         remote_oid = self.store_b.read_ref(ref)
         self.assertEqual(remote_oid, oid)
         self.assertEqual(self.store_b.read_json(oid, "environments.json"), {"schema_version": 1, "items": {"a": 1}})
-
-
-CLAIM_REF_PREFIX = "refs/heads/pr-chain-state"
 
 
 if __name__ == "__main__":
