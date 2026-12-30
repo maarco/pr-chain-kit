@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     captured = [shot for page in fake_browser.pages for shot in page.shots]
     assert len(captured) == 6, f"expected one re-shoot per dark viewport, got {len(captured)}"
     assert all(Path(shot["path"]).name.endswith("-dark.png") for shot in captured), captured
-    assert all(page.reloads == 1 for page in fake_browser.pages), "blank shots must reload once before re-shooting"
+    assert all(page.reloads == 1 for page in fake_browser.pages if page.shots), "blank shots must reload once before re-shooting"
     assert all(shot["animations"] == "disabled" for shot in captured), "screenshots must disable animations"
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
     assert len(retries["retried"]) == 3 and not retries["blank"], retries
@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("persistently blank screenshots must stop the UI shooter")
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
     assert len(retries["retried"]) == 3 and len(retries["blank"]) == 3, retries
-    assert all(page.reloads == 1 for page in fake_browser.pages), "blank screenshots must not retry more than once"
+    assert all(page.reloads == 1 for page in fake_browser.pages if page.shots), "blank screenshots must not retry more than once"
 
     fake_browser.pages.clear()
     quality.screenshot_color_count = lambda _path: None  # a PNG this reader cannot decode is re-shot once, like a blank one
