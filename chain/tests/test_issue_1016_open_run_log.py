@@ -48,10 +48,11 @@ class OpenRunLogTests(unittest.TestCase):
             if args[:3] == ("gh", "run", "view"):
                 return completed(1, stderr=STILL_RUNNING)
             if args[:2] == ("gh", "api"):
-                api_reads.append(args[2])
+                endpoint = next(arg for arg in args[2:] if arg.startswith("repos/"))
+                api_reads.append(endpoint)
                 if api_error is not None:
                     return completed(1, stderr=api_error)
-                job_id = args[2].rsplit("/", 2)[-2]
+                job_id = endpoint.rsplit("/", 2)[-2]
                 return completed(stdout=logs[job_id])
             return completed(97, stderr=f"unexpected command: {args}")
 
