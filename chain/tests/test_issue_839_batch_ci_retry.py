@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -184,6 +185,72 @@ class BatchCIRetry(unittest.TestCase):
         self.assertEqual(self.pr_state, "CLOSED")
         self.assertEqual(saved["queue"], [[1], [2]])
         self.assertIn("batch-split", [row.get("stage") for row in map(json.loads, self.ledger_path.read_text().splitlines())])
+
+    def test_partial_failed_run_lookup_uses_the_existing_split_path(self):
+        self.runs[992] = {"id": 992, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+
+        def split_rollup(conclusion):
+            return [
+                {"name": name, "conclusion": conclusion,
+                 "detailsUrl": f"https://github.com/example/repo/actions/runs/{991 if i == 0 else 992}/job/1"}
+                for i, name in enumerate(pc.kit.CHECKS)
+            ]
+
+        self.rollup = split_rollup
+        original_json = self.gh_json
+
+        def lose_second_run(*args):
+            if args[:1] == ("api",) and "/runs/992" in args[1]:
+                raise RuntimeError("temporary Actions API failure")
+            return original_json(*args)
+
+        pc.gh_json = lose_second_run
+        pc.batch_step(SimpleNamespace(cmd="batch-step"))
+
+        saved = json.loads(self.batch_path.read_text())
+        self.assertEqual(saved["queue"], [[1], [2]])
+        self.assertNotIn("ci_retry", saved)
+        self.assertEqual(self.reruns, [])
+
+    def test_interrupted_partial_rerun_uses_the_existing_split_path(self):
+        self.runs[992] = {"id": 992, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+
+        def split_rollup(conclusion):
+            return [
+                {"name": name, "conclusion": conclusion,
+                 "detailsUrl": f"https://github.com/example/repo/actions/runs/{991 if i == 0 else 992}/job/1"}
+                for i, name in enumerate(pc.kit.CHECKS)
+            ]
+
+        self.rollup = split_rollup
+        original_sh, calls = pc.sh, 0
+
+        def stop_between_reruns(*args, **kwargs):
+            nonlocal calls
+            if args[:3] == ("gh", "run", "rerun"):
+                calls += 1
+                if calls == 2:
+                    raise KeyboardInterrupt("process stopped between rerun requests")
+            return original_sh(*args, **kwargs)
+
+        pc.sh = stop_between_reruns
+        try:
+            pc.batch_step(SimpleNamespace(cmd="batch-step"))
+        except KeyboardInterrupt:
+            pass
+
+        saved = json.loads(self.batch_path.read_text())
+        self.assertEqual(set(saved["ci_retry"]["runs"]), {"991", "992"})
+        self.assertEqual(len(self.reruns), 1)
+        self.runs[991].update(status="completed", conclusion="success", run_attempt=2)
+        saved["ci_retry"]["requested_at"] = time.time() - 3600
+        self.batch_path.write_text(json.dumps(saved))
+        pc.sh = original_sh
+        pc.batch_step(SimpleNamespace(cmd="batch-step"))
+
+        saved = json.loads(self.batch_path.read_text())
+        self.assertEqual(saved["queue"], [[1], [2]])
+        self.assertEqual(len(self.reruns), 1)
 
 
 if __name__ == "__main__":
