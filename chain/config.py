@@ -241,6 +241,11 @@ class Cfg:
         self.src_globs = tuple(repo.get("src_globs", ("packages/*/src", "src")))
         self.rules_doc = repo.get("rules_doc", "CONTRIBUTING.md")   # the repo rules every agent skims
         self.run_prefix = list(repo.get("run_prefix", []))           # merge-check command prefix, {wt} = worktree; empty = python
+        commit_checks = repo.get("commit_checks", [])
+        if not isinstance(commit_checks, list) or any(not isinstance(command, str) or not command.strip()
+                                                       for command in commit_checks):
+            raise SystemExit("settings [repo] commit_checks must be an array of non-blank command strings")
+        self.commit_checks = tuple(commit_checks)
         self.checkout = Path(env.get("KIT_CHECKOUT") or _p(repo.get("checkout") or ("~/dev/repo" if standalone else str(UNSET)), near, fallback))
         self.python = Path(env.get("KIT_PYTHON") or _p(repo.get("python") or str(self.checkout / ".venv/bin/python"), near, fallback))
 

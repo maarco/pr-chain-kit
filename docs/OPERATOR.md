@@ -204,6 +204,7 @@ the next committer brief includes those details without copying the rejected tex
   strips `GH_TOKEN`/`GITHUB_TOKEN` and points `GH_CONFIG_DIR` at an empty folder. The script posts their
   files (`verdict.md` as PR comments, `new-pr-body.md` as the PR body, `Follow-up:` bullets as issues).
   A fixer that ends BLOCKED over GitHub access means the brief is wrong, not the PR.
+- Optional `[repo] commit_checks` run after a builder or fixer commits and before the branch is pushed. A failed check, including a timeout, is sent back to that same role once with its output; the committed work stays in the worktree. A check that still fails prevents the push. Each command has a 300-second limit.
 - Agents run the local check commands from the project field guide and paste each result line into their
   report. The script checks only: clean tree, no edit to the configured `[changelog] forbidden` files (the PR's
   own fragment may be corrected when a finding names it), lint
@@ -493,6 +494,7 @@ is missing from this page or the README.
 | | `src_globs` | `["packages/*/src", "src"]` | PYTHONPATH roots, globbed inside a worktree, for the fold's checks |
 | | `rules_doc` | `"CONTRIBUTING.md"` | the repo rules every agent skims |
 | | `run_prefix` | `[]` | prefix for the merge-time lint and test commands, `{wt}` = the worktree; empty = python |
+| | `commit_checks` | `[]` | repository commands run in the worktree after a builder/fixer commit, before push; shell-style quoting splits arguments but commands run directly; each times out after 300 seconds; a failure returns once to the same role with output |
 | `[accounts]` | `authors` | `[]` | the chain only ever works on PRs these accounts opened |
 | | `trusted` | `[]` | the only accounts that can approve or give feedback at the human gate |
 | | `merger` | `""` | the gh account that merges and writes labels; env `KIT_MERGER` wins |

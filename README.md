@@ -173,6 +173,7 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 | Setting | What it does |
 |---|---|
 | `[repo] run_prefix` | Prefix for the merge-time lint and test commands, e.g. `["uv", "run", "--project", "{wt}", "--"]`. Empty: the configured python. |
+| `[repo] commit_checks` | Optional repository commands run after builder/fixer commits and before push; failures return to that role with output. Each command has a 300-second limit. |
 | `[paths] models_file` | Which model runs each stage (`commands.json` and `profiles.json` sit beside it). The board edits the same file. `init` points it at `~/.config/pr-chain/`. |
 | `[agent] require_sandbox` | For the `host` runner. Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
