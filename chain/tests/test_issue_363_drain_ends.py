@@ -95,9 +95,9 @@ class DrainEndsTests(unittest.TestCase):
         starts, ended = self.drain(minutes_waited=0, pass_minutes=20)
         self.assertLess(max(starts), 20, f"a resume pass started at the limit: {starts}; drain ended at {ended}")
 
-    def test_a_running_pass_ends_between_two_pull_requests_when_an_upgrade_waits(self):
+    def test_a_pass_with_an_existing_upgrade_wait_starts_no_pull_requests(self):
         pc = load("drain_ends_pc", ROOT / "bin/pr-chain")
-        for waits, expected in ((False, [11, 12, 13]), (True, [11])):
+        for waits, expected in ((False, [11, 12, 13]), (True, [])):
             with self.subTest(upgrade_waits=waits), tempfile.TemporaryDirectory() as tmp:
                 work, ran = Path(tmp), []
                 files = []
