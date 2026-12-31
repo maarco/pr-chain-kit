@@ -206,7 +206,11 @@ except github.GitHubError as err:
 branch, head = info["headRefName"], info["headRefOid"]
 if info["state"] != "OPEN" or info["baseRefName"] != BASE:
     sys.exit(f"STOP: #{pr} is {info['state']} against {info['baseRefName']}")
-run("git", "fetch", "-q", "origin", BASE, branch)
+run(
+    "git", "fetch", "-q", "origin",
+    f"+refs/heads/{BASE}:refs/remotes/origin/{BASE}",
+    f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+)
 remote = run("git", "rev-parse", f"origin/{branch}").stdout.strip()
 if remote != head:
     sys.exit(f"STOP: branch {branch} is at {remote[:8]}, PR says {head[:8]}")

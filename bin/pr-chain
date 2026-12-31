@@ -9172,6 +9172,17 @@ def nonnegative_days(value):
     return days
 
 
+def limit_arg(value):
+    """Parse a per-run cap; only -1 is allowed below zero to mean unlimited."""
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if limit < -1:
+        raise argparse.ArgumentTypeError("must be -1 or zero or greater")
+    return limit
+
+
 def main():
     global DRY
     ap = argparse.ArgumentParser(prog="pr-chain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -9184,17 +9195,17 @@ def main():
         s = sub.add_parser(name)
         if name in ("run", "land", "issue"):
             s.add_argument("pr", type=int)
-        s.add_argument("--max-rounds", type=int, default=LIM["max_rounds"])
+        s.add_argument("--max-rounds", type=limit_arg, default=LIM["max_rounds"])
         s.add_argument("--review-model", default=MD["review"][0])
         s.add_argument("--fix-model", default=MD["fix"][0])
         s.add_argument("--gate-model", default=MD["gate"][0])
-        s.add_argument("--max-audits", type=int, default=LIM["max_audits"])
+        s.add_argument("--max-audits", type=limit_arg, default=LIM["max_audits"])
         s.add_argument("--no-gate", action="store_true")
         s.add_argument("--land", action="store_true")
         s.add_argument("--vision-ok", action="store_true", help="a person already did the UI review for this head: skip the vision review and the human gate")
         s.add_argument("--no-human", action="store_true", help="skip the human screenshot gate (the vision review still runs)")
         s.add_argument("--ui-model", default=MD["ui"][0], help="vision-capable model for the UI review (never gpt-6-astra)")
-        s.add_argument("--max-ui", type=int, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
+        s.add_argument("--max-ui", type=limit_arg, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
         s.add_argument("--build-model", default=MD["build"][0])
         s.add_argument("--scout-model", default=MD["scout"][0])
         s.add_argument("--redesign-model", default=MD["redesign"][0], help="agent that redesigns a PR stuck on one class of finding")
