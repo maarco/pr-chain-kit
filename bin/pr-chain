@@ -8343,6 +8343,18 @@ def batch_retry_runner(b, diagnosis, rows):
         if DRY:
             log(f"[dry] would rerun batch #{b['pr']} after {detail}")
             return b
+        members = [(int(n), head) for n, head in sorted(b["heads"].items(), key=lambda item: int(item[0]))]
+        for number, head in members:
+            path = state_path(number)
+            state = json.loads(path.read_text()) if path.exists() else {}
+            if (state.get("ci_reruns") or {}).get(head):
+                why = f"{detail}; the one per-head CI retry was already used"
+                return batch_rest_runner_failure(b, why, rows)
+        for number, head in members:
+            path = state_path(number)
+            state = json.loads(path.read_text()) if path.exists() else {}
+            done = state.get("ci_reruns") or {}
+            set_state(number, ci_reruns={**done, head: 1})
         retry = {"run_id": diagnosis["run_id"], "run_attempt": diagnosis.get("run_attempt"),
                  "requested_at": time.time(), "reason": detail, "status": "requesting"}
         b = dict(b, runner_retry=retry)
