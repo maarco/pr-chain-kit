@@ -208,9 +208,18 @@ class BatchCIRetry(unittest.TestCase):
         pc.batch_step(SimpleNamespace(cmd="batch-step"))
 
         saved = json.loads(self.batch_path.read_text())
+        self.assertEqual(saved["ci_retry"]["runs"], {"991": 1})
+        self.assertEqual(saved["ci_retry"]["unresolved"], ["992"])
+        self.assertEqual(len(self.reruns), 1)
+
+        self.runs[991].update(status="completed", conclusion="success", run_attempt=2)
+        saved["ci_retry"]["requested_at"] = time.time() - 3600
+        self.batch_path.write_text(json.dumps(saved))
+        pc.batch_step(SimpleNamespace(cmd="batch-step"))
+
+        saved = json.loads(self.batch_path.read_text())
         self.assertEqual(saved["queue"], [[1], [2]])
-        self.assertNotIn("ci_retry", saved)
-        self.assertEqual(self.reruns, [])
+        self.assertEqual(len(self.reruns), 1)
 
     def test_interrupted_partial_rerun_uses_the_existing_split_path(self):
         self.runs[992] = {"id": 992, "status": "completed", "conclusion": "failure", "run_attempt": 1}
