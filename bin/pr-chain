@@ -6878,6 +6878,18 @@ def push_shots(pr, head, shots):
     return publish_screenshots(current_shared_owner(), pr, head, shots)
 
 
+def screenshot_width(path):
+    """Read a screenshot's width from its PNG header."""
+    try:
+        with Path(path).open("rb") as image:
+            header = image.read(24)
+    except OSError:
+        return None
+    if (len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR"):
+        return None
+    return int.from_bytes(header[16:20], "big")
+
+
 def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
@@ -6910,17 +6922,25 @@ def human_gate(pr, head, ui_vp, a):
             raise RuntimeError(f"gh api comment {cid}: {(comment.stderr or comment.stdout)[-300:]}")
     if not pngs:
         return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
+    widths = sorted({width for path in pngs if (width := screenshot_width(path)) is not None})
+    width_text = ", ".join(str(width) for width in widths) if widths else "unavailable"
     commit, rel = push_shots(pr, head, shots)
     base = f"https://github.com/{REPO}/blob/{commit}/{rel}"
     imgs = "\n".join(f"<img src=\"{base}/{p.name}?raw=true\" width=\"320\" alt=\"{p.stem}\">" for p in pngs)
-    summary = ui_vp.read_text().split("Summary:", 1)[-1].strip()[:1200] if "Summary:" in ui_vp.read_text() else ""
+    verdict_text = ui_vp.read_text()
+    summary = verdict_text.split("Summary:", 1)[-1] if "Summary:" in verdict_text else ""
+    summary = re.sub(r"(?im)^\s*Not shot:.*(?:\n|$)", "", summary).strip()[:1200]
+    not_shot = next((line.partition(":")[2].strip() for line in verdict_text.splitlines()
+                     if re.match(r"^\s*Not shot:", line, re.I)), "")
+    not_shown = (f"\n\n{scrub(f'Not shown: {not_shot}')}"
+                 if not_shot and not_shot.casefold() != "none" else "")
     term = " Terminal screens (term-*) come from the PR's own tmux specs." if any(p.name.startswith("term-") for p in pngs) else ""
     if stale:
         sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL, check=True)
         term += (f" The earlier `{HUMAN_LABEL}` label was removed: it was added before these screens, so it does not"
                  f" approve them. Add it again to approve these screens.")
-    lead = f"The UI review passed at {head[:12]}. Screenshots of the changed screens (desktop, 820 and 390 wide, dark and light):{term}"
-    body = (f"{MARK}human-gate head={head} -->\n{lead}\n\n{imgs}\n\n{scrub(summary)}\n\n"
+    lead = f"The UI review passed at {head[:12]}. Screenshots of the changed screens ({len(pngs)} images; widths: {width_text}):{term}"
+    body = (f"{MARK}human-gate head={head} -->\n{lead}\n\n{imgs}{not_shown}\n\n{scrub(summary)}\n\n"
             f"To approve, add the `{HUMAN_LABEL}` label. To ask for changes, comment here; a fixer picks the comment up on the next "
             f"`pr-chain resume`.")
     if sh("gh", "label", "list", "-R", REPO, "--search", HUMAN_LABEL, "--json", "name", "--jq", ".[].name").stdout.split().count(HUMAN_LABEL) == 0:
@@ -9310,6 +9330,17 @@ def nonnegative_days(value):
     return days
 
 
+def limit_arg(value):
+    """Parse a per-run cap; only -1 is allowed below zero to mean unlimited."""
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if limit < -1:
+        raise argparse.ArgumentTypeError("must be -1 or zero or greater")
+    return limit
+
+
 def main():
     global DRY
     ap = argparse.ArgumentParser(prog="pr-chain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -9322,17 +9353,17 @@ def main():
         s = sub.add_parser(name)
         if name in ("run", "land", "issue"):
             s.add_argument("pr", type=int)
-        s.add_argument("--max-rounds", type=int, default=LIM["max_rounds"])
+        s.add_argument("--max-rounds", type=limit_arg, default=LIM["max_rounds"])
         s.add_argument("--review-model", default=MD["review"][0])
         s.add_argument("--fix-model", default=MD["fix"][0])
         s.add_argument("--gate-model", default=MD["gate"][0])
-        s.add_argument("--max-audits", type=int, default=LIM["max_audits"])
+        s.add_argument("--max-audits", type=limit_arg, default=LIM["max_audits"])
         s.add_argument("--no-gate", action="store_true")
         s.add_argument("--land", action="store_true")
         s.add_argument("--vision-ok", action="store_true", help="a person already did the UI review for this head: skip the vision review and the human gate")
         s.add_argument("--no-human", action="store_true", help="skip the human screenshot gate (the vision review still runs)")
         s.add_argument("--ui-model", default=MD["ui"][0], help="vision-capable model for the UI review (never gpt-6-astra)")
-        s.add_argument("--max-ui", type=int, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
+        s.add_argument("--max-ui", type=limit_arg, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
         s.add_argument("--build-model", default=MD["build"][0])
         s.add_argument("--scout-model", default=MD["scout"][0])
         s.add_argument("--redesign-model", default=MD["redesign"][0], help="agent that redesigns a PR stuck on one class of finding")
