@@ -319,6 +319,8 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
+If `ledger.jsonl` cannot be read as a file (for example, when it is a directory), the report writes an error to stderr and exits with status 2.
+
 Comparison command names must not contain `/` or `\`; invalid names are rejected before comparison files or worktrees are created.
 
 `resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first; interrupted runs come last. `--count 0` skips resume work.
