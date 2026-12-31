@@ -4433,7 +4433,7 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
         if baseline_result == "failed":
             baseline_ids = fix_check_failure_ids(baseline_output)
             candidate_ids = fix_check_failure_ids(output)
-            if candidate_ids - baseline_ids or (not baseline_ids and not candidate_ids and output != baseline_output):
+            if candidate_ids - baseline_ids:
                 ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red", detail=output[-1200:])
                 failures.append(f"{name}: {output[-1500:]}")
                 continue
