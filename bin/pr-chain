@@ -4433,9 +4433,14 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
         if baseline_result == "failed":
             baseline_ids = fix_check_failure_ids(baseline_output)
             candidate_ids = fix_check_failure_ids(output)
-            if candidate_ids - baseline_ids:
+            new_ids = candidate_ids - baseline_ids
+            if new_ids:
                 ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red", detail=output[-1200:])
-                failures.append(f"{name}: {output[-1500:]}")
+                failure_names = sorted(test_id for test_id in new_ids
+                                       if "::" in test_id or " > " in test_id or test_id.endswith(".py")
+                                       or ".test." in test_id or ".spec." in test_id)
+                failure_detail = f"failing tests: {', '.join(failure_names)}\n" if failure_names else ""
+                failures.append(f"{name}: {failure_detail}{output[-1500:]}")
                 continue
             ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red-on-base",
                    detail=baseline_output[-1200:])
@@ -4445,7 +4450,11 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
                    detail=baseline_output[-1200:])
             continue
         ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red", detail=output[-1200:])
-        failures.append(f"{name}: {output[-1500:]}")
+        failure_ids = sorted(test_id for test_id in fix_check_failure_ids(output)
+                             if "::" in test_id or " > " in test_id or test_id.endswith(".py")
+                             or ".test." in test_id or ".spec." in test_id)
+        failure_detail = f"failing tests: {', '.join(failure_ids)}\n" if failure_ids else ""
+        failures.append(f"{name}: {failure_detail}{output[-1500:]}")
     return failures
 
 
