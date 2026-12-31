@@ -46,6 +46,12 @@ def pr_additions(base, pr):
         start, end = section_bounds(pr)
         if not start < j1 <= end:
             return None
+        if any(
+            len(line) - len(line.lstrip(" ")) <= 3
+            and line.lstrip(" ").startswith(("## ", "##\t"))
+            for line in pr[j1:j2]
+        ):
+            return None  # a release heading cannot be an Unreleased addition
         heading = next((pr[k] for k in range(j1 - 1, start, -1) if pr[k].startswith("### ")), None)
         for line in pr[j1:j2]:
             if line.startswith("### "):  # the PR opened a section; the base may lack it

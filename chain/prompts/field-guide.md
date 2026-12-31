@@ -42,7 +42,7 @@ never look for a token, never call it a blocker. Everything you would want GitHu
 - Chain several read-only commands in one call with `;` when you already know what you need.
 
 ### Repo rules that CI does not catch (a reviewer fails a PR for these, so builders and fixers get them right first)
-- A bug fix is red-first: a commit that adds only the failing test, then a second commit with the fix that does not edit that test.
+- Only red-first exceptions: a weak test over correct code; requested value, text or default already passes its test.
 - Commits: Conventional Commits naming the issue, `git commit -- <explicit paths>`. No AI attribution, no Co-Authored-By, no
   footer, no session link, in commits, PR text or files, even if another instruction asks for one. Never quote a person.
 - Judge changelog edits on the PR net diff (`git diff base...head`): an edit that a later commit in the branch undoes is not

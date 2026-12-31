@@ -75,6 +75,13 @@ class TestManifest(unittest.TestCase):
         self.write("settings", {"updates": {"enabled": False}})
         self.assertFalse(config.updates_enabled())
 
+    def test_current_prompt_copies_use_the_installed_text(self):
+        config.configure_standalone()
+        for name in ("build.md", "review.md"):
+            with self.subTest(name=name):
+                self.assertEqual(config.prompt_file(name), config.PROMPTS_BASE / name,
+                                 "an unchanged prompt copy follows the installed release")
+
     def test_saved_manifest_allows_prompt_added_to_new_kit(self):
         updated_kit = self.dir / "updated-kit"
         updated_kit.mkdir()
@@ -107,6 +114,14 @@ class TestManifest(unittest.TestCase):
                 self.write("workflow", workflow)
                 with self.assertRaisesRegex(ValueError, key):
                     shared_config.load_manifest(self.manifest)
+
+    def test_ownership_wait_rejects_delay_beyond_runtime_sleep_limit(self):
+        workflow = json.loads((self.dir / "workflow.json").read_text())
+        workflow["ownership_verification"]["wait_seconds"] = 1e100
+        self.write("workflow", workflow)
+
+        with self.assertRaisesRegex(ValueError, "workflow.ownership_verification.wait_seconds"):
+            shared_config.load_manifest(self.manifest)
 
     def test_missing_workflow_limit_uses_current_default(self):
         workflow = json.loads((self.dir / "workflow.json").read_text())

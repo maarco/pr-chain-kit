@@ -129,6 +129,8 @@ def screenshot_color_count(path, limit=5):
             for index in range(0, row_size, channels):
                 if color_type == 0:
                     gray = row[index]
+                    if transparency and len(transparency) == 2 and gray == struct.unpack(">H", transparency)[0]:
+                        continue
                     color = (gray, gray, gray)
                 elif color_type == 2:
                     color = tuple(row[index:index + 3])

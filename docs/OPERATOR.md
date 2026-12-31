@@ -81,8 +81,9 @@ repositories and revisit its permissions when the workflow changes.
 For setup, create a GitHub App owned by the organization, set the repository permissions above, install it on the
 selected repositories, and configure the host's secret manager to mint and refresh installation tokens. The kit does not
 create the App or manage the cloud secret manager. Run `pr-chain permissions` after configuring the service environment;
-it checks the App installation permissions for the configured `[repo].slug` and returns a nonzero status when grants are
-missing or excessive. For a classic token it checks the required `repo` and `workflow` scopes. Fine-grained token grants
+it checks the App installation permissions for the configured `[repo].slug` and returns a nonzero status for missing or
+excessive grants. An unknown permission level is reported as unverifiable and also returns a nonzero status. For a
+classic token it checks the required `repo` and `workflow` scopes. Fine-grained token grants
 are not exposed by GitHub's user response, so the doctor reports them as unverifiable; use the token's GitHub settings to
 confirm repository selection, expiry, and permissions. The doctor never displays credential values.
 
@@ -113,17 +114,18 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    after `ci_wait_max_minutes` the reason asks an operator to inspect CI and frees the focus slot for other work.
    Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Its brief includes the configured required checks and the CI results and run IDs reported for that head. Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
-3. FAIL → FIX (new agent, red-first, commits locally; its brief includes the same head-pinned CI evidence, then the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
+3. FAIL → FIX (new agent, red-first, commits locally; its brief includes the same head-pinned CI evidence, then the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). The CLI rejects values below `-1`; `-1` disables the cap.
    Per-run workflow counts reset when a fresh chain starts after `RESTING` or another retryable park, `RECOVERY-RETRY`, a released `NEEDS-PERSON` park, an older-head gate/CI state, or an unclaimed `BATCH-READY` save. A same-head `WAITING-CI` continuation and recovery from a saved `running` checkpoint keep their counts. The PR-wide agent-run cap continues across runs.
    When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
    the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
    content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
+   Changelog-only conflicts can be resolved automatically when the PR adds entries under `[Unreleased]`; a release heading outside that section requires a hand resolve.
 4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). A fixer dispute triggers one same-head vision review with its evidence in the current run; a second dispute at that head rests. PASS →
-   blank, unreadable, or malformed screenshots (including PNGs with extra decompressed image data) are re-shot once; if any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
-   the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). A retry at the same
+   blank, unreadable, or malformed screenshots (including PNGs with extra decompressed image data) are re-shot once; transparent grayscale samples do not count as visible colors. If any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
+   the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). The comment lists the image count and widths from the PNG headers and shows any `Not shot:` states as `Not shown:` below the images. A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
    error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
    comments containing `<!-- agent-note -->` are ignored as agent notes. If a fixer disputes human feedback
@@ -196,6 +198,10 @@ A new configuration gets a copy of every text. A copy that nobody edited is only
 corrections of a release reach the agents. A copy counts as edited when it differs from what was copied and from every text released
 before that was recorded, or when it was saved on the board. To keep an old text on purpose, save it on the board's `/wiki` page.
 
+Brief assembly adds the secret-like fixture rule to build, fix, review-fix and redesign briefs even when a saved prompt predates it.
+When an isolated worker rejects a result for secret-like content, the issue or PR state keeps the reason and changed file name;
+the next committer brief includes those details without copying the rejected text.
+
 - Agents have no GitHub access on purpose: they run with a full shell and approvals off, so the script
   strips `GH_TOKEN`/`GITHUB_TOKEN` and points `GH_CONFIG_DIR` at an empty folder. The script posts their
   files (`verdict.md` as PR comments, `new-pr-body.md` as the PR body, `Follow-up:` bullets as issues).
@@ -207,6 +213,8 @@ before that was recorded, or when it was saved on the board. To keep an old text
 - Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
   gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
   Both gates and the safe fixes use Ruff from the configured Python interpreter, regardless of the Ruff on PATH.
+  The repository selects `E4`, `E7`, `E9` and `F` explicitly in `pyproject.toml`, so Ruff's version defaults do not
+  change the findings.
   Fix rounds check only their added lines that are also in the PR delta, excluding earlier PR lines and changes
   brought in by a main merge. Build rounds check the whole PR delta.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
@@ -241,6 +249,8 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `FETCH-FAILED` | the remote fetch of the PR head failed before its worktree was made: the head is not in the clone yet, or the remote did not answer | nothing: `pick` hands it out again at the same head, 3 times per head; the `fetch-failed` line in `ledger.jsonl` holds the git error |
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
+
+If a required batch check waits on a queued GitHub Actions job with no assigned runner, the chain keeps that batch open after the normal wait limit and comments once with the job's requested runner labels. It does not add a strike or plan the same batch again while waiting.
 
 In batch mode, a green batch waits while an open PR from this repository with a `release/*` head was updated in the
 last 24 hours. The batch PR gets a comment naming the release PR, and each `resume` checks again. The batch can land
@@ -282,6 +292,7 @@ write may have completed without its response reaching this run; the count remai
 resolve the reported requirements before running init again. A relative checkout path is resolved from the
 current working directory and saved as an absolute path.
 If concurrent init runs target the same new folder, one writes it and the other exits with a message that the folder already exists.
+Pass a default branch beginning with dashes using the equals form, such as `pr-chain init --default-branch=--foo`.
 
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
@@ -312,6 +323,10 @@ pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claud
 pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
 pr-chain path                 # where the kit's own files live
 ```
+
+The Markdown export groups agent runs by model and role, converting non-string model and role values to text.
+
+Comparison command names must not contain `/` or `\`; invalid names are rejected before comparison files or worktrees are created.
 
 `resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first; interrupted runs come last. `--count 0` skips resume work.
 A PR parked before its review (also `WAITING-CI`) is not reviewed inside the pass: `resume` looks at its checks once, marks the head whose checks have
@@ -358,6 +373,7 @@ USD spend cap separately, including when Claude is invoked by an absolute path. 
 Codex cannot enforce a per-run spend cap. Each run starts
 from the current clean checkout on its own local branch. The command prints available
 cost and token usage, elapsed time and process outcome, then keeps the worktrees, logs and `results.json` for inspection.
+Malformed or non-object usage metrics are shown as unknown while the result summary is still saved.
 Test and review results say `not run` in this build slice. The command does not publish or merge branches; remove
 retained worktrees with `git worktree remove` and branches with `git branch -d` when finished.
 
@@ -516,7 +532,7 @@ is missing from this page or the README.
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
-| | `home` | `""` | `"per-stage"` = a fresh HOME per stage agent, removed after; empty = the parent's |
+| | `home` | `""` | `"per-stage"` = a fresh HOME under `work/stage-home` per stage agent, removed after; `work/stage-home` must not be a symlink; empty = the parent's |
 | | `require_sandbox` | `true` | must be a boolean; only `false` opts out and relies on the post-run clean-worktree check |
 | | `recover_runs` | `false` | `true` records each local stage agent's process identity, so a chain run that crashes reattaches to a still-running agent or reuses its finished result instead of starting it again |
 | | `sandbox_profiles` | `{}` | named sandbox settings for stage agents; each can set `writable`, `network`, `env_allowlist`, `home`, `permission_mode`, `backend`, and optional `egress_allowlist` of exact public host names matched to the TLS server name (container runner only; command stages only; RUNNERS.md has the shared-CDN limit) |
@@ -640,7 +656,7 @@ the open-issue summary estimates fetched open issues before work begins.
 
 ## Stable release updates
 
-Releases come out nightly. `.github/workflows/nightly.yml` runs at 02:00 Mountain time (and on demand from the Actions tab): when `main` moved since the last `vX.Y.Z` tag and its full test suite passes, it publishes the next version as a GitHub release. The version is one patch step past the last tag, or the newer version `chain/migrations.json` declares for a planned minor or breaking release. Its notes are the `changes/` fragments added since the last release. The release commit only bumps `pr_chain_kit/__init__.py` and is reachable from its tag, not from `main`. PyPI publishing runs only from a hand-pushed tag and only when the repository variable `PYPI_PUBLISH` is `true`.
+Releases come out nightly. `.github/workflows/nightly.yml` has scheduled starts at 07:23, 08:23 and 09:23 UTC, staggered off the hour to reduce start delays, and can also run on demand from the Actions tab. A scheduled run skips when the newest release is less than 12 hours old, so repeated starts publish at most one release; an on-demand run is not held by that age check. When `main` moved since the last `vX.Y.Z` tag and its full test suite passes, the workflow publishes the next version as a GitHub release. The version is one patch step past the last tag, or the newer version `chain/migrations.json` declares for a planned minor or breaking release. Its notes are the `changes/` fragments added since the last release. The release commit only bumps `pr_chain_kit/__init__.py` and is reachable from its tag, not from `main`. PyPI publishing runs only from a hand-pushed tag and only when the repository variable `PYPI_PUBLISH` is `true`.
 
 Updates default off and require an explicit managed installation. Ordinary checkouts, `uvx`, `uv tool`, and `pipx`
 installs are unsupported for automatic replacement and remain untouched. Create a separate managed installation,

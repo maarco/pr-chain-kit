@@ -2607,9 +2607,14 @@ def _model_auth_failed(rc, log_text):
 
 def _shared_agent_failure(role, model, pr, outdir, profile, message, *, auth=False, executable=False):
     text = str(message)
+    refusal = worker_secret_refusal(text)
+    if refusal:
+        text = f"isolated worker result was not accepted: worker committed secret-like content at {refusal['path']}"
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "out.jsonl").write_text("", encoding="utf-8")
     (outdir / "err.txt").write_text(text + "\n", encoding="utf-8")
+    if refusal:
+        remember_worker_refusal(pr, refusal)
     result = dict(rc=125, secs=0, turns=None, cost=None, tokens=None,
                   provider=provider_for_model(model)[0], sandbox_error=text)
     if auth:
@@ -3321,6 +3326,108 @@ def src_path(wt):
     return os.pathsep.join([str(p) for p in sorted(wt.glob("packages/*/src"))] + [str(wt)])
 
 
+COMMITTER_PROMPTS = {"build.md", "fix.md", "review-fix.md", "redesign.md"}
+SECRET_FIXTURE_RULE = (
+    "## Secret-like test values\n\n"
+    "Never write a complete secret-like value as a literal in a changed file, even when it is a made-up fixture or "
+    "an example in a log. The checkpoint and isolated-worker guards reject the result, so an otherwise finished build "
+    "can be discarded. Build fake values at runtime from separate string parts and keep the assembled value out of "
+    "the file.\n"
+)
+
+
+def worker_secret_refusal(message):
+    """Return only the refusal reason and changed path, never rejected file contents."""
+    text = str(message or "")
+    outer = "isolated worker result was not accepted: "
+    if text.startswith(outer):
+        text = text[len(outer):]
+    prefixes = (
+        "worker committed secret-like content at ",
+        "worker workspace failed checkpoint policy: secret-like content blocks checkpoint capture: ",
+    )
+    path = next((text[len(prefix):] for prefix in prefixes if text.startswith(prefix)), "")
+    if not path:
+        return None
+    return {"reason": "secret-like content", "path": worker_refusal_safe_path(path)}
+
+
+def worker_refusal_safe_path(path):
+    """Redact secret-like values that also appear in a refused file name."""
+    import shared_checkpoint
+
+    safe = str(path)
+    matches = shared_checkpoint._secret_matches(safe.encode("utf-8", errors="replace"))
+    for match in sorted(matches, key=len, reverse=True):
+        safe = safe.replace(match.decode("utf-8", errors="replace"), "[redacted]")
+    return safe
+
+
+def worker_refusal_path_text(path):
+    """Keep path controls visible and on one line in operator-facing text."""
+    visible = []
+    for char in worker_refusal_safe_path(path):
+        code = ord(char)
+        if char == "\\":
+            visible.append("\\\\")
+        elif char == "\n":
+            visible.append("\\n")
+        elif char == "\r":
+            visible.append("\\r")
+        elif char == "\t":
+            visible.append("\\t")
+        elif code < 32 or 0x7f <= code < 0xa0:
+            visible.append(f"\\u{code:04x}")
+        else:
+            visible.append(char)
+    return "".join(visible)
+
+
+def worker_refusal_path_code(path):
+    """Wrap an exact visible path in a Markdown code span."""
+    visible = worker_refusal_path_text(path)
+    longest_ticks = max((len(match) for match in re.findall(r"`+", visible)), default=0)
+    fence = "`" * (longest_ticks + 1)
+    return f"{fence}{visible}{fence}"
+
+
+def remember_worker_refusal(resource, refusal):
+    """Persist the safe part of a rejected worker result with its issue or PR."""
+    refusal = dict(refusal)
+    if isinstance(refusal.get("path"), str):
+        refusal["path"] = worker_refusal_safe_path(refusal["path"])
+    if isinstance(resource, str) and (issue := re.fullmatch(r"i([1-9][0-9]*)", resource)):
+        issue_set(int(issue[1]), worker_refusal=refusal)
+    elif type(resource) is int and resource > 0:
+        set_state(resource, worker_refusal=refusal)
+    elif isinstance(resource, str) and re.fullmatch(r"[1-9][0-9]*", resource):
+        set_state(int(resource), worker_refusal=refusal)
+
+
+def previous_worker_refusal(*, issue=None, pr=None):
+    """Read a prior safe refusal record for inclusion in the next committer brief."""
+    if type(issue) is int and issue > 0:
+        path = WORK / "issues" / str(issue) / "STATE.json"
+    elif type(pr) is int and pr > 0:
+        path = WORK / "prs" / str(pr) / "STATE.json"
+    else:
+        return None
+    try:
+        refusal = json.loads(path.read_text(encoding="utf-8")).get("worker_refusal")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if (not isinstance(refusal, dict) or refusal.get("reason") != "secret-like content"
+            or not isinstance(refusal.get("path"), str) or not refusal["path"]):
+        return None
+    return refusal
+
+
+def worker_refusal_summary(refusal):
+    """Describe the rejected result without including its contents."""
+    path = worker_refusal_path_text(refusal["path"])
+    return f"isolated worker result was refused for secret-like content in {path}"
+
+
 def render(tpl, **kv):
     text = config.prompt_file(tpl).read_text()
     guide_template = None
@@ -3364,7 +3471,19 @@ def render(tpl, **kv):
     if left:
         raise RuntimeError(f"unfilled placeholders in {tpl}: {left}")
     # one pass: a verdict or a log that comes in with a value may hold words in double braces itself (#761)
-    return re.sub(slot, lambda m: str(values[m[1]]), text)
+    rendered = re.sub(slot, lambda m: str(values[m[1]]), text)
+    if tpl in COMMITTER_PROMPTS:
+        rendered += "\n\n" + SECRET_FIXTURE_RULE
+        refusal = previous_worker_refusal(issue=kv.get("ISSUE"), pr=kv.get("PR"))
+        if refusal:
+            path = worker_refusal_path_code(refusal["path"])
+            rendered += (
+                "\n## Previous worker refusal\n\n"
+                f"A previous isolated worker result was rejected because it added secret-like content in {path}. "
+                "The retained record includes only this reason and file name; the rejected text is omitted. Build any "
+                "needed fixture from separate string parts at runtime.\n"
+            )
+    return rendered
 
 
 def scrub(text, *, limit=True):
@@ -4320,6 +4439,8 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         ledger(pr=pr, stage="pr-body", rc=e.returncode, tail=(e.stderr or e.stdout)[-160:])
     try:
         if res.get("sandbox_error"):
+            if refusal := worker_secret_refusal(res["sandbox_error"]):
+                return None, worker_refusal_summary(refusal)
             return None, "fixer did not run: shared worker setup failed"
         blocked = ""
         if status.startswith("BLOCKED") or status == "NO-REPORT":
@@ -5932,6 +6053,8 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     except ModelLimit as stop:  # the account, not the issue: built again when the pause ends (#810)
         drop_wt(wt)
         return issue_end(n, "BUILD-ERROR", str(stop), retry_at=stop.until)
+    if refusal := worker_secret_refusal(res.get("sandbox_error")):
+        return issue_end(n, "BUILD-FAILED", worker_refusal_summary(refusal), base=main, branch=branch)
     rep = d / "build-report.md"
     text = rep.read_text(errors="replace").strip() if rep.exists() else ""  # agent-written: never crash the build on bad bytes
     status = text.splitlines()[-1].strip() if text else "NO-REPORT"
@@ -6597,6 +6720,18 @@ def push_shots(pr, head, shots):
     return publish_screenshots(current_shared_owner(), pr, head, shots)
 
 
+def screenshot_width(path):
+    """Read a screenshot's width from its PNG header."""
+    try:
+        with Path(path).open("rb") as image:
+            header = image.read(24)
+    except OSError:
+        return None
+    if (len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR"):
+        return None
+    return int.from_bytes(header[16:20], "big")
+
+
 def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
     shots = ui_vp.parent / "shots"
@@ -6629,17 +6764,25 @@ def human_gate(pr, head, ui_vp, a):
             raise RuntimeError(f"gh api comment {cid}: {(comment.stderr or comment.stdout)[-300:]}")
     if not pngs:
         return die(pr, "RESTING", f"UI review passed but wrote no screenshots in {shots}")
+    widths = sorted({width for path in pngs if (width := screenshot_width(path)) is not None})
+    width_text = ", ".join(str(width) for width in widths) if widths else "unavailable"
     commit, rel = push_shots(pr, head, shots)
     base = f"https://github.com/{REPO}/blob/{commit}/{rel}"
     imgs = "\n".join(f"<img src=\"{base}/{p.name}?raw=true\" width=\"320\" alt=\"{p.stem}\">" for p in pngs)
-    summary = ui_vp.read_text().split("Summary:", 1)[-1].strip()[:1200] if "Summary:" in ui_vp.read_text() else ""
+    verdict_text = ui_vp.read_text()
+    summary = verdict_text.split("Summary:", 1)[-1] if "Summary:" in verdict_text else ""
+    summary = re.sub(r"(?im)^\s*Not shot:.*(?:\n|$)", "", summary).strip()[:1200]
+    not_shot = next((line.partition(":")[2].strip() for line in verdict_text.splitlines()
+                     if re.match(r"^\s*Not shot:", line, re.I)), "")
+    not_shown = (f"\n\n{scrub(f'Not shown: {not_shot}')}"
+                 if not_shot and not_shot.casefold() != "none" else "")
     term = " Terminal screens (term-*) come from the PR's own tmux specs." if any(p.name.startswith("term-") for p in pngs) else ""
     if stale:
         sh("gh", "pr", "edit", str(pr), "-R", REPO, "--remove-label", HUMAN_LABEL, check=True)
         term += (f" The earlier `{HUMAN_LABEL}` label was removed: it was added before these screens, so it does not"
                  f" approve them. Add it again to approve these screens.")
-    lead = f"The UI review passed at {head[:12]}. Screenshots of the changed screens (desktop, 820 and 390 wide, dark and light):{term}"
-    body = (f"{MARK}human-gate head={head} -->\n{lead}\n\n{imgs}\n\n{scrub(summary)}\n\n"
+    lead = f"The UI review passed at {head[:12]}. Screenshots of the changed screens ({len(pngs)} images; widths: {width_text}):{term}"
+    body = (f"{MARK}human-gate head={head} -->\n{lead}\n\n{imgs}{not_shown}\n\n{scrub(summary)}\n\n"
             f"To approve, add the `{HUMAN_LABEL}` label. To ask for changes, comment here; a fixer picks the comment up on the next "
             f"`pr-chain resume`.")
     if sh("gh", "label", "list", "-R", REPO, "--search", HUMAN_LABEL, "--json", "name", "--jq", ".[].name").stdout.split().count(HUMAN_LABEL) == 0:
@@ -7969,27 +8112,34 @@ def batch_close(b, why):
     return True
 
 
-def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
-    """Find a failed ci/tests aggregate whose only failed work is a job cancelled before runner assignment."""
+def batch_runner_diagnosis(bad, rollup, *, require_complete=False, queued=False):
+    """Find a runnerless job in ci/tests, either queued or cancelled before runner assignment."""
     if DRY or sorted(str(name).casefold() for name in bad) != ["ci/tests"]:
         return None
     checks = [c for c in rollup if str(c.get("name") or c.get("context") or "").casefold() == "ci/tests"
-              and str(c.get("conclusion") or c.get("state") or "").upper() in BATCH_RED]
+              and (str(c.get("status") or c.get("state") or "").upper() in {"QUEUED", "IN_PROGRESS"}
+                   if queued else str(c.get("conclusion") or c.get("state") or "").upper() in BATCH_RED)]
     refs = [(c, re.search(r"/runs/(\d+)(?:/job/(\d+))?", c.get("detailsUrl") or c.get("targetUrl") or ""))
             for c in checks]
     run_ids = {match.group(1) for _, match in refs if match}
     if len(run_ids) != 1:
         return None
     run_id = next(iter(run_ids))
+    run_url = next((c.get("detailsUrl") or c.get("targetUrl") for c, match in refs if match),
+                   f"https://github.com/{REPO}/actions/runs/{run_id}")
+
+    def lookup_failed():
+        return {"run_id": run_id, "run_url": run_url, "lookup_failed": True} if queued else None
+
     jobs, page, total = [], 1, None
     while True:
         suffix = "?per_page=100" if page == 1 else f"?per_page=100&page={page}"
         try:
             payload = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs{suffix}")
         except RuntimeError:
-            return None
+            return lookup_failed()
         if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
-            return None
+            return lookup_failed()
         page_jobs = payload["jobs"]
         jobs.extend(page_jobs)
         if type(payload.get("total_count")) is int:
@@ -7998,7 +8148,7 @@ def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
             break
         page += 1
     if (require_complete and (total is None or len(jobs) != total)) or (total is not None and len(jobs) < total):
-        return None
+        return lookup_failed()
     unavailable, underlying = [], []
     aggregate_failed = False
     real_failures = ("failure", "timed_out", "startup_failure", "action_required")
@@ -8014,28 +8164,32 @@ def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
         if aggregate:
             aggregate_failed = True
             continue
-        if conclusion in real_failures:
+        if conclusion in real_failures and not queued:
             return None
         runner_id = job.get("runner_id")
         runner_name = str(job.get("runner_name") or "").strip()
-        if (conclusion == "cancelled" and runner_id in (None, 0, "") and not runner_name and not steps
+        no_runner = runner_id in (None, 0, "") and not runner_name and not steps
+        if (queued and str(job.get("status") or "").casefold() == "queued" and no_runner
                 and name.casefold() != "ci/tests"):
+            unavailable.append({"name": name, "runner_id": runner_id,
+                                "labels": [str(label) for label in (job.get("labels") or [])]})
+        elif (not queued and conclusion == "cancelled" and no_runner and name.casefold() != "ci/tests"):
             unavailable.append({"name": name, "runner_id": runner_id,
                                 "labels": [str(label) for label in (job.get("labels") or [])]})
         elif name.casefold() != "ci/tests":
             underlying.append({"name": name, "conclusion": conclusion or str(job.get("status") or "unknown")})
-    if not aggregate_failed or not unavailable:
+    if (not queued and not aggregate_failed) or not unavailable:
         return None
-    try:
-        run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
-    except RuntimeError:
-        run = {}
+    run = {}
+    if not queued:
+        try:
+            run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
+        except RuntimeError:
+            run = {}
     if not isinstance(run, dict):
         run = {}
-    url = next((c.get("detailsUrl") or c.get("targetUrl") for c, match in refs if match),
-               f"https://github.com/{REPO}/actions/runs/{run_id}")
     return {"run_id": run_id, "run_attempt": run.get("run_attempt"), "run_status": run.get("status"),
-            "run_url": url, "jobs": unavailable, "underlying": underlying}
+            "run_url": run_url, "jobs": unavailable, "underlying": underlying}
 
 
 def main_red_infra_reason(body, base):
@@ -8097,6 +8251,32 @@ def batch_runner_reason(diagnosis):
         states = ", ".join(f"{job['name']}={job['conclusion']}" for job in unfinished)
         evidence += f"; other non-aggregate jobs were unfinished ({states})"
     return f"required ci/tests aggregate failed at {diagnosis['run_url']}; {evidence}; no test job reported a failure"
+
+
+def batch_wait_for_runner(b, diagnosis):
+    """Keep the batch open and comment once per run for queued jobs without assigned runners."""
+    jobs = sorted(({"name": job["name"], "labels": sorted(job.get("labels") or [])} for job in diagnosis["jobs"]),
+                  key=lambda job: (job["name"], job["labels"]))
+    previous = b.get("runner_wait") or {}
+    if isinstance(previous, dict) and previous.get("run_id") == diagnosis["run_id"]:
+        return b
+    details = []
+    for job in jobs:
+        labels = ", ".join(job["labels"]) or "no runner labels reported"
+        details.append(f"{job['name']} is queued; no runner is available for labels {labels}")
+    why = f"Batch #{b['pr']} is waiting: {'; '.join(details)}."
+    if DRY:
+        log(f"[dry] would comment on {why}")
+        return b
+    try:
+        sh("gh", "pr", "comment", str(b["pr"]), "-R", REPO, "--body", why, check=True)
+    except RuntimeError as exc:
+        log(f"batch #{b['pr']}: runner wait comment failed: {str(exc)[:160]}")
+        return b
+    b = dict(b, runner_wait={"run_id": diagnosis["run_id"]})
+    batch_save(b)
+    log(why)
+    return b
 
 
 def batch_rest_runner_failure(b, why, rows):
@@ -8378,6 +8558,13 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         return b, False
     unfinished = [c for c in kit.CHECKS if res.get(c) not in BATCH_PASS]
     if unfinished:
+        if any(str(name).casefold() == "ci/tests" for name in unfinished):
+            diagnosis = batch_runner_diagnosis(["ci/tests"], rollup, queued=True)
+            if diagnosis:
+                if diagnosis.get("lookup_failed"):
+                    log(f"batch #{num}: Actions jobs lookup failed for queued checks at {diagnosis['run_url']}; leaving open")
+                    return b, False
+                return batch_wait_for_runner(b, diagnosis), False
         limit, most = batch_overdue(b, rollup)
         if limit:
             why = f"checks did not finish in {limit} min ({', '.join(unfinished)})"
@@ -8985,6 +9172,17 @@ def nonnegative_days(value):
     return days
 
 
+def limit_arg(value):
+    """Parse a per-run cap; only -1 is allowed below zero to mean unlimited."""
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if limit < -1:
+        raise argparse.ArgumentTypeError("must be -1 or zero or greater")
+    return limit
+
+
 def main():
     global DRY
     ap = argparse.ArgumentParser(prog="pr-chain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -8997,17 +9195,17 @@ def main():
         s = sub.add_parser(name)
         if name in ("run", "land", "issue"):
             s.add_argument("pr", type=int)
-        s.add_argument("--max-rounds", type=int, default=LIM["max_rounds"])
+        s.add_argument("--max-rounds", type=limit_arg, default=LIM["max_rounds"])
         s.add_argument("--review-model", default=MD["review"][0])
         s.add_argument("--fix-model", default=MD["fix"][0])
         s.add_argument("--gate-model", default=MD["gate"][0])
-        s.add_argument("--max-audits", type=int, default=LIM["max_audits"])
+        s.add_argument("--max-audits", type=limit_arg, default=LIM["max_audits"])
         s.add_argument("--no-gate", action="store_true")
         s.add_argument("--land", action="store_true")
         s.add_argument("--vision-ok", action="store_true", help="a person already did the UI review for this head: skip the vision review and the human gate")
         s.add_argument("--no-human", action="store_true", help="skip the human screenshot gate (the vision review still runs)")
         s.add_argument("--ui-model", default=MD["ui"][0], help="vision-capable model for the UI review (never gpt-6-astra)")
-        s.add_argument("--max-ui", type=int, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
+        s.add_argument("--max-ui", type=limit_arg, default=LIM["max_ui"], help="UI review failures per PR before UI-FAILED")
         s.add_argument("--build-model", default=MD["build"][0])
         s.add_argument("--scout-model", default=MD["scout"][0])
         s.add_argument("--redesign-model", default=MD["redesign"][0], help="agent that redesigns a PR stuck on one class of finding")

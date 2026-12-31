@@ -1106,6 +1106,38 @@ with section("M3: a check that is still running is not a slow batch (#1001)"):
     w = World()
     w.pr(1, {"f1.py": "1\n"})
     pc.batch_step(ARGS)
+    runner_check = next((c for c in REQUIRED if c.casefold() == "ci/tests"), REQUIRED[0])
+    run_id = 998
+    run_url = f"https://github.com/{REPO}/actions/runs/{run_id}/job/9981"
+    rollup = [{"name": c, "status": "SUCCESS", "conclusion": "SUCCESS", "completedAt": stamp(limit + 10)}
+              for c in REQUIRED]
+    rollup = [dict(c, status="QUEUED", conclusion="", detailsUrl=run_url) if c["name"] == runner_check else c
+              for c in rollup]
+    w.prs[900]["rollup"] = rollup
+    real_gh_json = pc.gh_json
+
+    def queued_job_api(*args):
+        if args[:1] == ("api",) and args[1].endswith(f"/actions/runs/{run_id}/jobs?per_page=100"):
+            return {"jobs": [{"id": 9981, "name": "ci/agent-shell-sandbox-macos", "status": "queued",
+                              "runner_id": None, "runner_name": None, "labels": ["self-hosted", "macos-15"],
+                              "steps": []}]}
+        return real_gh_json(*args)
+
+    pc.gh_json = queued_job_api
+    age_batch(w, limit + 10)
+    pc.batch_step(ARGS)
+    pc.batch_step(ARGS)
+    pc.gh_json = real_gh_json
+    comments = [c[c.index("--body") + 1] for c in w.writes()
+                if c[:2] == ("pr", "comment") and c[2] == "900"]
+    check("M3 (#998): a queued job with no runner waits without a strike or duplicate batch",
+          (w.prs[900]["state"], st(1).get("batch_strikes"), creates(w), len(comments),
+           "macos-15" in comments[0] if comments else False),
+          ("OPEN", None, 1, 1, True))
+
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS)
     rollup = checks("QUEUED", limit + 5)
     rollup.append({"name": "optional/deploy", "status": "IN_PROGRESS", "startedAt": stamp(5)})
     w.prs[900]["rollup"] = rollup
