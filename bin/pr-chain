@@ -4901,37 +4901,47 @@ def brief_findings(path, folder):
     return f"{text[:int(limit)]}\n\n(cut: the first {int(limit)} of {len(text)} characters are above; read the rest in {whole})"
 
 
+def ci_failure_lines(c, foreign=None):
+    """(failure lines, whole log) of one red check. The log is the whole run's, so a required check that only sums up other
+    jobs still names their failures (#386). The whole log is None unless `foreign` is set and the lines are only part of it."""
+    name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
+    lines = []
+    if m:
+        log_text, log_error = ci_failed_log(c, include_run=True)
+        if not log_text:
+            lines = [f"Log unavailable: {log_error}"]
+        else:
+            entries = []
+            for ln in log_text.splitlines():
+                ln = ci_sanitize_text(ln)
+                msg = re.sub(r"^.*?Z ", "", ln)
+                job = ln.split("\t", 1)[0] if "\t" in ln else ci_public_text(name or "CI job")
+                entries.append((msg, f"{job}: {msg}" if job else msg))
+            if foreign:
+                whole = [line for _, line in entries]
+                lines = foreign_failure_lines(entries) or whole
+                if lines is not whole:
+                    return lines, whole
+            else:
+                failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
+                recent = failures[-25:]
+                lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
+                         if "##[error]" in msg or (msg, line) in recent]
+    else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
+        lines = check_summary(c.get("detailsUrl"))
+    return lines, None
+
+
 def ci_findings(pr, rnd, head, bad, foreign=None, main=None):
     """Red CI becomes a findings file for the fixer, so no reviewer or vision model runs on a head whose tests fail."""
     out, whole_logs = ["FAIL", f"head {head}", "Findings:"], []
     if isinstance(main, str) and re.fullmatch(r"[0-9a-f]{40}", main):
         out.insert(2, f"main {main}")
     for c in bad:
-        name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
-        lines = []
-        if m:
-            log_text, log_error = ci_failed_log(c, include_run=True)
-            if not log_text:
-                lines = [f"Log unavailable: {log_error}"]
-            else:
-                entries = []
-                for ln in log_text.splitlines():
-                    ln = ci_sanitize_text(ln)
-                    msg = re.sub(r"^.*?Z ", "", ln)
-                    job = ln.split("\t", 1)[0] if "\t" in ln else ci_public_text(name or "CI job")
-                    entries.append((msg, f"{job}: {msg}" if job else msg))
-                if foreign:
-                    whole = [line for _, line in entries]
-                    lines = foreign_failure_lines(entries) or whole
-                    if lines is not whole and whole not in whole_logs:
-                        whole_logs.append(whole)
-                else:
-                    failures = [(msg, line) for msg, line in entries if CI_FAILURE_LINE_RE.search(msg)]
-                    recent = failures[-25:]
-                    lines = [line if "##[error]" in msg else line[:300] for msg, line in failures
-                             if "##[error]" in msg or (msg, line) in recent]
-        else:  # a check run with no Actions job (CodeQL's results check, the dod check): its own summary is the evidence
-            lines = check_summary(c.get("detailsUrl"))
+        name = c.get("name") or c.get("context")
+        lines, whole = ci_failure_lines(c, foreign)
+        if whole and whole not in whole_logs:
+            whole_logs.append(whole)
         hint = ("make it pass; reproduce the failing tests locally first. Say BLOCKED when a failure does not reproduce and "
                 "nothing in this PR's diff touches it (a flaky test)")
         if foreign:
@@ -8458,9 +8468,12 @@ def batch_red(b, bad, rollup, live, rows):
     d = path.parent
     seed = d / f"batch-red-{int(time.time())}.md"
     base_ref = base_remote_ref()
+    evidence = dict.fromkeys(ln for c in rollup if (c.get("name") or c.get("context")) in bad
+                             and str(c.get("conclusion") or c.get("state")).upper() in BATCH_RED for ln in ci_failure_lines(c)[0])
     seed.write_text(f"FAIL\nhead {live[n]}\nFindings:\n- P1 batch-ci:0 - the batch PR #{b['pr']} (this PR merged with {CFG.branch} at "
                     f"{b['base']}) failed {names} ({' '.join(urls) or 'no run URL'}) - merge {base_ref} into this branch, reproduce the "
-                    "failure and fix it red-first, or end BLOCKED with the evidence\n")
+                    "failure and fix it red-first, or end BLOCKED with the evidence\n"
+                    + "".join(f"    {ln}\n" for ln in evidence))
     b = dict(b, red=dict(count=counted, fix=dict(pr=n, seed=str(seed), head=live[n])))
     batch_save(b)
     if batch_close(b, why):
