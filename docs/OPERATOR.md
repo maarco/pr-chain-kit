@@ -320,7 +320,8 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
-If `ledger.jsonl` cannot be read as a file (for example, when it is a directory), the report writes an error to stderr and exits with status 2.
+If the work directory cannot be accessed or `ledger.jsonl` cannot be read as a file (for example, when it is a directory), the report writes an error to stderr and exits with status 2.
+
 The Markdown export groups agent runs by model and role, converting non-string model values to text.
 
 Comparison command names must not contain `/` or `\`; invalid names are rejected before comparison files or worktrees are created.
