@@ -19,4 +19,7 @@ with tempfile.TemporaryDirectory(prefix="ui-prompt-") as tmp:
                          SCRATCH_HOME="/scratch", PY="python3", SRC="/wt", FIXER_EVIDENCE="")
     assert "{{RUFF_GATE}}" not in rendered
     assert "chain/ruff_gate.py" in rendered
+    ui_review_prompt = (root / "chain/prompts/ui-review.md").read_text(encoding="utf-8")
+    assert "takes only addresses the app really has" in ui_review_prompt
+    assert "reach every other screen with clicks" in ui_review_prompt
 print("UI prompt field guide: PASS")
