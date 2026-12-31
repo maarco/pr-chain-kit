@@ -108,7 +108,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    contrast in the settled shot are a P3 note.
 6. Write {{DIR}}/ui-verdict.md. Line 1 is the word from step 5, alone, no markdown. Then, each starting at the left edge:
    `head {{HEAD}}`, `Kind:` A or B with one reason, `Shown by:` live, the PR's recipe, the PR's proof (name the scenario), terminal shots (name the spec) or
-   your own staging, `Shots:` (file names), `Not shot:` (only states nothing above can reach, each with its reason),
+   your own staging, `Shots:` (exact top-level PNG file names, comma-separated, or `none`), `Not shot:` (only states nothing above can reach, each with its reason),
    `Checked:` (one line per checklist item, ok or the problem), `Findings:` at most 6 bullets in this exact shape:
    `- P<0-3> <shot file>: <element> - <what is wrong> - <fix in one clause>`
    then `Earlier findings:` one line per earlier finding listed in the block about this PR (`confirmed in <shot>` or `not seen in <shot>`), or `Earlier findings: none listed`,

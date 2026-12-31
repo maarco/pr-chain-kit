@@ -6415,9 +6415,15 @@ def ui_focus(pr, info, main, head, d):
                    f"`{'PLAYWRIGHT_BROWSERS_PATH=' + str(CFG.playwright_browsers) + ' ' if CFG.playwright_browsers else ''}HOME={SCRATCH_HOME} {' '.join(f'{k}={v}' for k, v in CFG.agent_env.items())} "
                    + (f"{sw}={','.join(names)} " if sw and names else "") + f"node {shlex.quote(proof_path)} {d}/proof 2>&1 | tail -30`")
     seen, old = set(), []
+    previous_missing_shots = ""
     for v in sorted((WORK / "prs" / str(pr)).glob("r*-ui*/ui-verdict.md"), key=lambda p: p.stat().st_mtime):
         t = v.read_text()
-        if v.parent == d or not t.startswith("FAIL"):
+        if v.parent == d:
+            continue
+        missing = re.search(r"(?m)^Missing named screenshot files in shots/: (.+)$", t)
+        if t.startswith("NO-VERDICT") and missing:
+            previous_missing_shots = missing.group(1).strip()
+        if not t.startswith("FAIL"):
             continue
         for ln in t.split("Findings:", 1)[-1].split("Follow-up:", 1)[0].splitlines():
             if ln.startswith("- P") and ln not in seen:
@@ -6427,6 +6433,9 @@ def ui_focus(pr, info, main, head, d):
         out.append("- Earlier UI reviews of this PR raised the findings below. They may be right or wrong. Look for each one in your own shots and "
                    "answer it in the verdict under `Earlier findings:` as `confirmed in <shot>` or `not seen in <shot>`. Never copy one into `Findings:` unseen.")
         out += ["  " + ln for ln in old[-6:]]
+    if previous_missing_shots:
+        out.append("- The previous UI review named but did not save these top-level PNG files: " + previous_missing_shots + ".")
+        out.append("  Save each exact file in `shots/` before returning PASS.")
     out.append("- THE shot for this PR is the one a person could look at and say: yes, that is what the title above describes.")
     return "\n".join(out)
 
@@ -6470,6 +6479,12 @@ def retried_shots(shots):
     if not isinstance(retried, list):
         return set()
     return {name for name in retried if isinstance(name, str)}
+
+
+def write_missing_shots_verdict(vp, head, missing):
+    why = "Missing named screenshot files in shots/: " + ", ".join(missing)
+    vp.write_text(f"NO-VERDICT\nhead {head}\n{why}\n")
+    return why
 
 
 def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
@@ -6572,6 +6587,13 @@ def ui_review(pr, rnd, head, a, extra=None):
             return cached_verdict, vp, head
         problems = screenshot_problems(d / "shots")
         if not problems:
+            from shared_approval import missing_named_shots, seal_evidence
+
+            missing = missing_named_shots(vp) if DRY else seal_evidence(vp, head)
+            if missing:
+                if not DRY:
+                    write_missing_shots_verdict(vp, head, missing)
+                return "NO-VERDICT", vp, head
             return cached_verdict, vp, head  # reuse only a clean review with acceptable screenshots
         shooter_retries = retried_shots(d / "shots")
         retry_needed = [name for name in problems if Path(name).stem not in shooter_retries]
@@ -6705,9 +6727,12 @@ def ui_review(pr, rnd, head, a, extra=None):
         write_readonly_proof(d, head)
         if verdict == "PASS":
             from shared_approval import seal_evidence
-            seal_evidence(vp, head)
+            missing = seal_evidence(vp, head)
+            if missing:
+                write_missing_shots_verdict(vp, head, missing)
+                verdict = "NO-VERDICT"
     ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=verdict, model=a.ui_model, **res)
-    if verdict and not a.no_post:
+    if verdict in ("PASS", "FAIL") and not a.no_post:
         file_followups(pr, vp, area="area/webui")  # on any verdict: an unrelated problem is an issue whether the PR passes or not
         sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body",
            f"{MARK}ui-verdict -->\nUI review, pinned head {head[:12]}: {verdict}\n\n{scrub(vp.read_text())}")
@@ -6734,6 +6759,13 @@ def screenshot_width(path):
 
 def human_gate(pr, head, ui_vp, a):
     """Post the screenshots on the PR and wait for a person: approve with the label, or comment (comments go to the fixer)."""
+    from shared_approval import missing_named_shots
+
+    missing = missing_named_shots(ui_vp)
+    if missing:
+        why = write_missing_shots_verdict(ui_vp, head, missing)
+        (ui_vp.parent / "screenshot-evidence.json").unlink(missing_ok=True)
+        return die(pr, "NO-VERDICT", why)
     shots = ui_vp.parent / "shots"
     pngs = sorted(shots.glob("*.png"))
     problems = screenshot_problems(shots)
