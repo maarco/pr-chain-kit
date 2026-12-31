@@ -50,7 +50,8 @@ def test_a_red_check_with_more_than_the_draft_does_not_wait():
 
 def land_with_required_draft_dod(
     tmp_path, after, approve_only=False, fresh_dod_failure=False, fresh_dod_pending=False, pause_seconds=0,
-    fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False, ready_offset=-5,
+    fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False,
+    pre_ready_failure_persists=False, ready_offset=-5,
     prior_ready_event=False, ready_event_delayed=False, pre_ready_dod_equal_ready_timestamp=False,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
@@ -85,7 +86,9 @@ def land_with_required_draft_dod(
         "if [ \"$1\" = api ]; then case \"$2\" in\n"
         "  *check-runs*) calls=0; if [ -f \"$PROBE_DOD_CALLS\" ]; then calls=$(cat \"$PROBE_DOD_CALLS\"); fi; "
         "calls=$((calls + 1)); printf '%s' \"$calls\" > \"$PROBE_DOD_CALLS\"; "
-        "if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_THEN_PASS\" = 1 ] && [ \"$calls\" -eq 2 ]; then "
+        "if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_FAILURE_PERSISTS\" = 1 ]; then "
+        "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
+        "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_THEN_PASS\" = 1 ] && [ \"$calls\" -eq 2 ]; then "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
         "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_THEN_PASS\" = 1 ]; then "
         "printf '{\"check_runs\":[{\"id\":3,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"success\",\"output\":{\"summary\":\"fresh pass\"}},{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}}]}\\n' \"$PROBE_POST_READY_DOD_AT\" \"$PROBE_POST_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\"; "
@@ -121,6 +124,7 @@ def land_with_required_draft_dod(
         "PROBE_FRESH_DOD_FAILURE": "1" if fresh_dod_failure else "0",
         "PROBE_FRESH_DOD_PENDING": "1" if fresh_dod_pending else "0",
         "PROBE_PRE_READY_THEN_PASS": "1" if pre_ready_failure_then_pass else "0",
+        "PROBE_PRE_READY_FAILURE_PERSISTS": "1" if pre_ready_failure_persists else "0",
         "PROBE_PRIOR_READY_EVENT": "1" if prior_ready_event else "0",
         "PROBE_READY_EVENT_DELAYED": "1" if ready_event_delayed else "0",
         "PROBE_TIMELINE_CALLS": str(tmp_path / "timeline-calls"),
@@ -264,18 +268,34 @@ def test_landing_paths_wait_on_failure_that_started_before_ready(tmp_path):
         assert "dod/ready-for-review still red and not re-run since ready" in result.stdout + result.stderr
 
 
-def test_landing_paths_stop_on_failure_with_ready_timestamp_tie(tmp_path):
+def test_landing_paths_stop_on_failure_with_later_ready_timestamp(tmp_path):
     head = "a" * 40
     after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
              "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
              "statusCheckRollup": [], "mergedBy": None, "mergeCommit": None}
     for approve_only in (False, True):
         result, ready = land_with_required_draft_dod(
-            tmp_path, after, approve_only=approve_only, fresh_dod_failure=True, fresh_dod_offset=0, ready_offset=0,
+            tmp_path, after, approve_only=approve_only, fresh_dod_failure=True, fresh_dod_offset=1, ready_offset=0,
         )
         assert ready.exists()
         assert result.returncode != 0, result.stdout + result.stderr
         assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
+
+
+def test_landing_paths_wait_until_limit_for_pre_ready_failure_with_ready_timestamp_tie(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [], "mergedBy": None, "mergeCommit": None}
+    for approve_only in (False, True):
+        result, ready = land_with_required_draft_dod(
+            tmp_path, after, approve_only=approve_only, pre_ready_failure_persists=True, ready_offset=0,
+            pre_ready_dod_equal_ready_timestamp=True,
+        )
+        output = result.stdout + result.stderr
+        assert ready.exists()
+        assert result.returncode != 0, output
+        assert "dod/ready-for-review still red and not re-run since ready" in output, output
 
 
 def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path):
@@ -355,7 +375,9 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
     with tempfile.TemporaryDirectory() as d:
         test_landing_paths_wait_on_failure_that_started_before_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
-        test_landing_paths_stop_on_failure_with_ready_timestamp_tie(Path(d))
+        test_landing_paths_stop_on_failure_with_later_ready_timestamp(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_landing_paths_wait_until_limit_for_pre_ready_failure_with_ready_timestamp_tie(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(Path(d))
     with tempfile.TemporaryDirectory() as d:
