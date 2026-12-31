@@ -34,6 +34,17 @@ with tempfile.TemporaryDirectory(prefix='agent-registry-') as tmp:
     run = 'a' * 32
     unit = 'pr-chain-agent-' + 'b' * 32 + '.scope'
     group = '/user.slice/' + unit
+    outside = work / 'outside'
+    outside.mkdir()
+    pr_link = work / 'prs/43'
+    pr_link.symlink_to(outside, target_is_directory=True)
+    linked_claim = work / 'claims/43'
+    linked_claim.mkdir(parents=True)
+    (linked_claim / 'pid').write_text(str(os.getpid()))
+    registry.hold(43, run, unit)
+    rejected(lambda: registry.publish(43, run, unit, pr_link / 'control', group))
+    assert not (outside / 'control' / run / 'requests.json').exists()
+    assert registry.current(43) is None
     rejected(lambda: registry.publish(42, run, unit, work / 'outside', group))
     rejected(lambda: registry.publish(0, run, unit, mailbox, group))
     box = AgentMailbox(mailbox, run)

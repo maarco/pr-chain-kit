@@ -430,7 +430,7 @@ def project_rows(rows, *, since=None):
         secs = row.get("secs")
         result.append({
             "issue": issue, "pr": pr if pr is not None else "unknown",
-            "size": "unknown", "model": row.get("model") or "unknown", "role": row.get("role") or "unknown",
+            "size": "unknown", "model": str(row.get("model") or "unknown"), "role": row.get("role") or "unknown",
             "effort_actual_seconds": secs if valid_number(secs) else "unknown",
             "effort_estimate_seconds": "unknown", "cost_actual_usd": actual_cost if valid_number(actual_cost) else "unknown",
             "cost_estimate_usd": "unknown", "cost_status": "known" if valid_number(actual_cost) else "unknown",

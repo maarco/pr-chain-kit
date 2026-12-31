@@ -138,6 +138,14 @@ def main():
         settings = json.loads((config / "settings.json").read_text())
         assert settings["repo"]["checkout"] == str(checkout), settings["repo"]
 
+        (base / "dashed-branch").mkdir()
+        env, repo, config = setup(base / "dashed-branch")
+        r = init(env, repo, "--yes", "--repo", "owner/project", "--checkout", str(repo),
+                 "--default-branch=--foo", "--author", "alice", "--approver", "review-bot", "--checks", "ci/tests")
+        assert r.returncode == 0, r.stdout + r.stderr
+        settings = json.loads((config / "settings.json").read_text())
+        assert settings["repo"]["default_branch"] == "--foo", settings["repo"]
+
         (base / "f").mkdir()
         env, repo, config = setup(base / "f")
         r = init(env, repo, "--yes", "--approver", "review-bot", "--checks", ' ["ci/tests", "lint"]')

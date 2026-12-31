@@ -114,7 +114,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    after `ci_wait_max_minutes` the reason asks an operator to inspect CI and frees the focus slot for other work.
    Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Its brief includes the configured required checks and the CI results and run IDs reported for that head. Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
-3. FAIL → FIX (new agent, red-first, commits locally; its brief includes the same head-pinned CI evidence, then the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). Only `-1` disables a limit; other negative values do not remove the cap.
+3. FAIL → FIX (new agent, red-first, commits locally; its brief includes the same head-pinned CI evidence, then the script checks and pushes). Back to 2. Cap: `--max-rounds` (default 4, `flow.json limits.max_rounds`). The CLI rejects values below `-1`; `-1` disables the cap.
    Per-run workflow counts reset when a fresh chain starts after `RESTING` or another retryable park, `RECOVERY-RETRY`, a released `NEEDS-PERSON` park, an older-head gate/CI state, or an unclaimed `BATCH-READY` save. A same-head `WAITING-CI` continuation and recovery from a saved `running` checkpoint keep their counts. The PR-wide agent-run cap continues across runs.
    When the controller encounters a base merge conflict, the coordinated fixer receives a pending merge against
    the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
@@ -288,6 +288,7 @@ write may have completed without its response reaching this run; the count remai
 resolve the reported requirements before running init again. A relative checkout path is resolved from the
 current working directory and saved as an absolute path.
 If concurrent init runs target the same new folder, one writes it and the other exits with a message that the folder already exists.
+Pass a default branch beginning with dashes using the equals form, such as `pr-chain init --default-branch=--foo`.
 
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
@@ -320,6 +321,7 @@ pr-chain path                 # where the kit's own files live
 ```
 
 If `ledger.jsonl` cannot be read as a file (for example, when it is a directory), the report writes an error to stderr and exits with status 2.
+The Markdown export groups agent runs by model and role, converting non-string model values to text.
 
 Comparison command names must not contain `/` or `\`; invalid names are rejected before comparison files or worktrees are created.
 

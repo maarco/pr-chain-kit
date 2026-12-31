@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from pathlib import Path
 
 from atomic import write_json_atomic
@@ -198,8 +199,10 @@ def load_manifest(path):
     if type(file_limit) is not int or type(total_limit) is not int or not (0 < file_limit <= total_limit):
         raise ValueError("checkpoint byte limits must be positive integers and total must cover one file")
     delay = flow.get("ownership_verification", {}).get("wait_seconds")
-    if not is_finite_number(delay) or delay < 0:
-        raise ValueError("workflow.ownership_verification.wait_seconds must be finite and nonnegative")
+    if not is_finite_number(delay) or delay < 0 or delay > threading.TIMEOUT_MAX:
+        raise ValueError(
+            "workflow.ownership_verification.wait_seconds must be finite, nonnegative, and supported by Python's sleep range"
+        )
     limits = flow.get("limits")
     if not isinstance(limits, dict):
         raise TypeError("workflow.limits must be an object")

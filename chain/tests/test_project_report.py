@@ -48,6 +48,18 @@ def test_markdown_export_summarizes_success_and_rework(tmp_path):
     assert "Issue #7" in result
 
 
+def test_markdown_export_handles_list_model_value(tmp_path):
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({
+        "stage": "agent", "model": ["x"], "role": "review", "pr": 7,
+        "ts": "2026-01-01T00:00:00Z",
+    }) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, export="markdown", use_git=False, out=output) == 0
+
+    assert "- ['x'] / review: 1 runs;" in output.getvalue()
+
+
 def test_markdown_export_labels_all_unknown_group_spend_as_unknown():
     rows = report.project_rows([
         {"pr": 73, "stage": "agent", "role": "review", "model": "model-x", "secs": 4, "cost": None},
@@ -301,3 +313,9 @@ def test_since_csv_export_keeps_issue_attribution_from_older_build_row(tmp_path,
 
     rows = list(csv.DictReader(io.StringIO(output.getvalue())))
     assert [(row["issue"], row["pr"], row["model"]) for row in rows] == [("7", "70", "recent")]
+
+
+if __name__ == "__main__":
+    import pytest
+
+    raise SystemExit(pytest.main([__file__, "-q"]))
