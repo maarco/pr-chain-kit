@@ -60,6 +60,18 @@ def test_markdown_export_handles_list_model_value(tmp_path):
     assert "- ['x'] / review: 1 runs;" in output.getvalue()
 
 
+def test_markdown_export_handles_object_role_value(tmp_path):
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({
+        "stage": "agent", "model": "codex", "role": {"unexpected": "object"}, "pr": 1,
+        "ts": "2026-01-01T00:00:00+00:00",
+    }) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, use_git=False, export="markdown", out=output) == 0
+
+    assert "- codex / {'unexpected': 'object'}: 1 runs;" in output.getvalue()
+
+
 def test_markdown_export_labels_all_unknown_group_spend_as_unknown():
     rows = report.project_rows([
         {"pr": 73, "stage": "agent", "role": "review", "model": "model-x", "secs": 4, "cost": None},
