@@ -154,6 +154,37 @@ class BatchCIRetry(unittest.TestCase):
         self.assertEqual(saved["queue"], [[1], [2]])
         self.assertIn("batch-split", [row.get("stage") for row in map(json.loads, self.ledger_path.read_text().splitlines())])
 
+    def test_rejected_rerun_request_uses_the_existing_split_path(self):
+        self.runs[992] = {"id": 992, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+
+        def split_rollup(conclusion):
+            return [
+                {"name": name, "conclusion": conclusion,
+                 "detailsUrl": f"https://github.com/example/repo/actions/runs/{991 if i == 0 else 992}/job/1"}
+                for i, name in enumerate(pc.kit.CHECKS)
+            ]
+
+        self.rollup = split_rollup
+        original_sh = self.sh
+
+        def reject_second_run(*args, **kwargs):
+            if args[:3] == ("gh", "run", "rerun") and args[3] == "992":
+                return SimpleNamespace(returncode=1, stdout="", stderr="denied")
+            return original_sh(*args, **kwargs)
+
+        pc.sh = reject_second_run
+        pc.batch_step(SimpleNamespace(cmd="batch-step"))
+        self.assertEqual(self.pr_state, "OPEN")
+        self.assertEqual(len(self.reruns), 1)
+
+        self.runs[991].update(status="completed", conclusion="success", run_attempt=2)
+        pc.batch_step(SimpleNamespace(cmd="batch-step"))
+
+        saved = json.loads(self.batch_path.read_text())
+        self.assertEqual(self.pr_state, "CLOSED")
+        self.assertEqual(saved["queue"], [[1], [2]])
+        self.assertIn("batch-split", [row.get("stage") for row in map(json.loads, self.ledger_path.read_text().splitlines())])
+
 
 if __name__ == "__main__":
     raise SystemExit(__import__("pytest").main([__file__, "-q"]))
