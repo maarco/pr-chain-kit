@@ -124,6 +124,19 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertEqual(len(briefs), 1, f"base-red check should not retry the fixer: {len(briefs)}")
         self.assertEqual(len(pushes), 1, f"a pre-existing red check should not block the push: {result}")
 
+    def test_unidentified_baseline_failure_with_changed_duration_does_not_block(self):
+        check = {"name": "suite", "match": ["src/**"], "cmd": ["suite"], "timeout": 5}
+        events = []
+        with patch.object(chain.CFG, "fix_checks", [check], create=True), \
+                patch.object(chain, "run_fix_check", side_effect=[("failed", "1 failed after 1.2s"),
+                                                                    ("failed", "1 failed after 1.3s")]), \
+                patch.object(chain, "sh", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                patch.object(chain, "ledger", side_effect=lambda **event: events.append(event)):
+            failures = chain.fixer_check_failures(1183, 1, pathlib.Path("/tmp"), "base", "candidate",
+                                                  ["src/a.py"])
+        self.assertEqual(failures, [], f"unchanged baseline failure blocked the fix: {failures}")
+        self.assertTrue(any(event.get("result") == "red-on-base" for event in events), events)
+
     def test_new_failure_is_sent_back_when_a_different_test_was_already_red(self):
         command = [
             sys.executable,
