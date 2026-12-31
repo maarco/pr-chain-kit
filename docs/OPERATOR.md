@@ -246,6 +246,8 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `NOT-OURS` | the PR author is not in `[accounts] authors` | never touched by design |
 | `MERGED` | done | nothing |
 
+When a required batch check first turns red, the chain reruns its failed GitHub Actions jobs once per member head and keeps the batch open while they run. A green retry can land the batch; a red retry follows the normal split or fixer path. The `batch-ci-rerun` ledger row names the failed checks and any test IDs found in their logs.
+
 If a required batch check waits on a queued GitHub Actions job with no assigned runner, the chain keeps that batch open after the normal wait limit and comments once with the job's requested runner labels. It does not add a strike or plan the same batch again while waiting.
 
 In batch mode, a green batch waits while an open PR from this repository with a `release/*` head was updated in the

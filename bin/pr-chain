@@ -8418,9 +8418,122 @@ def batch_landed(b, rows):
     batch_clear(b)
 
 
+def batch_ci_retry_pending(b, rows):
+    """Keep a red batch open while its one failed-job retry runs or its result reaches the PR check rollup."""
+    retry = b.get("ci_retry")
+    if not retry or retry.get("commit") != b.get("commit"):
+        return None
+    limit = float(LIM["ci_wait_max_minutes"]) * 60
+    waited = max(0, time.time() - float(retry.get("requested_at") or time.time()))
+    waiting, failures = False, []
+    for run_id, before in (retry.get("runs") or {}).items():
+        try:
+            run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
+        except RuntimeError:
+            waiting = True
+            continue
+        if not isinstance(run, dict):
+            waiting = True
+            continue
+        attempt = run.get("run_attempt")
+        completed_retry = (run.get("status") == "completed" and type(attempt) is int and type(before) is int
+                           and attempt > before)
+        if completed_retry:
+            if str(run.get("conclusion") or "").casefold() != "success":
+                failures.append(f"{run_id} attempt {attempt}={run.get('conclusion') or 'unknown'}")
+        else:
+            waiting = True
+    if failures:
+        log(f"batch #{b['pr']} failed its one CI retry: {', '.join(failures)}; applying the red-batch split/close")
+        return None
+    if not waiting:
+        if waited <= limit:
+            tests = retry.get("tests") or retry.get("checks") or []
+            log(f"batch #{b['pr']} CI retry succeeded; waiting for required checks to refresh: {', '.join(tests)}")
+            return b
+        why = (f"the one CI retry completed successfully, but required checks stayed red for "
+               f"{int(limit // 60)} min ({', '.join(retry.get('checks') or [])})")
+    elif waited <= limit:
+        log(f"batch #{b['pr']} is waiting for its one CI retry ({int(waited)}s)")
+        return b
+    else:
+        why = (f"the one CI retry did not produce a verifiable completed attempt within "
+               f"{int(limit // 60)} min ({', '.join(retry.get('checks') or [])})")
+    rests = [{"pr": int(n), "why": why} for n in sorted(b["heads"], key=int)]
+    after = batch_end(b, f"Closed: {why}.", rows, dict(rests=rests))
+    return b if after is None else after
+
+
+def batch_ci_retry(b, bad, rollup):
+    """Reserve the per-member-head rerun, request each distinct failed Actions run once, and keep an accepted retry open."""
+    if DRY:
+        labels = ", ".join(bad)
+        log(f"[dry] would rerun batch #{b['pr']} failed checks once: {labels}")
+        return b
+    members = [(int(n), head) for n, head in sorted(b["heads"].items(), key=lambda item: int(item[0]))]
+    for number, head in members:
+        path = state_path(number)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if (state.get("ci_reruns") or {}).get(head):
+            return None
+    names = [str(name) for name in bad]
+    run_ids = sorted({match.group(1) for check in rollup
+                      if (check.get("name") or check.get("context")) in bad
+                      and (match := re.search(r"/runs/(\d+)(?:/|$)",
+                                              check.get("detailsUrl") or check.get("targetUrl") or ""))})
+    candidates = {}
+    for run_id in run_ids:
+        try:
+            run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
+        except RuntimeError:
+            continue
+        if (isinstance(run, dict) and run.get("status") == "completed"
+                and str(run.get("conclusion") or "").casefold() in {"failure", "timed_out", "startup_failure",
+                                                                      "action_required", "cancelled"}
+                and type(run.get("run_attempt")) is int):
+            candidates[run_id] = run["run_attempt"]
+    if not candidates:
+        return None
+    tests = sorted(failed_test_ids([check for check in rollup
+                                    if (check.get("name") or check.get("context")) in bad]) or [])
+    retry = {"commit": b["commit"], "checks": names, "tests": tests, "runs": candidates, "requested_at": time.time()}
+    for number, head in members:
+        path = state_path(number)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        done = state.get("ci_reruns") or {}
+        set_state(number, ci_reruns={**done, head: 1})
+    b = dict(b, ci_retry=retry)
+    batch_save(b)  # consume the one per-head attempt before asking GitHub, so a crash cannot duplicate it
+    accepted = []
+    for run_id in candidates:
+        try:
+            result = sh("gh", "run", "rerun", run_id, "-R", REPO, "--failed", timeout=120)
+        except (RuntimeError, OSError):
+            continue
+        if result.returncode == 0:
+            accepted.append(run_id)
+    if not accepted:
+        batch_save({key: value for key, value in b.items() if key != "ci_retry"})
+        return None
+    retry["runs"] = {run_id: candidates[run_id] for run_id in accepted}
+    b = dict(b, ci_retry=retry)
+    batch_save(b)
+    listed = tests or names
+    reason = f"reran failed Actions job(s) for {', '.join(listed)}"
+    ledger(stage="batch-ci-rerun", batch=b["pr"], head=b["commit"], runs=accepted,
+           checks=names, tests=tests, attempt=1, why=reason)
+    log(f"batch #{b['pr']} failed checks ({', '.join(names)}); requested its one CI retry for {', '.join(listed)}")
+    return b
+
+
 def batch_red(b, bad, rollup, live, rows):
     """Red batch CI. Several PRs: close it and queue both halves. One PR: close it and hand that PR to a fixer, or rest
     it when the same head was red before. The decision is saved before the PR closes, so a lap that dies in between still carries it out."""
+    retry = b.get("ci_retry")
+    if retry and retry.get("commit") == b.get("commit"):
+        log(f"batch #{b['pr']} CI retry stayed red ({', '.join(retry.get('tests') or retry.get('checks') or bad)}); closing or splitting")
+    elif (retried := batch_ci_retry(b, bad, rollup)) is not None:
+        return retried
     prs = sorted(int(n) for n in b["heads"])
     names = ", ".join(bad)
     why = f"Closed: required checks failed ({names})."
@@ -8430,14 +8543,14 @@ def batch_red(b, bad, rollup, live, rows):
         log(f"{'[dry] would split' if DRY else 'splitting'} batch #{b['pr']}: {halves}")
         if DRY:
             batch_close(b, why)
-            return
+            return b
         b = dict(b, red=dict(queue=halves + (b.get("queue") or [])))
         batch_save(b)
         if batch_close(b, why):
             ledger(stage="batch-split", batch=b["pr"], prs=prs, groups=halves, failed=bad,
                    why=f"required checks failed ({names}); split into {' and '.join(pr_list_text(h) for h in halves)}")
-            batch_settle_red(b, rows)
-        return
+            return batch_settle_red(b, rows)
+        return b
     n, head = prs[0], b["heads"][str(prs[0])]
     path = state_path(n)
     count = ((json.loads(path.read_text()) if path.exists() else {}).get("batch_reds") or {}).get(head, 0) + 1
@@ -8453,8 +8566,8 @@ def batch_red(b, bad, rollup, live, rows):
         b = dict(b, red=dict(count=counted, rest=dict(pr=n, why=rest)))
         batch_save(b)
         if batch_close(b, why):
-            batch_settle_red(b, rows)
-        return
+            return batch_settle_red(b, rows)
+        return b
     d = path.parent
     seed = d / f"batch-red-{int(time.time())}.md"
     base_ref = base_remote_ref()
@@ -8464,7 +8577,8 @@ def batch_red(b, bad, rollup, live, rows):
     b = dict(b, red=dict(count=counted, fix=dict(pr=n, seed=str(seed), head=live[n])))
     batch_save(b)
     if batch_close(b, why):
-        batch_settle_red(b, rows)
+        return batch_settle_red(b, rows)
+    return b
 
 
 def batch_overdue(b, rollup):
@@ -8548,14 +8662,16 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
     res = kit.check_results(rollup)
     bad = [c for c in kit.CHECKS if res.get(c) in BATCH_RED]
     if bad:
+        pending = batch_ci_retry_pending(b, rows)
+        if pending is not None:
+            return pending, False
         pending = batch_runner_retry_pending(b, bad, rollup, rows)
         if pending is not None:
             return pending, False
         diagnosis = batch_runner_diagnosis(bad, rollup)
         if diagnosis:
             return batch_retry_runner(b, diagnosis, rows), False
-        batch_red(b, bad, rollup, live, rows)
-        return b, False
+        return batch_red(b, bad, rollup, live, rows), False
     unfinished = [c for c in kit.CHECKS if res.get(c) not in BATCH_PASS]
     if unfinished:
         if any(str(name).casefold() == "ci/tests" for name in unfinished):
