@@ -4434,8 +4434,11 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
             baseline_ids = fix_check_failure_ids(baseline_output)
             candidate_ids = fix_check_failure_ids(output)
             new_ids = candidate_ids - baseline_ids
-            # A failed candidate with no stable test IDs cannot be matched to the baseline failure.
-            if new_ids or not candidate_ids:
+            unchanged_opaque_failure = (
+                not baseline_ids and not candidate_ids and output == baseline_output
+            )
+            # Opaque failures match only when their complete output is unchanged.
+            if new_ids or (not candidate_ids and not unchanged_opaque_failure):
                 ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red", detail=output[-1200:])
                 failure_names = sorted(test_id for test_id in new_ids
                                        if "::" in test_id or " > " in test_id or test_id.endswith(".py")
