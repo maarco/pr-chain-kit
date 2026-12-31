@@ -23,6 +23,7 @@ a = ap.parse_args()
 out = Path(a.out)
 out.mkdir(parents=True, exist_ok=True)
 overflow = {}
+one_theme = []
 retried = []
 blank = []
 unchecked = []
@@ -31,6 +32,7 @@ with sync_playwright() as p:
     for route in [r for r in a.routes.split(",") if r]:
         slug = re.sub(r"[^a-z0-9]+", "-", route.lower()).strip("-") or "home"
         for size, (w, h) in SIZES.items():
+            images = {}
             for theme in ("dark", "light"):
                 ctx = br.new_context(viewport={"width": w, "height": h}, color_scheme=theme, has_touch=(size == "phone"))
                 pg = ctx.new_page()
@@ -55,8 +57,22 @@ with sync_playwright() as p:
                     if attempt:
                         (unchecked if count is None else blank).append(key)
                 ctx.close()
+                images[theme] = image
+            if images["dark"].read_bytes() == images["light"].read_bytes():
+                dark_key = f"{slug}-{size}-dark"
+                light_key = f"{slug}-{size}-light"
+                single_key = f"{slug}-{size}"
+                images["dark"].replace(out / f"{single_key}.png")
+                images["light"].unlink()
+                dark_overflow = overflow.pop(dark_key)
+                light_overflow = overflow.pop(light_key)
+                overflow[single_key] = dark_overflow or light_overflow
+                one_theme.append(single_key)
     br.close()
-(out / "overflow.json").write_text(json.dumps(overflow, indent=1))
+overflow_file = dict(overflow)
+if one_theme:
+    overflow_file["one theme"] = sorted(one_theme)
+(out / "overflow.json").write_text(json.dumps(overflow_file, indent=1))
 if retried:
     (out / "screenshot-retries.json").write_text(
         json.dumps({"retried": retried, "blank": blank, "unchecked": unchecked}, indent=1)
