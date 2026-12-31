@@ -48,8 +48,8 @@ models_file = ""                     # models.json (commands.json, profiles.json
 # timeout = 900
 
 # Checks run after Ruff and before a fixer pushes. A newly red check is sent to the fixer once; if it is still red,
-# nothing is pushed. A check that is already red on the pre-fix head does not block the push. Missing commands and
-# timeouts are recorded in the ledger and do not block. {files} expands to matching changed paths.
+# nothing is pushed. Unchanged failing test IDs do not block the push; a red result without stable test IDs is retried.
+# Missing commands and timeouts are recorded in the ledger and do not block. {files} expands to matching changed paths.
 # [[fix_checks]]
 # name = "frontend-related"
 # match = ["packages/kollabor-webui/frontend/src/**"]

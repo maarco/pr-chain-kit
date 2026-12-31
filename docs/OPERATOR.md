@@ -537,7 +537,7 @@ is missing from this page or the README.
 | `[tools]` | `gh` | `""` | the gh binary; empty = the first gh on PATH |
 | `[limits]` | any `flow.json` limit | `flow.json` | overrides one limit, for example `prs_at_once = 12` |
 | `[[merge_checks]]` | `name`, `match`, `cmd`, `timeout` | Python default | the fold's lint and test commands; `{files}` = matched files; `python-suite` runs only changed `test_*.py` scripts; none = ruff + pytest |
-| `[[fix_checks]]` | `name`, `match`, `cmd`, `cwd`, `timeout` | `[]` | checks run after Ruff and before fixer pushes; `cwd` is a worktree subfolder, `{files}` paths are relative to it; a new failure gets one fixer retry; pre-existing red checks, missing commands and timeouts do not block a push and are recorded in the ledger |
+| `[[fix_checks]]` | `name`, `match`, `cmd`, `cwd`, `timeout` | `[]` | checks run after Ruff and before fixer pushes; `cwd` is a worktree subfolder, `{files}` paths are relative to it; new failures and red results without stable test IDs get one fixer retry; checks with only unchanged failing IDs, missing commands and timeouts do not block a push and are recorded in the ledger |
 | `[runner]` | `type` | `"local"` | stage execution location: `local` (Linux with `bwrap`), `host` (this computer's own commands, Linux or macOS) or `container` |
 | | `image` | required for `container` | container image with the agent CLI and tools |
 | | `size` | `"default"` | container CPU count |
