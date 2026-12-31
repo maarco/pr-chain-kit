@@ -4584,6 +4584,8 @@ def shared_resume_dispatch(ctx, args):
                 return "unknown"
             ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload))
             return "resume_seed_check"
+        if kind in (None, "none"):
+            return "no_signal"
         return "unknown"
     if status == "WAITING-CI":
         current = ctx.pc.branch_head(ctx.info or ctx.pc.pr_info(ctx.pr))
