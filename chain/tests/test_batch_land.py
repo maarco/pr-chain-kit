@@ -1311,7 +1311,8 @@ with section("gap: the seed text"):
     check("red 1: the seed text, exactly", w.chains[0]["seed"].read_text(),
           f"FAIL\nhead {h1}\nFindings:\n- P1 batch-ci:0 - the batch PR #900 (this PR merged with main at {base}) failed "
           f"{', '.join(REQUIRED)} (https://github.com/{REPO}/actions/runs/7900/job/1) - merge origin/main into this branch, reproduce the "
-          "failure and fix it red-first, or end BLOCKED with the evidence\n")
+          "failure and fix it red-first, or end BLOCKED with the evidence\n"
+          "    Log unavailable: gh api returned an empty log\n")
 
 with section("gap: the branch prefix"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); pc.CFG.batch_branch_prefix = "x/y"
