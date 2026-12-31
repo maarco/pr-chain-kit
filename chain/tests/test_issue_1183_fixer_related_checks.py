@@ -124,7 +124,7 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertEqual(len(briefs), 1, f"base-red check should not retry the fixer: {len(briefs)}")
         self.assertEqual(len(pushes), 1, f"a pre-existing red check should not block the push: {result}")
 
-    def test_unidentified_baseline_failure_with_changed_duration_does_not_block(self):
+    def test_opaque_baseline_failure_does_not_hide_candidate_red(self):
         check = {"name": "suite", "match": ["src/**"], "cmd": ["suite"], "timeout": 5}
         events = []
         with patch.object(chain.CFG, "fix_checks", [check], create=True), \
@@ -134,8 +134,25 @@ class FixerRelatedChecks(unittest.TestCase):
                 patch.object(chain, "ledger", side_effect=lambda **event: events.append(event)):
             failures = chain.fixer_check_failures(1183, 1, pathlib.Path("/tmp"), "base", "candidate",
                                                   ["src/a.py"])
-        self.assertEqual(failures, [], f"unchanged baseline failure blocked the fix: {failures}")
-        self.assertTrue(any(event.get("result") == "red-on-base" for event in events), events)
+        self.assertEqual(len(failures), 1, f"opaque candidate failure was assumed to match baseline: {failures}")
+        self.assertIn("1 failed after 1.2s", failures[0])
+        self.assertTrue(any(event.get("result") == "red" for event in events), events)
+
+    def test_opaque_new_failure_is_sent_back_and_not_pushed(self):
+        script = (
+            "import pathlib,sys\n"
+            "source=pathlib.Path(sys.argv[-1]).read_text()\n"
+            "if 'old' in source: print('1 failed')\n"
+            "elif 'broken' in source: print('1 failed')\n"
+            "else: raise SystemExit(0)\n"
+            "raise SystemExit(1)\n"
+        )
+        command = [sys.executable, "-B", "-c", script, "{files}"]
+        result, pushes, briefs, _events = self.make_scenario(
+            ["broken first", "broken again"], initial="old", check_command=command
+        )
+        self.assertEqual(len(briefs), 2, f"opaque related failure was not sent back to fixer: {result}")
+        self.assertFalse(pushes, f"opaque new related test failure was pushed: {result}")
 
     def test_new_failure_is_sent_back_when_a_different_test_was_already_red(self):
         command = [
