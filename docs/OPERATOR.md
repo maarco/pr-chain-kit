@@ -127,7 +127,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    blank, unreadable, or malformed screenshots (including PNGs with extra decompressed image data) are re-shot once; transparent grayscale samples do not count as visible colors. If any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). The comment lists the image count and widths from the PNG headers and shows any `Not shot:` states as `Not shown:` below the images. A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
-   error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
+   error during `resume` leaves the waiting state in place for the next pass. Byte-identical dark/light captures are kept as one `<route>-<size>.png`; `overflow.json` lists the route-size under `one theme`. Comments, reviews and inline
    comments containing `<!-- agent-note -->` are ignored as agent notes. If a fixer disputes human feedback
    without a commit, the PR returns to `AWAIT-HUMAN`; the disputed comments are not sent again, while new
    feedback and approval can still proceed.
