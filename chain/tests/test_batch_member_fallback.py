@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,22 +41,33 @@ class BatchMemberFallbackTest(unittest.TestCase):
         self.pc._shared_batch_authority = Mock(return_value=object())
 
     def test_missing_manifest_rediscovers_an_open_group_member(self):
-        self.pc._shared_batch_discover_open = Mock(
-            return_value={"pr": 900, "heads": {"42": "a" * 40}}
-        )
+        with patch.object(self.pc.CFG, "land_mode", "batch"):
+            self.pc._shared_batch_discover_open = Mock(
+                return_value={"pr": 900, "heads": {"42": "a" * 40}}
+            )
 
-        self.assertEqual(
-            self.pc.batch_member_reason(42), "open merge-flow batch member"
-        )
-        self.pc._shared_batch_discover_open.assert_called_once()
+            self.assertEqual(
+                self.pc.batch_member_reason(42), "open merge-flow batch member"
+            )
+            self.pc._shared_batch_discover_open.assert_called_once()
 
     def test_unreadable_manifest_fails_closed_when_discovery_fails(self):
         self.pc.BATCH.write_text("not json", encoding="utf-8")
-        self.pc._shared_batch_discover_open = Mock(
-            side_effect=RuntimeError("GitHub unavailable")
-        )
+        with patch.object(self.pc.CFG, "land_mode", "batch"):
+            self.pc._shared_batch_discover_open = Mock(
+                side_effect=RuntimeError("GitHub unavailable")
+            )
 
-        self.assertTrue(self.pc.batch_member_reason(42))
+            self.assertTrue(self.pc.batch_member_reason(42))
+
+    def test_other_land_modes_do_not_need_batch_membership(self):
+        with patch.object(self.pc.CFG, "land_mode", "single"):
+            self.pc._shared_batch_discover_open = Mock(
+                side_effect=RuntimeError("GitHub unavailable")
+            )
+
+            self.assertIsNone(self.pc.batch_member_reason(42))
+            self.pc._shared_batch_discover_open.assert_not_called()
 
 
 if __name__ == "__main__":
