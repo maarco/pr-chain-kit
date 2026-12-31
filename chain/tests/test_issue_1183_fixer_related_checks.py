@@ -156,6 +156,28 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertIn("tests/test_new.py::test_regression", briefs[1])
         self.assertFalse(pushes, f"newly red related test was pushed: {result}")
 
+    def test_failing_test_id_is_kept_when_runner_output_is_long(self):
+        command = [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import pathlib, sys\n"
+                "if 'broken' in pathlib.Path(sys.argv[-1]).read_text():\n"
+                "    print('FAIL tests/test_voice_legacy.py::test_uses_old_label')\n"
+                "    print('runner detail\\n' * 200)\n"
+                "    raise SystemExit(1)\n"
+                "print('related tests passed')\n"
+            ),
+            "{files}",
+        ]
+        result, pushes, briefs, _events = self.make_scenario(
+            ["broken first attempt", "corrected"], check_command=command
+        )
+        self.assertEqual(len(briefs), 2, f"fixer did not receive related-test failure: {result}")
+        self.assertIn("tests/test_voice_legacy.py::test_uses_old_label", briefs[1])
+        self.assertEqual(len(pushes), 1, f"passing retry should push once: {result}")
+
     def test_passing_related_check_pushes(self):
         result, pushes, briefs, _events = self.make_scenario(["corrected"])
         self.assertEqual(len(briefs), 1)
