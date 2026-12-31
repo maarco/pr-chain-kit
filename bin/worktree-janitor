@@ -194,10 +194,13 @@ def main(argv=None):
         return 0
     skip = a.skip_prefix if a.skip_prefix is not None else chain_owned(_CONF.worktree_root if _CONF else HOME / "wt/pr-chain")
     if a.apply:
-        main_ref = a.main_ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
-        fetch_remote, separator, fetch_branch = main_ref.partition("/")
-        if not separator:
-            fetch_remote, fetch_branch = "origin", main_ref
+        if a.main_ref.startswith("refs/heads/"):
+            fetch_remote, fetch_branch = "origin", a.main_ref.removeprefix("refs/heads/")
+        else:
+            main_ref = a.main_ref.removeprefix("refs/remotes/")
+            fetch_remote, separator, fetch_branch = main_ref.partition("/")
+            if not separator:
+                fetch_remote, fetch_branch = "origin", main_ref
         if git(repo, "fetch", "-q", fetch_remote, fetch_branch, timeout=120).returncode:
             raise SystemExit("worktree-janitor: fetch failed, nothing removed")
     if not a.apply:
