@@ -8,6 +8,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import sync_playwright
@@ -26,6 +27,7 @@ overflow = {}
 retried = []
 blank = []
 unchecked = []
+blank_reasons = {}
 with sync_playwright() as p:
     br = p.chromium.launch()
     for route in [r for r in a.routes.split(",") if r]:
@@ -34,6 +36,39 @@ with sync_playwright() as p:
             for theme in ("dark", "light"):
                 ctx = br.new_context(viewport={"width": w, "height": h}, color_scheme=theme, has_touch=(size == "phone"))
                 pg = ctx.new_page()
+                diagnostics = {"resources": [], "page_error": None}
+
+                def remember_resource(request, detail, page_diagnostics=diagnostics):
+                    if request.resource_type not in ("script", "stylesheet"):
+                        return
+                    resource_path = urlsplit(request.url).path or request.url.split("?", 1)[0]
+                    diagnostic = f"{request.resource_type} {resource_path} {detail}"
+                    if diagnostic not in page_diagnostics["resources"]:
+                        page_diagnostics["resources"].append(diagnostic)
+
+                def response_received(response):
+                    request = response.request
+                    if request.resource_type not in ("script", "stylesheet"):
+                        return
+                    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                    problems = []
+                    if response.status >= 400:
+                        problems.append(f"HTTP {response.status}")
+                    if content_type == "text/html":
+                        problems.append("text/html")
+                    if problems:
+                        remember_resource(request, f"returned {' as '.join(problems)}")
+
+                def request_failed(request):
+                    remember_resource(request, f"failed ({request.failure or 'request failed'})")
+
+                def page_error(error, page_diagnostics=diagnostics):
+                    if page_diagnostics["page_error"] is None:
+                        page_diagnostics["page_error"] = str(error)
+
+                pg.on("response", response_received)
+                pg.on("requestfailed", request_failed)
+                pg.on("pageerror", page_error)
                 pg.goto(a.url + route, wait_until="load")
                 pg.wait_for_timeout(1500)
                 pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
@@ -53,18 +88,32 @@ with sync_playwright() as p:
                     if count is not None and count >= 5:  # None: a PNG this reader cannot decode is re-shot like a blank one
                         break
                     if attempt:
-                        (unchecked if count is None else blank).append(key)
+                        if count is None:
+                            unchecked.append(key)
+                        else:
+                            blank.append(key)
+                            reasons = diagnostics["resources"][:]
+                            if diagnostics["page_error"]:
+                                reasons.append(f"page error: {diagnostics['page_error']}")
+                            if reasons:
+                                blank_reasons[key] = (
+                                    f"{'; '.join(reasons)}. The address may not exist ({route}); "
+                                    "open this screen with clicks in a copy of the script."
+                                )
                 ctx.close()
     br.close()
 (out / "overflow.json").write_text(json.dumps(overflow, indent=1))
 if retried:
     (out / "screenshot-retries.json").write_text(
-        json.dumps({"retried": retried, "blank": blank, "unchecked": unchecked}, indent=1)
+        json.dumps({"retried": retried, "blank": blank, "unchecked": unchecked,
+                    "blank_reasons": blank_reasons}, indent=1)
     )
 print(json.dumps({"shots": len(overflow), "overflowing": [k for k, v in overflow.items() if v],
-                  "retried": retried, "blank": blank, "unchecked": unchecked}))
+                  "retried": retried, "blank": blank, "unchecked": unchecked,
+                  "blank_reasons": blank_reasons}))
 if blank or unchecked:
+    reported_blank = [f"{key} ({blank_reasons[key]})" if key in blank_reasons else key for key in blank]
     raise SystemExit("; ".join(part for part in (
-        f"blank screenshots after one retry: {', '.join(blank)}" if blank else "",
+        f"blank screenshots after one retry: {', '.join(reported_blank)}" if blank else "",
         f"format not checkable after one retry (16-bit or interlaced PNG): {', '.join(unchecked)}" if unchecked else "",
     ) if part))
