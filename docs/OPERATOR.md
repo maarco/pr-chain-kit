@@ -681,8 +681,10 @@ Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactiv
   Every loop on the installation then restarts on the new version within one lap and takes its running jobs along: those
   end on the release they began with, new ones use the new release. No work stops. An upgrade that a person starts drains
   first: it waits until its repository's in-flight chains finish (`active_chains == 0`). Other repositories keep running,
-  and `resume` and `batch-step` continue landing approved PRs meanwhile. A `resume` pass ends between two PRs then, and no
-  new pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a busy repository comes to an end. When `[updates] enabled = false`, the board shows an
+  and `resume` and `batch-step` continue landing approved PRs meanwhile. A running `resume` pass checks the drain before
+  each candidate: work already started finishes, and remaining saves keep their claims for the next pass. The pass still
+  runs its final batch step. No new pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a
+  busy repository comes to an end. When `[updates] enabled = false`, the board shows an
   **Update Available** banner with an **OK, Drain & Upgrade** confirmation modal (and `/config` provides an **Updates**
   card to check on demand or toggle auto-updates).
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release

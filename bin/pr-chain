@@ -7376,6 +7376,9 @@ def shared_resume_all(a, workers=None):
                 results.append((number, outcome))
                 del by_number[number]
 
+    drain_gate = threading.Lock()
+    drain_state = {"seen": False, "not_started": set()}
+
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
@@ -7389,6 +7392,14 @@ def shared_resume_all(a, workers=None):
                 if number in confirmed_resume_numbers:
                     note_not_tried(number, "the STOP file is present" if STOPFILE.exists() else "all resume workers are busy")
                 return None
+            with drain_gate:
+                if drain_state["seen"]:
+                    return None
+                if upgrade_waits():
+                    drain_state["seen"] = True
+                    log(f"upgrade waiting: {len(drain_state['not_started'])} pull requests left for the next pass")
+                    return None
+                drain_state["not_started"].discard(number)
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
                 log(f"#{number} dry run: the local BATCH-READY file differs from the shared claim; not resumed")
@@ -7446,13 +7457,11 @@ def shared_resume_all(a, workers=None):
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
+    drain_state["not_started"] = {number for number, _state in candidates}
     batch = CFG.land_mode == "batch"
     step, batch_at = workers or len(candidates) or 1, time.monotonic()
     with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
         for at in range(0, len(candidates), step):
-            if at and upgrade_waits():
-                log(f"an upgrade waits: this pass ends here, the next one takes the other {len(candidates) - at} PR(s)")
-                break
             if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
                 try:
                     results.extend(batch_step(a, run_chains=False))  # approved PRs land between long resumes, not only after the last one (#719)
