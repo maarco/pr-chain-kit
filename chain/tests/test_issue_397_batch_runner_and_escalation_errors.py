@@ -67,7 +67,9 @@ batch = {"pr": 900, "commit": "a" * 40, "base": "e" * 40, "branch": "merge-flow/
          "opened": "2026-12-14T00:00:00Z", "heads": {"1": "c" * 40, "2": "d" * 40}, "queue": [], "held": []}
 batch_calls = []
 ledger_rows = []
+state_updates = []
 pc.ledger = lambda **row: ledger_rows.append(row)
+pc.set_state = lambda pr, **fields: state_updates.append((pr, fields))
 rows = []
 base = "e" * 40
 view = {"state": "OPEN", "isDraft": False, "headRefOid": batch["commit"], "baseRefName": pc.CFG.branch,
@@ -101,6 +103,7 @@ assert any(call[:3] == ("gh", "run", "rerun") and "--failed" in call for call in
 assert saved["runner_retry"]["run_id"] == RUN_ID and saved["runner_retry"]["run_attempt"] == 1
 assert saved["runner_retry"]["status"] == "requested"
 assert json.loads(pc.BATCH.read_text())["runner_retry"]["run_id"] == RUN_ID
+assert {(pr, fields["ci_reruns"].get(batch["heads"][str(pr)])) for pr, fields in state_updates} == {(1, 1), (2, 1)}
 assert rows == []
 
 diagnosis = diagnosis_for(jobs())
