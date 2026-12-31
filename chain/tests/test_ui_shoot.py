@@ -13,6 +13,9 @@ class Page:
         self.shots = []
         self.reloads = 0
 
+    def on(self, *_args):
+        pass
+
     def goto(self, *_args, **_kwargs):
         pass
 
