@@ -4366,6 +4366,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         else:
             return None, "could not verify the retained fixer commit"
     worker_merge_head = None
+    started = head  # where the fixer starts: the PR head, or the script's own merge of main on top of it
     if done_in:  # review-fix: the reviewer already fixed it in its own worktree; only the checks and the push run here
         d, wt, res = done_in, wt_for(done_in), {}
         if not wt.exists():
@@ -4390,10 +4391,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         (d / "issues.md").write_text(issues_text(info))
         base_ref = base_remote_ref()
         state = f"{CFG.branch} is already merged in; nothing to resolve."
-        # a red batch or a red merge check exists only with main merged in (#956); otherwise a clean, recent head stays as
-        # reviewed (batch mode)
-        red_with_main = verdict_path.name.startswith("batch-red-") or verdict_path.name.endswith("-fold-red.md")
-        take = not contains_main(head, main) and (needs_main(head, main) or red_with_main)
+        # a red batch or a red merge check exists only with main merged in (#956), and a person can ask for the merge (#1241);
+        # otherwise a clean, recent head stays as reviewed (batch mode)
+        wants_main = verdict_path.name.startswith(("batch-red-", "human-")) or verdict_path.name.endswith("-fold-red.md")
+        take = not contains_main(head, main) and (needs_main(head, main) or wants_main)
         if not take and not contains_main(head, main):
             state = f"{base_ref} was not merged in: the branch merges cleanly with it. Do not merge it."
         if take:
@@ -4414,6 +4415,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                              f"`git commit --no-edit`. Conflicted files: {', '.join(files)}")
             else:
                 state = f"{base_ref} was merged in cleanly (merge commit made)."
+                started = sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip()
         brief = d / "brief.md"
         verdict_text = brief_findings(verdict_path, d)
         if history_note:
@@ -4451,7 +4453,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             blocked = f"fixer said {status}; its commits were not pushed: "  # what it did finish goes through the same checks (#824)
         if status == "DISPUTE":
             if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
-                    new != head or branch_head(pr_info(pr)) != head):
+                    new != started or branch_head(pr_info(pr)) != head):
                 return None, "fixer disputed human feedback but the head changed"
             return "DISPUTE", rep.read_text()[-3000:]
         if dirty:
