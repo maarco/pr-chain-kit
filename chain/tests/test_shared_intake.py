@@ -714,12 +714,12 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
                 self.ctx.external_entry = "run"
                 self.ctx.external_context = {"requested_pr": 484}
                 self.ctx.pr = 484
-                def acquire(_resource, _environment, _run, **kwargs):
+                def acquire(_resource, _environment, _run, claim_resource=snapshot.record.resource, **kwargs):
                     if not kwargs["wake_condition_satisfied"]:
                         raise RuntimeError("parked resource requires its wake condition")
                     return SimpleNamespace(
                         record=SimpleNamespace(
-                            resource=snapshot.record.resource,
+                            resource=claim_resource,
                             lifecycle=ClaimLifecycle.CLAIMED,
                             generation="new-generation",
                         ),
@@ -753,7 +753,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
                     self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), "new_pr")
 
     def test_numbered_start_cannot_take_a_moved_batch_member_from_its_open_group(self):
-        snapshot, remote, _saved_state = self.add_batch_ready_pr(
+        _snapshot, remote, _saved_state = self.add_batch_ready_pr(
             485, "b" * 40, "a" * 40, in_open_group=True
         )
         self.ctx.external_entry = "run"
