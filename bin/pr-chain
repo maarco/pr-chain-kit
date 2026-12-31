@@ -8438,6 +8438,7 @@ def batch_ci_retry_pending(b, rows):
     limit = float(LIM["ci_wait_max_minutes"]) * 60
     waited = max(0, time.time() - float(retry.get("requested_at") or time.time()))
     waiting, failures = False, []
+    request_failed = set(str(run_id) for run_id in retry.get("request_failed") or [])
     for run_id, before in (retry.get("runs") or {}).items():
         try:
             run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
@@ -8451,14 +8452,19 @@ def batch_ci_retry_pending(b, rows):
         completed_retry = (run.get("status") == "completed" and type(attempt) is int and type(before) is int
                            and attempt > before)
         if completed_retry:
+            request_failed.discard(str(run_id))
             if str(run.get("conclusion") or "").casefold() != "success":
                 failures.append(f"{run_id} attempt {attempt}={run.get('conclusion') or 'unknown'}")
         else:
             waiting = True
+    if request_failed != set(str(run_id) for run_id in retry.get("request_failed") or []):
+        retry["request_failed"] = sorted(request_failed)
+        b = dict(b, ci_retry=retry)
+        batch_save(b)
     if failures:
         log(f"batch #{b['pr']} failed its one CI retry: {', '.join(failures)}; applying the red-batch split/close")
         return None
-    rejected = retry.get("request_failed") or []
+    rejected = sorted(request_failed)
     if rejected and (not waiting or waited > limit):
         log(f"batch #{b['pr']} could not request every failed Actions rerun ({', '.join(rejected)}); applying the red-batch split/close")
         return None
@@ -8497,22 +8503,29 @@ def batch_ci_retry(b, bad, rollup):
                       if (check.get("name") or check.get("context")) in bad
                       and (match := re.search(r"/runs/(\d+)(?:/|$)",
                                               check.get("detailsUrl") or check.get("targetUrl") or ""))})
-    candidates = {}
+    candidates, unresolved = {}, []
     for run_id in run_ids:
         try:
             run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
-        except RuntimeError:
+        except (RuntimeError, OSError):
+            unresolved.append(run_id)
             continue
         if (isinstance(run, dict) and run.get("status") == "completed"
                 and str(run.get("conclusion") or "").casefold() in {"failure", "timed_out", "startup_failure",
                                                                       "action_required", "cancelled"}
                 and type(run.get("run_attempt")) is int):
             candidates[run_id] = run["run_attempt"]
+        else:
+            unresolved.append(run_id)
+    if unresolved:
+        log(f"batch #{b['pr']} could not verify failed Actions run(s) {', '.join(unresolved)}; applying the red-batch split/close")
+        return None
     if not candidates:
         return None
     tests = sorted(failed_test_ids([check for check in rollup
                                     if (check.get("name") or check.get("context")) in bad]) or [])
-    retry = {"commit": b["commit"], "checks": names, "tests": tests, "runs": candidates, "requested_at": time.time()}
+    retry = {"commit": b["commit"], "checks": names, "tests": tests, "runs": candidates,
+             "request_failed": sorted(candidates), "requested_at": time.time()}
     for number, head in members:
         path = state_path(number)
         state = json.loads(path.read_text()) if path.exists() else {}
@@ -8525,9 +8538,11 @@ def batch_ci_retry(b, bad, rollup):
         try:
             result = sh("gh", "run", "rerun", run_id, "-R", REPO, "--failed", timeout=120)
         except (RuntimeError, OSError):
-            continue
-        if result.returncode == 0:
+            result = None
+        if result is not None and result.returncode == 0:
             accepted.append(run_id)
+        retry["request_failed"] = sorted(set(candidates) - set(accepted))
+        batch_save(dict(b, ci_retry=retry))
     rejected = sorted(set(candidates) - set(accepted))
     if not accepted:
         if rejected:
