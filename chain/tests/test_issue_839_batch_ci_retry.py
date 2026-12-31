@@ -65,7 +65,9 @@ class BatchCIRetry(unittest.TestCase):
         pc.exclusion = lambda *_args: None
         pc.held_label = lambda _info: False
         pc.approval_withdrawn = lambda *_args: None
+        pc.land = lambda *_args, **_kwargs: "MERGED"
         pc.gh_json = self.gh_json
+        pc.gh_client = lambda: SimpleNamespace(prs=lambda **_kwargs: [])
         pc.sh = self.sh
         pc.batch_save({
             "pr": 900,
