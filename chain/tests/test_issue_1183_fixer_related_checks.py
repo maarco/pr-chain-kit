@@ -186,6 +186,27 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertIn("tests/test_new.py::test_regression", briefs[1])
         self.assertFalse(pushes, f"newly red related test was pushed: {result}")
 
+    def test_additional_unidentified_failure_is_not_hidden_by_a_baseline_test_id(self):
+        command = [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import pathlib, sys\n"
+                "print('FAIL tests/test_existing.py::test_old_failure')\n"
+                "if 'broken' in pathlib.Path(sys.argv[-1]).read_text():\n"
+                "    print('ERROR: additional related test failed without a stable test ID')\n"
+                "raise SystemExit(1)\n"
+            ),
+            "{files}",
+        ]
+        result, pushes, briefs, _events = self.make_scenario(
+            ["broken first", "broken again"], check_command=command
+        )
+        self.assertEqual(len(briefs), 2, f"unidentified new failure was not sent back to fixer: {result}")
+        self.assertIn("additional related test failed", briefs[1])
+        self.assertFalse(pushes, f"unidentified related test failure was pushed: {result}")
+
     def test_failing_test_id_is_kept_when_runner_output_is_long(self):
         command = [
             sys.executable,
