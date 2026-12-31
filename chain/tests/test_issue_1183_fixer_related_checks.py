@@ -138,12 +138,25 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertIn("1 failed after 1.2s", failures[0])
         self.assertTrue(any(event.get("result") == "red" for event in events), events)
 
+    def test_identical_opaque_baseline_failure_does_not_block(self):
+        check = {"name": "suite", "match": ["src/**"], "cmd": ["suite"], "timeout": 5}
+        events = []
+        with patch.object(chain.CFG, "fix_checks", [check], create=True), \
+                patch.object(chain, "run_fix_check", side_effect=[("failed", "1 failed"),
+                                                                    ("failed", "1 failed")]), \
+                patch.object(chain, "sh", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                patch.object(chain, "ledger", side_effect=lambda **event: events.append(event)):
+            failures = chain.fixer_check_failures(1183, 1, pathlib.Path("/tmp"), "base", "candidate",
+                                                  ["src/a.py"])
+        self.assertEqual(failures, [], f"identical opaque baseline failure blocked the fixer: {failures}")
+        self.assertTrue(any(event.get("result") == "red-on-base" for event in events), events)
+
     def test_opaque_new_failure_is_sent_back_and_not_pushed(self):
         script = (
             "import pathlib,sys\n"
             "source=pathlib.Path(sys.argv[-1]).read_text()\n"
-            "if 'old' in source: print('1 failed')\n"
-            "elif 'broken' in source: print('1 failed')\n"
+            "if 'old' in source: print('1 failed on base')\n"
+            "elif 'broken' in source: print('1 failed after fix')\n"
             "else: raise SystemExit(0)\n"
             "raise SystemExit(1)\n"
         )
