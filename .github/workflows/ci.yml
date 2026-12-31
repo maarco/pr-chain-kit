@@ -69,8 +69,10 @@ jobs:
           python -m pip install --quiet ruff pytest
       - name: Verify workflow configuration matches the kit
         run: |
-          python -B chain/tests/template_config.py "$RUNNER_TEMP/template-config"
-          python -B bin/pr-chain-check-config "$RUNNER_TEMP/template-config/config.example.json"
+          # A new folder each time: the self-hosted runner's own cleanup can stop halfway and leave the last job's files (#960).
+          config_dir="$(mktemp -d "$RUNNER_TEMP/template-config.XXXXXX")"
+          python -B chain/tests/template_config.py "$config_dir/kit"
+          python -B bin/pr-chain-check-config "$config_dir/kit/config.example.json"
       - name: Tests
         # The test files are independent scripts: run one per core, then report in file order with the same
         # ok/FAIL lines the chain reads from CI logs (#430). Serial took ~9.5 minutes on macOS, parallel ~3.
