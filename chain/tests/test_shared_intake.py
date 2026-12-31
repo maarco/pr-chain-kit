@@ -623,6 +623,153 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         )
         self.pc.branch_head = lambda info: info["headRefOid"]
 
+    def add_batch_ready_pr(self, number, current_head, approved_head, *, in_open_group=False):
+        self.pc.CFG.land_mode = "batch"
+        self.pc.DRY = False
+        self.add_pr(number, "low")
+        self.prs[-1].update(
+            state="OPEN",
+            headRefOid=current_head,
+            headRefName="feature",
+            reviewDecision="APPROVED",
+        )
+        saved_state = {
+            "status": "BATCH-READY",
+            "head": approved_head,
+            "gate_head": approved_head,
+            "reviewer": "review, audit",
+        }
+        self.pc.state_path(number).write_text(json.dumps(saved_state), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation=f"batch-ready-generation-{number}",
+                wake_condition="status:BATCH-READY",
+                pending_effect=None,
+                checkpoint_oid="batch-ready-checkpoint",
+            ),
+            oid=f"batch-ready-oid-{number}",
+        )
+        self.claims[resource] = snapshot
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": saved_state}},
+        )
+        self.pc.pr_info = Mock(
+            return_value={
+                "number": number,
+                "state": "OPEN",
+                "headRefOid": current_head,
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "author": {"login": "worker"},
+                "isCrossRepository": False,
+            }
+        )
+        self.pc.branch_head = lambda info: info["headRefOid"]
+        self.pc.batch_member_reason = lambda candidate: (
+            "open merge-flow batch member" if in_open_group and candidate == number else None
+        )
+        return snapshot, remote, saved_state
+
+    def test_automatic_picker_leaves_same_head_batch_approval_for_batch_landing(self):
+        _snapshot, remote, _saved_state = self.add_batch_ready_pr(481, "a" * 40, "a" * 40)
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=remote
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
+
+    def test_automatic_picker_takes_moved_batch_approval_for_a_fresh_review(self):
+        _snapshot, remote, _saved_state = self.add_batch_ready_pr(482, "b" * 40, "a" * 40)
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=remote
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+
+        self.assertEqual(self.ctx.shared.selected["number"], 482)
+
+    def test_automatic_picker_keeps_moved_batch_member_with_its_open_group(self):
+        _snapshot, remote, _saved_state = self.add_batch_ready_pr(
+            483, "b" * 40, "a" * 40, in_open_group=True
+        )
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=remote
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
+
+    def test_numbered_start_takes_changed_batch_head_but_not_unchanged_head(self):
+        for current_head, expected in (("a" * 40, "error"), ("b" * 40, "pr_acquired")):
+            with self.subTest(current_head=current_head):
+                self.prs.clear()
+                self.claims.clear()
+                self.ctx.shared.selected = None
+                snapshot, remote, _saved_state = self.add_batch_ready_pr(
+                    484, current_head, "a" * 40
+                )
+                self.ctx.external_entry = "run"
+                self.ctx.external_context = {"requested_pr": 484}
+                self.ctx.pr = 484
+                def acquire(_resource, _environment, _run, **kwargs):
+                    if not kwargs["wake_condition_satisfied"]:
+                        raise RuntimeError("parked resource requires its wake condition")
+                    return SimpleNamespace(
+                        record=SimpleNamespace(
+                            resource=snapshot.record.resource,
+                            lifecycle=ClaimLifecycle.CLAIMED,
+                            generation="new-generation",
+                        ),
+                        oid="new-claim-oid",
+                    )
+
+                acquire = Mock(side_effect=acquire)
+                self.authority.acquire = acquire
+
+                with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote), patch.object(
+                    shared_steps, "_run_identity", return_value=("host", "run")
+                ):
+                    self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+                    result = shared_steps.shared_claim(self.ctx, {})
+
+                self.assertEqual(result, expected)
+                self.assertEqual(
+                    acquire.call_args.kwargs["wake_condition_satisfied"], current_head != "a" * 40
+                )
+                if current_head != "a" * 40:
+                    self.ctx.shared.verified = True
+                    self.ctx.shared.owner = SimpleNamespace(kind="pr", number=484, snapshot=snapshot)
+                    self.ctx.shared.restored_state = {
+                        "saved_state": _saved_state,
+                        "counts": {"rounds": 2},
+                    }
+                    self.ctx.counts = {"rounds": 2}
+                    self.ctx.pc.STOPFILE = self.root / "STOP"
+                    self.ctx.pr = 484
+                    self.ctx.info = None
+                    self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), "new_pr")
+
+    def test_numbered_start_cannot_take_a_moved_batch_member_from_its_open_group(self):
+        snapshot, remote, _saved_state = self.add_batch_ready_pr(
+            485, "b" * 40, "a" * 40, in_open_group=True
+        )
+        self.ctx.external_entry = "run"
+        self.ctx.external_context = {"requested_pr": 485}
+        self.ctx.pr = 485
+        acquire = Mock(side_effect=RuntimeError("parked resource requires its wake condition"))
+        self.authority.acquire = acquire
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote), patch.object(
+            shared_steps, "_run_identity", return_value=("host", "run")
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
+
+        self.assertFalse(acquire.call_args.kwargs["wake_condition_satisfied"])
+
     def test_automatic_selector_leaves_resting_pr_inside_backoff_alone(self):
         head = "b" * 40
         self.add_resting_pr(471, head, head, 9_999_999_999)

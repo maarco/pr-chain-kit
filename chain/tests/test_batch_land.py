@@ -416,10 +416,21 @@ with section("land() approve-only"):
     check("land(approve_only): passes the flag and touches no git", (len(ran), ran[0][-1]), (1, "--approve-only"))
 
 with section("pick"):
-    w = World(); h = w.pr(1, {"f1.py": "1\n"})
-    for head in (h, "0" * 40):
-        why = pc.owner_reason(dict(number=1, headRefOid=head, author={"login": "owner"}), "")
-        check(f"pick: BATCH-READY is never free ({'same' if head == h else 'new'} head)", bool(why and "batch" in why), True)
+    w = World()
+    h = w.pr(1, {"f1.py": "1\n"})
+    same_head = pc.owner_reason(dict(number=1, headRefOid=h, author={"login": "owner"}), "")
+    moved_head = pc.owner_reason(dict(number=1, headRefOid="0" * 40, author={"login": "owner"}), "")
+    check("pick: BATCH-READY at the approved head waits for a batch", bool(same_head and "batch" in same_head), True)
+    check("pick: BATCH-READY at a moved head is free after its group closes", moved_head, None)
+
+    w = World()
+    approved = w.pr(2, {"f2.py": "2\n"})
+    pc.batch_step(ARGS)
+    moved = w.push(2, {"f2.py": "new head\n"})
+    member = pc.owner_reason(dict(number=2, headRefOid=moved, author={"login": "owner"}), "")
+    check("pick: a moved BATCH-READY member stays with its open group", bool(member and "batch" in member), True)
+    check("pick: open-group fixture starts from its approved head",
+          json.loads(pc.state_path(2).read_text()).get("gate_head"), approved)
     check("BATCH-READY is resume's", "BATCH-READY" in pc.RESUME_OWNED, True)
     check("RECOVERY-RETRY is resume's", "RECOVERY-RETRY" in pc.RESUME_OWNED, True)
     end = pc.FLOW["end_states"].get("BATCH-READY") or {}
