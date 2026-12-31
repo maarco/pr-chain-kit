@@ -39,7 +39,7 @@ class CommitChecks(unittest.TestCase):
         self.pc.CFG.commit_checks = ()
         self.pc.CFG.fragment_dir = ""
         self.pc.CFG.changelog_forbidden = ()
-        self.pc.COMMIT_CHECK_TIMEOUT = 0.05
+        self.pc.COMMIT_CHECK_TIMEOUT = 5
         self.pc.wt_for = lambda _directory: self.wt
         self.pc.make_wt = lambda *_args, **_kwargs: None
         self.pc.drop_wt = lambda *_args, **_kwargs: None
@@ -51,6 +51,7 @@ class CommitChecks(unittest.TestCase):
         self.verdict_path.write_text("FAIL\n- P1 test: the original finding remains\n")
         self.pc.log = lambda message: self.logs.append(message)
         self.logs = []
+        self.check_count = 0
         real_sh = self.pc.sh
 
         def sh(*args, **options):
@@ -75,7 +76,8 @@ class CommitChecks(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def command(self, source):
-        path = self.root / "check.py"
+        self.check_count += 1
+        path = self.root / f"check-{self.check_count}.py"
         path.write_text(source)
         return shlex.join([sys.executable, "-B", str(path)])
 
@@ -96,6 +98,15 @@ class CommitChecks(unittest.TestCase):
         result = subprocess.run(["git", "-C", str(self.wt), "ls-remote", "origin", f"refs/heads/{branch}"],
                                 check=True, capture_output=True, text=True)
         return result.stdout.split()[0] if result.stdout.strip() else ""
+
+    def test_commit_checks_default_empty_and_rejects_blank_commands(self):
+        self.assertEqual(self.pc.CFG.commit_checks, ())
+        cfg = self.pc.config.Cfg()
+        options = {"env": {}, "near": self.root, "fallback": self.root, "folder": self.root / "config"}
+        cfg.load({"repo": {"commit_checks": ["python3 -B chain/check_test_discovery.py"]}}, **options)
+        self.assertEqual(cfg.commit_checks, ("python3 -B chain/check_test_discovery.py",))
+        with self.assertRaises(SystemExit):
+            cfg.load({"repo": {"commit_checks": [" "]}}, **options)
 
     def fixer_agent(self, *, ready_on_first=False):
         calls = []
@@ -156,6 +167,7 @@ class CommitChecks(unittest.TestCase):
         self.prepare_fix()
         command = shlex.join([sys.executable, "-B", "-c", "import time; time.sleep(3)"])
         self.pc.CFG.commit_checks = (command,)
+        self.pc.COMMIT_CHECK_TIMEOUT = 0.05
         calls = self.fixer_agent(ready_on_first=True)
 
         result = self.pc.fix(PR, 1, "stub", self.verdict_path, self.head, None)
