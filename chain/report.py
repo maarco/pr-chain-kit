@@ -53,9 +53,11 @@ def load_ledger(path):
     """(rows, bad_lines). A torn or hand-edited line is counted, never fatal."""
     rows, bad = [], 0
     p = Path(path)
-    if not p.exists():
+    try:
+        fh = open(p, encoding="utf-8", errors="replace")
+    except FileNotFoundError:
         return rows, bad
-    with open(p, encoding="utf-8", errors="replace") as fh:
+    with fh:
         for line in fh:
             line = line.strip()
             if not line:
