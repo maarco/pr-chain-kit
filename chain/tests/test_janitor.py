@@ -143,5 +143,36 @@ check("apply: indexes of the two removed worktrees are gone", [f.name for f in i
 check("apply: branches are never deleted", g("branch", "--list", "b-merged", "b-closed").count("b-"), 2)
 check("apply: git no longer lists the removed worktrees", [n for n in ("merged", "closed", "review-detached") if str(wt / n) in g("worktree", "list", "--porcelain")], [])
 
+trunk_up, trunk_repo = tmp / "trunk.git", tmp / "trunk-repo"
+trunk_wt = tmp / "trunk-worktrees" / "finished"
+trunk_wt.parent.mkdir()
+subprocess.run(["git", "init", "-q", "--bare", "-b", "trunk", str(trunk_up)], check=True)
+subprocess.run(["git", "clone", "-q", str(trunk_up), str(trunk_repo)], check=True, capture_output=True)
+subprocess.run(["git", "-C", str(trunk_repo), "config", "user.name", "t"], check=True)
+subprocess.run(["git", "-C", str(trunk_repo), "config", "user.email", "t@t"], check=True)
+(trunk_repo / "base.txt").write_text("base\n")
+def tg(*args):
+    return subprocess.run(["git", *args], cwd=trunk_repo, check=True, capture_output=True, text=True, env=env).stdout.strip()
+tg("add", "base.txt")
+tg("commit", "-q", "-m", "base")
+tg("push", "-q", "-u", "origin", "trunk")
+tg("switch", "-q", "-c", "finished")
+(trunk_repo / "finished.txt").write_text("finished\n")
+tg("add", "finished.txt")
+tg("commit", "-q", "-m", "finished")
+tg("switch", "-q", "trunk")
+tg("worktree", "add", "-q", str(trunk_wt), "finished")
+tg("merge", "-q", "--no-ff", "-m", "merge finished", "finished")
+tg("push", "-q", "origin", "trunk")
+trunk_prs = tmp / "trunk-prs.json"
+trunk_prs.write_text("[]\n")
+trunk_index = tmp / "trunk-index"
+trunk_index.mkdir()
+trunk_cli = subprocess.run([sys.executable, "-B", str(src), "--apply", "--main-ref", "origin/trunk", "--repo", str(trunk_repo),
+                            "--prs-json", str(trunk_prs), "--index-dir", str(trunk_index), "--skip-prefix", "/nonexistent/",
+                            "--lock", str(tmp / "trunk.lock")], capture_output=True, text=True, env=env2)
+check("apply with --main-ref origin/trunk removes an eligible worktree",
+      (trunk_cli.returncode, trunk_wt.exists(), "removed 1 worktree(s)" in trunk_cli.stdout), (0, False, True))
+
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)
