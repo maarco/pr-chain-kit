@@ -193,10 +193,15 @@ def main(argv=None):
         print("worktree-janitor: another run is active; nothing done")
         return 0
     skip = a.skip_prefix if a.skip_prefix is not None else chain_owned(_CONF.worktree_root if _CONF else HOME / "wt/pr-chain")
-    if a.apply and git(repo, "fetch", "-q", "origin", "main", timeout=120).returncode:
-        raise SystemExit("worktree-janitor: fetch failed, nothing removed")
+    if a.apply:
+        main_ref = a.main_ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
+        fetch_remote, separator, fetch_branch = main_ref.partition("/")
+        if not separator:
+            fetch_remote, fetch_branch = "origin", main_ref
+        if git(repo, "fetch", "-q", fetch_remote, fetch_branch, timeout=120).returncode:
+            raise SystemExit("worktree-janitor: fetch failed, nothing removed")
     if not a.apply:
-        print(f"dry run: using local {a.main_ref}; apply refreshes origin/main")
+        print(f"dry run: using local {a.main_ref}; apply refreshes its remote branch")
     prs = json.loads(Path(a.prs_json).read_text()) if a.prs_json else pr_list()
     busy = busy_dirs()
     freed, removed = 0.0, 0
