@@ -187,7 +187,7 @@ second_batch = dict(batch, pr=901, runner_retry=None)
 view["headRefOid"] = second_batch["commit"]
 pc.batch_open_step(second_batch, {1: "c" * 40, 2: "d" * 40},
                    {1: {"gate_head": "c" * 40}, 2: {"gate_head": "d" * 40}}, rows, {}, set())
-assert batch_red_calls == [["ci/tests"]], batch_red_calls
+assert batch_red_calls == [["ci/tests"]]
 
 # A stale aggregate stays parked while the rerun has not advanced; the second completed attempt rests both members.
 pc.gh_json = lambda *args: {"status": "in_progress", "run_attempt": 2}
