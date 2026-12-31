@@ -490,7 +490,12 @@ def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", u
         if since_days * DAY <= now + 62135596800 - 32 * DAY:
             since = now - since_days * DAY
     out = out or sys.stdout
-    rows, bad = load_ledger(Path(work, "ledger.jsonl"))
+    try:
+        rows, bad = load_ledger(Path(work, "ledger.jsonl"))
+    except OSError as exc:
+        reason = exc.strerror or "read failed"
+        print(f"error: ledger.jsonl is not a readable file: {reason}", file=sys.stderr)
+        return 2
     if export:
         project = project_rows(rows, since=since)
         if export == "csv":
