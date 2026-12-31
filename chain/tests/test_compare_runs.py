@@ -38,6 +38,8 @@ for codex_template in (
         assert "Codex" in str(exc) and "spend limit" in str(exc)
 assert compare_runs._result('{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":4}}') == {
     "cost": None, "tokens": 12}
+assert compare_runs._result('{"type":"result","usage":{"input_tokens":"bad","output_tokens":4}}') == {
+    "cost": None, "tokens": None}
 for non_object_json in ("[1]", '"result"', "42", "null"):
     assert compare_runs._result(non_object_json) == {"cost": None, "tokens": None}
 for output, expected in (
@@ -93,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     fake = fake_bin / "claude"
     fake.write_text("#!/bin/sh\n[ \"$1\" = --max-budget-usd ] && [ \"$2\" = 1.0 ] || exit 1\ncase \"$*\" in\n"
                     "  *'--effort low'*) printf '%s\\n' '{\"type\":\"result\",\"total_tokens\":0}' ;;\n"
-                    "  *) printf '%s\\n' '{\"type\":\"result\"}' ;;\nesac\n")
+                    "  *) printf '%s\\n' '{\"type\":\"result\",\"usage\":\"bad\"}' ;;\nesac\n")
     fake.chmod(0o755)
     brief = root / "issue.md"
     brief.write_text("Implement the sample issue.\n")
