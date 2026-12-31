@@ -1488,6 +1488,8 @@ def batch_pr_reason(n, branch=""):
 
 def batch_member_reason(n):
     """An open batch group owns its member PRs until the group closes."""
+    if getattr(CFG, "land_mode", None) != "batch":
+        return None
     try:
         batch = json.loads(BATCH.read_text())
     except (OSError, ValueError):
