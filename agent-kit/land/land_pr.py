@@ -211,6 +211,13 @@ def started_after_ready(identity, ready_at):
     return started > ready
 
 
+def started_at_ready(identity, ready_at):
+    started_at = identity[1] if identity else None
+    if not started_at or not ready_at:
+        return False
+    return datetime.fromisoformat(started_at) == datetime.fromisoformat(ready_at)
+
+
 s = state()
 expected_base = s["baseRefName"]
 if s["state"] != "OPEN" or s["headRefOid"] != head:
@@ -272,6 +279,7 @@ if APPROVE_ONLY:
     ci_runs = check_urls(s, require_green(s, defer_dod=was_draft))
     if was_draft:
         end = time.time() + 300
+        tied_failure_identity = None
         while True:
             if not ready_at:
                 ready_event_id, event_at = latest_ready_event()
@@ -286,6 +294,11 @@ if APPROVE_ONLY:
                 break
             if fresh and conclusion and conclusion.upper() not in PASSING:
                 sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+            tied_failure = (started_at_ready(identity, ready_at) and identity != pre_ready_dod
+                            and conclusion and conclusion.upper() not in PASSING)
+            if tied_failure and identity == tied_failure_identity:
+                sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+            tied_failure_identity = identity if tied_failure else None
             old_red = not fresh and (
                 conclusion and conclusion.upper() not in PASSING
                 or pre_ready_dod_conclusion and pre_ready_dod_conclusion.upper() not in PASSING
@@ -303,6 +316,7 @@ if APPROVE_ONLY:
 time.sleep(int(os.environ.get("LAND_PAUSE", "0")))  # gives the dry-run bot time to log its decision
 
 end = time.time() + 300
+tied_failure_identity = None
 while True:
     s = state()
     if s["headRefOid"] != head:
@@ -321,6 +335,11 @@ while True:
         ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
         if fresh and conclusion and conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+        tied_failure = (started_at_ready(identity, ready_at) and identity != pre_ready_dod
+                        and conclusion and conclusion.upper() not in PASSING)
+        if tied_failure and identity == tied_failure_identity:
+            sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
+        tied_failure_identity = identity if tied_failure else None
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
             if time.time() > end:
                 if not fresh:
@@ -405,7 +424,9 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
         identity, conclusion, summary = latest_dod()
         ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
         fresh = started_after_ready(identity, ready_at)
-        if fresh and conclusion and conclusion.upper() not in PASSING:
+        tied_failure = (started_at_ready(identity, ready_at) and identity != pre_ready_dod
+                        and conclusion and conclusion.upper() not in PASSING)
+        if (fresh or tied_failure) and conclusion and conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
             if not fresh:
