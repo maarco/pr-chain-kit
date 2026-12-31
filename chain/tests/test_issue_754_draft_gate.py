@@ -249,7 +249,7 @@ def test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timesta
             assert (ready.parent / "merge-attempted").exists()
 
 
-def test_landing_paths_stop_on_failure_sharing_ready_timestamp(tmp_path):
+def test_landing_paths_wait_on_failure_sharing_ready_timestamp(tmp_path):
     head = "a" * 40
     after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
              "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
@@ -261,7 +261,7 @@ def test_landing_paths_stop_on_failure_sharing_ready_timestamp(tmp_path):
         )
         assert ready.exists()
         assert result.returncode != 0, result.stdout + result.stderr
-        assert "dod/ready-for-review failed after ready" in result.stdout + result.stderr
+        assert "dod/ready-for-review still red and not re-run since ready" in result.stdout + result.stderr
 
 
 def test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(tmp_path):
@@ -339,7 +339,7 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
     with tempfile.TemporaryDirectory() as d:
         test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timestamp(Path(d))
     with tempfile.TemporaryDirectory() as d:
-        test_landing_paths_stop_on_failure_sharing_ready_timestamp(Path(d))
+        test_landing_paths_wait_on_failure_sharing_ready_timestamp(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_normal_landing_detects_a_fresh_failure_during_the_ready_pause(Path(d))
     with tempfile.TemporaryDirectory() as d:
