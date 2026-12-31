@@ -54,13 +54,22 @@ def _result(output: str) -> dict:
         if not isinstance(record, dict):
             continue
         if record.get("type") in ("result", "turn.completed"):
-            usage = record.get("usage") or record.get("total_token_usage") or {}
+            usage = record.get("usage")
+            if not isinstance(usage, dict) or not usage:
+                usage = record.get("total_token_usage")
+            if not isinstance(usage, dict):
+                usage = {}
             tokens = record.get("total_tokens")
-            if tokens is None:
+            if not isinstance(tokens, int) or isinstance(tokens, bool):
                 tokens = usage.get("total_tokens")
+            if not isinstance(tokens, int) or isinstance(tokens, bool):
+                tokens = None
             fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-            if tokens is None and any(usage.get(k) is not None for k in fields):
-                tokens = sum(usage.get(k, 0) or 0 for k in fields)
+            metric_values = tuple(usage.get(k) for k in fields)
+            if (tokens is None and any(value is not None for value in metric_values)
+                    and all(value is None or (isinstance(value, int) and not isinstance(value, bool))
+                            for value in metric_values)):
+                tokens = sum(value or 0 for value in metric_values)
             return {"cost": record.get("total_cost_usd"), "tokens": tokens}
     return {"cost": None, "tokens": None}
 
