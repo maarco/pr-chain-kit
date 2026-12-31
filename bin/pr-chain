@@ -8458,6 +8458,10 @@ def batch_ci_retry_pending(b, rows):
     if failures:
         log(f"batch #{b['pr']} failed its one CI retry: {', '.join(failures)}; applying the red-batch split/close")
         return None
+    rejected = retry.get("request_failed") or []
+    if rejected and (not waiting or waited > limit):
+        log(f"batch #{b['pr']} could not request every failed Actions rerun ({', '.join(rejected)}); applying the red-batch split/close")
+        return None
     if not waiting:
         if waited <= limit:
             tests = retry.get("tests") or retry.get("checks") or []
@@ -8524,17 +8528,23 @@ def batch_ci_retry(b, bad, rollup):
             continue
         if result.returncode == 0:
             accepted.append(run_id)
+    rejected = sorted(set(candidates) - set(accepted))
     if not accepted:
+        if rejected:
+            log(f"batch #{b['pr']} could not request failed Actions rerun(s) for {', '.join(rejected)}; applying the red-batch split/close")
         batch_save({key: value for key, value in b.items() if key != "ci_retry"})
         return None
     retry["runs"] = {run_id: candidates[run_id] for run_id in accepted}
+    if rejected:
+        retry["request_failed"] = rejected
     b = dict(b, ci_retry=retry)
     batch_save(b)
     listed = tests or names
     reason = f"reran failed Actions job(s) for {', '.join(listed)}"
-    ledger(stage="batch-ci-rerun", batch=b["pr"], head=b["commit"], runs=accepted,
+    ledger(stage="batch-ci-rerun", batch=b["pr"], head=b["commit"], runs=accepted, rejected=rejected,
            checks=names, tests=tests, attempt=1, why=reason)
-    log(f"batch #{b['pr']} failed checks ({', '.join(names)}); requested its one CI retry for {', '.join(listed)}")
+    log(f"batch #{b['pr']} failed checks ({', '.join(names)}); requested its one CI retry for {', '.join(listed)}"
+        + (f"; rerun request failed for {', '.join(rejected)}" if rejected else ""))
     return b
 
 
