@@ -332,5 +332,19 @@ with tempfile.TemporaryDirectory(prefix="report-directory-ledger--prc") as tmp:
           (rc, error_output.getvalue()),
           (2, "error: ledger.jsonl is not a readable file: Is a directory\n"))
 
+with tempfile.TemporaryDirectory(prefix="report-unsearchable-work--prc") as tmp:
+    work = pathlib.Path(tmp)
+    (work / "ledger.jsonl").write_text("", encoding="utf-8")
+    work.chmod(0)
+    error_output = io.StringIO()
+    try:
+        with patch("sys.stderr", error_output):
+            rc = report.run(work, use_git=False, out=io.StringIO())
+    finally:
+        work.chmod(0o700)
+    check("run: unsearchable work directory reports an unreadable ledger",
+          (rc, error_output.getvalue()),
+          (2, "error: ledger.jsonl is not a readable file: Permission denied\n"))
+
 print("\nall ok" if not fails else f"\n{len(fails)} failed: {fails}")
 sys.exit(1 if fails else 0)
