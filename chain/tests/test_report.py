@@ -319,5 +319,18 @@ malformed_ts = report.build([
 ])
 check("malformed timestamps do not leak into report fields", (malformed_ts["first_ts"], malformed_ts["last_ts"], malformed_ts["rests"]["items"][0]["ts"]), (None, None, None))
 
+with tempfile.TemporaryDirectory(prefix="report-directory-ledger--prc") as tmp:
+    work = pathlib.Path(tmp)
+    (work / "ledger.jsonl").mkdir()
+    error_output = io.StringIO()
+    try:
+        with patch("sys.stderr", error_output):
+            rc = report.run(work, use_git=False, out=io.StringIO())
+    except OSError as exc:
+        rc = ("crashed", type(exc).__name__)
+    check("run: directory ledger reports a readable-file error and exits cleanly",
+          (rc, error_output.getvalue()),
+          (2, "error: ledger.jsonl is not a readable file: Is a directory\n"))
+
 print("\nall ok" if not fails else f"\n{len(fails)} failed: {fails}")
 sys.exit(1 if fails else 0)
