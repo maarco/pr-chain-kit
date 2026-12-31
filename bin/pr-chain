@@ -4396,6 +4396,14 @@ def fix_check_failure_ids(output):
     return ids
 
 
+def fix_check_failure_signals(output):
+    """Count generic failure markers and summaries that do not identify a test."""
+    markers = sum(bool(re.match(r"(?i)^(?:error|failure|assertionerror|traceback)(?:\b|:)", line.strip()))
+                  for line in output.splitlines())
+    summaries = [int(count) for count in re.findall(r"(?i)\b(\d+)\s+failed\b", output)]
+    return markers, max(summaries, default=None)
+
+
 def fixer_check_failures(pr, rnd, wt, head, new, changed):
     """Return only related checks newly red on this fix; unavailable and pre-existing red checks are ledgered."""
     failures = []
@@ -4434,11 +4442,17 @@ def fixer_check_failures(pr, rnd, wt, head, new, changed):
             baseline_ids = fix_check_failure_ids(baseline_output)
             candidate_ids = fix_check_failure_ids(output)
             new_ids = candidate_ids - baseline_ids
+            baseline_markers, baseline_count = fix_check_failure_signals(baseline_output)
+            candidate_markers, candidate_count = fix_check_failure_signals(output)
+            new_unidentified_failure = (
+                candidate_markers > baseline_markers
+                or (baseline_count is not None and candidate_count is not None and candidate_count > baseline_count)
+            )
             unchanged_opaque_failure = (
                 not baseline_ids and not candidate_ids and output == baseline_output
             )
             # Opaque failures match only when their complete output is unchanged.
-            if new_ids or (not candidate_ids and not unchanged_opaque_failure):
+            if new_ids or new_unidentified_failure or (not candidate_ids and not unchanged_opaque_failure):
                 ledger(pr=pr, stage="fix-check", round=rnd, check=name, result="red", detail=output[-1200:])
                 failure_names = sorted(test_id for test_id in new_ids
                                        if "::" in test_id or " > " in test_id or test_id.endswith(".py")
