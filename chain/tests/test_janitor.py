@@ -174,5 +174,13 @@ trunk_cli = subprocess.run([sys.executable, "-B", str(src), "--apply", "--main-r
 check("apply with --main-ref origin/trunk removes an eligible worktree",
       (trunk_cli.returncode, trunk_wt.exists(), "removed 1 worktree(s)" in trunk_cli.stdout), (0, False, True))
 
+tg("switch", "-q", "-c", "release/trunk", "trunk")
+tg("push", "-q", "-u", "origin", "release/trunk")
+nested_cli = subprocess.run([sys.executable, "-B", str(src), "--apply", "--main-ref", "refs/heads/release/trunk",
+                             "--repo", str(trunk_repo), "--prs-json", str(trunk_prs), "--index-dir", str(trunk_index),
+                             "--skip-prefix", "/nonexistent/", "--lock", str(tmp / "nested.lock")],
+                            capture_output=True, text=True, env=env2)
+check("apply with refs/heads/release/trunk fetches origin branch", (nested_cli.returncode, nested_cli.stderr), (0, ""))
+
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)
