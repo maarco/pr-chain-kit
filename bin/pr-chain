@@ -1491,7 +1491,12 @@ def batch_member_reason(n):
     try:
         batch = json.loads(BATCH.read_text())
     except (OSError, ValueError):
-        return None
+        batch = None
+    if not isinstance(batch, dict) or (batch.get("pr") and not isinstance(batch.get("heads"), dict)):
+        try:
+            batch = _shared_batch_discover_open(_shared_batch_authority())
+        except Exception:  # noqa: BLE001 -- unknown membership must not release a batch member
+            return "open merge-flow batch membership could not be verified"
     if not isinstance(batch, dict):
         return None
     heads = batch.get("heads")
