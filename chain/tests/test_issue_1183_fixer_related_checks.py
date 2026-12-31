@@ -207,6 +207,27 @@ class FixerRelatedChecks(unittest.TestCase):
         self.assertIn("additional related test failed", briefs[1])
         self.assertFalse(pushes, f"unidentified related test failure was pushed: {result}")
 
+    def test_failure_count_detects_an_unidentified_failure_over_a_red_baseline(self):
+        command = [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import pathlib, sys\n"
+                "print('FAIL tests/test_existing.py::test_old_failure')\n"
+                "source = pathlib.Path(sys.argv[-1]).read_text()\n"
+                "print('2 failed' if 'broken' in source else '1 failed')\n"
+                "raise SystemExit(1)\n"
+            ),
+            "{files}",
+        ]
+        result, pushes, briefs, _events = self.make_scenario(
+            ["broken first", "broken again"], check_command=command
+        )
+        self.assertEqual(len(briefs), 2, f"failure count increase was not sent back to fixer: {result}")
+        self.assertIn("2 failed", briefs[1])
+        self.assertFalse(pushes, f"unidentified related test failure was pushed: {result}")
+
     def test_failing_test_id_is_kept_when_runner_output_is_long(self):
         command = [
             sys.executable,
