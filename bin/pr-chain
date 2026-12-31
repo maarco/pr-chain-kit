@@ -1486,12 +1486,30 @@ def batch_pr_reason(n, branch=""):
     return "merge-flow batch PR" if named or (branch or "").startswith(CFG.batch_branch_prefix + "-") else None
 
 
+def batch_member_reason(n):
+    """An open batch group owns its member PRs until the group closes."""
+    try:
+        batch = json.loads(BATCH.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(batch, dict):
+        return None
+    heads = batch.get("heads")
+    return (
+        "open merge-flow batch member"
+        if batch.get("pr") and isinstance(heads, dict) and str(n) in heads
+        else None
+    )
+
+
 def owner_reason(p, ps_text):
     """Why the PR is not free to take, or None. Heuristic: a running agent, a live claim, a fresh push, an unfinished lane."""
     n = p["number"]
     if not is_our_author((p.get("author") or {}).get("login")):
         return "not ours: outside contributor PR, the chain never touches it"
     if why := batch_pr_reason(n, p.get("headRefName", "")):  # before state_path: it gets no work folder either
+        return why
+    if why := batch_member_reason(n):
         return why
     if why := exclusion(n, p.get("headRefName", "")):
         return why
@@ -1532,8 +1550,18 @@ def owner_reason(p, ps_text):
             if "labels" not in p or NEEDS_PERSON_LABEL in names:
                 return f"needs a person: remove the {NEEDS_PERSON_LABEL} label to let the chain try again ({st.get('why', '')[:50]})"
             released = True  # run_chain starts the counters over
-        if st.get("status") == "BATCH-READY":  # at any head: `resume` owns it and reruns the chain itself after a new push
-            return "approved; waits for a merge-flow batch" if CFG.land_mode == "batch" else "approved; resume lands it"
+        if st.get("status") == "BATCH-READY":
+            approved_head = st.get("gate_head") or st.get("head")
+            moved = (
+                CFG.land_mode == "batch"
+                and isinstance(approved_head, str)
+                and bool(approved_head)
+                and isinstance(p.get("headRefOid"), str)
+                and bool(p["headRefOid"])
+                and p["headRefOid"] != approved_head
+            )
+            if not moved:
+                return "approved; waits for a merge-flow batch" if CFG.land_mode == "batch" else "approved; resume lands it"
         if st.get("status") == "AWAIT-HUMAN":  # at any head: `pr-chain resume` owns it and reruns the chain itself when the PR's own code moved
             return "waiting for the human gate (approve with the human-approved label, or comment)"
         if st.get("status") == "WAITING-CI" and st.get("ci_settled") != p["headRefOid"]:  # settled: resume left this head to a free thread

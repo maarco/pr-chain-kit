@@ -1800,6 +1800,22 @@ def _pr_is_candidate(ctx, pr):
     stop_why = str(state.get("why") or "")
     saved_head = state.get("head")
     current_head = pr.get("headRefOid")
+    moved_batch_ready = False
+    if status == "BATCH-READY" and getattr(getattr(pc, "CFG", None), "land_mode", None) == "batch":
+        approved_head = state.get("gate_head") or saved_head
+        batch_member = getattr(pc, "batch_member_reason", None)
+        try:
+            in_open_group = callable(batch_member) and bool(batch_member(n))
+        except Exception:  # noqa: BLE001 -- uncertain batch membership must stay with the batch
+            in_open_group = True
+        moved_batch_ready = (
+            not in_open_group
+            and isinstance(approved_head, str)
+            and bool(approved_head)
+            and isinstance(current_head, str)
+            and bool(current_head)
+            and current_head != approved_head
+        )
     new_head_lift = (
         status in ("STUCK", "POLICY-HOLD")
         and isinstance(saved_head, str)
@@ -1849,6 +1865,8 @@ def _pr_is_candidate(ctx, pr):
         "BATCH-READY",
         "LAND-STOPPED",
     ):
+        if moved_batch_ready:
+            return True
         if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
             moved = moved_since_the_gate(pr, state)
             if moved:
@@ -2999,7 +3017,25 @@ def _wake_satisfied(ctx, selected, snapshot):
         except Exception as exc:  # noqa: BLE001 -- all provider metadata is needed to confirm this wake
             return True, _passed_over(ctx, selected["number"], "state on GitHub", exc)
     if status == "BATCH-READY":
-        return True, ctx.pc.CFG.land_mode != "batch" or ctx.external_entry == "resume"
+        if ctx.pc.CFG.land_mode != "batch" or ctx.external_entry == "resume":
+            return True, True
+        number = selected.get("number") if isinstance(selected, dict) else None
+        approved_head = state.get("gate_head") or state.get("head")
+        if type(number) is not int or not isinstance(approved_head, str) or not approved_head:
+            return True, False
+        batch_member = getattr(ctx.pc, "batch_member_reason", None)
+        if callable(batch_member):
+            try:
+                if batch_member(number):
+                    return True, False
+            except Exception as exc:  # noqa: BLE001 -- an unreadable batch group cannot be taken over
+                return True, _passed_over(ctx, number, "batch membership", exc)
+        try:
+            info = ctx.pc.pr_info(number, fresh=True)
+            current_head = ctx.pc.branch_head(info)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable head cannot invalidate the saved approval
+            return True, _passed_over(ctx, number, "commit", exc)
+        return True, isinstance(current_head, str) and bool(current_head) and current_head != approved_head
     if status == "RESTING":
         try:
             info = ctx.pc.pr_info(selected["number"], fresh=True)
@@ -3016,6 +3052,8 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
     wakes = ("RESTING", "POLICY-HOLD", "STUCK", "MODEL-LIMIT", *getattr(ctx.pc, "RETRYABLE", ()))
     if ctx.external_entry in ("auto", "pick"):
         wakes = (*wakes, "AWAIT-HUMAN")
+        if getattr(getattr(ctx.pc, "CFG", None), "land_mode", None) == "batch":
+            wakes = (*wakes, "BATCH-READY")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix(
         "status:"
     )
