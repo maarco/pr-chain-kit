@@ -4821,24 +4821,26 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
 FAILED_RE = re.compile(r"FAILED (\S+::\S+)")
 SCRIPT_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+\.py)(?:\s|$)")
 FAILED_SCRIPT_RE = re.compile(r"(?:^|\s)FAILED:\s*(\S+\.py(?:::\S+)?)(?:\s|$)")
+BROWSER_FAILED_RE = re.compile(r"(?:^|\s)FAIL ([\w./-]+) \(\d+(?:\.\d+)?s\)(?:\s|$)")
 CI_FAILURE_LINE_RE = re.compile(r"(?:^|\s)(?:FAILED[: ]|FAIL:?\s+(?![$\"'])|ERROR[: ])|Error:|\b\d+ failed\b|##\[error\](?!Process completed with exit code \d+)")
 
 FAILURE_BLOCK_RE = re.compile(r"Traceback \(most recent call last\)|^_{3,} .+ _{3,}$")  # where a traceback or a pytest failure starts
 
 
 def extract_failed_test_ids(text):
-    """Extract failing test ids from pytest (`FAILED path::node`) and direct-script (`FAIL path/test_x.py`) CI logs."""
+    """Extract failing test ids from pytest, direct-script, and browser-check CI log lines."""
     ids = set()
     for line in text.splitlines():
         msg = re.sub(r"^.*?Z ", "", line)
         ids.update(FAILED_RE.findall(msg))
         ids.update(SCRIPT_FAILED_RE.findall(msg))
         ids.update(FAILED_SCRIPT_RE.findall(msg))
+        ids.update(BROWSER_FAILED_RE.findall(msg))
     return ids
 
 
 def failed_test_ids(bad):
-    """Test ids (`tests/x.py::name` or `path/test_x.py`) that failed in these checks' Actions jobs; None when any check lacks them."""
+    """Test ids that failed in these checks' Actions runs; None when any check lacks them."""
     ids = set()
     for c in bad:
         m = re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
@@ -4847,19 +4849,29 @@ def failed_test_ids(bad):
         log_text, _reason = ci_failed_log(c)
         found = extract_failed_test_ids(log_text)
         if not found:
+            log_text, _reason = ci_failed_log(c, include_run=True)
+            found = extract_failed_test_ids(log_text)
+        if not found:
             return None
         ids |= found
     return ids
 
 
 def main_failed_tests(n=6):
-    """Test ids that failed on the configured base branch's last n CI runs."""
+    """Test ids that failed in any attempt of the configured base branch's last n CI runs."""
     out = set()
-    for r in gh_json("run", "list", "-R", REPO, "--branch", CFG.branch, "--workflow", "ci.yml", "--limit", str(n), "--json", "databaseId,conclusion"):
-        if r.get("conclusion") == "failure":
-            out |= extract_failed_test_ids(
-                sh("gh", "run", "view", str(r["databaseId"]), "-R", REPO, "--log-failed", timeout=180).stdout
+    runs = gh_json(
+        "run", "list", "-R", REPO, "--branch", CFG.branch, "--workflow", "ci.yml", "--limit", str(n),
+        "--json", "databaseId,attempt",
+    )
+    for r in runs:
+        attempts = max(1, int(r.get("attempt") or 1))
+        for attempt in range(1, attempts + 1):
+            result = sh(
+                "gh", "run", "view", str(r["databaseId"]), "-R", REPO,
+                "--attempt", str(attempt), "--log-failed", timeout=180,
             )
+            out |= extract_failed_test_ids(result.stdout)
     return out
 
 
