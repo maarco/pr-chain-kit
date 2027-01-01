@@ -12,7 +12,7 @@ list_template = page[page.index("function listHtml"):page.index("async function 
 assert "p.state==='OPEN'&&attention.test(p.chain||'')" in list_template
 assert "'STOPPED-OTHER':'Stopped'" in page
 assert "blockerLabel(p.chain==='STOPPED'" in list_template
-assert "esc(p.chain_why)" in list_template
+assert "esc(gateReason(p))" in list_template
 assert "p.chain_head!==p.head?' (Earlier Head)'" in list_template
 # Detail panels keep closed PRs out, label stale heads, escape reasons, and provide an empty-reason fallback.
 attn = page[page.index("function attn(d)"):page.index("function kv(")]
