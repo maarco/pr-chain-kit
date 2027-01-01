@@ -19,7 +19,8 @@ jobs:
   tests:
     defaults:
       run:
-        shell: bash .github/run-step.sh {0}  # a cancelled step ends everything it started (#1253)
+        # A cancelled step ends everything it started (#1253).
+        shell: bash .github/run-step.sh {0}
     strategy:
       fail-fast: false
       matrix:
