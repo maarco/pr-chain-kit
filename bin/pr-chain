@@ -3977,7 +3977,12 @@ def file_followups(pr, vp, area=None):
             tpl = bug_template()
         title = f"{tpl[0]}Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120]
         body = scrub(followup_body(pr, ln, parts, tpl[1], repro))
-        for flags in (label_flags(labels), []):  # once more without labels when one of them was deleted in between
+        try:
+            first_flags = label_flags(labels)
+        except RuntimeError as exc:  # a timed-out label lookup must not stop a side note from being filed
+            log(f"#{pr} follow-up label preflight failed; filing without labels: {str(exc)[-160:]}")
+            first_flags = []
+        for flags in (first_flags, []):  # once more without labels when one of them was deleted in between
             try:
                 c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body, *flags)
             except RuntimeError as exc:  # a side note never stops the pull request it was found in (#1023)
