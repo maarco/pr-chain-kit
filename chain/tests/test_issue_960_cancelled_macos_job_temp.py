@@ -65,21 +65,23 @@ def test_setup_step_clears_state_left_by_the_previous_job():
         )
         assert first.returncode == 0, "setup step failed on first run"
 
-        stale_venv = runner_temp / "venv"
+        def job_folders():
+            home = [ln[5:] for ln in (runner_temp / "github-env").read_text().splitlines() if ln.startswith("HOME=")][-1]
+            return pathlib.Path(home), pathlib.Path((runner_temp / "github-path").read_text().splitlines()[-1]).parent
+
+        first_home, stale_venv = job_folders()
         (stale_venv / "pyvenv.cfg").unlink()
         (stale_venv / "partial-state").write_text("incomplete", encoding="utf-8")
-        leftover = runner_temp / "home" / "left by cancelled job"
-        leftover.parent.mkdir(parents=True, exist_ok=True)
-        leftover.write_text("stale state", encoding="utf-8")
+        (first_home / "left by cancelled job").write_text("stale state", encoding="utf-8")
         second = subprocess.run(
             ["bash", "-e", "-o", "pipefail", "-c", script], env=env, capture_output=True, text=True, check=False,
         )
         assert second.returncode == 0, (
             "setup step failed on second run: " + second.stderr.replace(str(runner_temp), "$RUNNER_TEMP").strip()
         )
-        assert not leftover.exists(), "the second run reused the previous job's throwaway HOME"
-        assert (runner_temp / "home").is_dir(), "the second run did not create a fresh throwaway HOME"
-        assert (stale_venv / "pyvenv.cfg").is_file(), "the second run did not create a fresh virtual environment"
+        home, venv = job_folders()
+        assert home.is_dir() and not list(home.iterdir()), "the second run did not create a fresh throwaway HOME"
+        assert (venv / "pyvenv.cfg").is_file(), "the second run did not create a fresh virtual environment"
 
 
 test_setup_step_clears_state_left_by_the_previous_job()
