@@ -121,7 +121,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
    content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
    Changelog-only conflicts can be resolved automatically when the PR adds entries under `[Unreleased]`; a release heading outside that section requires a hand resolve.
-4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
+4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues. If the audit leaves `verdict.md` missing, a complete FAIL in the final assistant message in `out.jsonl` is recovered for the exact head; PASS, mismatched, partial, or copied earlier verdicts remain `NO-VERDICT`.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). A fixer dispute triggers one same-head vision review with its evidence in the current run; a second dispute at that head rests. PASS →

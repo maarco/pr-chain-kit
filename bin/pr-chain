@@ -51,6 +51,7 @@ import calendar
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
+from difflib import SequenceMatcher
 import errno
 import fcntl
 import hashlib
@@ -3815,6 +3816,247 @@ def parse_verdict(path):
     return w if w in ("PASS", "FAIL") else None  # NOT-SHOWN is no answer since 11-16: the reviewer shoots it or FAILs
 
 
+def audit_fail_from_last_message(outdir, pr, head, base, accepts_path=None):
+    """Recover only a complete, exact-head audit FAIL that was the agent's final assistant message."""
+    try:
+        records = (outdir / "out.jsonl").read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    message = ""
+    saw_assistant_record = False
+    for row in records:
+        if not row.strip():
+            continue
+        try:
+            record = json.loads(row)
+        except (TypeError, ValueError):
+            message = ""
+            continue
+        if not isinstance(record, dict) or record.get("type") != "assistant":
+            continue
+        saw_assistant_record = True
+        message = ""
+        assistant_message = record.get("message")
+        content = assistant_message.get("content") if isinstance(assistant_message, dict) else None
+        if not isinstance(content, list):
+            continue
+        blocks = [item["text"] for item in content
+                  if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)]
+        if blocks:
+            message = "\n".join(blocks).strip()
+    if not saw_assistant_record:
+        message = "\n".join(records).strip()
+    lines = message.splitlines()
+    if (not lines or lines[0] != "FAIL" or lines[-1] != "VERDICT: FAIL"
+            or [line for line in lines if line.startswith("head ")] != [f"head {head}"]
+            or [line for line in lines if line.startswith("base ")] != [f"base {base}"]):
+        return None
+    sections = ("Accepts:", "Optional check decisions:", "Commands:", "Not read:",
+                "Earlier findings:", "Findings:", "Follow-up:")
+    optional_sections = {"Earlier findings:"}
+    section_positions = {}
+    for section in sections:
+        matches = [index for index, line in enumerate(lines)
+                   if line == section or line.startswith(section + " ")]
+        if section in optional_sections:
+            if len(matches) > 1:
+                return None
+            if not matches:
+                continue
+        elif len(matches) != 1:
+            return None
+        section_positions[section] = matches[0]
+    ordered_positions = list(section_positions.values())
+    if ordered_positions != sorted(ordered_positions):
+        return None
+
+    def section_content(section):
+        start = section_positions[section]
+        later = [position for position in ordered_positions if position > start]
+        end = min(later) if later else len(lines) - 1
+        inline_content = lines[start].partition(":")[2].strip()
+        return ([inline_content] if inline_content else []) + [line for line in lines[start + 1:end] if line.strip()]
+
+    finding_pattern = r"- P[0-3] .+:\d+ - .+ - .+ - .+"
+    accepts = section_content("Accepts:")
+    if not accepts or any(not (line == "NOT MET" or re.fullmatch(
+            r"- .+ - (?:met by .+:\d+ - proven by .+|NOT MET)", line)) for line in accepts):
+        return None
+    if accepts_path is not None:
+        try:
+            requested_lines = accepts_path.read_text(errors="replace").splitlines()
+        except OSError:
+            return None
+        requested = []
+        for line in requested_lines:
+            if not line.strip():
+                continue
+            item = line.strip()
+            if item.startswith("- "):
+                item = item[2:].strip()
+            if not item:
+                return None
+            requested.append(re.sub(r"\s+", " ", item).strip().casefold())
+        reported = []
+        for line in accepts:
+            match = re.fullmatch(r"- (.+) - (?:met by .+:\d+ - proven by .+|NOT MET)", line)
+            if not match:
+                return None
+            reported.append(re.sub(r"\s+", " ", match.group(1)).strip().casefold())
+        if (not requested or len(set(requested)) != len(requested)
+                or len(reported) != len(requested) or set(reported) != set(requested)):
+            return None
+    commands = section_content("Commands:")
+    if not commands:
+        return None
+    index = 0
+    while index < len(commands):
+        if re.fullmatch(r"- .+ (?:—|->|→|:) .+", commands[index]):
+            index += 1
+        elif (re.fullmatch(r"- .+", commands[index]) and index + 1 < len(commands)
+              and re.fullmatch(r"  \S.*", commands[index + 1])):
+            index += 2
+        else:
+            return None
+    if not section_content("Not read:"):
+        return None
+    if "Optional check decisions:" in section_positions:
+        decisions = section_content("Optional check decisions:")
+        if not decisions:
+            return None
+        if [line.casefold() for line in decisions] != ["none"] and any(
+                not re.fullmatch(r"- .+ — (?:caused by this pull request|caused by this PR|"
+                                 r"also red on the base for another reason|unrelated): .{3,}", line, re.IGNORECASE)
+                for line in decisions):
+            return None
+    if "Earlier findings:" in section_positions:
+        earlier_notes = section_content("Earlier findings:")
+        if not earlier_notes:
+            return None
+        if earlier_notes != ["none"] and any(not line.startswith("void: ") for line in earlier_notes):
+            return None
+    followups = section_content("Follow-up:")
+    if not followups:
+        return None
+    if [line.casefold() for line in followups] != ["none"]:
+        index = 0
+        while index < len(followups):
+            if not re.fullmatch(finding_pattern, followups[index]):
+                return None
+            index += 1
+            if index >= len(followups) or not re.fullmatch(r"  (?:Repro: .+|Dup: #\d+)", followups[index]):
+                return None
+            index += 1
+    findings = section_positions["Findings:"]
+    followup = section_positions["Follow-up:"]
+    finding_lines = [line for line in lines[findings + 1:followup] if line.strip()]
+    if not 1 <= len(finding_lines) <= 5 or any(not re.fullmatch(finding_pattern, line) for line in finding_lines):
+        return None
+
+    def unquote(text):
+        kept = []
+        for line in text.splitlines():
+            line = re.sub(r"^\s*(?:>\s*)+", "", line).strip()
+            if not re.fullmatch(r"```(?:md|markdown)?", line.strip()):
+                kept.append(line)
+        return "\n".join(kept).strip()
+
+    def fail_findings(text):
+        lines = unquote(text).splitlines()
+        if (not lines or lines[0] != "FAIL" or lines[-1] != "VERDICT: FAIL"
+                or sum(bool(re.fullmatch(r"head [0-9a-f]{40}", line)) for line in lines) != 1
+                or sum(bool(re.fullmatch(r"base [0-9a-f]{40}", line)) for line in lines) != 1):
+            return []
+        try:
+            start = lines.index("Findings:")
+        except ValueError:
+            return []
+        try:
+            end = lines.index("Follow-up:", start + 1)
+        except ValueError:
+            end = len(lines)
+        return [line for line in lines[start + 1:end] if re.match(r"^- P[0-3] .+:\d+ - .+", line)]
+
+    def finding_descriptions(text):
+        descriptions = []
+        for line in fail_findings(text):
+            match = re.match(r"^- P[0-3] .+:\d+ - (.+)$", line)
+            if match:
+                descriptions.append(re.sub(r"\s+", " ", match.group(1).casefold()).strip())
+        return descriptions
+
+    def finding_contexts(text):
+        contexts = []
+        for line in fail_findings(text):
+            match = re.fullmatch(r"- P[0-3] (.+):(\d+) - .+ - (.+) - (.+)", line)
+            if match:
+                path, number, trigger, command = match.groups()
+                context = (f"{path}:{number}", trigger, command)
+                contexts.append(tuple(re.sub(r"\s+", " ", item.casefold()).strip() for item in context))
+        return contexts
+
+    quoted = re.sub(r"(?m)^((?:head|base) )[0-9a-f]{40}$", r"\1<sha>", unquote(message))
+    current_findings = finding_descriptions(message)
+    current_contexts = finding_contexts(message)
+
+    def copied_findings(previous):
+        previous_findings = finding_descriptions(previous)
+        previous_contexts = finding_contexts(previous)
+        matching_contexts = bool(current_contexts) and bool(previous_contexts) and all(
+            any(current == prior for prior in previous_contexts) for current in current_contexts)
+        matching_descriptions = bool(current_findings) and bool(previous_findings) and all(
+            any(SequenceMatcher(None, current, prior).ratio() >= 0.85
+                for prior in previous_findings) for current in current_findings)
+        return matching_contexts or matching_descriptions
+
+    try:
+        earlier = sorted((WORK / "prs" / str(pr)).glob("r*/verdict.md"))
+    except OSError:
+        return None
+    for verdict_path in earlier:
+        if verdict_path.parent == outdir:
+            continue
+        try:
+            previous = verdict_path.read_text(errors="replace").strip()
+        except OSError:
+            return None
+        copied = copied_findings(previous)
+        previous = re.sub(r"(?m)^((?:head|base) )[0-9a-f]{40}$", r"\1<sha>", unquote(previous))
+        if (len(previous.splitlines()) >= 4
+                and (previous in quoted or copied)):
+            return None
+    try:
+        earlier_transcripts = sorted((WORK / "prs" / str(pr)).glob("r*/out.jsonl"))
+    except OSError:
+        return None
+    for transcript_path in earlier_transcripts:
+        if transcript_path.parent == outdir:
+            continue
+        try:
+            transcript = transcript_path.read_text(errors="replace").splitlines()
+        except OSError:
+            return None
+        for row in transcript:
+            try:
+                record = json.loads(row)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(record, dict) or record.get("type") != "assistant":
+                continue
+            assistant_message = record.get("message")
+            content = assistant_message.get("content") if isinstance(assistant_message, dict) else None
+            if not isinstance(content, list):
+                continue
+            blocks = [item["text"] for item in content
+                      if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)]
+            previous = "\n".join(blocks).strip()
+            copied = copied_findings(previous)
+            previous = re.sub(r"(?m)^((?:head|base) )[0-9a-f]{40}$", r"\1<sha>", unquote(previous))
+            if previous in quoted or copied:
+                return None
+    return message
+
+
 STACK_SCRATCH = ("dist", "home", "project", "shim")  # one UI review's build output and scratch HOME; logs and stack.json stay
 
 
@@ -4502,6 +4744,14 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
             res = run_agent(role, model, brief, wt if wt.exists() else d, d, pr)
             final_verdict = vp.read_text(errors="replace") if vp.exists() else ""
             missing = missing_optional_check_reviews(final_verdict, attention, issue_text)
+            if not vp.exists() and kind == "gate":
+                recovered = audit_fail_from_last_message(
+                    d, pr, head, main, accepts_path=d / "probes" / "accept.md")
+                if recovered is not None and not missing_optional_check_reviews(recovered, attention, issue_text):
+                    vp.write_text(recovered + "\n", encoding="utf-8")
+                    log(f"#{pr} gate verdict recovered from final assistant message in out.jsonl")
+                    final_verdict = recovered
+                    missing = []
             if missing:
                 names = ", ".join(f"`{name}`" for name in missing)
                 rejected_path = vp.with_name("verdict.rejected.md")
@@ -4522,6 +4772,13 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         verdict = None
     else:
         verdict = parse_verdict(vp) if not DRY else "DRY"
+        if kind == "gate" and not DRY and verdict is None and not vp.exists():
+            recovered = audit_fail_from_last_message(
+                d, pr, head, main, accepts_path=d / "probes" / "accept.md")
+            if recovered is not None:
+                vp.write_text(recovered + "\n", encoding="utf-8")
+                log(f"#{pr} gate verdict recovered from final assistant message in out.jsonl")
+                verdict = "FAIL"
         if read_only and verdict in ("PASS", "FAIL") and not DRY:
             write_readonly_proof(d, head)
     if fix_too and verdict == "PASS" and not DRY and self_changed(wt, head):  # never passes its own code: a fresh reviewer judges it
