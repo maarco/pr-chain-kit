@@ -57,9 +57,22 @@ class Reconsideration(unittest.TestCase):
                   patch.object(pc, "release"),
                   patch.object(pc, "make_wt", side_effect=make_wt), patch.object(pc, "drop_wt"),
                   patch.object(pc, "preflight_issue", return_value="build"), patch.object(pc, "run_agent", side_effect=agent),
-                  patch.object(pc, "ledger"), patch.object(pc, "post_issue_handoff_comment")):
+                  patch.object(pc, "ledger"),
+                  patch.object(pc, "verify_issue_reproduction", return_value={
+                      "result": "NOT REPRODUCED", "commit": "b" * 40,
+                      "command": "pytest test_example.py", "runs": 20, "passed": 20,
+                      "failed": 0, "output": "20 passed",
+                  }) as verifier,
+                  patch.object(pc, "post_issue_handoff_comment", return_value=True) as handoff):
                 self.assertEqual(pc.build_issue(701, SimpleNamespace(build_model="stub")), "BUILD-FAILED")
-            self.assertEqual(json.loads(state.read_text())["reconsiderations"], 1)
+            saved = json.loads(state.read_text())
+            self.assertEqual(saved["reconsiderations"], 1)
+            self.assertEqual(saved["verification"]["result"], "NOT REPRODUCED")
+            self.assertTrue(saved["verification_handoff_published"])
+            verifier.assert_called_once()
+            handoff.assert_called_once()
+            self.assertTrue(any(command[:3] == ("gh", "issue", "edit") and
+                                "status/needs-repro" in command for command in commands))
             self.assertFalse(any("-D" in command for command in commands))
             closes = [c for c in commands if c[:3] == ("gh", "issue", "close")]
             self.assertEqual(len(closes), 1, "a cannot-reproduce build closes its issue")
