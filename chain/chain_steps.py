@@ -595,6 +595,18 @@ def ui_needed(ctx, args):
     return "yes"
 
 
+def _ui_review_reason(verdict, path, label="UI review gave"):
+    why = f"{label} {verdict}; see {path}"
+    if verdict != "NO-VERDICT" or path is None:
+        return why
+    try:
+        detail = next((line for line in path.read_text().splitlines()
+                       if line.startswith("Missing named screenshot files in shots/: ")), "")
+    except (OSError, UnicodeError):
+        return why
+    return f"{label} {verdict}; {detail}; see {path}" if detail else why
+
+
 def agent_ui_review(ctx, args):
     pc = ctx.pc  # a vision model runs ui-slop-review on screenshots and assumes the UI is wrong
     dispute = (getattr(ctx, "st0", None) or {}).get("ui_dispute")
@@ -624,7 +636,7 @@ def agent_ui_review(ctx, args):
         return ctx.uv.lower()
     if ctx.uv == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before the UI review")
-    ctx.why = f"UI review gave {ctx.uv}; see {ctx.uvp}"
+    ctx.why = _ui_review_reason(ctx.uv, ctx.uvp)
     return "stack_down" if ctx.uv == "STACK-DOWN" else "no_verdict"
 
 
@@ -883,7 +895,7 @@ def agent_ui_final(ctx, args):
     if uv != "PASS":
         if uv == "FAIL":  # the next run's fixer takes these UI findings before any review (#1012)
             pc.set_state(pr, ui_seed=str(uvp), head=uhead or ctx.head)
-        ctx.why = f"UI review {uv}; see {uvp}"
+        ctx.why = _ui_review_reason(uv, uvp, "UI review")
         return "fail" if uv == "FAIL" else "no_verdict"
     pc.file_followups(pr, uvp)
     ctx.head, ctx.ui_vp, ctx.need_ui = uhead or ctx.head, uvp, False

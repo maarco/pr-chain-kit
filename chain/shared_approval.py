@@ -1,6 +1,7 @@
 """Independent, opt-in screenshot approval at the pinned UI review head."""
 import hashlib
 import json
+import re
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -25,19 +26,43 @@ def _evidence(verdict, head):
     return {"head": head, "verdict_sha256": _digest(verdict), "images": images}
 
 
+def missing_named_shots(verdict):
+    """Return screenshot names from the verdict that are not saved at the top level of shots/."""
+    lines = Path(verdict).read_text().splitlines()
+    line = next((line for line in lines if re.match(r"(?i)^\s*Shots:", line)), None)
+    if line is None:
+        return []
+    raw = line.partition(":")[2]
+    names = []
+    for token in raw.replace(",", " ").split():
+        name = token.strip("`'\"[](){}").rstrip(".,;")
+        if name.casefold() != "none" and name.casefold().endswith(".png"):
+            names.append(name)
+    shots = Path(verdict).parent / "shots"
+    saved = {path.name for path in shots.glob("*.png") if path.is_file()}
+    return [name for name in dict.fromkeys(names) if name not in saved]
+
+
 def seal_evidence(verdict, head):
     """Run on the controller immediately after a clean UI review has passed."""
     path = verdict.parent / "screenshot-evidence.json"
     try:
+        missing = missing_named_shots(verdict)
+        if missing:
+            path.unlink(missing_ok=True)
+            return missing
         manifest = _evidence(verdict, head)
     except (ValueError, OSError):
         path.unlink(missing_ok=True)
-        return
+        return []
     write_json_atomic(path, manifest, newline=True)
+    return []
 
 
 def _sealed_evidence(pc, verdict, head):
     if pc.parse_verdict(verdict) != "PASS" or not pc.has_readonly_proof(verdict.parent, head):
+        return None
+    if missing_named_shots(verdict):
         return None
     seal = verdict.parent / "screenshot-evidence.json"
     if seal.is_symlink() or not seal.is_file():
