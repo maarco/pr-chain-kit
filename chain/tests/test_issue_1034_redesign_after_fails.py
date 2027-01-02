@@ -47,6 +47,7 @@ class RedesignAfterFails(unittest.TestCase):
             LEDGER=self.ledger, WORK=self.root, REST_STOP=10, REDESIGN_TRIES=2, REDESIGN_MODEL="strong", DRY=False,
             REPO="o/r", MARK="<!-- ", LIM={"redesign_after_fails": self.limit, "stuck_lifts_max": 2},
             sh=sh, fix=fix, scrub=str, log=lambda text: None, ledger=lambda **row: None, resolve_cmd=str,
+            label_flags=lambda names: [f"--label={name}" for name in names],
             finding_key=str, finding_history=lambda pr, limit=15: [FINDING],
             metadata_only_findings=lambda findings: self.description_only,
             set_state=lambda pr, **kw: self.saved.update(kw), state_path=lambda pr: self.state)
