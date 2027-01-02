@@ -712,6 +712,10 @@ class SharedAuthorityTest(unittest.TestCase):
             with self.subTest(forbidden=forbidden), self.assertRaises(ValueError):
                 authority.acquire(pr, "host-b", "run-" + str(len(forbidden)), owned_branch_ref=forbidden)
 
+    def test_default_branch_name_starting_with_dashes_is_valid(self) -> None:
+        authority = SharedAuthority(self.store_a, default_branch="--foo")
+        self.assertEqual(authority.default_branch, "--foo")
+
     def test_repository_scope_effects_release_reacquire_and_wrong_resource_fence(self) -> None:
         repository = ResourceIdentity("example/project", ResourceKind.REPOSITORY)
         issue = ResourceIdentity("example/project", ResourceKind.ISSUE, 77)

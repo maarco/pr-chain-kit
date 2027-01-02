@@ -42,7 +42,7 @@ class CommentReachesTheFixerTest(unittest.TestCase):
         """Where a resumed run goes on, with this saved state and this head on GitHub."""
         pc.state_path(7).write_text(json.dumps(saved))
         self.ctx = SimpleNamespace(
-            pc=pc, pr=7, info={"headRefOid": head, "labels": []}, counts={}, prev={}, external_entry="resume", external_context={}, why="", seed=None,
+            pc=pc, pr=7, info={"headRefOid": head, "labels": [], "files": []}, counts={}, prev={}, a=SimpleNamespace(vision_ok=False), external_entry="resume", external_context={}, why="", seed=None,
             shared=SimpleNamespace(verified=True, owner=SimpleNamespace(kind="pr"), restored_state={}, resume_status=None),
         )
         with patch.object(pc, "branch_head", return_value=head), patch.object(pc, "human_signal", return_value=signal), \

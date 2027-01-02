@@ -181,6 +181,7 @@ class LandConfirmationTests(unittest.TestCase):
         rows = []
         with (mock.patch.object(pc, "gh_json", side_effect=gh_json),
               mock.patch.object(pc, "sh", side_effect=sh),
+              mock.patch.object(pc, "gh_client", return_value=SimpleNamespace(prs=lambda **_kwargs: [])),
               mock.patch.object(pc.kit, "check_results", return_value={c: "SUCCESS" for c in pc.kit.CHECKS}),
               mock.patch.object(pc.merge_flow, "verify", return_value=[]),
               mock.patch.object(pc, "pr_state", side_effect=lambda _pr: next(states)),
@@ -213,6 +214,7 @@ class LandConfirmationTests(unittest.TestCase):
         rows = []
         with (mock.patch.object(pc, "gh_json", side_effect=gh_json),
               mock.patch.object(pc, "sh", side_effect=sh),
+              mock.patch.object(pc, "gh_client", return_value=SimpleNamespace(prs=lambda **_kwargs: [])),
               mock.patch.object(pc.kit, "check_results", return_value={c: "SUCCESS" for c in pc.kit.CHECKS}),
               mock.patch.object(pc.merge_flow, "verify", return_value=[]),
               mock.patch.object(pc, "pr_state", return_value="MERGED"),

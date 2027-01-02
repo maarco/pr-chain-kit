@@ -38,6 +38,8 @@ for codex_template in (
         assert "Codex" in str(exc) and "spend limit" in str(exc)
 assert compare_runs._result('{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":4}}') == {
     "cost": None, "tokens": 12}
+assert compare_runs._result('{"type":"result","usage":{"input_tokens":"bad","output_tokens":4}}') == {
+    "cost": None, "tokens": None}
 for non_object_json in ("[1]", '"result"', "42", "null"):
     assert compare_runs._result(non_object_json) == {"cost": None, "tokens": None}
 for output, expected in (
@@ -93,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     fake = fake_bin / "claude"
     fake.write_text("#!/bin/sh\n[ \"$1\" = --max-budget-usd ] && [ \"$2\" = 1.0 ] || exit 1\ncase \"$*\" in\n"
                     "  *'--effort low'*) printf '%s\\n' '{\"type\":\"result\",\"total_tokens\":0}' ;;\n"
-                    "  *) printf '%s\\n' '{\"type\":\"result\"}' ;;\nesac\n")
+                    "  *) printf '%s\\n' '{\"type\":\"result\",\"usage\":\"bad\",\"total_cost_usd\":true}' ;;\nesac\n")
     fake.chmod(0o755)
     brief = root / "issue.md"
     brief.write_text("Implement the sample issue.\n")
@@ -106,11 +108,34 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     os.environ["PR_CHAIN_COMMANDS_FILE"] = str(command_file)
     os.environ["PATH"] = str(fake_bin) + os.pathsep + os.environ["PATH"]
     output = io.StringIO()
+    path_commands = {
+        "../../escape-low": commands["claude-haiku-low"],
+        "..\\escape-low": commands["claude-haiku-low"],
+        "D:escape-low": commands["claude-haiku-low"],
+        "safe-low": commands["claude-haiku-low"],
+    }
+    path_command_file = root / "path-commands.json"
+    path_command_file.write_text(json.dumps(path_commands))
+    for ordinal, command_name in enumerate(("../../escape-low", "..\\escape-low", "D:escape-low")):
+        path_work = root / f"path-work-{ordinal}"
+        path_wtroot = root / f"path-worktrees-{ordinal}"
+        try:
+            compare_runs.run(repo=repo, worktree_root=path_wtroot, work=path_work, issue=74, brief=brief,
+                             commands=[command_name, "safe-low"], spend_limit=1.0,
+                             command_file=path_command_file)
+        except ValueError as exc:
+            assert "path" in str(exc)
+        else:
+            assert not (path_work / "escape-low" / "brief.md").exists(), command_name
+            raise AssertionError(f"comparison accepted an unsafe path command name: {command_name}")
+        assert not path_work.exists(), path_work
+        assert not path_wtroot.exists(), path_wtroot
     with contextlib.redirect_stdout(output):
         assert compare_runs.run(repo=repo, worktree_root=wtroot, work=work, issue=74, brief=brief,
                                 commands=list(commands), spend_limit=1.0) == 0
     rows = [line.split("|") for line in output.getvalue().splitlines() if "|" in line]
     assert [row[4].strip() for row in rows[1:]] == ["0", "unknown"]
+    assert [row[3].strip() for row in rows[1:]] == ["unknown", "unknown"]
     branches = git(repo, "branch", "--list", "compare/issue-74-*").splitlines()
     assert len(branches) == 2, branches
     worktrees = git(repo, "worktree", "list", "--porcelain")
@@ -124,6 +149,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     result_file = next((work / "comparisons").glob("issue-74-*/results.json"))
     saved = json.loads(result_file.read_text())
     assert [run["tokens"] for run in saved["runs"]] == [0, None]
+    assert [run["cost"] for run in saved["runs"]] == [None, None]
     assert [(run["model"], run["effort"], run["spend_limit_usd"]) for run in saved["runs"]] == [
         ("haiku", "low", 1.0), ("haiku", "medium", 1.0)]
 print("PASS")

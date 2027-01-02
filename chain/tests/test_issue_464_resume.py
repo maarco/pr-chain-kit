@@ -169,7 +169,7 @@ class ResumeLane(unittest.TestCase):
         review = [("new_pr", False)]
         table = [  # (land mode, local file, shared claim, PR row, live routes, dry routes)
             ("pr", ready, None, pr(), review, review),
-            ("pr", ready, waiting, pr(), [("unknown", False)], []),
+            ("pr", ready, waiting, pr(), [("no_signal", False)], []),
             ("pr", ready, ready, pr(), land, land),
             ("pr", ready, old, pr(), review, review),
             ("pr", ready, ready, pr(isDraft=True), [], []),
@@ -177,7 +177,7 @@ class ResumeLane(unittest.TestCase):
             ("pr", None, ready, pr(), land, land),
             ("pr", None, old, pr(), review, review),
             ("batch", ready, None, pr(), [], []),
-            ("batch", ready, waiting, pr(), [("unknown", False)], []),
+            ("batch", ready, waiting, pr(), [("no_signal", False)], []),
         ]
         path = self.work / "prs" / "412" / "STATE.json"
         for land_mode, local, claim, row, live, dry_routes in table:
