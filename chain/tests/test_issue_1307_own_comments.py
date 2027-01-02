@@ -119,6 +119,19 @@ class OwnComments(unittest.TestCase):
         self.assertTrue(pc.chain_wrote(body))
         self.assertFalse(pc.chain_wrote(body + "\nHuman note: please pause; I added new evidence."))
 
+    def test_chain_needs_person_comment_with_final_newline_is_recognized(self):
+        body = ("<!-- pr-chain:needs-person -->\n"
+                "**`pr-chain` applied `pr-chain/needs-person`**\n\n"
+                "- **Added by:** `pr-chain` (`BLOCKED`)\n"
+                "- **Label change:** `none` -> `pr-chain/needs-person`\n"
+                "- **Head:** `0123456789ab`\n"
+                "- **Why:** issue needs a person\n"
+                "- **Next step:** Review the stop reason above and take action, then remove `pr-chain/needs-person` to let the chain retry with fresh counters.\n\n"
+                "<!-- pr-chain:comment-end -->\n")
+
+        self.assertTrue(pc.chain_wrote(body))
+        self.assertFalse(pc.chain_wrote(body + "Human note: please pause."))
+
 
 if __name__ == "__main__":
     unittest.main()
