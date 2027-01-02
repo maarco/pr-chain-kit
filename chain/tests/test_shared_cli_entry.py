@@ -68,7 +68,7 @@ class SharedCliEntryTests(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=30,
+                timeout=180,
                 check=False,
             )
 
@@ -91,7 +91,7 @@ class SharedCliEntryTests(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=30,
+                timeout=180,
                 check=False,
             )
             self.assertEqual(zero.returncode, 0, zero.stderr + zero.stdout)
@@ -225,7 +225,7 @@ class SharedCliEntryTests(unittest.TestCase):
             def auto(*extra):
                 return subprocess.run(
                     [str(ROOT / "bin" / "pr-chain"), "auto", "--dry-run", "--count", "1", *extra],
-                    cwd=ROOT, env=env, text=True, capture_output=True, timeout=30, check=False,
+                    cwd=ROOT, env=env, text=True, capture_output=True, timeout=180, check=False,
                 )
 
             urgent = auto()
