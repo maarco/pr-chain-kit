@@ -16,6 +16,7 @@ import_guard = ""              # a module name; if set, tests in a worktree must
 src_globs = ["src"]            # PYTHONPATH roots, globbed inside a worktree (e.g. ["packages/*/src", "src"])
 rules_doc = "CONTRIBUTING.md"  # the repo rules file every agent skims (repo-relative)
 run_prefix = []                # prefix for the merge-time lint/test commands, {wt} = the worktree (e.g. ["uv", "run", "--project", "{wt}", "--"]); empty = python
+commit_checks = ["python3 -B chain/check_test_discovery.py"] # pr-chain-kit quick guard; replace for another repository
 
 [accounts]
 authors = ["you", "your-bot"]  # the chain only ever works on PRs these accounts opened
