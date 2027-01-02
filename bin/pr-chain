@@ -835,7 +835,15 @@ def gh_json(*args):
 
 def conversation_resolution_required(branch):
     """Whether any active GitHub branch rule requires resolved review conversations for this base."""
-    rules = gh_json("api", f"repos/{REPO}/rules/branches/{quote(str(branch), safe='')}")
+    rules_endpoint = f"repos/{REPO}/rules/branches/{quote(str(branch), safe='')}"
+    try:
+        rules = gh_json("api", rules_endpoint)
+    except RuntimeError as error:
+        message = str(error).casefold()
+        if ("http 403" not in message
+                or not ("upgrade to github pro" in message or "make this repository public" in message)):
+            raise
+        rules = []
     if not isinstance(rules, list):
         raise RuntimeError("GitHub did not return active branch rules")
     rules_required = any(rule.get("type") == "pull_request"
