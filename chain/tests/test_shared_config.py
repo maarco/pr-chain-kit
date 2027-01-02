@@ -342,6 +342,21 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(shared_config.read_object(self.dir / "settings.json"), expected)
         self.assertEqual(self.manifest.read_bytes(), manifest)
 
+    def test_update_toggle_rejects_non_object_without_rewriting_settings(self):
+        sys.path.insert(0, str(ROOT))
+        self.addCleanup(sys.path.remove, str(ROOT))
+        from pr_chain_kit import updates
+
+        target = self.dir / "settings.json"
+        with patch("pr_chain_kit.cli.shared_config_module", return_value=shared_config):
+            for value, enabled in ((None, True), (False, False), ([], True), ("off", False)):
+                with self.subTest(value=value):
+                    self.write("settings", {"updates": value})
+                    before = target.read_bytes()
+                    with self.assertRaisesRegex(SystemExit, r"settings\.json.*updates must be an object"):
+                        updates.set_enabled(enabled)
+                    self.assertEqual(target.read_bytes(), before)
+
     def test_checkpoint_limits_and_paths_rejected_before_a_worker_starts(self):
         flow = shared_config.read_object(self.dir / "workflow.json")
         checkpoint = flow["parallel_services"]["checkpoint"]

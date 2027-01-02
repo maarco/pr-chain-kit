@@ -144,7 +144,10 @@ def set_enabled(enabled: bool) -> None:
         with Path(str(target) + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             settings = loader.read_object(target)
-            settings.setdefault("updates", {})["enabled"] = enabled
+            updates = settings.setdefault("updates", {})
+            if not isinstance(updates, dict):
+                raise SystemExit(f"pr-chain: {target}: updates must be an object")
+            updates["enabled"] = enabled
             loader.write_json_atomic(target, settings, indent=2, newline=True)
         return
     raise SystemExit("pr-chain: updates are switched in a configuration folder. Run `pr-chain init`, or set PR_CHAIN_CONFIG to a config.json.")
