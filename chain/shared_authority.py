@@ -985,7 +985,7 @@ class SharedAuthority:
         if not isinstance(default_branch, str) or not default_branch.strip():
             raise ValueError("default branch must be a non-empty Git branch name")
         if subprocess.run(
-            ["git", "check-ref-format", "--branch", default_branch],
+            ["git", "check-ref-format", f"refs/heads/{default_branch}"],
             capture_output=True,
             check=False,
         ).returncode:

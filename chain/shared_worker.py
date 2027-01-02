@@ -808,6 +808,9 @@ def _validate_worker_commit_history(
                 try:
                     checkpoint._check_content(relative, mode, data, max_file_bytes, before)
                 except Exception as exc:
+                    if (isinstance(exc, checkpoint.CheckpointPolicyError)
+                            and str(exc).startswith("secret-like content blocks checkpoint capture:")):
+                        raise WorkerIsolationError(f"worker committed secret-like content at {relative}") from exc
                     raise WorkerIsolationError(f"worker committed unsafe content at {relative}") from exc
             touched.add(relative)
     return touched
