@@ -78,6 +78,37 @@ def test_classic_branch_protection_gates_landing():
     print("classic conversation resolution gates landing")
 
 
+def test_plan_unavailable_branch_rules_falls_back_to_classic_protection():
+    calls = []
+
+    def api(*args):
+        calls.append(args)
+        path = args[1]
+        if "/rules/branches/" in path:
+            raise RuntimeError(
+                "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+            )
+        if path.endswith("/protection"):
+            return {"required_conversation_resolution": {"enabled": True}}
+        raise AssertionError(args)
+
+    with patch.object(pc, "gh_json", api):
+        assert pc.conversation_resolution_required("main") is True
+    assert len(calls) == 2 and calls[1][1].endswith("/protection"), calls
+
+    def unauthorized(*_args):
+        raise RuntimeError("HTTP 403: Resource not accessible by integration")
+
+    with patch.object(pc, "gh_json", unauthorized):
+        try:
+            pc.conversation_resolution_required("main")
+        except RuntimeError as error:
+            assert "Resource not accessible by integration" in str(error)
+        else:
+            raise AssertionError("an unrelated rules API 403 must remain visible")
+    print("plan-unavailable rules API falls back to classic protection")
+
+
 def test_all_bot_comments_are_paginated_before_resolution():
     import chain_steps
 
