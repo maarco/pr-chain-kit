@@ -4920,8 +4920,24 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         else:
             res = run_agent("fix", model, brief, wt, d, pr, worker_merge_head=worker_merge_head)
     rep = d / "fix-report.md"
-    status = (rep.read_text().strip().splitlines()[-1] if rep.exists() and rep.read_text().strip() else "NO-REPORT")
+    report = rep.read_text() if rep.exists() else ""
+    status = report.strip().splitlines()[-1] if report.strip() else "NO-REPORT"
     new = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
+    all_disputed = False
+    dispute_evidence = report[-3000:]
+    if status == "DISPUTE" or (status == "FIXED" and new == head):
+        verdict = verdict_path.read_text()
+        finding_section = re.search(r"(?ms)^Findings:\s*\n(.*?)(?=^Follow-up:|\Z)", verdict)
+        findings = ([line.rstrip() for line in re.findall(r"(?m)^- P[0-3] .+$", finding_section.group(1))]
+                    if finding_section else [])
+        triages = re.findall(r"(?m)^Triage: (?:FIXED|DISPUTED|BLOCKED)\r?$", report)
+        disputed_entries = re.findall(
+            r"(?m)^(Finding: (- P[0-3] .+)\r?\nTriage: DISPUTED\r?\nEvidence: .+)$", report)
+        disputed = [finding for _entry, finding in disputed_entries]
+        all_disputed = bool(findings and len(triages) == len(findings)
+                            and len(disputed_entries) == len(findings) and set(disputed) == set(findings))
+        if all_disputed:
+            dispute_evidence = "\n".join(entry for entry, _finding in disputed_entries)
     dirty = sh("git", "-C", str(wt), "status", "--porcelain").stdout.strip()
     ledger(pr=pr, stage="fix", round=rnd, status=status, new_head=new, dirty=bool(dirty), model=model, **res)
     sent_text = post_pr_text(pr, d)
@@ -4939,12 +4955,14 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
                     new != started or branch_head(pr_info(pr)) != head):
                 return None, "fixer disputed human feedback but the head changed"
-            return "DISPUTE", rep.read_text()[-3000:]
+            return "DISPUTE", dispute_evidence
         if dirty:
             return None, "fixer left uncommitted changes"
         if new == head:
             if status == "FIXED" and sent_text:
                 return head, "body-only fix posted"
+            if status == "FIXED" and all_disputed:
+                return "DISPUTE", dispute_evidence
             return None, "fixer made no commit"
         if worker_merge_head is not None and not contains_main(new, worker_merge_head):
             return None, blocked + "fixer did not merge the pinned base revision"

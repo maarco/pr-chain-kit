@@ -62,20 +62,22 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
    of every conflicted file.
 
 Do not edit: {{CHANGELOG_FORBIDDEN}}. {{CHANGELOG_NOTE_RULE}}
-Existing commit order cannot be changed or block you.
+Existing commit order cannot be changed or block you. If that is a finding, mark it disputed and cite this rule plus the
+affected commit IDs; if it is the only finding, end DISPUTE.
 
 ## Finish
-{{DIR}}/fix-report.md holds, per finding: its triage result, the commit that fixes it or the evidence for why not, then the
-checks you ran with their result lines, then anything you could not do. Its LAST line is exactly one of these, and your last
+{{DIR}}/fix-report.md holds one entry per verdict finding: `Finding: <the exact finding line>`, then
+`Triage: FIXED`, `Triage: DISPUTED`, or `Triage: BLOCKED`, then `Evidence: <fixing commit or reason>`. Include the checks
+you ran with their result lines, then anything you could not do. Its LAST line is exactly one of these, and your last
 output line repeats it:
 
 | Last line | Use it when | What happens next |
 |---|---|---|
 | `FIXED` | every confirmed P0, P1 and P2 is committed (or written to new-pr-body.md) and the tree is clean. Skipped P3 notes are fine. | the script pushes; a fresh reviewer reviews the new head |
-| `DISPUTE` | no confirmed finding remains because the required ones did not reproduce. Evidence is in the report. | the next reviewer weighs your evidence |
+| `DISPUTE` | no confirmed finding remains because the required ones did not reproduce, or every finding is a P3 note that review.md says cannot fail. State the rule and evidence for each finding. | the next reviewer weighs your evidence |
 | `BLOCKED <one-line reason>` | a confirmed P0, P1 or P2 cannot be fixed inside this PR | the script pushes what you did commit, so commit only complete, tested corrections; the next reviewer weighs the rest; twice the same findings in a row sends the PR to RESTING, where the automatic loop will retry it |
 | `BLOCKED POLICY <one-line reason>` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the PR is parked until a person acts |
 
-Mixed result (some fixed, some disputed): commit the fixes, explain the disputed ones in the report, end `FIXED`.
+Mixed result (some fixed, some disputed): commit the fixes, give every finding its entry in the report, end `FIXED`.
 Having no GitHub access is never a reason for BLOCKED or BLOCKED POLICY: every GitHub action has a file in the field guide.
 A safety-rule slip of your own (a command run without the scratch `HOME=` prefix and the project section's extra variables) is never a reason either: rerun it correctly and go on.
