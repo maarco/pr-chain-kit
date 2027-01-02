@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     fake = fake_bin / "claude"
     fake.write_text("#!/bin/sh\n[ \"$1\" = --max-budget-usd ] && [ \"$2\" = 1.0 ] || exit 1\ncase \"$*\" in\n"
                     "  *'--effort low'*) printf '%s\\n' '{\"type\":\"result\",\"total_tokens\":0}' ;;\n"
-                    "  *) printf '%s\\n' '{\"type\":\"result\",\"usage\":\"bad\"}' ;;\nesac\n")
+                    "  *) printf '%s\\n' '{\"type\":\"result\",\"usage\":\"bad\",\"total_cost_usd\":true}' ;;\nesac\n")
     fake.chmod(0o755)
     brief = root / "issue.md"
     brief.write_text("Implement the sample issue.\n")
@@ -135,6 +135,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
                                 commands=list(commands), spend_limit=1.0) == 0
     rows = [line.split("|") for line in output.getvalue().splitlines() if "|" in line]
     assert [row[4].strip() for row in rows[1:]] == ["0", "unknown"]
+    assert [row[3].strip() for row in rows[1:]] == ["unknown", "unknown"]
     branches = git(repo, "branch", "--list", "compare/issue-74-*").splitlines()
     assert len(branches) == 2, branches
     worktrees = git(repo, "worktree", "list", "--porcelain")
@@ -148,6 +149,7 @@ with tempfile.TemporaryDirectory(prefix="compare-runs-") as temp:
     result_file = next((work / "comparisons").glob("issue-74-*/results.json"))
     saved = json.loads(result_file.read_text())
     assert [run["tokens"] for run in saved["runs"]] == [0, None]
+    assert [run["cost"] for run in saved["runs"]] == [None, None]
     assert [(run["model"], run["effort"], run["spend_limit_usd"]) for run in saved["runs"]] == [
         ("haiku", "low", 1.0), ("haiku", "medium", 1.0)]
 print("PASS")

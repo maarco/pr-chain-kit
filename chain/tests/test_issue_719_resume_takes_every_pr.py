@@ -210,7 +210,7 @@ class LoopTurns(unittest.TestCase):
                 started.append((now[0] - 1000, command))
                 child = Child(takes)
                 child.command = command
-                peak[0] = max(peak[0], sum(c.command != "batch-step" and c.poll() is None for c in live))
+                peak[0] = max(peak[0], sum(c.command not in ("batch-step", "doctor") and c.poll() is None for c in live))
                 return child, 0
 
             def nap(seconds):
@@ -231,7 +231,7 @@ class LoopTurns(unittest.TestCase):
                 patch.object(loop, "built_nothing", lambda _: built_nothing),
             ):
                 loop.main()
-        self.assertLessEqual(peak[0], threads + 2)  # the two resume children, as before #719
+        self.assertLessEqual(peak[0], threads + 2)  # PR work; scheduled doctor maintenance uses no PR slot
         return started
 
     def count(self, started, command):

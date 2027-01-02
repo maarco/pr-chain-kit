@@ -47,6 +47,7 @@ import config  # noqa: E402
 import budgets  # noqa: E402
 import issue_branches  # noqa: E402  shared issue-branch state for the picker and board
 import github  # chain/github.py: the one place gh starts (#353)
+import doctor_report  # noqa: E402  shared report age and refresh status
 try:
     import dependencies  # noqa: E402
 except ImportError:
@@ -62,7 +63,7 @@ CHAIN = str(ROOT / "bin" / "pr-chain")
 LOGS = [WORK / "logs" / "loop.log"]
 STEPS = ["Update Branch", "Review", "Fix", "Audit", "UI Review", "Human Gate", "CI", "Merge"]
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-pick_cache = {"at": 0, "rows": [], "busy": False}
+pick_cache = {"at": 0, "rows": [], "busy": False, "valid": False, "failed": False}
 VENDOR = ROOT / "vendor" / "three"
 vendor_cache = {}
 
@@ -850,16 +851,22 @@ def refresh_pick():
 
     def work():
         try:
-            out = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"], capture_output=True, text=True, timeout=120).stdout
+            result = subprocess.run([sys.executable, "-B", CHAIN, "pick", "--all"],
+                                    capture_output=True, text=True, timeout=120)
+            if result.returncode:
+                raise RuntimeError("open PR list refresh failed")
             rows = []
-            for ln in out.splitlines():
+            for ln in result.stdout.splitlines():
                 m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
                 if m:
                     rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
                                      author=m.group(5), owner=m.group(6).strip()))
             pick_cache["rows"] = rows
+            pick_cache["valid"] = True
+            pick_cache["failed"] = False
         except (Exception, github.Limited):
-            pass
+            pick_cache["valid"] = False
+            pick_cache["failed"] = True
         pick_cache["at"] = time.time()
         pick_cache["busy"] = False
     threading.Thread(target=work, daemon=True).start()
@@ -1276,10 +1283,24 @@ def state(pick_pr=None):
     sp = spend()
     out["tok"] = dict(today=sp["today"], usd=None if sp["today_usd"] is None else round(sp["today_usd"], 2),
                        runs=sp["today_runs"], missing=sp["today_missing"])
-    try:  # pr-chain doctor's last findings (it runs every loop lap)
-        out["problems"] = json.loads((WORK / "doctor.json").read_text()).get("rows", [])
-    except (OSError, ValueError):
-        out["problems"] = []
+    pick_valid = pick_cache.get("valid", pick_cache["at"] > 0)
+    pick_busy = pick_cache.get("busy", False)
+    picks_current = (pick_valid and not pick_busy
+                     and time.time() - pick_cache["at"] < 180)
+    pick_partial = picks_current and len(pick_cache["rows"]) >= 100
+    pick_status = ("partial" if pick_partial else "current" if picks_current else "refreshing" if pick_busy
+                   else "failed" if pick_cache.get("failed") else "stale" if pick_valid else "unavailable")
+    open_prs = ({row["pr"] for row in pick_cache["rows"]
+                 if isinstance(row, dict) and isinstance(row.get("pr"), int)
+                 and not isinstance(row.get("pr"), bool)} if picks_current and not pick_partial else None)
+    diagnostic = doctor_report.board_snapshot(WORK, open_prs=open_prs, open_prs_status=pick_status)
+    out["problems"] = diagnostic["rows"]
+    out["problems_ts"] = diagnostic["ts"]
+    out["problems_age_seconds"] = diagnostic["age_seconds"]
+    out["problems_stale"] = diagnostic["stale"]
+    out["problems_refresh"] = diagnostic["refresh"]
+    out["problems_refresh_failed"] = diagnostic["refresh_failed"]
+    out["problems_open_prs_status"] = diagnostic["open_prs_status"]
     out["ended"] = [dict(pr=r.get("pr"), status=r.get("status"), why=(r.get("why") or "")[:140], ts=r.get("ts", "")[5:16].replace("T", " "),
                          tok=sp["by_end"].get(f"{r.get('pr')}@{r.get('ts', '')}", 0),
                          usd=sp["by_end_usd"].get(f"{r.get('pr')}@{r.get('ts', '')}", 0))
@@ -1297,7 +1318,7 @@ def state(pick_pr=None):
         if lane["pr"] in shared_prs:
             lane["step"] = step_of(shared_prs[lane["pr"]]["node"].replace("_", "-")) or lane["step"]
     out["lanes"] += out.get("build_lanes", [])
-    # doctor rows go stale while chains run (it runs inside resume): drop the ones the live state already answers
+    # A scheduled doctor snapshot can lag between refreshes; drop findings the live state already answers.
     out["problems"] = [r for r in out.get("problems", []) if not (r.get("pr") in out_live and r.get("kind") == "dead-chain")
                        and not (r.get("kind") == "loop-down" and out.get("loop_on"))]
     if cur is None:
@@ -1405,6 +1426,8 @@ td.k{font-family:var(--mono);font-size:11px;white-space:nowrap}td.d,.dim{color:v
 tr.next td{color:var(--fg)}tr.next td.k{color:var(--hi)}
 .ok{color:var(--hi)!important}.bad{color:var(--bad)!important}.warn{color:var(--warn)!important}
 .why{color:var(--muted);overflow-wrap:anywhere}
+.diagnostic-mobile{display:none}
+@media(max-width:520px){.diagnostic-mobile{display:inline-block;white-space:nowrap;margin-left:.3em}.diagnostic-desktop{display:none}}
 pre{margin:0;font:10.5px/1.6 var(--mono);color:var(--muted);white-space:pre-wrap;word-break:break-word}
 .more{color:var(--faint);font-size:11px;margin-top:3px}
 .rz{touch-action:none;user-select:none;-webkit-user-select:none;position:relative;flex:none}
@@ -1570,7 +1593,7 @@ function paintState(s){window.lastS=s;
  $('log-panel').hidden=!s.log.length;
  $('queue').innerHTML=q.length?'<table>'+q.map(x=>{const free=x.owner==='FREE',n=free&&!nx;if(n)nx=true;
   return `<tr class="${n?'next':''}"><td class="k"><a href="/prs#${x.pr}">#${x.pr}</a></td><td class="d">${x.ui?'UI':''}</td><td class="d">${x.size} lines</td><td class="d">${esc(x.state.toLowerCase())}</td><td class="${free?'':'f'}">${n?'next, updates its branch first':free?'free':esc(x.owner)}</td></tr>`}).join('')+'</table>':'<div class="dim">'+(s.github_paused_until?pausedText(s.github_paused_until):'Loading the PR list…')+'</div>';
- $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>`<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}</div></td><td class="f k">${esc(q.action)}</td></tr>`).join('')+'</table>':'<div class="why">No Problems Found</div>';
+ $('problems').innerHTML=(s.problems||[]).length?'<table>'+s.problems.map(q=>{const diagnostic=q.kind==='diagnostics-stale'||q.kind==='diagnostics-refresh-failed'||q.kind==='diagnostics-unverified',action=esc(q.action);return `<tr><td class="k">${q.pr?`<a href="/prs#${q.pr}">#${q.pr}</a>`:''}</td><td class="k ${q.kind==='needs-you'||q.kind==='loop-down'||q.kind==='diagnostics-unverified'?'warn':q.kind==='resting'?'dim':'bad'}">${esc(String(q.kind).replace(/-/g,' '))}</td><td><div class="why">${esc(q.what)}${diagnostic?`<span class="diagnostic-mobile">· ${action}</span>`:''}</div></td><td class="f k ${diagnostic?'diagnostic-desktop':''}">${action}</td></tr>`}).join('')+'</table>':'<div class="why">No Problems Found</div>';
  $('ended').innerHTML='<table>'+s.ended.map(e=>`<tr><td class="k"><a href="/prs#${e.pr}">#${e.pr}</a></td><td class="k ${e.status==='MERGED'?'ok':/HUMAN|POLICY/.test(e.status)?'warn':/RESTING|CLOSED/.test(e.status)?'dim':'bad'}">${esc(String(e.status).toLowerCase())}</td><td class="f k">${esc(e.ts)}</td><td class="f k" title="Tokens this chain run used, with its API-rate estimate">${e.tok?tk(e.tok)+us(e.usd):''}</td><td><div class="why">${esc(e.why)}</div></td></tr>`).join('')+'</table>';
  const lg=$('log'),bot=lg.scrollHeight-lg.scrollTop-lg.clientHeight<30;lg.textContent=s.log.map(l=>l.replace(/cwd=\S+/,'').slice(0,150)).join('\n');if(bot)lg.scrollTop=lg.scrollHeight}
 const root=document.documentElement,side=document.querySelector('.side'),grid=document.querySelector('.grid');

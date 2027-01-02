@@ -2,6 +2,7 @@
 import fixture_config  # noqa: F401,I001
 
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -27,7 +28,9 @@ class ApprovedOverLimit(unittest.TestCase):
         pc = SimpleNamespace(
             STOPFILE=SimpleNamespace(exists=lambda: False),
             state_path=lambda _number: state_path,
-            pr_info=lambda _number: {"headRefOid": HEAD},
+            pr_info=lambda _number: {"headRefOid": HEAD, "files": []},
+            UI_RE=re.compile(r"\.tsx$"),
+            classify_dependency_pr=lambda _info: SimpleNamespace(needs_human=False),
             branch_head=lambda info: info["headRefOid"],
             human_signal=Mock(return_value=(signal, "please change this")),
             prepare_shared_human_seed=prepare_seed,
@@ -36,6 +39,7 @@ class ApprovedOverLimit(unittest.TestCase):
             pc=pc,
             pr=81,
             info=None,
+            a=SimpleNamespace(vision_ok=False),
             counts={},
             external_entry="auto",
             external_context={},
