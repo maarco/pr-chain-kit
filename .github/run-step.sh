@@ -5,5 +5,21 @@
 set -m
 bash -e "$1" &
 child=$!
-trap 'kill -KILL -- "-$child" 2>/dev/null; echo "step cancelled: stopped every process it had started"; exit 130' INT TERM
+stop_step() {
+  descendants=$(ps -A -o pid=,ppid= | awk -v root="$child" '
+    { pids[NR] = $1; parents[NR] = $2; count = NR }
+    function visit(parent, i) {
+      for (i = 1; i <= count; i++) {
+        if (parents[i] == parent) {
+          visit(pids[i])
+          print pids[i]
+        }
+      }
+    }
+    END { visit(root) }
+  ')
+  for pid in $descendants; do kill -KILL "$pid" 2>/dev/null; done
+  kill -KILL -- "-$child" 2>/dev/null
+}
+trap 'stop_step; echo "step cancelled: stopped every process it had started"; exit 130' INT TERM
 wait "$child"
