@@ -178,6 +178,18 @@ class FollowupLabels(unittest.TestCase):
         self.assertEqual((self.rows[-1]["stage"], self.rows[-1]["ok"]), ("followup-issue", False))
         self.assertTrue([line for line in self.logs if "could not be filed" in line])
 
+    def test_a_blocked_shared_rate_gate_does_not_stop_the_followup(self):
+        self.labels["priority/p3"] = "ededed"
+
+        def blocked(_resource):
+            raise github.Limited("core", 9999999999)
+
+        with patch.object(github, "guard_for", return_value=SimpleNamespace(check=blocked)):
+            self.assertEqual(self.file(), "went on")
+        self.assertIsNone(self.pending())
+        self.assertEqual((self.rows[-1]["stage"], self.rows[-1]["ok"]), ("followup-issue", False))
+        self.assertTrue([line for line in self.logs if "could not be filed" in line])
+
     def test_an_issue_whose_answer_got_lost_stays_open_in_the_claim(self):
         self.labels["priority/p3"] = "ededed"
         for lost in ("HTTP 502: Bad Gateway", "HTTP 408: Request Timeout", "error connecting to api.github.com"):
