@@ -12,7 +12,8 @@
   to forbidden files ({{CHANGELOG_FORBIDDEN}}). {{CHANGELOG_NOTE_RULE}} Builders also
   need a fragment and test file. GitHub CI results go to the next agent; a red test is rerun once per head when {{BASE_BRANCH}}
   fails it too or a fixer shows it is flaky.
-  Run the local equivalents in the project section before you finish, and paste the result line of each into your report.
+  Before you finish, run the project section's checks with the test files of your change, never a complete suite. Paste each
+  result line into your report.
 
 ### You have no GitHub access, by design
 You run with a full shell, so you hold no token: a token here could merge, approve or delete. `gh` fails on purpose; never try it,

@@ -40,9 +40,8 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
    A probe that fails on the head and shows wrong behavior is a finding: quote its failing line. A suspicion your probe did
    not confirm is dropped, or listed as a P3 note marked `not reproduced`. You never write a P0, P1 or P2 from reading alone.
 5. Run the PR's tests and their neighbors with the commands in the field guide: every test file the PR adds or changes, the
-   nearest existing test file for each changed source file, `ruff check` on touched .py files. For frontend changes run
-   `npx tsc --noEmit` and `npx vitest run`; when the PR adds or changes a browser proof (`tests/*.mjs`), build and run the
-   scenario it adds.
+   nearest existing test file for each changed source file, `ruff check` on touched .py files. For frontend changes also run
+   `npx tsc --noEmit`; when the PR adds or changes a browser proof (`tests/*.mjs`), build and run the scenario it adds.
 6. Red-first for a bug fix: `git -C {{WT}} restore --source {{MAIN}} -- <changed non-test files>`, run the PR's new tests (they
    must fail, and fail for the reason the issue describes, not an import error), then `git -C {{WT}} restore --source {{HEAD}} -- .`
    and confirm `git -C {{WT}} status --short` is clean. Skip this for docs, CI or tooling PRs and say so.
