@@ -153,7 +153,7 @@ class DoctorFreshness(unittest.TestCase):
             self.assertIn(43, active)
             self.assertEqual(state["problems_open_prs_status"], "current")
 
-    def test_unknown_open_pr_states_preserve_recent_needs_you_rows(self):
+    def test_unknown_open_pr_states_hide_recent_needs_you_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             report = work / "doctor.json"
@@ -194,7 +194,7 @@ class DoctorFreshness(unittest.TestCase):
                         state = board.state()
 
                 active = {row.get("pr") for row in state["problems"] if row.get("kind") == "needs-you"}
-                self.assertEqual(active, {42})
+                self.assertEqual(active, set())
                 self.assertEqual(state["problems_open_prs_status"], status)
                 self.assertTrue(any(row.get("kind") == "diagnostics-unverified" for row in state["problems"]))
 

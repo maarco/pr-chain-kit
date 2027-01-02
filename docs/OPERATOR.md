@@ -120,7 +120,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    the pinned base in its private checkout. Existing fake test keys on that base do not block the merge, while new secret-like
    content from fixer changes remains blocked. The controller verifies that the fix includes that base before publishing the branch.
    Changelog-only conflicts can be resolved automatically when the PR adds entries under `[Unreleased]`; a release heading outside that section requires a hand resolve.
-4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues.
+4. PASS → GATE audit (cap `max_audits`, 2). Audit FAIL goes to a fixer and the loop continues. If the audit leaves `verdict.md` missing, a complete FAIL in the final assistant message in `out.jsonl` is recovered for the exact head; PASS, mismatched, partial, or copied earlier verdicts remain `NO-VERDICT`.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). A fixer dispute triggers one same-head vision review with its evidence in the current run; a second dispute at that head rests. PASS →
@@ -297,7 +297,7 @@ Pass a default branch beginning with dashes using the equals form, such as `pr-c
 
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
-pr-chain init --dry-run       # preview setup without writing files
+pr-chain init --dry-run       # preview setup without writing files (or let an agent do setup: /pr-chain:setup, see README "Guided setup")
 pr-chain init --detect        # print the detected repo, accounts and checks as JSON; writes nothing
 pr-chain init --yes --approver NAME --ui off  # never asks; fails naming what is missing (see init --help)
 pr-chain init DIR             # write the configuration folder somewhere else; select it with PR_CHAIN_CONFIG=DIR/config.json
@@ -328,7 +328,8 @@ pr-chain path                 # where the kit's own files live
 
 The loop refreshes the board's read-only diagnostic snapshot every five minutes. The Problems section shows its age,
 hides old waiting-for-person findings while the snapshot is stale, and reports when the last refresh failed. When the
-open-PR list is unavailable, recent waiting-for-person findings remain visible as unverified until a current list arrives.
+open-PR list is unavailable, incomplete, refreshing, stale, failed, or unknown, recent waiting-for-person findings are
+hidden and marked unverified until a current list arrives. The saved `doctor.json` report remains unchanged for audit.
 An unrepresentable saved refresh timestamp is ignored so it cannot prevent the snapshot from rendering.
 Running `pr-chain doctor` without `--read-only` keeps its existing state repair, label cleanup, notification, and
 worktree cleanup behavior.

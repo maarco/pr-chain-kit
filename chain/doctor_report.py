@@ -82,11 +82,15 @@ def board_snapshot(
 ) -> dict:
     """Reconcile waiting-for-person rows only against a current open-PR snapshot."""
     result = snapshot(work, now)
+    unverified_needs_you = open_prs is None and any(
+        row.get("kind") == "needs-you" for row in result["rows"]
+    )
     if open_prs is not None:
         result["rows"] = [row for row in result["rows"]
                           if row.get("kind") != "needs-you" or row.get("pr") in open_prs]
         result["open_prs_status"] = "current"
     else:
+        result["rows"] = [row for row in result["rows"] if row.get("kind") != "needs-you"]
         if open_prs_status not in {"failed", "partial", "refreshing", "stale", "unavailable"}:
             open_prs_status = "unknown"
         result["open_prs_status"] = open_prs_status
@@ -122,8 +126,7 @@ def board_snapshot(
         action = f"last refresh failed; {retry} (exit {code})" if code is not None else f"last refresh failed; {retry}"
         result["rows"].append({"kind": "diagnostics-refresh-failed",
                                 "what": f"Last diagnostic refresh failed; snapshot is {age} old", "action": action})
-    if (open_prs is None and not result["stale"]
-            and any(row.get("kind") == "needs-you" for row in result["rows"])):
+    if unverified_needs_you:
         what = {
             "failed": "Open PR list refresh failed; waiting-for-person findings are unverified",
             "partial": "Open PR list is incomplete; waiting-for-person findings are unverified",
