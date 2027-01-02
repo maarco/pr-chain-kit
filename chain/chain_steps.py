@@ -261,7 +261,8 @@ def stuck_report(ctx, args):
         pc.sh("gh", "pr", "comment", str(pr), "-R", pc.REPO, "--body", pc.scrub(
             f"{pc.MARK}stuck head={fh} -->\nThe chain stopped on this PR: it {ctx.repeats} with new findings in "
             "the same area" + (f", so the approach needs a decision (#{iss})" if iss else "") + ". A new push that is more than a "
-            f"merge of main starts the chain again. After {pc.LIM['stuck_lifts_max']} such restarts it waits for a person."))
+            f"merge of main starts the chain again. After {pc.LIM['stuck_lifts_max']} such restarts it waits for a person."
+            f"\n\n{pc.MARK}comment-end -->"))
     ctx.why = f"{ctx.repeats} with new findings in the same area; design issue filed; a new push restarts it"
     return "done"
 
