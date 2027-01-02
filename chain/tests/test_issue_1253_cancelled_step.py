@@ -254,6 +254,7 @@ class CancelledStep(unittest.TestCase):
             bindir = work / "bin"
             bindir.mkdir()
             snapshot = work / "snapshot"
+            fresh = work / "fresh"
             trigger = work / "trigger"
             childfile = work / "child"
             workerfile = work / "worker"
@@ -264,10 +265,16 @@ class CancelledStep(unittest.TestCase):
             fake_ps.write_text(
                 "#!/bin/sh\n"
                 'case "$*" in *eww*)\n'
-                f'{shlex.quote(real_tools["ps"])} "$@" > {shlex.quote(str(snapshot))}\n'
-                f'{shlex.quote(real_tools["touch"])} {shlex.quote(str(trigger))}\n'
-                f'{shlex.quote(real_tools["sleep"])} 0.4\n'
-                f'{shlex.quote(real_tools["cat"])} {shlex.quote(str(snapshot))};;\n'
+                f'if [ ! -e {shlex.quote(str(trigger))} ]; then\n'
+                f'  {shlex.quote(real_tools["ps"])} "$@" > {shlex.quote(str(snapshot))}\n'
+                f'  {shlex.quote(real_tools["touch"])} {shlex.quote(str(trigger))}\n'
+                f'  {shlex.quote(real_tools["sleep"])} 0.4\n'
+                f'  {shlex.quote(real_tools["cat"])} {shlex.quote(str(snapshot))}\n'
+                "else\n"
+                f'  {shlex.quote(real_tools["ps"])} "$@" > {shlex.quote(str(fresh))}\n'
+                f'  {shlex.quote(real_tools["sleep"])} 0.4\n'
+                f'  {shlex.quote(real_tools["cat"])} {shlex.quote(str(fresh))}\n'
+                "fi;;\n"
                 f'*) exec {shlex.quote(real_tools["ps"])} "$@";;\n'
                 "esac\n"
             )
