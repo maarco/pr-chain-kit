@@ -1094,6 +1094,8 @@ def test_generic_batch_landing_refusal_rechecks_threads_before_striking_members(
 
 
 if __name__ == "__main__":
+    test_plan_unavailable_branch_rules_falls_back_to_classic_protection()
+    test_active_branch_rules_are_paginated()
     test_classic_branch_protection_gates_landing()
     test_all_bot_comments_are_paginated_before_resolution()
     test_human_reply_on_later_thread_during_resolution_stays_open()
