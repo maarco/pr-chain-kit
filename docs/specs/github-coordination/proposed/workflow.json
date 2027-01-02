@@ -576,6 +576,7 @@
     "human_gate": {
       "do": "human_gate",
       "next": {
+        "feedback": "seed_check",
         "posted": "AWAIT-HUMAN",
         "no_shots": "RESTING"
       },

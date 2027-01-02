@@ -20,7 +20,7 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name
 loader.exec_module(pc)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import chain_steps
+import chain_steps  # noqa: E402
 
 PR = 948
 OLD_HEAD = "a" * 40
