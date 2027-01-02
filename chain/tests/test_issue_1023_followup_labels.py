@@ -148,6 +148,21 @@ class FollowupLabels(unittest.TestCase):
         self.assertEqual(self.attempt(pc.sh, *note), "went on")
         self.assertEqual(len(self.comments), 1)
 
+    def test_a_temporary_label_lookup_timeout_does_not_stop_filing(self):
+        self.labels["priority/p3"] = "ededed"
+        fake = self.github
+
+        def timeout(args, **kwargs):
+            args = list(map(str, args))
+            if args[:1] == ["api"] and "/labels/" in args[1]:
+                raise RuntimeError("gh api labels request timed out")
+            return fake(args, **kwargs)
+
+        with patch.object(github, "run", timeout):
+            self.assertEqual(self.file(), "went on")
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.pending())
+
     def test_an_issue_whose_answer_got_lost_stays_open_in_the_claim(self):
         self.labels["priority/p3"] = "ededed"
         for lost in ("HTTP 502: Bad Gateway", "HTTP 408: Request Timeout", "error connecting to api.github.com"):
