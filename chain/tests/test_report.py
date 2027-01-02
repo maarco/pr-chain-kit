@@ -222,6 +222,14 @@ try:
 finally:
     shutil.rmtree(w, ignore_errors=True)
 
+# The actual nesting limit depends on the decoder and the platform's stack.
+with tempfile.TemporaryDirectory(prefix="report-deep-ledger--prc") as tmp:
+    ledger = pathlib.Path(tmp) / "ledger.jsonl"
+    merged = {"pr": 1, "stage": "end", "status": "MERGED"}
+    ledger.write_text("[[0]]\n" + json.dumps(merged) + "\n", encoding="utf-8")
+    with patch.object(report.json, "loads", side_effect=[RecursionError, merged]):
+        check("ledger: count a decoder recursion error and keep the next row", report.load_ledger(ledger), ([merged], 1))
+
 # A fixed clock tests the --since cutoff without depending on the current date.
 with tempfile.TemporaryDirectory(prefix="report-since--prc") as tmp:
     work = pathlib.Path(tmp)

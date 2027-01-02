@@ -62,7 +62,7 @@ def load_ledger(path):
                 continue
             try:
                 r = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 bad += 1
                 continue
             if isinstance(r, dict):
