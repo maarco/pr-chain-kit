@@ -72,6 +72,8 @@ class OwnComments(unittest.TestCase):
             "text": lambda issue: issue.update(body="Other"),
             "label": lambda issue: issue["labels"].append({"name": "status/blocked"}),
             "comment": lambda issue: issue["comments"].append({"body": "Please wait."}),
+            "comment quoting chain marker": lambda issue: issue["comments"].append(
+                {"body": "A human quoted <!-- pr-chain: in a note."}),
             "edited comment": lambda issue: issue["comments"][0].update(body="Second."),
             "agent note": lambda issue: issue["comments"].append({"body": "<!-- agent-note -->\nNew facts."}),
         }
