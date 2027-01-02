@@ -248,6 +248,96 @@ class CancelledStep(unittest.TestCase):
                     proc.kill()
                 proc.wait()
 
+    def test_cancelled_tests_step_stops_child_spawned_by_orphan_during_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            bindir = work / "bin"
+            bindir.mkdir()
+            snapshot = work / "snapshot"
+            trigger = work / "trigger"
+            childfile = work / "child"
+            workerfile = work / "worker"
+            launcherfile = work / "launcher"
+            real_tools = {name: shutil.which(name) for name in ("ps", "touch", "sleep", "cat")}
+            self.assertTrue(all(real_tools.values()), "the process-scan stand-ins need standard shell tools")
+            fake_ps = bindir / "ps"
+            fake_ps.write_text(
+                "#!/bin/sh\n"
+                'case "$*" in *eww*)\n'
+                f'{shlex.quote(real_tools["ps"])} "$@" > {shlex.quote(str(snapshot))}\n'
+                f'{shlex.quote(real_tools["touch"])} {shlex.quote(str(trigger))}\n'
+                f'{shlex.quote(real_tools["sleep"])} 0.4\n'
+                f'{shlex.quote(real_tools["cat"])} {shlex.quote(str(snapshot))};;\n'
+                f'*) exec {shlex.quote(real_tools["ps"])} "$@";;\n'
+                "esac\n"
+            )
+            fake_ps.chmod(0o755)
+            worker_code = (
+                "import os, pathlib, subprocess, sys, time\n"
+                f"trigger = pathlib.Path({str(trigger)!r})\n"
+                f"childfile = pathlib.Path({str(childfile)!r})\n"
+                "while not trigger.exists():\n"
+                "    time.sleep(0.002)\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+                "start_new_session=True)\n"
+                "childfile.write_text(str(child.pid))\n"
+                "os._exit(0)\n"
+            )
+            launcher_code = (
+                "import os, pathlib, subprocess, sys\n"
+                f"worker = subprocess.Popen([sys.executable, '-c', {worker_code!r}], start_new_session=True)\n"
+                f"pathlib.Path({str(workerfile)!r}).write_text(str(worker.pid))\n"
+                f"pathlib.Path({str(launcherfile)!r}).write_text(str(os.getpid()))\n"
+            )
+            step = work / "step.sh"
+            step.write_text(f"{shlex.quote(sys.executable)} -c {shlex.quote(launcher_code)}\nsleep 60\n")
+            env = dict(os.environ, PATH=f"{bindir}:/usr/bin:/bin")
+            proc = subprocess.Popen(
+                ["/bin/bash", str(ROOT / ".github/run-step.sh"), str(step)],
+                cwd=ROOT,
+                env=env,
+                start_new_session=True,
+            )
+            child_pid = None
+            try:
+                self.assertTrue(until(lambda: launcherfile.exists()), "the stand-in launcher did not start")
+                self.assertTrue(until(lambda: workerfile.exists()), "the detached stand-in did not start")
+                self.assertTrue(
+                    until(lambda: not alive(int(launcherfile.read_text()))),
+                    "the launcher did not exit before cancellation",
+                )
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=15)
+                self.assertTrue(until(childfile.exists), "the orphan did not spawn its detached child during scan")
+                child_pid = int(childfile.read_text())
+                worker_pid = int(workerfile.read_text())
+                self.assertIn(str(worker_pid), snapshot.read_text(), "the environment snapshot missed the orphan")
+
+                def child_stopped():
+                    state = subprocess.run(
+                        [real_tools["ps"], "-o", "stat=", "-p", str(child_pid)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    ).stdout.strip()
+                    return not state or state.startswith("Z")
+
+                self.assertTrue(
+                    until(child_stopped, 10),
+                    "the detached child spawned by an orphaned test process outlived cancellation",
+                )
+            finally:
+                trigger.touch()
+                for pidfile in (childfile, workerfile, launcherfile):
+                    if pidfile.exists():
+                        try:
+                            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+
     def test_step_exit_code_is_kept(self):
         for code in (0, 3):
             with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
