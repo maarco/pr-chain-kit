@@ -63,10 +63,10 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
    `--routes` takes only addresses the app really has; reach every other screen with clicks in a copy of the screenshot script.
-   It checks each PNG and reloads blank images once. If blanks persist, read the output for asset or page errors; the
-   address may not exist. Stop without opening those PNGs or continuing; write `NO-VERDICT`. It writes dark and light
-   at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
-   every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
+   It checks each PNG and reloads blank ones once. If blanks persist, read the output for asset or page errors; the
+   address may not exist. Stop without opening those PNGs or continuing; write `NO-VERDICT`. It writes dark shots
+   at 1440x900, 820 wide and 390 wide, light ones if the page has a light theme, and overflow.json. Kind A: every
+   changed state is shot at every size and in its themes. Kind B: the affected screen empty, filled and with long text is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
    can reach is shot before you judge. Never write a P0, P1 or P2 about a shot you did not take (the one exception is the
    `cannot be produced` finding in step 5). Kind C: a terminal has one size and theme; shoot each changed command or panel state.
@@ -75,7 +75,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 4. Look at every shot with your image reader. Do not judge from code. Kind A: run this full checklist on what you saw: lines and borders as decoration, more than one accent, pills and
    chips, left accent bars, commas in headings, "Learn more" links, icons that are not lucide, components rebuilt instead of
    reused from `src/components/ui/`, hardcoded colors, casing and labels against sibling screens, dense layout broken, text
-   clipped or wrapped badly at 390 and 820, sideways overflow (overflow.json must be all false), contrast in both themes,
+   clipped or wrapped badly at 390 and 820, sideways overflow (overflow.json must be all false), contrast in each captured theme,
    anything that regressed on the sibling screen. Kind B: check only overflow, clipping, contrast and regressions on the
    affected screen; mark the design items `n/a, no markup or style in the diff`.
    Kind C: read every term-*.png for text cut off or wrapped mid-word, misaligned columns, stray debug or traceback

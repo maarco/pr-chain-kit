@@ -632,6 +632,9 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   from a clone it edits `chain/prompts/` directly.
 - While `/prs` and `/issues` load, the top line says when the data on the screen was read from GitHub, for example “Showing
   cached list from 5:03 PM while updating…”. Data from another day shows its date too.
+- When the board starts a background refresh for a cached list, the top line says “refresh in progress” and the page checks
+  every three seconds while responses continue to report the refresh as running. If GitHub refuses the read, it keeps the
+  cached list and its age, shows the warning, and waits for the list cache interval before trying again.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
   in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
   To enable supervised stop, save-and-stop, and custom-message controls on Linux, set

@@ -27,6 +27,7 @@ overflow = {}
 retried = []
 blank = []
 unchecked = []
+skipped_light = []
 blank_reasons = {}
 with sync_playwright() as p:
     br = p.chromium.launch()
@@ -81,8 +82,52 @@ with sync_playwright() as p:
                         pg.wait_for_timeout(1500)
                         pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
                         pg.wait_for_timeout(300)
-                    overflow[key] = pg.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+                    light_background = pg.evaluate("""() => {
+                        const canvas = document.createElement('canvas');
+                        canvas.width = canvas.height = 1;
+                        const context = canvas.getContext('2d');
+                        const root = getComputedStyle(document.documentElement).backgroundColor;
+                        const body = getComputedStyle(document.body).backgroundColor;
+                        context.fillStyle = '#fff';
+                        context.fillRect(0, 0, 1, 1);
+                        if (root !== 'rgba(0, 0, 0, 0)') {
+                            context.fillStyle = root;
+                            context.fillRect(0, 0, 1, 1);
+                        }
+                        if (body !== 'rgba(0, 0, 0, 0)') {
+                            context.fillStyle = body;
+                            context.fillRect(0, 0, 1, 1);
+                        }
+                        if (root === 'rgba(0, 0, 0, 0)' && body === 'rgba(0, 0, 0, 0)') {
+                            let layer = document.elementFromPoint(1, 1);
+                            while (layer) {
+                                const background = getComputedStyle(layer).backgroundColor;
+                                if (background !== 'rgba(0, 0, 0, 0)') {
+                                    context.fillStyle = background;
+                                    context.fillRect(0, 0, 1, 1);
+                                    break;
+                                }
+                                layer = layer.parentElement;
+                            }
+                        }
+                        const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+                        const linear = value => {
+                            const channel = value / 255;
+                            return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+                        };
+                        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue) > 0.5;
+                    }""")
                     image = out / f"{key}.png"
+                    if theme == "light" and not light_background:
+                        image.unlink(missing_ok=True)
+                        overflow.pop(key, None)
+                        skipped_light.append(key)
+                        break
+                    if theme == "dark" and light_background:
+                        image.unlink(missing_ok=True)
+                        overflow.pop(key, None)
+                        raise RuntimeError(f"{key}: expected a dark background before capture")
+                    overflow[key] = pg.evaluate("document.documentElement.scrollWidth > window.innerWidth")
                     pg.screenshot(path=str(image), animations="disabled")
                     count = screenshot_color_count(image)
                     if count is not None and count >= 5:  # None: a PNG this reader cannot decode is re-shot like a blank one
@@ -110,7 +155,7 @@ if retried:
     )
 print(json.dumps({"shots": len(overflow), "overflowing": [k for k, v in overflow.items() if v],
                   "retried": retried, "blank": blank, "unchecked": unchecked,
-                  "blank_reasons": blank_reasons}))
+                  "blank_reasons": blank_reasons, "skipped_light": skipped_light}))
 if blank or unchecked:
     reported_blank = [f"{key} ({blank_reasons[key]})" if key in blank_reasons else key for key in blank]
     raise SystemExit("; ".join(part for part in (

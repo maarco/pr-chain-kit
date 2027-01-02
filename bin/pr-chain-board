@@ -1732,6 +1732,7 @@ ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
 gh_cache = {}
 gh_errors = set()
+gh_failed_at = {}
 # gh paginates until the list ends; this limit exceeds GitHub repository item counts.
 ALL_ITEMS = str(2**31 - 1)
 LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
@@ -1778,11 +1779,11 @@ def gh_fetch(key, args):
     if callable(args):
         data = args()
     else:
-        list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
+        list_read = key.startswith(("list:", "ilist:")) or key in ("repocounts", "issue-pr-references")
         data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=300 if list_read else 60, check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
     gh_errors.discard(key)
-    gh_errors.discard(key)
+    gh_failed_at.pop(key, None)
     gh_save()
     return data
 
@@ -1806,11 +1807,12 @@ def gh_refresh(key, args):
         gh_fetch(key, args)
     except (Exception, github.Limited):  # a limit or a failure ends this refresh; the last good answer stays
         gh_errors.add(key)
+        gh_failed_at[key] = time.time()
     finally:
         gh_busy.discard(key)
 
 
-STALE_MAX = 600  # a saved GitHub answer older than this is never shown first: the request waits for GitHub (the old answer is the fallback on a gh failure)
+STALE_MAX = 600  # detail and other non-list answers older than this wait for GitHub
 
 
 def gh_json(key, ttl, args, fresh=False):
@@ -1818,8 +1820,11 @@ def gh_json(key, ttl, args, fresh=False):
     so only the first read of a key (or fresh=True) waits on GitHub. On a gh failure or a rate limit (github.Limited)
     the last good answer is reused."""
     hit = gh_cache.get(key)
-    if hit and not fresh and time.time() - hit[0] < STALE_MAX:
-        if time.time() - hit[0] >= ttl and key not in gh_busy:
+    now = time.time()
+    list_read = key.startswith(("list:", "ilist:")) or key in ("repocounts", "issue-pr-references")
+    if hit and not fresh and (list_read or now - hit[0] < STALE_MAX):
+        if now - hit[0] >= ttl and key not in gh_busy and now - gh_failed_at.get(key, 0) >= ttl:
+            gh_errors.discard(key)
             gh_busy.add(key)
             threading.Thread(target=gh_refresh, args=(key, args), daemon=True).start()
         return hit[1]
@@ -1827,9 +1832,27 @@ def gh_json(key, ttl, args, fresh=False):
         return gh_fetch(key, args)
     except (Exception, github.Limited):  # a limit or a failure: the last good answer stays, flagged as stale
         gh_errors.add(key)
+        gh_failed_at[key] = time.time()
         if hit:
             return hit[1]
         raise
+
+
+def gh_json_state(key, ttl, args, fresh=False):
+    before = gh_cache.get(key)
+    data = gh_json(key, ttl, args, fresh)
+    busy = key in gh_busy
+    current = gh_cache.get(key)
+    if current and current[1] is data:
+        cached_at = current[0]
+        refreshing = busy
+    elif before and before[1] is data:
+        cached_at = before[0]
+        refreshing = busy or bool(current and current[1] is not data)
+    else:
+        cached_at = time.time()
+        refreshing = busy
+    return data, cached_at, refreshing
 
 
 def pr_diff(n, fresh=False):
@@ -2017,7 +2040,8 @@ def control_status(n, run, request_id):
 
 def pr_list(which, fresh=False):
     which = which if which in ("open", "merged", "closed") else "open"
-    rows = gh_json("list:" + which, 60, lambda: pr_rows(which), fresh)
+    key = "list:" + which
+    rows, cache_at, refreshing = gh_json_state(key, 60, lambda: pr_rows(which), fresh)
     pick = {q["pr"]: q for q in pick_cache["rows"]}
     ptok = tok_maps()[0]
     pusd = usd_maps()[0]
@@ -2033,8 +2057,9 @@ def pr_list(which, fresh=False):
                         chain=st.get("status", ""), chain_why=st.get("why", ""), chain_head=st.get("head", ""), head=r.get("headRefOid", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
                         usd=pusd.get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]),
-                warning="GitHub refresh failed; showing cached pull requests" if "list:" + which in gh_errors else "")
+    failed = key in gh_errors
+    return dict(state=which, prs=out, age=int(time.time() - cache_at), refreshing=refreshing and not failed,
+                warning="GitHub refresh failed; showing cached pull requests" if failed else "")
 
 
 # --- merge-flow batch: <work>/batch.json (the open batch PR), the BATCH-READY statuses, and the batch-* ledger rows (they carry no pr) ---
@@ -2357,8 +2382,10 @@ def issue_chain(n):
         return None
 
 
-def issue_pr_references(fresh=False):
+def issue_pr_references(fresh=False, with_meta=False):
     """Open PRs explicitly referencing issues in their bodies, including non-closing Refs lines."""
+    ref_at = None
+    ref_refreshing = False
     try:
         cached_counts = gh_cache.get("repocounts")
         stale_counts = bool(cached_counts and time.time() - cached_counts[0] >= 60)
@@ -2366,12 +2393,16 @@ def issue_pr_references(fresh=False):
         cached_counts = gh_cache.get("repocounts")
         stale_counts = stale_counts or not cached_counts or time.time() - cached_counts[0] >= 60
         if isinstance(limit, int) and limit > 0 and not stale_counts:
-            prs = gh_json("issue-pr-references", 90, ["pr", "list", "--state", "open", "--limit", str(limit),
-                                                        "--json", "number,body"], fresh)
+            args = ["pr", "list", "--state", "open", "--limit", str(limit), "--json", "number,body"]
         else:
-            prs = gh_json("issue-pr-references", 90, ["api", "--paginate", "--slurp",
-                                                        f"repos/{CONF.slug}/pulls?state=open&per_page=100"], fresh)
+            args = ["api", "--paginate", "--slurp", f"repos/{CONF.slug}/pulls?state=open&per_page=100"]
+        if with_meta:
+            prs, ref_at, ref_refreshing = gh_json_state("issue-pr-references", 90, args, fresh)
+        else:
+            prs = gh_json("issue-pr-references", 90, args, fresh)
     except (Exception, github.Limited):
+        if with_meta:
+            return {}, ref_at, ref_refreshing
         return {}
     if prs and isinstance(prs[0], list):
         prs = [pr for page in prs if isinstance(page, list) for pr in page]
@@ -2385,53 +2416,132 @@ def issue_pr_references(fresh=False):
         for issue_list in issue_lists:
             for issue in re.findall(r"#(\d{1,18})\b", issue_list):
                 refs.setdefault(int(issue), set()).add(pr["number"])
-    return refs
+    return (refs, ref_at, ref_refreshing) if with_meta else refs
 
 
-def issue_branch_statuses(rows):
+ISSUE_BRANCH_STATUS_TTL = 60
+issue_branch_status_cache = {
+    "key": None, "at": 0.0, "statuses": {}, "failed": False, "busy": False, "checked_at": 0.0,
+}
+issue_branch_status_condition = threading.Condition()
+
+
+def read_issue_branch_statuses(issue_states):
+    remote = subprocess.run(
+        ["git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin"],
+        capture_output=True, text=True, timeout=30, check=True,
+    ).stdout
+    branches = issue_branches.remote_issue_branches(remote, issue_states)
+    if not branches:
+        return {}
+    pull_requests = issue_branches.repository_pull_requests(
+        gh_client().prs(state="all", max_pages=100, max_age=90)
+    )
+    prs_by_branch = {}
+    for pr in pull_requests:
+        name = pr.get("headRefName")
+        if name:
+            prs_by_branch.setdefault(name, []).append(pr)
+    commit_ages = {}
+    for branch in branches:
+        if prs_by_branch.get(branch["branch"]) or CONF.issue_branch_hold_days == 0:
+            continue
+        try:
+            commit = gh_json(
+                f"issue-branch-commit-{branch['sha']}", 86400,
+                ["api", f"repos/{CONF.slug}/commits/{branch['sha']}", "--jq",
+                 "{commit: {committer: {date: .commit.committer.date}}}"],
+            )
+            date = commit["commit"]["committer"]["date"]
+            committed = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+            commit_ages[branch["sha"]] = max(0, time.time() - committed)
+        except Exception:  # noqa: BLE001 -- show an unavailable age as a held branch in the board
+            commit_ages[branch["sha"]] = None
+    statuses = issue_branches.classify_issue_branches(
+        branches, pull_requests, commit_ages, CONF.issue_branch_hold_days, issue_states
+    )
+    return {number: status["summary"] for number, status in statuses.items()}
+
+
+def refresh_issue_branch_statuses(cache_key, issue_states):
+    try:
+        statuses = read_issue_branch_statuses(issue_states)
+        failed = False
+    except (Exception, github.Limited):  # noqa: BLE001 -- the issue list stays readable and carries a warning
+        statuses = {}
+        failed = True
+    checked_at = time.time()
+    with issue_branch_status_condition:
+        if issue_branch_status_cache["key"] != cache_key:
+            issue_branch_status_condition.notify_all()
+            return
+        issue_branch_status_cache.update(
+            at=checked_at if not failed else issue_branch_status_cache["at"],
+            statuses=issue_branch_status_cache["statuses"] if failed else statuses,
+            failed=failed, busy=False, checked_at=checked_at,
+        )
+        if failed:
+            gh_errors.add("issue-branch-status")
+        else:
+            gh_errors.discard("issue-branch-status")
+        issue_branch_status_condition.notify_all()
+
+
+def issue_branch_statuses(rows, fresh=False, background=False):
     """Expose the branch and PR state that makes an open issue unavailable to the picker."""
-    gh_errors.discard("issue-branch-status")
     issue_states = {row["number"]: row.get("state", "OPEN") for row in rows if row.get("state") == "OPEN"}
     if not issue_states or not CHECKOUT.is_dir():
+        gh_errors.discard("issue-branch-status")
         return {}
-    try:
-        remote = subprocess.run(
-            ["git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin"],
-            capture_output=True, text=True, timeout=30, check=True,
-        ).stdout
-        branches = issue_branches.remote_issue_branches(remote, issue_states)
-        if not branches:
-            return {}
-        pull_requests = issue_branches.repository_pull_requests(
-            gh_client().prs(state="all", max_pages=100, max_age=90)
+    cache_key = tuple(sorted(issue_states.items()))
+    now = time.time()
+    with issue_branch_status_condition:
+        cached = issue_branch_status_cache
+        matching = cached["key"] == cache_key
+        while matching and cached["busy"] and not background:
+            issue_branch_status_condition.wait()
+            cached = issue_branch_status_cache
+            matching = cached["key"] == cache_key
+        if matching and cached["busy"]:
+            return cached["statuses"]
+        now = time.time()
+        still_fresh = matching and (
+            cached["busy"]
+            or (cached["failed"] and now - cached["checked_at"] < ISSUE_BRANCH_STATUS_TTL)
+            or (not cached["failed"] and now - cached["at"] < ISSUE_BRANCH_STATUS_TTL)
         )
-        prs_by_branch = {}
-        for pr in pull_requests:
-            name = pr.get("headRefName")
-            if name:
-                prs_by_branch.setdefault(name, []).append(pr)
-        commit_ages = {}
-        for branch in branches:
-            if prs_by_branch.get(branch["branch"]) or CONF.issue_branch_hold_days == 0:
-                continue
-            try:
-                commit = gh_json(
-                    f"issue-branch-commit-{branch['sha']}", 86400,
-                    ["api", f"repos/{CONF.slug}/commits/{branch['sha']}", "--jq",
-                     "{commit: {committer: {date: .commit.committer.date}}}"],
-                )
-                date = commit["commit"]["committer"]["date"]
-                committed = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-                commit_ages[branch["sha"]] = max(0, time.time() - committed)
-            except Exception:  # noqa: BLE001 -- show an unavailable age as a held branch in the board
-                commit_ages[branch["sha"]] = None
-        statuses = issue_branches.classify_issue_branches(
-            branches, pull_requests, commit_ages, CONF.issue_branch_hold_days, issue_states
+        if not fresh and still_fresh:
+            if cached["failed"]:
+                gh_errors.add("issue-branch-status")
+            else:
+                gh_errors.discard("issue-branch-status")
+            return cached["statuses"]
+        old_statuses = cached["statuses"] if matching else {}
+        old_at = cached["at"] if matching else 0.0
+        issue_branch_status_cache.update(
+            key=cache_key, at=old_at, statuses=old_statuses, failed=False, busy=True, checked_at=now
         )
-        return {number: status["summary"] for number, status in statuses.items()}
-    except (Exception, github.Limited):  # noqa: BLE001 -- the issue list stays readable and carries a warning
-        gh_errors.add("issue-branch-status")
-        return {}
+        gh_errors.discard("issue-branch-status")
+    if not background:
+        refresh_issue_branch_statuses(cache_key, issue_states)
+        with issue_branch_status_condition:
+            return issue_branch_status_cache["statuses"]
+    threading.Thread(
+        target=refresh_issue_branch_statuses, args=(cache_key, issue_states), daemon=True
+    ).start()
+    return old_statuses
+
+
+def issue_branch_status_meta(rows):
+    issue_states = {row["number"]: row.get("state", "OPEN") for row in rows if row.get("state") == "OPEN"}
+    if not issue_states or not CHECKOUT.is_dir():
+        return None, False
+    cache_key = tuple(sorted(issue_states.items()))
+    with issue_branch_status_condition:
+        cached = issue_branch_status_cache
+        if cached["key"] != cache_key:
+            return None, False
+        return cached["at"] or None, cached["busy"] and not cached["failed"]
 
 
 def issue_branch_status_row(branch_status):
@@ -2471,27 +2581,45 @@ def issue_rows(which):
 def issue_list(which, fresh=False):
     """Read-only `gh issue list`, cached for 90 seconds."""
     which = which if which in ("open", "closed") else "open"
-    rows = gh_json("ilist:" + which, 90, lambda: issue_rows(which), fresh)
+    key = "ilist:" + which
+    rows, list_at, list_refreshing = gh_json_state(key, 90, lambda: issue_rows(which), fresh)
     itok = tok_maps()[1]
     iusd = usd_maps()[1]
-    refs = issue_pr_references(fresh)
-    branch_statuses = issue_branch_statuses(rows) if which == "open" else {}
+    refs, refs_at, refs_refreshing = issue_pr_references(fresh, with_meta=True)
+    if which == "open":
+        branch_statuses = issue_branch_statuses(rows, fresh, background=True)
+        branch_at, branch_refreshing = issue_branch_status_meta(rows)
+    else:
+        branch_statuses, branch_at, branch_refreshing = {}, None, False
     out = [dict(issue_row(r, refs.get(r["number"], ()), branch_statuses.get(r["number"], "")),
                  tok=itok.get(r["number"], 0), usd=iusd.get(r["number"], 0)) for r in rows]
     if CONF.compute_enabled:
         for row in out:
             row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]),
-                warning=("GitHub refresh failed; issue data may be incomplete"
-                         if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else
-                         "GitHub refresh failed; branch status may be incomplete"
-                         if "issue-branch-status" in gh_errors else ""))
+    list_failed = key in gh_errors
+    refs_failed = "issue-pr-references" in gh_errors
+    branch_failed = which == "open" and "issue-branch-status" in gh_errors
+    source_times = [source_time for source_time in (list_at, refs_at) if source_time is not None]
+    if branch_at is not None and not branch_failed:
+        source_times.append(branch_at)
+    return dict(state=which, issues=out, age=int(time.time() - min(source_times)),
+                refreshing=(list_refreshing and not list_failed) or (refs_refreshing and not refs_failed)
+                or (branch_refreshing and not branch_failed),
+                warning="GitHub refresh failed; issue data may be incomplete"
+                if list_failed or refs_failed else
+                "GitHub refresh failed; branch status may be incomplete" if branch_failed else "")
 
 
 def issue_detail(n, fresh=False):
     d = gh_json(f"issue:{n}", 45, ["issue", "view", str(n), "--json", IVIEW_FIELDS], fresh)
-    branch_status = issue_branch_statuses([d]).get(n, "") if d.get("state") == "OPEN" else ""
+    if d.get("state") == "OPEN":
+        branch_statuses = issue_branch_statuses([d], fresh, background=True)
+        branch_at, branch_refreshing = issue_branch_status_meta([d])
+    else:
+        branch_statuses, branch_at, branch_refreshing = {}, None, False
+    branch_status = branch_statuses.get(n, "")
+    branch_failed = d.get("state") == "OPEN" and "issue-branch-status" in gh_errors
     out = issue_row(d, issue_pr_references(fresh).get(n, ()), branch_status)
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
@@ -2501,6 +2629,11 @@ def issue_detail(n, fresh=False):
     out.update(url=d["url"], milestone=(d.get("milestone") or {}).get("title", ""), body=HTMLC.sub("", d.get("body") or "").strip()[:14000],
                thread=[note((c.get("author") or {}).get("login", ""), c["createdAt"], "comment", c.get("body"), c.get("url", "")) for c in d.get("comments") or []],
                age=int(time.time() - gh_cache[f"issue:{n}"][0]))
+    out.update(
+        branch_status_age=int(time.time() - branch_at) if branch_at is not None else None,
+        branch_status_refreshing=branch_refreshing and not branch_failed,
+        branch_status_warning="GitHub refresh failed; branch status may be incomplete" if branch_failed else "",
+    )
     return out
 
 

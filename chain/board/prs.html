@@ -161,10 +161,12 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=prs.filter(p=
 
   :`<div class="empty">${prs.length?'No pull request matches the filter.':listHtml.loaded?'No '+which+' pull requests.':'Loading pull requests from GitHub…'}</div>`;
  document.querySelectorAll('#sw a').forEach(a=>a.classList.toggle('on',a.dataset.s===which))}
-let listStarted=0,listApplied=0;
+let listStarted=0,listApplied=0,listRefreshTimer=null,listRefreshPolled=false;
 async function loadList(fresh){const request=++listStarted;$('meta').textContent=listHtml.loaded?'Showing cached list'+BoardCache.from('prs:list:'+which)+' while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/prs?state='+which+(fresh?'&fresh=1':''))).json();
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
-  if(r.state!==which||request<listApplied)return;listApplied=request;prs=r.prs;listHtml.loaded=true;BoardCache.write('prs:list:'+which,r);BoardCache.prefetch('pr',prs.map(p=>p.n));markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.warning?' · '+r.warning:''}`;listHtml()}
+  if(r.state!==which||request<listApplied)return;listApplied=request;prs=r.prs;listHtml.loaded=true;BoardCache.write('prs:list:'+which,r);BoardCache.prefetch('pr',prs.map(p=>p.n));markSeen();$('meta').textContent=`${prs.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.refreshing?' · refresh in progress':''}${r.warning?' · '+r.warning:''}`;listHtml();
+  if(r.refreshing&&!r.warning&&!listRefreshPolled){listRefreshPolled=true;listRefreshTimer=setTimeout(()=>{listRefreshTimer=null;listRefreshPolled=false;if(!document.hidden)loadList()},3000)}
+  else if(!r.refreshing||r.warning){if(listRefreshTimer!==null)clearTimeout(listRefreshTimer);listRefreshTimer=null;listRefreshPolled=false}}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
 function attn(d){const ch=d.chain;if(!ch||d.state!=='OPEN'||!attention.test(ch.status||'')){if(!ch||d.state!=='OPEN'||!d.retry_capped)return'';}
  const n=d.n,why=String(ch.why||''),c=d.checks,h8=String(ch.head||'').slice(0,8),cp=x=>`<code>${esc(x)}</code> <a data-copy="${esc(x)}">Copy</a>`,gh=(t,u)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
@@ -312,7 +314,7 @@ async function controlAction(action){
 }
 function pick(n,push){if(n===sel&&det&&!det.error)return;sel=n;det=n?BoardCache.read('pr:'+n):null;Runs.select('pr',n);approvalMsg=null;controlMsg='';runMore=12;runMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{if(e.target.closest('[data-action]'))return;const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
-$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();const cached=BoardCache.read('prs:list:'+which);prs=cached?cached.prs:[];listHtml.loaded=!!cached;listHtml();loadList()}};
+$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){if(listRefreshTimer!==null)clearTimeout(listRefreshTimer);listRefreshTimer=null;listRefreshPolled=false;which=P.which=s;save();const cached=BoardCache.read('prs:list:'+which);prs=cached?cached.prs:[];listHtml.loaded=!!cached;listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
 $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'number',number:'size',size:'updated'}[P.sort];else if(t.dataset.f)P.flt[t.dataset.f]=!P.flt[t.dataset.f];else return;save();listHtml()};
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});
