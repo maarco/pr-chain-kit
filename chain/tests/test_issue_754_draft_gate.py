@@ -53,7 +53,8 @@ def land_with_required_draft_dod(
     fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False,
     pre_ready_failure_persists=False, ready_offset=-5,
     prior_ready_event=False, ready_event_delayed=False, pre_ready_dod_equal_ready_timestamp=False,
-    pass_dod_offset=None, second_ready_event=False, no_required_dod=False, no_dod_run=False,
+    pass_dod_offset=None, second_ready_event=False, second_ready_during_dod_read=False,
+    no_required_dod=False, no_dod_run=False,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
@@ -92,7 +93,11 @@ def land_with_required_draft_dod(
         "  *check-runs*) if [ \"$PROBE_NO_DOD_RUN\" = 1 ]; then printf '{\"check_runs\":[]}\\n'; exit 0; fi; "
         "calls=0; if [ -f \"$PROBE_DOD_CALLS\" ]; then calls=$(cat \"$PROBE_DOD_CALLS\"); fi; "
         "calls=$((calls + 1)); printf '%s' \"$calls\" > \"$PROBE_DOD_CALLS\"; "
-        "if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_FAILURE_PERSISTS\" = 1 ]; then "
+        "if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_SECOND_READY_DURING_DOD_READ\" = 1 ]; then "
+        "timeline_calls=0; if [ -f \"$PROBE_TIMELINE_CALLS\" ]; then timeline_calls=$(cat \"$PROBE_TIMELINE_CALLS\"); fi; "
+        "timeline_calls=$((timeline_calls + 1)); printf '%s' \"$timeline_calls\" > \"$PROBE_TIMELINE_CALLS\"; "
+        "printf '{\"check_runs\":[{\"id\":3,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"success\",\"output\":{\"summary\":\"pass before newer ready event\"}}]}\\n' \"$PROBE_POST_READY_DOD_AT\" \"$PROBE_POST_READY_DOD_AT\"; "
+        "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_FAILURE_PERSISTS\" = 1 ]; then "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
         "elif [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_THEN_PASS\" = 1 ] && [ \"$calls\" -eq 2 ]; then "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
@@ -109,7 +114,8 @@ def land_with_required_draft_dod(
         "if [ -f \"$PROBE_TIMELINE_CALLS\" ]; then calls=$(cat \"$PROBE_TIMELINE_CALLS\"); fi; "
         "calls=$((calls + 1)); printf '%s' \"$calls\" > \"$PROBE_TIMELINE_CALLS\"; "
         "if [ -f \"$PROBE_READY\" ]; then "
-        "if [ \"$PROBE_SECOND_READY_EVENT\" = 1 ] && [ \"$calls\" -ge 3 ]; then printf '3 %s\\n' \"$PROBE_SECOND_READY_EVENT_AT\"; "
+        "if [ \"$PROBE_SECOND_READY_DURING_DOD_READ\" = 1 ] && [ \"$calls\" -ge 4 ]; then printf '3 %s\\n' \"$PROBE_SECOND_READY_EVENT_AT\"; "
+        "elif [ \"$PROBE_SECOND_READY_EVENT\" = 1 ] && [ \"$calls\" -ge 3 ]; then printf '3 %s\\n' \"$PROBE_SECOND_READY_EVENT_AT\"; "
         "elif [ \"$PROBE_READY_EVENT_DELAYED\" = 1 ] && [ \"$calls\" -eq 2 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; "
         "else printf '2 %s\\n' \"$PROBE_READY_EVENT_AT\"; fi; "
         "elif [ \"$PROBE_PRIOR_READY_EVENT\" = 1 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; fi ;;\n"
@@ -136,6 +142,7 @@ def land_with_required_draft_dod(
         "PROBE_PRIOR_READY_EVENT": "1" if prior_ready_event else "0",
         "PROBE_READY_EVENT_DELAYED": "1" if ready_event_delayed else "0",
         "PROBE_SECOND_READY_EVENT": "1" if second_ready_event else "0",
+        "PROBE_SECOND_READY_DURING_DOD_READ": "1" if second_ready_during_dod_read else "0",
         "PROBE_TIMELINE_CALLS": str(tmp_path / "timeline-calls"),
         "PROBE_DOD_CALLS": str(tmp_path / "dod-calls"),
         "PROBE_DOD_COMPLETED_AT": fresh_dod_at,
@@ -258,6 +265,22 @@ def test_approve_only_waits_for_pass_after_a_failure_started_before_ready(tmp_pa
     )
     assert ready.exists()
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_approve_only_rechecks_ready_event_after_reading_the_check(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS"}],
+             "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(
+        tmp_path, after, approve_only=True, second_ready_during_dod_read=True,
+        ready_offset=0, pass_dod_offset=5,
+    )
+    output = result.stdout + result.stderr
+    assert ready.exists()
+    assert result.returncode != 0, output
+    assert "dod/ready-for-review still red and not re-run since ready" in output
 
 
 def test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timestamp(tmp_path):
@@ -432,6 +455,8 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_landing_paths_stop_on_failure_after_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_waits_for_pass_after_a_failure_started_before_ready(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_approve_only_rechecks_ready_event_after_reading_the_check(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timestamp(Path(d))
     with tempfile.TemporaryDirectory() as d:
