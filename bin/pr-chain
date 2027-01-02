@@ -314,13 +314,13 @@ SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
 SHARED_ACTIVE_LOCK = threading.RLock()
 SHARED_ACTIVE_WORKER = (None, None)
-MARK = "<!-- pr-chain:"                     # every comment the chain posts starts with this, so it is never read as human feedback
+MARK = "<!-- pr-chain:"                     # chain comments use this prefix; chain_wrote checks their known formats
 EVENT_MARK = "<!-- pr-chain-event:"          # shared_visibility ends each status comment of the shared workflow with this
 
 
 def chain_wrote(body):
     """True for text the chain or one of its agents posted: never a person's feedback (#484)."""
-    if body.startswith(MARK) or "<!-- agent-note -->" in body:
+    if "<!-- agent-note -->" in body:
         return True
     event_status = (
         r"(?:confirmed checkpoint for (?:issue|pr) #\d+|"
@@ -332,7 +332,26 @@ def chain_wrote(body):
         + re.escape(EVENT_MARK)
         + r"[0-9a-f]{64} -->"
     )
-    return re.fullmatch(event_status, body, re.DOTALL) is not None
+    if re.fullmatch(event_status, body, re.DOTALL):
+        return True
+    return any(re.match(pattern, body) for pattern in (
+        r"\A<!-- pr-chain:verdict -->\n"
+        r"Independent review, pinned head [0-9a-f]{12}, base [0-9a-f]{12}: (?:PASS|FAIL)\n\n",
+        r"\A<!-- pr-chain:ui-verdict -->\n"
+        r"UI review, pinned head [0-9a-f]{12}: (?:PASS|FAIL)\n\n",
+        r"\A<!-- pr-chain:human-gate head=[0-9a-f]{40}(?: kind=dependency)? -->\n"
+        r"(?:The UI review passed at [0-9a-f]{12}\."
+        r"|Dependency review and audit passed at [0-9a-f]{12} \()",
+        r"\A<!-- pr-chain:needs-person -->\n"
+        r"\*\*`pr-chain` applied `[^`\n]+`\*\*\n\n"
+        r"- \*\*Added by:\*\* `pr-chain` \(`[^`\n]+`\)\n"
+        r"- \*\*Label change:\*\* [^\n]+\n",
+        r"\A<!-- pr-chain:issue-handoff -->\n"
+        r"\*\*`pr-chain` stopped on this issue \(`(?:BUILD-FAILED|BLOCKED)`\)\*\*\n\n"
+        r"- \*\*Actor:\*\* `pr-chain` issue builder \(`(?:BUILD-FAILED|BLOCKED)`\)\n",
+        r"\A<!-- pr-chain:stuck head=[0-9a-f]{40} -->\n"
+        r"The chain stopped on this PR: it .+ with new findings in the same area",
+    ))
 
 
 HUMAN_LABEL = CFG.human_label
