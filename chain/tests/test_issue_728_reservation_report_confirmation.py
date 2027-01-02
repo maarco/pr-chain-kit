@@ -27,6 +27,7 @@ def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
                 pending_effect=None,
                 linked_resources=(),
                 handoff_operation_id=None,
+                heartbeat_at_utc_ms=0,
             ),
             oid="oid",
             ref=current.ref,
@@ -57,6 +58,9 @@ def test_failed_registry_write_does_not_count_new_reservation(tmp_path):
         store=Store(),
         verify=lambda *_args: True,
         read=lambda item: snapshots[item],
+        heartbeat_interval_seconds=900,
+        missed_heartbeat_count=3,
+        _utc_ms_clock=lambda: 0,
     )
     pc = NS(
         WORK=tmp_path,
