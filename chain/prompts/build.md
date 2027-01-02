@@ -21,13 +21,20 @@ merge gate rejects.
 1. Write the acceptance list. In {{DIR}}/accept.md put one line per thing the issue asks for: the input or situation, and what
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
 2. Reproduce by running code. Use the shortest command or test on {{BASE_BRANCH}} at {{MAIN}}.
-   If not reproduced, build nothing. Report commands and output, then end with:
-   - `BLOCKED cannot reproduce`, only after every step, viewport and input was tried. Under `## Checks run`, write one line for
-     each numbered or bulleted step of the issue, and nothing else on it:
-     `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced` (or `Result: reproduced`).
-     `## Not done` says exactly `none`. The close check accepts only these lines.
-   - `BLOCKED cannot run here: <what is missing>`, if a forbidden service, a missing system or device or an unmerged change
-     prevents a step. List the untried steps under `## Not done`; the issue stays open. Reading code is no attempt.
+   If all steps, viewports and inputs were tried without reproducing the issue, build nothing; use only this receipt:
+   ```
+   ## Checks run
+   `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced`
+   ...one line for each issue step, in order...
+
+   ## Not done
+   none
+
+   BLOCKED cannot reproduce
+   ```
+   No other report text or sections are allowed. A `Result: reproduced` means the issue was found; build a fix. If a forbidden
+   service, missing system/device, or unmerged change prevents a step, use `BLOCKED cannot run here: <what is missing>`;
+   list untried steps under `## Not done` and leave it open. Reading code is no attempt.
 3. Find the producer. Trace the wrong value to its source. `grep -rn` every caller of the changed function and each sibling
    with the same pattern. Fix all provable siblings; list the others under `Not done`.
 4. Red-first:
@@ -57,7 +64,8 @@ merge gate rejects.
 
 ## Finish
 Write {{DIR}}/build-report.md. The script puts `Fixes #{{ISSUE}}` above it and posts it as the public PR body, so write it for a
-reader on GitHub: no local paths, no model names, no quotes of any person. It has exactly these sections, in this order:
+reader on GitHub: no local paths, no model names, no quotes. A `BLOCKED cannot reproduce` report uses only that receipt.
+Other reports use exactly these sections, in this order:
 
 `## Fix brief` then a line starting `Root cause:` (where the wrong behavior is produced and why) and a line starting
 `Regression test:` (the test file and what it asserts). The merge gate rejects a bug-fix PR without both.

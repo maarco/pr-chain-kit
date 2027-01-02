@@ -5955,9 +5955,15 @@ def report_section(text, name):
 
 
 def reproduction_failed(report, issue_body):
-    """True only for a complete, structured report of steps that did not reproduce (#791)."""
-    lines = report.splitlines()
-    if not lines or lines[-1].strip().rstrip(".").casefold() != "blocked cannot reproduce":
+    """True only when the whole report is the exact close receipt for issue #791."""
+    report = report.strip()
+    attempt_line = r"Attempt: Step \d+ \| Ran: yes \| Action: [^\n]+ \| Result: not reproduced"
+    receipt_pattern = (
+        rf"## Checks run\n(?P<checks>{attempt_line}(?:\n{attempt_line})*)"
+        r"\n\n## Not done\nnone\n\nBLOCKED cannot reproduce\.?"
+    )
+    receipt = re.fullmatch(receipt_pattern, report, re.IGNORECASE)
+    if receipt is None:
         return False
     issue_steps = []
     in_steps = False
@@ -5980,9 +5986,8 @@ def reproduction_failed(report, issue_body):
     def normalized(value):
         return re.sub(r"\s+", " ", value).strip().rstrip(".").casefold()
 
-    checks_body = report_section("\n".join(lines[:-1]), "Checks run")
-    checks = [line.strip() for line in checks_body.splitlines() if line.strip()]
-    if len(checks) != len(issue_steps) or report_section("\n".join(lines[:-1]), "Not done").casefold() != "none":
+    checks = receipt.group("checks").splitlines()
+    if len(checks) != len(issue_steps):
         return False
 
     attempted_steps = set()
