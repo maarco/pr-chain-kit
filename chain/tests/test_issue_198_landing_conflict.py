@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory() as temp:
                             ledger=lambda **kw: None, cover_moved_head=lambda *a: ("PASS", None, head[0], "addendum"),
                             audit_current=lambda *a: ("PASS", None, head[0]),
                             ci_pending=lambda *a: False, wait_ci=lambda *a: "GREEN", land=lambda *a: "MERGED",
+                            review_thread_gate=lambda *a, **k: {"state": "clear"},
                             main_only_move=lambda old, new: new == "merged"):
             result = pc.run_chain(1, args, **({"approved": {"gate_head": "old"}} if mode == "approved"
                                              else {"from_gate": True}))

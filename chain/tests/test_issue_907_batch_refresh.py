@@ -32,7 +32,7 @@ class BatchRefresh(unittest.TestCase):
             pc.SHARED_BATCH_VERIFIED = set(states)
             return [(number, states[number]) for number in sorted(states)]
 
-        def finish_merge(_batch, _live, _ready, rows, *_args):
+        def finish_merge(_batch, _live, _ready, rows, *_args, **_kwargs):
             states[2] = {"status": "BATCH-READY", "gate_head": "b" * 40}
             rows.append((9, "MERGED"))
             closed = {"pr": None, "queue": [], "held": []}

@@ -165,6 +165,7 @@ def run_engine_scenario(engine, tag, *, reviews=(), fixes=(), fold_red=False, re
     pc.carried_pass = lambda _pr, _h, review=False: None
     pc.wait_ci = lambda _pr, _h, minutes=45: "GREEN"
     pc.land = lambda _pr, _h, _rev: "MERGED"
+    pc.review_thread_gate = lambda *a, **k: {"state": "clear"}
 
     fold_flag = [fold_red]
 
