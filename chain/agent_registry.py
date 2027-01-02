@@ -54,9 +54,10 @@ class AgentRegistry:
     def _mailbox(self, number, value):
         if not isinstance(value, str):
             raise RegistryError('invalid mailbox location')
-        root = (self.work / 'prs' / self._pr(number)).resolve()
+        prs_root = (self.work / 'prs').resolve()
+        root = (prs_root / self._pr(number)).resolve()
         path = Path(value).resolve()
-        if path == root or root not in path.parents:
+        if root == prs_root or prs_root not in root.parents or path == root or root not in path.parents:
             raise RegistryError('mailbox is outside the pull request work directory')
         return str(path)
 

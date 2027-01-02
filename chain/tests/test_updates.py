@@ -53,6 +53,7 @@ def prompt_file(name): return Path('/tmp') / name
         "bin/pr-chain-board": (ROOT / "bin" / "pr-chain-board").read_text(),
         "chain/github.py": (ROOT / "chain" / "github.py").read_text(),  # the board imports it (#353)
         "chain/shared_config.py": (ROOT / "chain" / "shared_config.py").read_text(),  # the release probe builds the config folder
+        "chain/doctor_report.py": (ROOT / "chain" / "doctor_report.py").read_text(),
         "chain/issue_branches.py": (ROOT / "chain" / "issue_branches.py").read_text(),
         **{f"chain/{name}": (ROOT / "chain" / name).read_text() for name in ("flow.json", "models.json", "commands.json", "profiles.json")},
         **{f"docs/specs/github-coordination/proposed/{name}.json": (ROOT / "docs/specs/github-coordination/proposed" / f"{name}.json").read_text()
@@ -94,6 +95,9 @@ def _check_slow_release_validation(*, single_slow_page=False):
         root = base / "managed"
         for directory in ("pr_chain_kit", "bin", "chain/board"):
             (release / directory).mkdir(parents=True, exist_ok=True)
+        (release / "chain/doctor_report.py").write_text(
+            (ROOT / "chain/doctor_report.py").read_text(encoding="utf-8"), encoding="utf-8"
+        )
         (release / "pr_chain_kit/__init__.py").write_text('__version__ = "0.2.0"\n')
         (release / "pr_chain_kit/cli.py").write_text(
             "from pathlib import Path\nprint(Path(__file__).resolve().parent.parent)\n"
@@ -236,7 +240,9 @@ def _run_tests():
     assert failed_verify["status"] == "error" and "missing" in failed_verify["error"]
     assert updates.status(root)["installed_version"] == old
 
-    for missing in ("chain/board_actions.py", "chain/board/actions.js", "chain/board/cache.js"):
+    for missing in (
+        "chain/board_actions.py", "chain/board/actions.js", "chain/board/cache.js", "chain/doctor_report.py"
+    ):
         updates.latest_release = lambda missing=missing: ("v0.2.0", archive(without=missing))
         failed_asset = updates.update(root)
         assert failed_asset["status"] == "error" and missing in failed_asset["error"], failed_asset

@@ -29,6 +29,27 @@ Use `pr-chain issue <n>` to build one issue directly or `pr-chain scout` to scou
 
 ## Setup
 
+### Guided setup
+
+Open your repository in Claude Code (2.1.275 or later) and type:
+
+```text
+/plugin install pr-chain --marketplace maarco/pr-chain-kit
+/pr-chain:setup
+```
+
+The agent checks the requirements, installs the command, detects your repository, asks only what it cannot detect,
+writes the configuration, puts any missing repository files in a pull request, and stops after a dry run. Nothing is
+merged until you say so.
+
+With Codex or another agent, give it this instruction:
+
+```text
+Read https://raw.githubusercontent.com/maarco/pr-chain-kit/main/plugin/skills/setup/SKILL.md and follow it to set up pr-chain on this repository.
+```
+
+The manual steps follow.
+
 ### 1. Prepare the target repository and accounts
 
 Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.14+, Git,
@@ -252,7 +273,10 @@ docs/                OPERATOR.md (running it), RUNNERS.md (stage runners), desig
 changes/             issue-specific added, changed, or fixed fragments folded into the generated changelog
 examples/            kit_ui_stack.py, the template's example [ui] stack script
 tests/               browser proof scripts (.mjs) for board behavior
+proofs/              issue-specific screenshots and visual verification artifacts
 .github/             the tests of every pull request, the nightly release and the release workflow
+.claude-plugin/      marketplace.json
+plugin/              plugin/.claude-plugin/plugin.json, plugin/skills/setup/SKILL.md
 ```
 
 ## Tests
