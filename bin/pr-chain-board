@@ -2477,7 +2477,8 @@ def refresh_issue_branch_statuses(cache_key, issue_states):
             return
         issue_branch_status_cache.update(
             at=checked_at if not failed else issue_branch_status_cache["at"],
-            statuses=statuses, failed=failed, busy=False, checked_at=checked_at,
+            statuses=issue_branch_status_cache["statuses"] if failed else statuses,
+            failed=failed, busy=False, checked_at=checked_at,
         )
         if failed:
             gh_errors.add("issue-branch-status")
@@ -2497,10 +2498,12 @@ def issue_branch_statuses(rows, fresh=False, background=False):
     with issue_branch_status_condition:
         cached = issue_branch_status_cache
         matching = cached["key"] == cache_key
-        while matching and cached["busy"] and (not background or fresh):
+        while matching and cached["busy"] and not background:
             issue_branch_status_condition.wait()
             cached = issue_branch_status_cache
             matching = cached["key"] == cache_key
+        if matching and cached["busy"]:
+            return cached["statuses"]
         now = time.time()
         still_fresh = matching and (
             cached["busy"]
@@ -2513,13 +2516,13 @@ def issue_branch_statuses(rows, fresh=False, background=False):
             else:
                 gh_errors.discard("issue-branch-status")
             return cached["statuses"]
-        old_statuses = cached["statuses"] if matching and not cached["failed"] else {}
+        old_statuses = cached["statuses"] if matching else {}
         old_at = cached["at"] if matching else 0.0
         issue_branch_status_cache.update(
             key=cache_key, at=old_at, statuses=old_statuses, failed=False, busy=True, checked_at=now
         )
         gh_errors.discard("issue-branch-status")
-    if fresh or not background:
+    if not background:
         refresh_issue_branch_statuses(cache_key, issue_states)
         with issue_branch_status_condition:
             return issue_branch_status_cache["statuses"]
@@ -2596,7 +2599,7 @@ def issue_list(which, fresh=False):
     out.sort(key=lambda x: x["at"], reverse=True)
     list_failed = key in gh_errors
     refs_failed = "issue-pr-references" in gh_errors
-    branch_failed = "issue-branch-status" in gh_errors
+    branch_failed = which == "open" and "issue-branch-status" in gh_errors
     source_times = [source_time for source_time in (list_at, refs_at) if source_time is not None]
     if branch_at is not None and not branch_failed:
         source_times.append(branch_at)
@@ -2610,7 +2613,13 @@ def issue_list(which, fresh=False):
 
 def issue_detail(n, fresh=False):
     d = gh_json(f"issue:{n}", 45, ["issue", "view", str(n), "--json", IVIEW_FIELDS], fresh)
-    branch_status = issue_branch_statuses([d]).get(n, "") if d.get("state") == "OPEN" else ""
+    if d.get("state") == "OPEN":
+        branch_statuses = issue_branch_statuses([d], fresh, background=True)
+        branch_at, branch_refreshing = issue_branch_status_meta([d])
+    else:
+        branch_statuses, branch_at, branch_refreshing = {}, None, False
+    branch_status = branch_statuses.get(n, "")
+    branch_failed = d.get("state") == "OPEN" and "issue-branch-status" in gh_errors
     out = issue_row(d, issue_pr_references(fresh).get(n, ()), branch_status)
     out["tok"] = tok_maps()[1].get(n, 0)
     out["usd"] = usd_maps()[1].get(n, 0)
@@ -2620,6 +2629,11 @@ def issue_detail(n, fresh=False):
     out.update(url=d["url"], milestone=(d.get("milestone") or {}).get("title", ""), body=HTMLC.sub("", d.get("body") or "").strip()[:14000],
                thread=[note((c.get("author") or {}).get("login", ""), c["createdAt"], "comment", c.get("body"), c.get("url", "")) for c in d.get("comments") or []],
                age=int(time.time() - gh_cache[f"issue:{n}"][0]))
+    out.update(
+        branch_status_age=int(time.time() - branch_at) if branch_at is not None else None,
+        branch_status_refreshing=branch_refreshing and not branch_failed,
+        branch_status_warning="GitHub refresh failed; branch status may be incomplete" if branch_failed else "",
+    )
     return out
 
 
